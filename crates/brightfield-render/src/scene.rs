@@ -1915,9 +1915,8 @@ fn scale_kind(scale: &Scale) -> &'static str {
 /// requests reach the static composition [`build_multi_mark_scene_pinned`] draws
 /// (`crates/brightfield-shell/src/pipeline.rs`), not this live rebuild path;
 /// the caller does not carry the request to hand in. The launch set it folds
-/// against is the live coordinator's own, inferred by
-/// [`build_multi_mark_scene`] without the request
-/// (`crates/brightfield-ui/src/crossfilter.rs`), so after a gesture an axis that
+/// against is inferred by [`build_multi_mark_scene`] without the request,
+/// so after a gesture an axis that
 /// asked for zero or round ends is drawn at the data's own, one that asked
 /// to run from high to low runs the default way, and a colour that asked to run
 /// the other way runs as it does without the key.

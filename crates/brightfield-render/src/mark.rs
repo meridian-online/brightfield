@@ -6012,8 +6012,8 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// ([`ChannelMap::draws_in_plot_scales`]). That a geo mark and a dot mark on one plot
 /// draw in the same coordinate system is held by
 /// `the_land_is_drawn_where_the_orthographic_puts_it` and
-/// `an_earthquake_lands_where_the_orthographic_puts_it` (brightfield-ui's
-/// `vendored_globe_one_coordinate_system`), over the vendored globe spec.
+/// `an_earthquake_lands_where_the_orthographic_puts_it`
+/// (`tests/vendored_globe_one_coordinate_system.rs`), over the vendored globe spec.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GeoRenderer {
     /// Sequential scheme for a numeric `fill:` choropleth (default viridis).

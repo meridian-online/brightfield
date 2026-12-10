@@ -1652,9 +1652,8 @@ fn collect_interactor_bindings(
 // Brushable interactor bindings
 // ---------------------------------------------------------------------------
 
-/// Mirror of `brightfield_ui::brush::BrushKind`. Lives in brightfield-spec so
-/// `SpecAnalysis` can name brushable interactor variants without a reverse
-/// dependency on brightfield-ui. Variant order matches the UI-side enum.
+/// The kind of brush an interactor draws. Lives in brightfield-spec so
+/// `SpecAnalysis` can name brushable interactor variants.
 ///
 /// `Point` is forward-compat for input-widget-driven point selections;
 /// the spec-side analysis filters it out of `brushable_bindings`
@@ -1703,8 +1702,8 @@ impl BrushKind {
 /// plot's source, or an expression over its columns.
 ///
 /// Kept as two cases rather than one SQL string because each consumer spells a
-/// column its own way — the shell's clauses quote it as an identifier, the
-/// string adapters in `brightfield_ui::brush` write it bare — while an
+/// column its own way — the shell's clauses quote it as an identifier, a
+/// string adapter may write it bare — while an
 /// expression is written the same way everywhere, and because matching a
 /// committed clause back to the plot that drew it has to know which it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1757,8 +1756,7 @@ impl From<&BinOperand> for ChannelField {
     }
 }
 
-/// Mirror of `brightfield_ui::brush::ChannelColumns`. The plot-resolved x/y
-/// fields that a brush's coordinates compare against.
+/// The plot-resolved x/y fields that a brush's coordinates compare against.
 ///
 /// A channel bound to a column name gives that column; a channel carrying a
 /// positional **bin** transform gives what is binned, a column or an
@@ -1772,7 +1770,7 @@ pub struct ChannelColumns {
 }
 
 /// A brushable interactor binding — one entry per `(plot, brushable interactor)`
-/// pair, carrying enough metadata for the UI side to construct a `BrushBinding`
+/// pair, carrying the metadata a host needs to commit a brush gesture
 /// (selection name, contributor path, kind, channel columns).
 ///
 /// Built by [`build_brushable_bindings`] during [`analyse_spec`]. Filters out
@@ -1787,7 +1785,7 @@ pub struct BrushableBinding {
     pub parent_plot: ComponentPath,
     /// Selection name the interactor writes to (`as: $brush` → `"brush"`).
     pub selection: String,
-    /// Brush kind (mirror enum).
+    /// Brush kind.
     pub kind: BrushKind,
     /// Resolved x/y channel columns from the parent plot's first child mark.
     pub channels: ChannelColumns,

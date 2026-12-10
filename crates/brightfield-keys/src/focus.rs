@@ -3,8 +3,8 @@
 //!
 //! Built framework-free from the spec's layout tree: the focus tree carries the SAME
 //! plot-node path scheme as `brightfield_spec::layout::placed_plots` (and thus
-//! `collect_plot_groups`), so a focused plot path joins to the runtime
-//! coordinator's `LivePlot.path` and to the engine's selection keys.
+//! `collect_plot_groups`), so a focused plot path joins to the window's
+//! plots and to the engine's selection keys.
 
 use crate::altitude::Altitude;
 use crate::fuzzy::fuzzy_score;

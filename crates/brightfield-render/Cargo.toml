@@ -46,6 +46,10 @@ vello-bump-probe = ["vello/debug_layers"]
 vello = { workspace = true, features = ["wgpu"] }
 # PNG baselines for the model scene.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# The pipeline tests run a spec through DuckDB and the SQL emitter before
+# rendering it.
+brightfield-engine = { workspace = true }
+brightfield-sql = { workspace = true }
 
 [lints]
 workspace = true

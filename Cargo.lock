@@ -1010,7 +1010,7 @@ dependencies = [
  "brightfield-engine",
  "brightfield-keys",
  "brightfield-spec",
- "brightfield-ui",
+ "indexmap",
  "serde_json",
 ]
 
@@ -1048,9 +1048,11 @@ name = "brightfield-render"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "brightfield-engine",
  "brightfield-ossie",
  "brightfield-protocol",
  "brightfield-spec",
+ "brightfield-sql",
  "image",
  "indexmap",
  "kurbo",
@@ -1149,21 +1151,6 @@ dependencies = [
  "indexmap",
  "sqlparser 0.61.0",
  "thiserror 2.0.18",
-]
-
-[[package]]
-name = "brightfield-ui"
-version = "0.1.0"
-dependencies = [
- "arrow",
- "brightfield-engine",
- "brightfield-render",
- "brightfield-spec",
- "brightfield-sql",
- "indexmap",
- "kurbo",
- "peniko",
- "vello",
 ]
 
 [[package]]

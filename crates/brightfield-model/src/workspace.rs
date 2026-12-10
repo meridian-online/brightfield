@@ -8,16 +8,10 @@
 //! - [`PresentationMode`] — the authoring/presentation state machine the
 //!   `TogglePresentation` action flips (hosted by the canvas panel).
 //! - [`framed_window_size`] — dashboard bbox + chrome extents: the INITIAL
-//!   window-size formula. The "window never resizes on toggle" invariant
-//!   this formula once anchored is SUPERSEDED by the DockArea shell:
-//!   the DockArea owns layout once the window is open, and the app's
-//!   `shell_model::initial_window_size` adds the default dock widths on top
-//!   of this formula. The oracle is revised to match.
-//! - [`resolve_title`] — `meta.title` wins, spec filename stem falls back.
-//!   The single resolver feeding both the native titlebar and the canvas
-//!   panel's tab title.
-
-use std::path::Path;
+//!   window-size formula, which
+//!   [`initial_window_size`](crate::shell_model::initial_window_size) widens
+//!   by the default dock widths. Once the window is open the dock layout
+//!   owns its size.
 
 /// Header strip height in logical pixels (the title bar drawn by the shell,
 /// below the native titlebar).
@@ -65,14 +59,11 @@ impl PresentationMode {
 /// Framed window content size for a dashboard bounding box: the canvas plus
 /// the chrome extents (header strip above, content padding on every side).
 ///
-/// INITIAL size only: the docked workspace feeds this through
-/// the app's `shell_model::initial_window_size` (adding the default dock
-/// widths) to choose the first-boot window size — once open, the DockArea
-/// owns layout and the user owns the window size. The "toggling
-/// presentation never resizes the window" invariant this formula once
-/// anchored is superseded. The formula
-/// still takes no [`PresentationMode`], which now guarantees only that the
-/// initial size is mode-independent.
+/// The first-boot size: the docked workspace feeds this through
+/// [`initial_window_size`](crate::shell_model::initial_window_size) (adding
+/// the default dock widths) to choose the first-boot window size; once open,
+/// the dock layout and the user own the window size. The formula takes no
+/// [`PresentationMode`], so the initial size is mode-independent.
 #[must_use]
 pub fn framed_window_size(dashboard_width: f64, dashboard_height: f64) -> (f64, f64) {
     (
@@ -81,63 +72,19 @@ pub fn framed_window_size(dashboard_width: f64, dashboard_height: f64) -> (f64, 
     )
 }
 
-/// The dashboard's display title: `meta.title` when declared (and non-blank),
-/// else the spec file's stem (`examples/framed.yaml` → `framed`). This single
-/// resolver feeds BOTH the native titlebar and the canvas panel's tab title,
-/// so the two can never disagree.
-#[must_use]
-pub fn resolve_title(meta_title: Option<&str>, spec_path: &str) -> String {
-    if let Some(title) = meta_title {
-        if !title.trim().is_empty() {
-            return title.to_string();
-        }
-    }
-    Path::new(spec_path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Brightfield".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Revised for the DockArea shell — the ONE sanctioned oracle revision:
-    /// framed window size = dashboard bbox +
-    /// chrome extents, as the INITIAL window-size formula. The formula
-    /// takes no `PresentationMode`, which now pins only that the
-    /// first-boot size is mode-independent — the "window never
-    /// resizes on toggle" invariant is superseded (the DockArea owns
-    /// layout once the window is open, and the app's dock-layout tests pin
-    /// the dock widths added on top). The historical `canvas_origin`
-    /// re-centre oracle that mirrored `WorkspaceView`'s flex layout is
-    /// deleted with the invariant it asserted; the live counterpart is
-    /// the CanvasPanel's flex centring inside the DockArea
-    /// (an eyeball check).
+    /// Framed window size = dashboard bbox + chrome extents, the INITIAL
+    /// window-size formula (the dock widths added on top are pinned by
+    /// `shell_model`'s tests).
     #[test]
     fn initial_window_size_adds_chrome_extents() {
         let (dash_w, dash_h) = (800.0, 600.0);
         let (win_w, win_h) = framed_window_size(dash_w, dash_h);
         assert_eq!(win_w, dash_w + 2.0 * CONTENT_PADDING);
         assert_eq!(win_h, dash_h + HEADER_HEIGHT + 2.0 * CONTENT_PADDING);
-    }
-
-    /// Title resolution — `meta.title` wins; a spec without one
-    /// resolves to its filename stem. (Both the native titlebar and the
-    /// canvas panel's tab title consume this one resolver — see main.rs,
-    /// one call site.)
-    #[test]
-    fn title_meta_wins_filename_falls_back() {
-        assert_eq!(
-            resolve_title(Some("Sales Overview"), "examples/dashboard.yaml"),
-            "Sales Overview"
-        );
-        assert_eq!(
-            resolve_title(None, "examples/legend-standalone.yaml"),
-            "legend-standalone"
-        );
-        // A blank title is treated as absent rather than shown as nothing.
-        assert_eq!(resolve_title(Some("   "), "examples/framed.yaml"), "framed");
     }
 
     /// State machine: toggle() flips Authoring ↔ Presentation and
