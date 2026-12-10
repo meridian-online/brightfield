@@ -26,14 +26,14 @@ the tarball) and Contents/Resources/licenses/ (in Brightfield.app).
       for a crate whose package carries none, the SPDX text of each licence
       its licence expression names.
 
-  notices.py duckdb-bundled OUT --duckdb-release FILE [--with-cli]
+  notices.py duckdb-bundled OUT --duckdb-release FILE [--with-cli] [--target TRIPLE]
       DuckDB's licence and the third-party C++ licences compiled into the full
-      edition's bundled DuckDB (and, with --with-cli, the official DuckDB CLI),
-      copied from notices/duckdb/ after checking its commit against
+      edition's bundled DuckDB (and, with --with-cli, the official DuckDB CLI
+      for TRIPLE), copied from notices/duckdb/ after checking its commit against
       vendor/libduckdb-sys/.duckdb-release.
 
   notices.py index DIR [--edition store|full-app|full-tarball]
-                       [--duckdb-cli VERSION] [--finetype TAG]
+                       [--duckdb-cli VERSION] [--finetype TAG] [--target TRIPLE]
       write DIR/README.txt, which says what the directory holds.
 
 It lives under scripts/duckdb-managed/ because the managed build calls it, so
@@ -54,9 +54,14 @@ from typing import NoReturn
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPDX_DIR = os.path.join(HERE, "spdx")
 DUCKDB_BUNDLED_DIR = os.path.join(HERE, "duckdb")
+# Licence files for code linked only by DuckDB's official CLI (not by
+# libduckdb-sys's bundled amalgamation): linenoise on every platform, and
+# jemalloc on Linux (DuckDB's macOS CLI does not link jemalloc).
 DUCKDB_CLI_ONLY = {
-    "third_party/jemalloc/LICENSE",
     "tools/shell/linenoise/LICENSE",
+}
+DUCKDB_LINUX_CLI_ONLY = {
+    "third_party/jemalloc/LICENSE",
 }
 TARGET = "aarch64-apple-darwin"
 
@@ -306,7 +311,7 @@ def duckdb(out, duckdb_src):
     return found
 
 
-def duckdb_bundled(out, duckdb_release, with_cli=False):
+def duckdb_bundled(out, duckdb_release, with_cli=False, target=TARGET):
     """Copy DuckDB's core and third-party licences from notices/duckdb/, pinned
     to the DuckDB commit in vendor/libduckdb-sys/.duckdb-release.
 
@@ -334,6 +339,7 @@ def duckdb_bundled(out, duckdb_release, with_cli=False):
     if os.path.exists(out):
         shutil.rmtree(out)
     os.makedirs(out)
+    linux_cli = with_cli and "-linux-" in target
     copied = []
     for directory, dirs, files in os.walk(DUCKDB_BUNDLED_DIR):
         dirs[:] = sorted(dirs)
@@ -342,6 +348,8 @@ def duckdb_bundled(out, duckdb_release, with_cli=False):
             if rel == "COMMIT":
                 continue
             if not with_cli and rel in DUCKDB_CLI_ONLY:
+                continue
+            if not linux_cli and rel in DUCKDB_LINUX_CLI_ONLY:
                 continue
             dest = os.path.join(out, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -355,7 +363,8 @@ def duckdb_bundled(out, duckdb_release, with_cli=False):
 def verify_duckdb_bundled(duckdb_src):
     """Cross-check notices/duckdb/ against the real DuckDB source checkout
     during the managed build, so the full edition's committed DuckDB licences
-    stay byte-for-byte equal to upstream DuckDB."""
+    stay complete and byte-for-byte equal to upstream DuckDB (outside
+    extension/external/, which only the managed build compiles in)."""
     src_commit = subprocess.check_output(["git", "-C", duckdb_src, "rev-parse", "HEAD"], text=True).strip()
     commit_file = os.path.join(DUCKDB_BUNDLED_DIR, "COMMIT")
     if not os.path.isfile(commit_file):
@@ -366,17 +375,29 @@ def verify_duckdb_bundled(duckdb_src):
             f"{DUCKDB_BUNDLED_DIR}/COMMIT is {have_commit}, but managed DuckDB is at "
             f"{src_commit}: refresh {DUCKDB_BUNDLED_DIR}"
         )
+    skip = DUCKDB_SKIP_DIRS | {"external"}
+    expected = set()
+    for directory, dirs, files in os.walk(duckdb_src):
+        dirs[:] = sorted(d for d in dirs if d not in skip)
+        for name in sorted(files):
+            if LICENCE_FILE.match(name):
+                expected.add(os.path.relpath(os.path.join(directory, name), duckdb_src))
+    committed = set()
     for directory, dirs, files in os.walk(DUCKDB_BUNDLED_DIR):
         dirs[:] = sorted(dirs)
         for name in sorted(files):
             rel = os.path.relpath(os.path.join(directory, name), DUCKDB_BUNDLED_DIR)
-            if rel == "COMMIT":
-                continue
-            upstream = os.path.join(duckdb_src, rel)
-            if not os.path.isfile(upstream):
-                fail(f"{DUCKDB_BUNDLED_DIR}/{rel} does not exist in DuckDB source at {src_commit}")
-            if read(os.path.join(directory, name)) != read(upstream):
-                fail(f"{DUCKDB_BUNDLED_DIR}/{rel} differs from DuckDB source at {src_commit}")
+            if rel != "COMMIT":
+                committed.add(rel)
+    missing = sorted(expected - committed)
+    if missing:
+        fail(f"{DUCKDB_BUNDLED_DIR} is missing DuckDB licence file(s) at {src_commit}: {', '.join(missing)}")
+    extra = sorted(committed - expected)
+    if extra:
+        fail(f"{DUCKDB_BUNDLED_DIR} has unexpected file(s) not in DuckDB core at {src_commit}: {', '.join(extra)}")
+    for rel in sorted(committed):
+        if read(os.path.join(DUCKDB_BUNDLED_DIR, rel)) != read(os.path.join(duckdb_src, rel)):
+            fail(f"{DUCKDB_BUNDLED_DIR}/{rel} differs from DuckDB source at {src_commit}")
 
 
 # --- Rust crates ---------------------------------------------------------------
@@ -620,6 +641,8 @@ def index(args):
         ]
         if args.duckdb_cli:
             required_files += [f"duckdb/{rel}" for rel in sorted(DUCKDB_CLI_ONLY)]
+            if "-linux-" in args.target:
+                required_files += [f"duckdb/{rel}" for rel in sorted(DUCKDB_LINUX_CLI_ONLY)]
         if args.finetype:
             entries += [
                 ("finetype/", f"FineType's licence ({args.finetype})"),
@@ -695,11 +718,13 @@ def main():
     d.add_argument("out")
     d.add_argument("--duckdb-release", required=True)
     d.add_argument("--with-cli", action="store_true")
+    d.add_argument("--target", default=TARGET)
     i = commands.add_parser("index")
     i.add_argument("dir")
     i.add_argument("--edition", choices=("store", "full-app", "full-tarball"), default="store")
     i.add_argument("--duckdb-cli", help="DuckDB CLI version staged in the full edition, if any")
     i.add_argument("--finetype", help="FineType tag staged in the full edition, if any")
+    i.add_argument("--target", default=TARGET)
     args = parser.parse_args()
     if args.command == "managed":
         managed(args)
@@ -707,7 +732,7 @@ def main():
         count = rust(args.out_file, args.manifest_path, args.package, args.features, args.title, args.home, args.target)
         print(f"notices: {count} crates in {args.out_file}", file=sys.stderr)
     elif args.command == "duckdb-bundled":
-        copied = duckdb_bundled(args.out, args.duckdb_release, args.with_cli)
+        copied = duckdb_bundled(args.out, args.duckdb_release, args.with_cli, args.target)
         print(f"notices: {len(copied)} DuckDB licence files in {args.out}", file=sys.stderr)
     else:
         index(args)

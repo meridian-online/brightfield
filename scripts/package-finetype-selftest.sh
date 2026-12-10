@@ -169,12 +169,18 @@ expect_refusal "a pin that does not parse" "is not a v<major>.<minor>.<patch> ta
 # A FineType bundle also requires BRIGHTFIELD_FINETYPE_SRC at the pinned tag so
 # packaging can write FineType's LICENSE and finetype_duckdb's Rust crate notices.
 make_finetype_src() {
-	local dir="$1" version="${2:-${TAG#v}}"
+	local dir="$1" version="${2:-${TAG#v}}" tag_name="${3:-${TAG}}"
 	rm -rf "$dir"
 	mkdir -p "$dir/crates/finetype-duckdb"
 	printf 'MIT License\n' >"$dir/LICENSE"
 	printf '[workspace]\nmembers = ["crates/finetype-duckdb"]\n[workspace.package]\nversion = "%s"\n' "$version" >"$dir/Cargo.toml"
 	printf '[package]\nname = "finetype_duckdb"\nversion.workspace = true\n' >"$dir/crates/finetype-duckdb/Cargo.toml"
+	git -C "$dir" init -q
+	git -C "$dir" -c user.name=selftest -c user.email=selftest@example.com -c commit.gpgsign=false \
+		commit --allow-empty -qm selftest
+	if [ -n "$tag_name" ]; then
+		git -C "$dir" tag "$tag_name"
+	fi
 }
 
 expect_refusal "a bundle with no FineType source checkout for its notices" "BRIGHTFIELD_FINETYPE_SRC must name" \
@@ -187,6 +193,14 @@ expect_refusal "a FineType source checkout at another version" "declares version
 	aarch64-apple-darwin \
 	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
 	"BRIGHTFIELD_FINETYPE_SRC=$TMP/ft-src-wrong-ver"
+
+make_finetype_src "$TMP/ft-src-moved-head"
+git -C "$TMP/ft-src-moved-head" -c user.name=selftest -c user.email=selftest@example.com -c commit.gpgsign=false \
+	commit --allow-empty -qm "ahead of tag"
+expect_refusal "a FineType source checkout ahead of the pinned tag commit" "is not tag ${TAG}" \
+	aarch64-apple-darwin \
+	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
+	"BRIGHTFIELD_FINETYPE_SRC=$TMP/ft-src-moved-head"
 
 make_finetype_src "$TMP/ft-src-ok"
 

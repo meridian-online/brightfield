@@ -259,6 +259,12 @@ else
     echo "package.sh: BRIGHTFIELD_FINETYPE_SRC (${FINETYPE_SRC}) declares version '${finetype_src_version}', not '${FINETYPE_TAG#v}' from packaging/finetype-pin.env." >&2
     exit 1
   }
+  finetype_head=$(git -C "$FINETYPE_SRC" rev-parse HEAD 2>/dev/null || true)
+  finetype_tag_commit=$(git -C "$FINETYPE_SRC" rev-parse "${FINETYPE_TAG}^{commit}" 2>/dev/null || true)
+  [ -n "$finetype_head" ] && [ "$finetype_head" = "$finetype_tag_commit" ] || {
+    echo "package.sh: BRIGHTFIELD_FINETYPE_SRC (${FINETYPE_SRC}) HEAD (${finetype_head:-none}) is not tag ${FINETYPE_TAG} (${finetype_tag_commit:-missing})." >&2
+    exit 1
+  }
 fi
 
 # ---------------------------------------------------------------------------
@@ -466,6 +472,7 @@ prepare_notices() {
     --title "Brightfield"
   python3 scripts/duckdb-managed/notices/notices.py duckdb-bundled "$NOTICES_CACHE/duckdb" \
     --duckdb-release vendor/libduckdb-sys/.duckdb-release \
+    --target "$TARGET" \
     ${DUCKDB_CLI:+--with-cli}
   if [ -n "$FINETYPE_BUNDLE" ]; then
     mkdir -p "$NOTICES_CACHE/finetype"
@@ -491,7 +498,7 @@ stage_notices() {
   rm -rf "$dest"
   cp -R "$NOTICES_CACHE" "$dest"
   python3 scripts/duckdb-managed/notices/notices.py index "$dest" \
-    --edition "$edition" ${index_args[@]+"${index_args[@]}"}
+    --edition "$edition" --target "$TARGET" ${index_args[@]+"${index_args[@]}"}
 }
 
 echo "== notices: ${TARGET}"

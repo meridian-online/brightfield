@@ -161,6 +161,7 @@ printf 'pub fn dep() {}\n' >"$FINETYPE_SRC/vendor/fixture-dep/src/lib.rs"
 git -C "$FINETYPE_SRC" init -q
 git -C "$FINETYPE_SRC" -c user.name=selftest -c user.email=selftest@example.com -c commit.gpgsign=false \
 	commit --allow-empty -qm selftest
+git -C "$FINETYPE_SRC" tag "$TAG"
 
 # ── the compiler stub ───────────────────────────────────────────────────────
 # A real Mach-O, because three things downstream read one: the linkage audit
@@ -476,19 +477,20 @@ notices_in() {
 		fi
 	done
 	if [ "$expect_engine" = "with-engine" ]; then
-		for rel in duckdb/third_party/jemalloc/LICENSE duckdb/tools/shell/linenoise/LICENSE; do
-			if [ ! -s "$dir/$rel" ]; then
-				echo "the ${kind} carries no CLI notice at ${dir#"$LOOK"/}/${rel}" >>"$out"
-				status=1
-			fi
-		done
+		if [ ! -s "$dir/duckdb/tools/shell/linenoise/LICENSE" ]; then
+			echo "the ${kind} carries no CLI notice at ${dir#"$LOOK"/}/duckdb/tools/shell/linenoise/LICENSE" >>"$out"
+			status=1
+		fi
 	else
-		for rel in duckdb/third_party/jemalloc/LICENSE duckdb/tools/shell/linenoise/LICENSE; do
-			if [ -e "$dir/$rel" ]; then
-				echo "the ${kind} carries CLI notice ${rel} though no engine was staged" >>"$out"
-				status=1
-			fi
-		done
+		if [ -e "$dir/duckdb/tools/shell/linenoise/LICENSE" ]; then
+			echo "the ${kind} carries CLI notice duckdb/tools/shell/linenoise/LICENSE though no engine was staged" >>"$out"
+			status=1
+		fi
+	fi
+	# jemalloc is linked only into DuckDB's Linux CLI, never on macOS.
+	if [ -e "$dir/duckdb/third_party/jemalloc/LICENSE" ]; then
+		echo "the ${kind} carries Linux-only jemalloc notice on ${TARGET}" >>"$out"
+		status=1
 	fi
 	if [ ! -s "$dir/rust-crates/brightfield.txt" ]; then
 		echo "the ${kind} carries no crate notices at ${dir#"$LOOK"/}/rust-crates/brightfield.txt" >>"$out"
