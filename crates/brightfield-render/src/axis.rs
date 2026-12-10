@@ -1407,8 +1407,8 @@ pub(crate) fn render_y_axis_with_reserves(
 /// With both reserves zero, returns the full title centred on the plot so axes
 /// without out-of-range counts draw byte-identically to before. When either end
 /// reserves space for an out-of-range count, the title keeps the plot's centre
-/// whenever it clears both reserves, shifts inside the clear span if only one
-/// end crowds it, truncates with an ellipsis when the full string exceeds the
+/// whenever it clears both reserves, shifts inside the clear span when one end
+/// crowds it, truncates with an ellipsis when the full string exceeds the
 /// clear span, or returns `None` when not even an ellipsis fits.
 fn fit_axis_title(
     title: &str,

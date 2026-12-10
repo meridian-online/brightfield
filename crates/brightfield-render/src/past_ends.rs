@@ -18,8 +18,9 @@
 //! without overlapping (`crate::axis`).
 //! An axis whose title is suppressed has no row there, and
 //! [`rows_past_band_margins`] reserves one for it, the band a title would take,
-//! only when that axis actually has a count to draw: an axis with no title and
-//! no count reserves no band.
+//! when that axis has a non-zero count to draw
+//! (`a_band_is_reserved_only_for_an_untitled_axis_with_a_count`); an axis with
+//! no title and no count reserves no band.
 //!
 //! # Which rows are counted
 //!
