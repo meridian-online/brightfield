@@ -1356,7 +1356,8 @@ fn axis_targets_for(axes: &PlotAxes, channel: Channel) -> Option<AxisTargets> {
 }
 
 /// The [`AXIS_BAR_WIDTH`] bar along `channel`'s outer edge, immediately outside
-/// `data` (never inside the plot's data area).
+/// `data` (checked outside the plot's data area by
+/// `axis_bar_and_tint_rects_stay_outside_the_data_area`).
 fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
     match channel {
         Channel::X => Some(egui::Rect::from_min_max(
@@ -1545,8 +1546,9 @@ fn axis_tooltip(
 /// tint, hover axis bar and action tooltip — strictly outside the plot's data
 /// area, and record what was drawn in [`ChartDoc::axis_chrome`].
 ///
-/// Does nothing when [`ChartDoc::axis_targets_live`] is false (presentation,
-/// captures, bandless and published dashboards).
+/// Returns early when [`ChartDoc::axis_targets_live`] is false (presentation,
+/// captures, bandless and published dashboards; held by
+/// `no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard`).
 #[allow(clippy::cast_possible_truncation)]
 fn draw_axis_chrome(
     doc: &mut ChartDoc,
