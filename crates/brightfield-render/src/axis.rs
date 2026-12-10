@@ -1096,6 +1096,19 @@ pub fn render_x_axis(
     title: Option<&str>,
     ink: ChartInk,
 ) -> AxisTargets {
+    render_x_axis_with_reserves(scene, layout, ticks, title, (0.0, 0.0), ink)
+}
+
+/// [`render_x_axis`] with `(left_reserve, right_reserve)` pixels kept clear at
+/// the ends of the title row for out-of-range counts.
+pub(crate) fn render_x_axis_with_reserves(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    ticks: &[Tick],
+    title: Option<&str>,
+    title_reserves: (f64, f64),
+    ink: ChartInk,
+) -> AxisTargets {
     let y = layout.plot_y_end();
     let tile_width = layout.width;
     let stroke = kurbo::Stroke::new(1.0);
@@ -1236,29 +1249,34 @@ pub fn render_x_axis(
         }
     }
 
-    // Axis title, centred below the tick-label band.
+    // Axis title, centred below the tick-label band, bounded away from any
+    // out-of-range counts sharing its baseline.
     let mut title_box = None;
-    if let Some(title) = title {
-        let centre = (layout.plot_x_start() + layout.plot_x_end()) / 2.0;
+    if let Some((drawn_title, centre, width)) = title.and_then(|t| {
+        fit_axis_title(
+            t,
+            layout.plot_x_start(),
+            layout.plot_x_end(),
+            title_reserves,
+        )
+    }) {
         let baseline = x_title_baseline(layout);
         draw_text(
             scene,
-            title,
+            &drawn_title,
             centre,
             baseline,
             TITLE_SIZE,
             ink.title,
             TextAnchor::Middle,
         );
-        if !title.is_empty() {
-            let half = measure_width(title, TITLE_SIZE) / 2.0;
-            title_box = Some(Rect::new(
-                centre - half,
-                baseline - f64::from(TITLE_SIZE),
-                centre + half,
-                baseline + f64::from(TITLE_SIZE) * DESCENT,
-            ));
-        }
+        let half = width / 2.0;
+        title_box = Some(Rect::new(
+            centre - half,
+            baseline - f64::from(TITLE_SIZE),
+            centre + half,
+            baseline + f64::from(TITLE_SIZE) * DESCENT,
+        ));
     }
 
     AxisTargets {
@@ -1282,6 +1300,19 @@ pub fn render_y_axis(
     layout: &ChartLayout,
     ticks: &[Tick],
     title: Option<&str>,
+    ink: ChartInk,
+) -> AxisTargets {
+    render_y_axis_with_reserves(scene, layout, ticks, title, (0.0, 0.0), ink)
+}
+
+/// [`render_y_axis`] with `(top_reserve, bottom_reserve)` pixels kept clear at
+/// the ends of the title column for out-of-range counts.
+pub(crate) fn render_y_axis_with_reserves(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    ticks: &[Tick],
+    title: Option<&str>,
+    title_reserves: (f64, f64),
     ink: ChartInk,
 ) -> AxisTargets {
     let x = layout.plot_x_start();
@@ -1328,30 +1359,35 @@ pub fn render_y_axis(
         }
     }
 
-    // Axis title, rotated bottom-to-top and centred on the plot height.
+    // Axis title, rotated bottom-to-top and centred on the plot height,
+    // bounded away from any out-of-range counts sharing its column.
     let mut title_box = None;
-    if let Some(title) = title {
-        let centre = (layout.plot_y_start() + layout.plot_y_end()) / 2.0;
+    if let Some((drawn_title, centre, width)) = title.and_then(|t| {
+        fit_axis_title(
+            t,
+            layout.plot_y_start(),
+            layout.plot_y_end(),
+            title_reserves,
+        )
+    }) {
         draw_text_rotated(
             scene,
-            title,
+            &drawn_title,
             Y_TITLE_X,
             centre,
             TITLE_SIZE,
             ink.title,
             TextAnchor::Middle,
         );
-        if !title.is_empty() {
-            // The run reads upward from its pivot: ascent to the pivot's left,
-            // descent to its right, the run centred on the plot's height.
-            let half = measure_width(title, TITLE_SIZE) / 2.0;
-            title_box = Some(Rect::new(
-                Y_TITLE_X - f64::from(TITLE_SIZE),
-                centre - half,
-                Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT,
-                centre + half,
-            ));
-        }
+        // The run reads upward from its pivot: ascent to the pivot's left,
+        // descent to its right, the run centred on the plot's height.
+        let half = width / 2.0;
+        title_box = Some(Rect::new(
+            Y_TITLE_X - f64::from(TITLE_SIZE),
+            centre - half,
+            Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT,
+            centre + half,
+        ));
     }
 
     AxisTargets {
@@ -1364,6 +1400,56 @@ pub fn render_y_axis(
             layout.plot_y_end(),
         ),
     }
+}
+
+/// Fit an axis title into `[plot_start + start_reserve, plot_end - end_reserve]`.
+///
+/// With both reserves zero, returns the full title centred on the plot so axes
+/// without out-of-range counts draw byte-identically to before. When either end
+/// reserves space for an out-of-range count, the title keeps the plot's centre
+/// whenever it clears both reserves, shifts inside the clear span when one end
+/// crowds it, truncates with an ellipsis when the full string exceeds the
+/// clear span, or returns `None` when not even an ellipsis fits.
+fn fit_axis_title(
+    title: &str,
+    plot_start: f64,
+    plot_end: f64,
+    (start_reserve, end_reserve): (f64, f64),
+) -> Option<(String, f64, f64)> {
+    if title.is_empty() {
+        return None;
+    }
+    let plot_centre = (plot_start + plot_end) / 2.0;
+    let full = measure_width(title, TITLE_SIZE);
+    if start_reserve == 0.0 && end_reserve == 0.0 {
+        return Some((title.to_string(), plot_centre, full));
+    }
+    let lo = plot_start + start_reserve;
+    let hi = plot_end - end_reserve;
+    let avail = (hi - lo).max(0.0);
+    if full <= avail {
+        let half = full / 2.0;
+        let centre = if plot_centre - half >= lo && plot_centre + half <= hi {
+            plot_centre
+        } else {
+            plot_centre.clamp(lo + half, hi - half)
+        };
+        return Some((title.to_string(), centre, full));
+    }
+    if measure_width("\u{2026}", TITLE_SIZE) > avail {
+        return None;
+    }
+    let mut kept = title.to_string();
+    while !kept.is_empty() {
+        let candidate = format!("{}\u{2026}", kept.trim_end());
+        let width = measure_width(&candidate, TITLE_SIZE);
+        if width <= avail {
+            return Some((candidate, (lo + hi) / 2.0, width));
+        }
+        kept.pop();
+    }
+    let width = measure_width("\u{2026}", TITLE_SIZE);
+    (width <= avail).then(|| ("\u{2026}".to_string(), (lo + hi) / 2.0, width))
 }
 
 /// Draw a map's graticule labels where a cartesian plot's tick labels sit: the

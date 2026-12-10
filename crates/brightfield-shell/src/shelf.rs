@@ -109,6 +109,7 @@ use brightfield_keys::dispatch::{resolution_table, DispatchContext, ResolutionTa
 use brightfield_keys::registry::{keymap_bindings, registry, BindingContext};
 use brightfield_render::axis::{axis_kind, tick_count_applies, top_tick_text, AxisKind};
 use brightfield_render::channel::Channel;
+use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnds};
 use brightfield_render::scale::{log_ends_refused, ramp_at, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_reverse_applies,
@@ -964,7 +965,8 @@ fn log_refusal(lo: f64) -> String {
 }
 
 /// What only the range row knows: the ends the axis was drawn over, the ends the
-/// file sets, and whether the axis is a log scale.
+/// file sets, whether the axis is a log scale, and how many rows lie past each
+/// fixed end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeFacts {
     /// The plot attribute the row writes: `xDomain`.
@@ -976,6 +978,9 @@ pub struct RangeFacts {
     pub set: Option<Ends>,
     /// Whether the axis is a log scale, which takes no ends through zero.
     pub log: bool,
+    /// How many rows lie past each fixed end of the axis, matching the counts
+    /// drawn at the axis's ends.
+    pub past: EndCounts,
 }
 
 impl RangeFacts {
@@ -986,6 +991,41 @@ impl RangeFacts {
         let set = self.set?;
         (self.log && log_ends_refused(set.lo))
             .then(|| format!("{LOG_CANNOT}, so {} is not drawn", ends_text(set)))
+    }
+
+    /// The foot's opening sentence saying how many rows the picture does not
+    /// show when the file's fixed ends leave rows out; `None` when no row falls
+    /// past either end.
+    #[must_use]
+    pub fn past_note(&self) -> Option<String> {
+        let (lo_n, hi_n) = (self.past.low, self.past.high);
+        if lo_n == 0 && hi_n == 0 {
+            return None;
+        }
+        let rows = |n: u64| if n == 1 { "row" } else { "rows" };
+        let (lo_end, hi_end) = self
+            .set
+            .map(|ends| (end_text(ends.lo), end_text(ends.hi)))
+            .unwrap_or_else(|| ("the low end".to_string(), "the high end".to_string()));
+        Some(match (lo_n > 0, hi_n > 0) {
+            (true, false) => format!(
+                "{} {} below {lo_end}, not shown.",
+                grouped_count(lo_n),
+                rows(lo_n),
+            ),
+            (false, true) => format!(
+                "{} {} above {hi_end}, not shown.",
+                grouped_count(hi_n),
+                rows(hi_n),
+            ),
+            (true, true) => format!(
+                "{} rows not shown ({} below {lo_end}, {} above {hi_end}).",
+                grouped_count(self.past.total()),
+                grouped_count(lo_n),
+                grouped_count(hi_n),
+            ),
+            (false, false) => unreachable!(),
+        })
     }
 }
 
@@ -2108,6 +2148,28 @@ impl ChannelSettings {
         self
     }
 
+    /// These rows with the counts of rows falling past each axis's fixed ends,
+    /// read from the composed plot.
+    #[must_use]
+    pub fn with_rows_past(mut self, past: PastEnds) -> Self {
+        self.set_rows_past(past);
+        self
+    }
+
+    /// Update each axis's range row with the latest out-of-range counts from a
+    /// re-composed plot (such as after a brush or zoom).
+    pub fn set_rows_past(&mut self, past: PastEnds) {
+        for (rows, counts) in [(&mut self.x, past.x), (&mut self.y, past.y)] {
+            if let Some(facts) = rows
+                .iter_mut()
+                .find(|row| row.name == RANGE_ROW)
+                .and_then(|row| row.range.as_mut())
+            {
+                facts.past = counts;
+            }
+        }
+    }
+
     /// Every channel that has a settings list, in the order the band draws
     /// them: x, y, colour.
     pub const CHANNELS: [ShelfChannel; 3] =
@@ -2375,6 +2437,7 @@ fn colour_rows(
             drawn: drawn_ends,
             set: set_ends,
             log: false,
+            past: EndCounts::default(),
         }),
         ..row(
             DOMAIN_ROW,
@@ -2530,6 +2593,7 @@ fn axis_rows(
             set: set_ends,
             log: matches!(scale_drawn, Some(Scale::Log { .. }))
                 || (scale_drawn.is_none() && scale == ScaleType::Log),
+            past: EndCounts::default(),
         }),
         ..row(
             RANGE_ROW,
@@ -3052,6 +3116,12 @@ impl ColumnList {
             self.field = None;
             self.field_channel = None;
         }
+    }
+
+    /// Update the out-of-range row counts held on the x and y range rows
+    /// without disturbing the list's tab, cursor, or open field.
+    pub fn set_rows_past(&mut self, past: PastEnds) {
+        self.settings.set_rows_past(past);
     }
 
     /// **Turn the list to the channel's settings with the cursor on `row`**, as
@@ -4325,6 +4395,12 @@ pub struct SettingRowDrawn {
     /// Where the format row's sample was drawn, beside its value, in muted ink,
     /// where the room the chips and the word *auto* leave holds it.
     pub sample_rect: Option<egui::Rect>,
+    /// Where the range row's low-end out-of-range count was drawn, beside the
+    /// low end, in the warning ink.
+    pub past_low_rect: Option<egui::Rect>,
+    /// Where the range row's high-end out-of-range count was drawn, beside the
+    /// high end, in the warning ink.
+    pub past_high_rect: Option<egui::Rect>,
     /// The bar down the row's leading edge, on the row under the cursor.
     pub bar: Option<egui::Rect>,
     /// Where the `←` and `→` chips were drawn, on the row under the cursor or
@@ -4565,6 +4641,44 @@ const WARNING_BOX: f32 = control::ICON_XS;
 /// The ink of the warning triangle: the design system's warning status.
 fn warning_ink() -> egui::Color32 {
     chrome::colour(meridian_design::viz::STATUS.warning)
+}
+
+/// The warning ink for text on a settings row: the design system's amber step
+/// 11 in `mode`, matching `ChartInk::warning` on the axis and clearing 4.5:1
+/// text contrast on both the light and dark surfaces.
+fn warning_text_ink(mode: Mode) -> egui::Color32 {
+    chrome::colour(if mode.is_dark() {
+        meridian_design::scales::AMBER_DARK[10]
+    } else {
+        meridian_design::scales::AMBER_LIGHT[10]
+    })
+}
+
+/// Dimensions of the triangle beside each out-of-range count on the range row,
+/// mirroring the axis's own `◂ n` and `n ▸` markers.
+const PAST_TRI_LENGTH: f32 = 5.0;
+const PAST_TRI_HALF_HEIGHT: f32 = 3.0;
+const PAST_TRI_GAP: f32 = 2.0;
+/// Minimum room reserved for the range row's own `lo – hi` value before a count
+/// is omitted on an unusually narrow container.
+const PAST_VALUE_MIN: f32 = 24.0;
+
+fn paint_past_triangle(
+    painter: &egui::Painter,
+    tip_x: f32,
+    base_x: f32,
+    cy: f32,
+    ink: egui::Color32,
+) {
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(tip_x, cy),
+            egui::pos2(base_x, cy - PAST_TRI_HALF_HEIGHT),
+            egui::pos2(base_x, cy + PAST_TRI_HALF_HEIGHT),
+        ],
+        ink,
+        egui::Stroke::NONE,
+    ));
 }
 
 /// The height of the bar under the open tab.
@@ -5563,6 +5677,8 @@ impl ColumnList {
             let ink = if row.set && applies { primary } else { muted };
             // Where the parameter after the value ends, if one was drawn.
             let mut parameter_right = None;
+            let mut past_low_rect = None;
+            let mut past_high_rect = None;
             let (value_rect, field_rect) = if let Some(open) = field {
                 // A field: a sunken ground ruled under in the focus ink, the text in
                 // full ink with the selection's wash behind it while the whole is
@@ -5664,12 +5780,86 @@ impl ColumnList {
                 // The scheme row paints its ramp before the name.
                 let text_left =
                     scheme.map_or(value_left, |_| value_left + RAMP_WIDTH + spacing::SPACE_2);
-                let value = text_ink::fit(&painter, &row.value, ui_font(), right - text_left, ink);
+                let past = (row.set && applies)
+                    .then(|| row.range.as_ref().map(|f| f.past))
+                    .flatten()
+                    .unwrap_or_default();
+                let warn_ink = warning_text_ink(mode);
+                let low_galley = (past.low > 0).then(|| {
+                    painter.layout_no_wrap(grouped_count(past.low), caption_font(), warn_ink)
+                });
+                let high_galley = (past.high > 0).then(|| {
+                    painter.layout_no_wrap(grouped_count(past.high), caption_font(), warn_ink)
+                });
+                let low_take = low_galley.as_ref().map_or(0.0, |g| {
+                    PAST_TRI_LENGTH + PAST_TRI_GAP + g.size().x + spacing::SPACE_2
+                });
+                let high_take = high_galley.as_ref().map_or(0.0, |g| {
+                    spacing::SPACE_2 + g.size().x + PAST_TRI_GAP + PAST_TRI_LENGTH
+                });
+                let avail = (right - text_left).max(0.0);
+                let (show_low, show_high) = if low_take + high_take + PAST_VALUE_MIN <= avail {
+                    (low_galley.is_some(), high_galley.is_some())
+                } else if low_galley.is_some() && low_take + PAST_VALUE_MIN <= avail {
+                    (true, false)
+                } else if high_galley.is_some() && high_take + PAST_VALUE_MIN <= avail {
+                    (false, true)
+                } else {
+                    (false, false)
+                };
+                let reserved_low = if show_low { low_take } else { 0.0 };
+                let reserved_high = if show_high { high_take } else { 0.0 };
+                let cy = line.center().y;
+                if show_low {
+                    if let Some(galley) = low_galley {
+                        paint_past_triangle(
+                            &painter,
+                            text_left,
+                            text_left + PAST_TRI_LENGTH,
+                            cy,
+                            warn_ink,
+                        );
+                        let text_at = egui::pos2(
+                            text_left + PAST_TRI_LENGTH + PAST_TRI_GAP,
+                            cy - galley.size().y / 2.0,
+                        );
+                        let g_size = galley.size();
+                        painter.galley(text_at, galley, warn_ink);
+                        past_low_rect = Some(egui::Rect::from_min_max(
+                            egui::pos2(text_left, text_at.y.min(cy - PAST_TRI_HALF_HEIGHT)),
+                            egui::pos2(
+                                text_at.x + g_size.x,
+                                (text_at.y + g_size.y).max(cy + PAST_TRI_HALF_HEIGHT),
+                            ),
+                        ));
+                    }
+                }
+                let val_left = text_left + reserved_low;
+                let val_room = (right - val_left - reserved_high).max(0.0);
+                let value = text_ink::fit(&painter, &row.value, ui_font(), val_room, ink);
                 let at = egui::Rect::from_min_size(
-                    egui::pos2(text_left, line.center().y - value.size().y / 2.0),
+                    egui::pos2(val_left, cy - value.size().y / 2.0),
                     value.size(),
                 );
                 painter.galley(at.min, value, ink);
+                if show_high {
+                    if let Some(galley) = high_galley {
+                        let start_x = at.right() + spacing::SPACE_2;
+                        let text_at = egui::pos2(start_x, cy - galley.size().y / 2.0);
+                        let g_size = galley.size();
+                        painter.galley(text_at, galley, warn_ink);
+                        let base_x = start_x + g_size.x + PAST_TRI_GAP;
+                        let tip_x = base_x + PAST_TRI_LENGTH;
+                        paint_past_triangle(&painter, tip_x, base_x, cy, warn_ink);
+                        past_high_rect = Some(egui::Rect::from_min_max(
+                            egui::pos2(start_x, text_at.y.min(cy - PAST_TRI_HALF_HEIGHT)),
+                            egui::pos2(
+                                tip_x,
+                                (text_at.y + g_size.y).max(cy + PAST_TRI_HALF_HEIGHT),
+                            ),
+                        ));
+                    }
+                }
                 // The scale row's parameter after its word, muted while it is
                 // brightfield's own, and left out where it does not fit whole.
                 // The domain row's auto value takes its drawn ends here too.
@@ -5739,6 +5929,8 @@ impl ColumnList {
                 reason_rect,
                 field: field_rect,
                 sample_rect,
+                past_low_rect,
+                past_high_rect,
                 bar,
                 chips,
                 value_zone,
@@ -5984,10 +6176,16 @@ pub fn foot_sentence(row: &SettingRow) -> String {
     if let Some(facts) = &row.format {
         return format_foot(row, facts);
     }
-    match row.from {
+    let foot = match row.from {
         Some(from) => format!("Read from {from}, which sets both axes. {}", row.says),
         None => row.says.to_string(),
+    };
+    if row.set {
+        if let Some(note) = row.range.as_ref().and_then(RangeFacts::past_note) {
+            return format!("{note} {foot}");
+        }
     }
+    foot
 }
 
 /// What the foot reads on the format row: its sentence, the presets it steps

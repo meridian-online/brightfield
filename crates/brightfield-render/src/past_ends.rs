@@ -14,12 +14,13 @@
 //! In the axis's title row: the x counts on the x title's baseline, at the
 //! plot's left and right edges, and the y counts in the y title's column,
 //! rotated as the title is, at the plot's top and bottom edges. The title is
-//! centred on its axis and the counts sit at its ends, so the two share the row.
+//! centred on its axis and the counts sit at its ends, so the two share the row
+//! without overlapping (`crate::axis`).
 //! An axis whose title is suppressed has no row there, and
 //! [`rows_past_band_margins`] reserves one for it, the band a title would take,
-//! when the file fixes that axis's ends and a mark that counts is drawn. That
-//! reservation reads only the file, so a brush that moves the count does not
-//! move the frame.
+//! when that axis has a non-zero count to draw
+//! (`a_band_is_reserved_only_for_an_untitled_axis_with_a_count`); an axis with
+//! no title and no count reserves no band.
 //!
 //! # Which rows are counted
 //!
@@ -47,7 +48,7 @@ use crate::layout::{ChartLayout, Margins};
 use crate::mark::column_as_f64;
 use crate::scale::{Scale, ScaleSet};
 use crate::scene::ChartData;
-use crate::text::{draw_text, draw_text_rotated, TextAnchor, LABEL_SIZE};
+use crate::text::{draw_text, draw_text_rotated, measure_width, TextAnchor, LABEL_SIZE};
 use crate::title::{ResolvedTitles, TITLE_BAND};
 
 /// Which positional axes hold the ends the file wrote as two numbers.
@@ -79,6 +80,20 @@ pub struct EndCounts {
     pub low: u64,
     /// Rows whose value is above the axis's high end.
     pub high: u64,
+}
+
+impl EndCounts {
+    /// No row lies past either end.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.low == 0 && self.high == 0
+    }
+
+    /// Total rows past both ends combined.
+    #[must_use]
+    pub fn total(self) -> u64 {
+        self.low.saturating_add(self.high)
+    }
 }
 
 /// How many rows lie past each end of each positional axis the file fixed.
@@ -126,6 +141,45 @@ const MARK_GAP: f64 = 3.0;
 /// cap height of the label face at [`LABEL_SIZE`], so the triangle is centred
 /// on the figures.
 const FIGURE_MIDDLE: f64 = 4.0;
+/// Minimum clear gap (in logical pixels) between an out-of-range count and the
+/// axis title sharing its row.
+const COUNT_TITLE_GAP: f64 = 8.0;
+
+/// Pixel span one end's count reserves along its axis (triangle, gap, formatted
+/// count, and clear gutter beside the title). Returns `0.0` when `n == 0`.
+pub(crate) fn count_reserve(n: u64) -> f64 {
+    if n == 0 {
+        0.0
+    } else {
+        MARK_LENGTH + MARK_GAP + measure_width(&grouped(n), LABEL_SIZE) + COUNT_TITLE_GAP
+    }
+}
+
+/// Pixel spans reserved at `(start, end)` of an axis's title row for its
+/// out-of-range counts, ordered in screen coordinates: `(left, right)` on x and
+/// `(top, bottom)` on y.
+pub(crate) fn axis_count_reserves(scale: &Scale, counts: EndCounts, is_x: bool) -> (f64, f64) {
+    if counts.is_empty() {
+        return (0.0, 0.0);
+    }
+    if is_x {
+        let low_at_left = scale.range_start() <= scale.range_end();
+        let (left, right) = if low_at_left {
+            (counts.low, counts.high)
+        } else {
+            (counts.high, counts.low)
+        };
+        (count_reserve(left), count_reserve(right))
+    } else {
+        let low_at_bottom = scale.range_start() >= scale.range_end();
+        let (top, bottom) = if low_at_bottom {
+            (counts.high, counts.low)
+        } else {
+            (counts.low, counts.high)
+        };
+        (count_reserve(top), count_reserve(bottom))
+    }
+}
 
 /// Count, for each axis `fixed` names, the rows of `entries` past that axis's
 /// ends as `scales` draws them.
@@ -178,21 +232,19 @@ fn count_axis(entries: &[&ChartData<'_>], scale: &Scale, channel: Channel) -> En
 }
 
 /// Grow `margins` to reserve the title row an axis's counts are drawn in, for
-/// each axis `fixed` names that has no title to have reserved it already.
+/// each axis in `counts` that has a non-zero count and no title to share.
 ///
-/// Called with what the file fixes, not with what the rows do, so the frame is
-/// the same with a count drawn and without one. A plot `fixed` names no axis of
-/// keeps its margins as they are.
+/// An axis with no title and no count reserves no band.
 #[must_use]
 pub fn rows_past_band_margins(
     margins: Margins,
     titles: &ResolvedTitles,
-    fixed: FixedEnds,
+    counts: PastEnds,
 ) -> Margins {
     let band = |needed: bool| if needed { TITLE_BAND } else { 0.0 };
     Margins {
-        bottom: margins.bottom + band(fixed.x && titles.x.is_none()),
-        left: margins.left + band(fixed.y && titles.y.is_none()),
+        bottom: margins.bottom + band(!counts.x.is_empty() && titles.x.is_none()),
+        left: margins.left + band(!counts.y.is_empty() && titles.y.is_none()),
         ..margins
     }
 }
@@ -293,7 +345,8 @@ fn triangle(scene: &mut Scene, tip: Point, a: Point, b: Point, ink: Color) {
 }
 
 /// `n` with its thousands grouped by commas: `1,234,567`.
-fn grouped(n: u64) -> String {
+#[must_use]
+pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
@@ -319,11 +372,11 @@ mod tests {
         assert_eq!(grouped(1_234_567), "1,234,567");
     }
 
-    /// The band is reserved only where a fixed axis has no title row to share:
-    /// a titled axis keeps its margin, and an axis the file does not fix keeps
-    /// its margin whether or not it has a title.
+    /// The band is reserved only where an untitled axis has a count to draw:
+    /// a titled axis shares its title's band, and an untitled axis with no
+    /// count keeps its margin as it is.
     #[test]
-    fn a_band_is_reserved_only_for_a_fixed_axis_with_no_title() {
+    fn a_band_is_reserved_only_for_an_untitled_axis_with_a_count() {
         let base = Margins::default();
         let titled = ResolvedTitles {
             x: Some("a".into()),
@@ -331,7 +384,10 @@ mod tests {
             plot: None,
         };
         let untitled = ResolvedTitles::default();
-        let both = FixedEnds { x: true, y: true };
+        let both = PastEnds {
+            x: EndCounts { low: 0, high: 1 },
+            y: EndCounts { low: 2, high: 0 },
+        };
 
         let kept = rows_past_band_margins(base, &titled, both);
         assert_eq!((kept.bottom, kept.left), (base.bottom, base.left));
@@ -341,11 +397,82 @@ mod tests {
         assert_eq!(grown.left, base.left + TITLE_BAND);
         assert_eq!((grown.top, grown.right), (base.top, base.right));
 
-        let only_x = rows_past_band_margins(base, &untitled, FixedEnds { x: true, y: false });
+        let only_x = rows_past_band_margins(
+            base,
+            &untitled,
+            PastEnds {
+                x: EndCounts { low: 1, high: 0 },
+                y: EndCounts::default(),
+            },
+        );
         assert_eq!(only_x.bottom, base.bottom + TITLE_BAND);
         assert_eq!(only_x.left, base.left);
 
-        let none = rows_past_band_margins(base, &untitled, FixedEnds::default());
+        let none = rows_past_band_margins(base, &untitled, PastEnds::default());
         assert_eq!((none.bottom, none.left), (base.bottom, base.left));
+    }
+
+    #[test]
+    fn null_nan_and_on_the_end_values_count_at_neither_end() {
+        use std::sync::Arc;
+
+        use arrow::array::Float64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+
+        use crate::channel::ChannelMap;
+        use crate::mark::DotRenderer;
+        use crate::scale::Scale;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, true),
+            Field::new("y", DataType::Float64, true),
+        ]));
+        let xs = Float64Array::from(vec![
+            Some(-1.0),
+            Some(0.0),
+            Some(50.0),
+            Some(100.0),
+            Some(101.0),
+            None,
+            Some(f64::NAN),
+        ]);
+        let ys = Float64Array::from(vec![
+            Some(10.0),
+            Some(20.0),
+            Some(30.0),
+            Some(40.0),
+            Some(50.0),
+            Some(60.0),
+            Some(70.0),
+        ]);
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(xs), Arc::new(ys)]).expect("batch");
+        let mut map = ChannelMap::new();
+        map.insert(Channel::X, "x".to_string());
+        map.insert(Channel::Y, "y".to_string());
+        let renderer = DotRenderer::default();
+        let entry = ChartData {
+            batch: &batch,
+            channel_map: &map,
+            renderer: &renderer,
+            layout: ChartLayout::new(400.0, 300.0),
+            highlight: None,
+            view_extent: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 300.0,
+            },
+        );
+        let past = count_rows_past(&[&entry], &scales, FixedEnds { x: true, y: false });
+        assert_eq!(past.x, EndCounts { low: 1, high: 1 });
+        assert_eq!(past.y, EndCounts::default());
     }
 }

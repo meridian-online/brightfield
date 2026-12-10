@@ -1657,7 +1657,7 @@ impl PinnedDomain {
     /// what the axis IS, and re-domaining across that would place rows by a
     /// rule neither render used. The freshly-inferred scale stands instead.
     #[must_use]
-    fn applied_to(&self, scale: &Scale) -> Option<Scale> {
+    pub(crate) fn applied_to(&self, scale: &Scale) -> Option<Scale> {
         match (self, scale) {
             (
                 Self::Linear(lo, hi),

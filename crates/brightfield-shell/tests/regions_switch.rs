@@ -492,7 +492,9 @@ fn notice_band_top(live: &Live, plot: usize) -> f32 {
 #[test]
 fn on_a_sampled_plot_the_switch_stays_above_the_notice_band() {
     let dir = TempDir::new("sampled");
-    let live = sampled_untitled(&dir, None);
+    // An untitled plot with no out-of-range count reserves no title band, so
+    // give the bottom margin room for the switch row above the notice band.
+    let live = sampled_untitled(&dir, Some(50));
     live.assert_clear(0);
     let switch = live.switch(0).rect;
     let band_top = notice_band_top(&live, 0);

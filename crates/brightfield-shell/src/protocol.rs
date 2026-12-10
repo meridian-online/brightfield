@@ -4225,6 +4225,15 @@ impl ProtocolModel {
         }
     }
 
+    /// Update the open list's out-of-range row counts without disturbing its
+    /// cursor or open field ([`ColumnList::set_rows_past`]). Nothing when no
+    /// list is open.
+    pub fn set_column_list_rows_past(&mut self, past: brightfield_render::past_ends::PastEnds) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_rows_past(past);
+        }
+    }
+
     /// Hand the open list the Mosaic marks judged against the plot the list
     /// belongs to ([`ColumnList::set_marks`]). Nothing when no list is open.
     pub fn set_column_list_marks(&mut self, marks: Vec<ListMark>) {
