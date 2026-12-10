@@ -229,8 +229,9 @@ pub fn stand_in_with_loads(
 /// start's stand-in over. A Protocol start fetching a URL missing here fails
 /// [`stand_in`] by that URL rather than reaching the network.
 ///
-/// Epoch AI's entry is a synthetic CSV of six made-up models with the file's
-/// real columns, `Authors` and `Abstract` among them as placeholders. A start
+/// Epoch AI's entry is a synthetic CSV of 1,000 made-up models with the file's
+/// real columns, `Authors` and `Abstract` among them as placeholders, meeting
+/// `01_raw_models.sql`'s 1,000-row live-source floor. A start
 /// [`boot_offline`] boots reads its reduced copy in [`PROTOCOL_LOAD_COPIES`]
 /// instead; the synthetic file is there so a test can run the shipped load
 /// step, which leaves those two columns out, with no network.

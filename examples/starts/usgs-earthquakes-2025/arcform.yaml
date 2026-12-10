@@ -1,15 +1,13 @@
+# USGS earthquakes 2025 — a year of the USGS's own earthquakes of magnitude 4.5 and up.
+#
+# Brightfield bundles `data/earthquakes_2025.parquet` (cut from the USGS FDSN event
+# query to `net = 'us'` and `type = 'earthquake'`, public domain, 8,502 events) so this
+# start opens without a network. Its SQL models match open-analytics's canonical recipe,
+# plus bundled Natural Earth country boundaries for the map backdrop.
 name: usgs_earthquakes_2025
 engine: duckdb
-engine_version: '>=1.0'
-params: {}
-dotenv: []
-timeout_sec: null
-defaults: null
-hooks:
-  on_init: null
-  on_success: null
-  on_failure: null
-  on_exit: null
+engine_version: '>=1.2'
+
 steps:
   - name: raw_earthquakes
     sql: models/01_raw_earthquakes.sql
@@ -23,4 +21,3 @@ steps:
   - name: country_names
     sql: models/04_country_names.sql
     description: The names and codes people write for each country, folded to lower case without accents, from the copy bundled with Brightfield
-assets: {}

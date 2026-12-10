@@ -1,24 +1,28 @@
+# Online Retail II — two years of a UK online retailer's invoices from UCI (CC BY 4.0).
+#
+# UCI has no revisions to pin, so the `sha256:` below records the exact bytes this
+# recipe was written against. The Customer ID never leaves `models/01_retail_lines.sql`.
+# The fetch, extraction and retail models match open-analytics's canonical recipe, plus
+# bundled Natural Earth country boundaries and the country join for the choropleth.
 name: online_retail_ii
 engine: duckdb
-engine_version: '>=1.0'
-params: {}
-dotenv: []
-timeout_sec: null
-defaults: null
-hooks:
-  on_init: null
-  on_success: null
-  on_failure: null
-  on_exit: null
+engine_version: '>=1.2'
+
+defaults:
+  retry:
+    max_attempts: 3
+    backoff_sec: 2.0
+
 steps:
   - name: fetch_archive
-    op: http_fetch
+    op: http_fetch@1
     with:
-      out: data/online_retail_ii.zip
       url: https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip
+      out: data/online_retail_ii.zip
+      sha256: 572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb
     description: 'Fetch Online Retail II from the UCI Machine Learning Repository, which publishes it, so the analysis starts from the published record'
   - name: extract_workbook
-    op: archive_extract
+    op: archive_extract@1
     with:
       archive: data/online_retail_ii.zip
       dest: data
@@ -40,4 +44,3 @@ steps:
   - name: retail_orders_countries
     sql: models/05_retail_orders_countries.sql
     description: "Every order, with the three-letter code of the country its country names, through the names and aliases of country_names, by which the map takes each outline from countries; an order whose country matches none keeps its row, with no code"
-assets: {}

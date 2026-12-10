@@ -7,12 +7,12 @@
   "credit": "Chen, D. (2012). Online Retail II [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5CG6D",
   "source": {
     "url": "https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip",
-    "cut_on": "2026-10-25"
+    "cut_on": "2026-12-10"
   },
   "fixture": {
     "path": "online-retail-ii-reduced.parquet",
-    "rows": 40077,
-    "sha256": "74b38f39365b43133c34262a178b4ce7c8c2a3f5ac23b747f1bf9108df01da19",
+    "rows": 40076,
+    "sha256": "60f77b25c327170e30c3d83b55e8bef1e10ea52613afbe5ab9f8c5981cff916a",
     "keeps": "One row per purchase, its lines summed into one, from the start's own retail_lines step; no Customer ID, product code or description"
   }
 }

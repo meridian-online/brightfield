@@ -72,19 +72,20 @@ const DIR_VAR: &str = "OPEN_ANALYTICS_DIR";
 /// hold at minimum.
 ///
 /// **Per subtree, not only in total** — the same reason
-/// `nightly-network.yml`'s guard is per target. One total floor of ten stays
+/// `nightly-network.yml`'s guard is per target. One total floor of fifteen stays
 /// green when `datasets/` disappears and `examples/` grows by four, which is
 /// the arrangement that would quietly stop checking the published packages.
 ///
-/// The numbers are the census taken when this file was written (2026-08-29):
-/// four datasets, six examples. They are FLOORS — a new Protocol in either
-/// subtree must not redden this — so the only thing they catch is a subtree
-/// shrinking or vanishing, which is the thing that would fake coverage.
-const SUBTREE_FLOORS: &[(&str, usize)] = &[("datasets", 4), ("examples", 6)];
+/// The numbers are the census taken after the five getting-started gallery
+/// recipes joined `examples/`: four datasets, eleven examples. They are FLOORS
+/// — a new Protocol in either subtree must not redden this — so the only thing
+/// they catch is a subtree shrinking or vanishing, which is the thing that
+/// would fake coverage.
+const SUBTREE_FLOORS: &[(&str, usize)] = &[("datasets", 4), ("examples", 11)];
 
 /// The sum of the subtree floors, stated once so the log shows what the walk
 /// expected to examine.
-const TOTAL_FLOOR: usize = 10;
+const TOTAL_FLOOR: usize = 15;
 
 /// The manifest filename arcform gives a Protocol.
 const MANIFEST: &str = "arcform.yaml";
@@ -314,9 +315,9 @@ fn floor_refuses_an_empty_directory() {
 
 #[test]
 fn floor_refuses_a_subtree_under_its_own_floor_even_when_the_total_is_met() {
-    // Fourteen manifests in total — comfortably over TOTAL_FLOOR — but
+    // Eighteen manifests in total — comfortably over TOTAL_FLOOR — but
     // `datasets/` has three. A total-only floor would call this green.
-    let root = plant("lopsided", &[("datasets", 3), ("examples", 11)]);
+    let root = plant("lopsided", &[("datasets", 3), ("examples", 15)]);
     let err =
         collect_manifests(&root).expect_err("a short subtree must be refused on its own floor");
     assert!(
@@ -327,8 +328,9 @@ fn floor_refuses_a_subtree_under_its_own_floor_even_when_the_total_is_met() {
 
 #[test]
 fn floor_accepts_the_census_this_check_was_cut_against() {
-    let root = plant("census", &[("datasets", 4), ("examples", 6)]);
-    let found = collect_manifests(&root).expect("four datasets and six examples clear the floors");
+    let root = plant("census", &[("datasets", 4), ("examples", 11)]);
+    let found =
+        collect_manifests(&root).expect("four datasets and eleven examples clear the floors");
     assert_eq!(found.len(), TOTAL_FLOOR);
     // Sorted, and every entry is a manifest — the walk returns paths a caller
     // can read, not directories.
@@ -340,7 +342,7 @@ fn floor_accepts_the_census_this_check_was_cut_against() {
 
 #[test]
 fn floor_finds_manifests_at_any_depth() {
-    let root = plant("nested", &[("datasets", 4), ("examples", 6)]);
+    let root = plant("nested", &[("datasets", 4), ("examples", 11)]);
     // A Protocol nested one level deeper than the others is still found, so a
     // subtree reorganisation does not silently drop coverage.
     let deep = root.join("examples").join("group").join("deep");

@@ -81,10 +81,17 @@ unset AI_AGENT CLAUDECODE
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# The SELECT of a step's model: its first line is the CREATE that names the
-# table, which the cut makes itself.
-step_select() {
-  tail -n +2 "$1"
+# Run a step's SQL file in DuckDB followed by a trailing query, so multi-line
+# commented models and post-load validation checks run as shipped.
+run_step_then() {
+  local sql_file="$1"
+  local preamble="$2"
+  local follow="$3"
+  {
+    printf '%s\n' "$preamble"
+    cat "$sql_file"
+    printf '\n%s\n' "$follow"
+  } | "$DUCKDB" -bail
 }
 
 # provenance <file> <issuer> <terms> <terms url> <credit> <url> <copy> <keeps>
@@ -140,23 +147,21 @@ curl --fail --silent --show-error --location --output "$RETAIL_DIR/data/online_r
 unzip -q -o "$RETAIL_DIR/data/online_retail_ii.zip" online_retail_II.xlsx -d "$RETAIL_DIR/data"
 (
   cd "$RETAIL_DIR"
-  "$DUCKDB" -c "
-SET threads = 1;
+  run_step_then "$STARTS/online-retail-ii/models/01_retail_lines.sql" \
+    "SET threads = 1;
 INSTALL excel;
-LOAD excel;
-CREATE TABLE retail_lines AS $(step_select "$STARTS/online-retail-ii/models/01_retail_lines.sql");
-COPY (
+LOAD excel;" \
+    "COPY (
   SELECT invoice, 1 AS quantity, sum(quantity * price) AS price, min(invoice_time) AS invoice_time,
-    any_value(country) AS country, bool_or(customer_id_recorded) AS customer_id_recorded,
+    any_value(country) AS country, true AS is_order,
+    bool_or(customer_id_recorded) AS customer_id_recorded,
     any_value(customer_first_month) AS customer_first_month,
     any_value(customer_order_number) AS customer_order_number
   FROM retail_lines
-  WHERE invoice NOT LIKE 'C%'
+  WHERE is_order
   GROUP BY invoice
-  HAVING sum(quantity * price) > 0
   ORDER BY invoice
-) TO '$RETAIL_OUT' (FORMAT parquet, COMPRESSION zstd);
-"
+) TO '$RETAIL_OUT' (FORMAT parquet, COMPRESSION zstd);"
 )
 provenance "$DATA/online-retail-ii-reduced.json" \
   "UCI Machine Learning Repository" \
@@ -173,16 +178,14 @@ mkdir -p "$EPOCH_DIR/data"
 curl --fail --silent --show-error --location --output "$EPOCH_DIR/data/notable_ai_models.csv" "$EPOCH_URL"
 (
   cd "$EPOCH_DIR"
-  "$DUCKDB" -c "
-SET threads = 1;
-CREATE TABLE raw_models AS $(step_select "$STARTS/epoch-ai-models/models/01_raw_models.sql");
-COPY (
+  run_step_then "$STARTS/epoch-ai-models/models/01_raw_models.sql" \
+    "SET threads = 1;" \
+    "COPY (
   SELECT \"Model\", \"Organization\", \"Publication date\", \"Training compute (FLOP)\", \"Domain\",
     \"Organization categorization\", \"Model accessibility\", \"Confidence\"
   FROM raw_models
   ORDER BY \"Publication date\", \"Model\"
-) TO '$EPOCH_OUT' (FORMAT parquet, COMPRESSION zstd);
-"
+) TO '$EPOCH_OUT' (FORMAT parquet, COMPRESSION zstd);"
 )
 provenance "$DATA/epoch-ai-models-reduced.json" \
   "Epoch AI" \

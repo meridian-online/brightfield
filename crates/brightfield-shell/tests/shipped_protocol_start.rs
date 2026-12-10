@@ -962,28 +962,28 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
 const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::PALMER_PENGUINS,
-        3,
-        "a89a64817b9776ab4638a4cb1d91a0c8368624c2236b41a482ee6a30f8f4f42c",
+        4,
+        "797676e2ac21cbc87c3dd29522211a7dd1628e4be86fb503afd5c6ae1026d5f1",
     ),
     (
         starts::USGS_EARTHQUAKES,
-        4,
-        "3c20157c9eb88796ffb6fb464d1f96c3ebfdef288476f15290643bfc72085ca8",
+        5,
+        "1488f1ac93665e43a08a2ca0cdcd76d64eb831c32e8d6567f00cd761d42ae50b",
     ),
     (
         starts::NYC_YELLOW_TAXI,
-        3,
-        "e7aaa5387fcb69af263478aaf1d7d0280534f95055f9556cba58ec93ea6a9f5d",
+        4,
+        "f538e91c361da0527d0fa6b797b2922c03b89ff074135afbf229adad703ff4ee",
     ),
     (
         starts::ONLINE_RETAIL,
-        4,
-        "10b9e918370a7ce857368aa62cbc713e9a60569a08a332a4e9d7c16b0b343f63",
+        5,
+        "243d8ee567dd982d9e405b0f4f94bb45ca8bd0e746ca3f925ff78d1a67917c5a",
     ),
     (
         starts::EPOCH_AI_MODELS,
-        4,
-        "0df6032c962bcf526039c06cb3b5c4a0ed2877fa4fe1c722baf210d35c30fb70",
+        5,
+        "c1babd293aa74d83c4b79fa86bd959e646d9abc9d0bc876e45c431a4c40d8987",
     ),
 ];
 
@@ -1370,7 +1370,7 @@ fn the_epoch_ai_models_load_step_leaves_out_authors_and_abstract_offline() {
         "the load step made no raw_models table to check"
     );
     assert_eq!(columns_of(&dir, "models"), EPOCH_MODELS_COLUMNS);
-    assert_eq!(rows_of(&dir, "models"), 6, "the six synthetic models");
+    assert_eq!(rows_of(&dir, "models"), 1000, "the 1,000 synthetic models");
 }
 
 // ---------------------------------------------------------------------------
