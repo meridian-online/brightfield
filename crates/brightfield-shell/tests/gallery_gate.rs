@@ -27,8 +27,8 @@
 //!      redden this suite too);
 //!   5. two goldens, light and dark, at the `kittest.toml` floor
 //!      (`tests/snapshots/gallery_*.png`; regenerate with
-//!      `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!      gallery_gate`).
+//!      `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test gpu
+//!      gallery_gate::`).
 //!
 //! The pixel and accessibility layers need a wgpu adapter, like the sibling
 //! snapshot tier — see `snapshot.rs` for why there is deliberately no skip

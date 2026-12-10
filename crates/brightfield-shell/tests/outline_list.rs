@@ -21,8 +21,8 @@
 //! - **Pixels** are two baselines per mode: the list at rest and with `inc`
 //!   typed. They are drawn through `egui_kittest`'s wgpu renderer and compared
 //!   under `kittest.toml`'s thresholds. Regenerate them with
-//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!   outline_list`, and read what moved before committing it.
+//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test gpu
+//!   outline_list::`, and read what moved before committing it.
 //!
 //! The Outline pane itself is driven in `the_outline_pane_*`: with a list open
 //! the pane draws it in place of the plain rows, and with none, or after it is

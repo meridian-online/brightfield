@@ -17,8 +17,8 @@
 //!   on the scheme row, on the scale row of a diverging plot, on the scale row
 //!   with its pivot field open, and on the scheme row of a diverging plot with
 //!   its strip. Regenerate them with
-//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!   shelf_settings_colour`, and read what moved before committing it.
+//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test shell
+//!   shelf_settings_colour::`, and read what moved before committing it.
 
 use crate::support::gpu_jitter;
 

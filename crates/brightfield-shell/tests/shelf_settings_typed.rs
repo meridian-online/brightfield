@@ -17,8 +17,8 @@
 //!   the resolver that was handed the value.
 //! - **Pixels**: the open title field with its selection, and a refused count
 //!   with the sentence under the row, in both themes. Regenerate them with
-//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!   shelf_settings_typed`, and read what moved before committing it.
+//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test shell
+//!   shelf_settings_typed::`, and read what moved before committing it.
 
 use crate::support::gpu_jitter;
 

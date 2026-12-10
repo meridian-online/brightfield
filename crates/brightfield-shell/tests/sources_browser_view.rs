@@ -11,8 +11,8 @@
 //! config directory, the Protocols folder and arc's directories point at a scratch folder of this
 //! file's before anything reads them, so nothing is written under the home directory.
 //!
-//! Regenerate the baselines with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test
-//! sources_browser_view`.
+//! Regenerate the baselines with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell
+//! sources_browser_view::`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};

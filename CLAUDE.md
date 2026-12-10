@@ -72,3 +72,5 @@ Check these recurring Brightfield failure modes before committing:
 `docs/downloaded-assets.md` says how a Run waits for the downloaded asset packs its steps read, when the Download confirmation sheet asks and when a pack downloads without asking, the title band's download progress and Cancel, and the calm inline banner at the top of the canvas over a Protocol opened without a large pack it needs; read it before changing how a run starts, the preflight or download path, or the banner, sheet or progress.
 
 `docs/share.md` says what Share hands over for each node, when a Protocol may travel and why; read it before changing Share, the Protocol archive Share writes, or a door link.
+
+`docs/shell-tests.md` says how `brightfield-shell`'s end-to-end tests build as three suites (`shell`, `gpu`, `managed`) and why, how to run one file's tests, where a new test file is declared, and what the files share; read it before adding or moving a test file in `crates/brightfield-shell/tests/`, changing a suite's root or the manifest's test targets, or changing how the gate's test steps name them.

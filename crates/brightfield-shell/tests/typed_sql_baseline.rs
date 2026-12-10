@@ -12,8 +12,8 @@
 //! (`capture::capture_png_awaiting`). The statement ends in an `ORDER BY`, so
 //! its first page is the same on every read.
 //!
-//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test
-//! typed_sql_baseline`.
+//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell
+//! typed_sql_baseline::`.
 
 use std::path::PathBuf;
 use std::time::Duration;

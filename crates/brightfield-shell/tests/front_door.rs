@@ -670,7 +670,10 @@ const JAILED_CHILD_VAR: &str = "BRIGHTFIELD_TEST_JAILED_LOOPBACK_PORT";
 #[cfg(target_os = "macos")]
 #[test]
 fn the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache() {
-    const NAME: &str = "the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache";
+    // The name the child is asked for by `--exact`: this file is a module of
+    // the `gpu` suite's executable, so the test's name carries the module.
+    const NAME: &str =
+        "front_door::the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache";
 
     if let Some(port) = std::env::var_os(JAILED_CHILD_VAR) {
         // ── the jailed child ────────────────────────────────────────────────

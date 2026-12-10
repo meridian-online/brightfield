@@ -6,8 +6,8 @@
 //! so the facts about the scale are held first. The pictures are drawn on the Mac
 //! Studio and never from a hosted run.
 //!
-//! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test
-//! geo_quantile_baseline`.
+//! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell
+//! geo_quantile_baseline::`.
 
 use std::path::PathBuf;
 

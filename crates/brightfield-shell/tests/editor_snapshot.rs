@@ -10,8 +10,8 @@
 //!
 //! Same tier and workflow as `snapshot.rs`: egui_kittest on real wgpu,
 //! thresholds from `kittest.toml`, regenerate with
-//! `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//! editor_snapshot`.
+//! `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test gpu
+//! editor_snapshot::`.
 
 use crate::support::gpu_jitter;
 

@@ -972,7 +972,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "managed-duckdb-test",
-        runs: "cargo test --locked --features managed-duckdb, -p brightfield-engine --test managed_duckdb --test built_in_extensions and -p brightfield-shell --test managed managed_duckdb_link::",
+        runs: "cargo test --locked --features managed-duckdb, -p brightfield-engine --test managed_duckdb --test built_in_extensions and cargo nextest run -p brightfield-shell --test managed over managed_duckdb_link's tests, at least 1 run",
         only_in_ci: None,
         only_at_night: Some(
             "it links the library the duckdb-managed step builds; the nightly runs it \
@@ -998,8 +998,13 @@ pub static STEPS: &[Step] = &[
                 &format!("cargo {}", engine_args.join(" ")),
                 CARGO_TEST_TIMEOUT,
             )?;
+            // cargo-nextest, since it fails when the filter matches no test:
+            // these tests are compiled only with this feature and run only
+            // here, and `cargo test` with a filter that matched nothing, after
+            // the file was renamed, would pass.
             let shell_args = [
-                "test",
+                "nextest",
+                "run",
                 "--locked",
                 "-p",
                 "brightfield-shell",
@@ -1007,7 +1012,8 @@ pub static STEPS: &[Step] = &[
                 "managed-duckdb",
                 "--test",
                 "managed",
-                "managed_duckdb_link::",
+                "-E",
+                "test(/^managed_duckdb_link::/)",
             ];
             run_with_timeout(
                 c.cargo(&shell_args),

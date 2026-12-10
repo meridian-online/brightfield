@@ -258,9 +258,6 @@ path = "src/bin/brightfield-shot.rs"
 name = "bf-imgdiff"
 path = "src/bin/bf-imgdiff.rs"
 
-# The workspace's lints, restated so `unsafe_code` is `deny` rather than `forbid`: the three
-# macOS platform FFI modules (`mac_open`, `mac_menu` and `mac_grants`) allow it, and
-# nothing else in the crate may.
 # The three test suites. A file in `tests/` is a module of exactly one of
 # them; `cargo xtask ci --step shell-test-suites` checks that none is left out.
 [[test]]
@@ -275,6 +272,9 @@ path = "tests/gpu.rs"
 name = "managed"
 path = "tests/managed.rs"
 
+# The workspace's lints, restated so `unsafe_code` is `deny` rather than `forbid`: the three
+# macOS platform FFI modules (`mac_open`, `mac_menu` and `mac_grants`) allow it, and
+# nothing else in the crate may.
 [lints.rust]
 unused_must_use = "warn"
 missing_docs = "allow"
