@@ -125,4 +125,37 @@ Verification: `grep -rn "too_many_arguments" crates/brightfield-shell/src/window
 
 ## Conventions found
 
-(Task 1 fills this in.)
+Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/notices.rs`.
+
+**The pilot's scope.** `Refused` (line 4026) is the reason a Save did not complete and is used only by the save code, so it was left for `save.rs` in task 7. Lines 5730 to 6308 also hold `open_chart`, `ws`, `canvas_holds`, `reconcile_canvas_holds` and `documents_changed`, which are not notices and stayed. A line range in this plan is where to look; what moves is chosen by name.
+
+**The tools** are in the session's scratchpad, each with `--help`:
+
+- `move_items.py SRC DEST SPEC...` cuts items and pastes them verbatim. A SPEC is `name` (a free item), `MeridianApp::name` (a method), `"impl Type"` or `"impl Trait for Type"` (a whole block), or `A..B` (every item from A to B in one block); `@LINE` picks one of several matches and `#all` takes each. `--list` and `--list --in MeridianApp` print items with their lines, and `--dry-run` changes nothing. It adds `mod <name>;` to `window.rs`. Write the new file's `//!` header first, since the tool appends to a file that exists.
+- `fix_imports.py window.rs window/<name>.rs` writes the child's named `use` lines from what `window.rs` has in scope, takes out of `window.rs` the imports that left with the code, adds `pub use <name>::{...}` for moved `pub` free items (and `use` plus `pub(super)` for a private free item `window.rs` or a sibling still names), and writes a doc link's path where the name is no longer in scope. Run `cargo fmt --all` after it.
+- `widen.py msgs.json crates/brightfield-shell/src/window` reads `cargo check -p brightfield-shell --all-targets --message-format=json > msgs.json` and puts `pub(super)` on each private method, item or field the compiler says a caller lost, then lists every other error and warning once.
+- `moved_lines.py 54d1992d crates/brightfield-shell/src/window.rs` is the accounting. It exits 0 when every line is accounted for, 3 when the only differences are doc-link paths (printed under `DOC-LINK PATHS`, to be read), and 1 when anything else differs.
+- `citations_preview.py` runs the comment check over the uncommitted tree, so a finding is seen before the commit and not after it.
+
+**The order of a move.** Header, `move_items.py`, `fix_imports.py`, `cargo fmt --all`, check with JSON messages, `widen.py`, check again until clean, accounting, then the rest of the list. The pilot needed one check to find seven private methods and one more to pass. rustc reports missing names before privacy, so a move with import errors takes a third.
+
+**Order inside a module.** `//!` header, `use` lines in four groups (std, other crates, `crate::`, `super::`), then constants, types and free functions, then `impl MeridianApp`, then `mod tests`. This is the order the nine older modules have, and `move_items.py` writes it: free items go above the module's largest inherent `impl`, methods at the end of the `impl` block with the same header.
+
+**Visibility.**
+
+- A child sees everything in `window.rs`, private fields of `MeridianApp` included, so a move adds no accessor.
+- A moved method called from `window.rs` (its `mod tests` included) or from a sibling becomes `pub(super)`. A method only its own module calls stays private (`raise_refused` did). Let the compiler choose: `widen.py` acts only on its privacy errors.
+- A moved `pub` free item needs `pub use <module>::Name;` in `window.rs`, beside the `mod` lines, so `brightfield_shell::window::Name` still resolves. `pub` methods need nothing.
+- A moved type whose fields `window.rs` reads needs those fields `pub(super)`; `widen.py` does this from the compiler's field errors.
+
+**Doc links.** The `doc` gate step (`cargo xtask ci --step doc`) denies a link that does not resolve, private items included, so it is part of every task's list. A link resolves in the scope of the module its comment sits in. A name the moved code uses is imported and its links still resolve; a name only a comment mentions is not imported (the import would be unused), so its link is written with its path, as the older modules do: [`ChartFault`] became [`crate::app::ChartFault`], and a name defined in `window.rs` becomes [`super::Name`]. Links through `Self::` and `MeridianApp::` need no change. A link in `window.rs` to a private free item that moved needs the module's name in front.
+
+**What the accounting reports for an allowed edit.** One line at the base and one now, the same but for the link's path, under `DOC-LINK PATHS`, and exit 3. The new module's `//!` lines are counted apart and not reported. Visibility prefixes, `use`, `mod` and `impl` lines are never reported.
+
+**The comment check.** `comment-citations` read every moved comment line as added, and `window.rs` holds 44 completeness claims with no test named, so moves would have reported old claims. The script now leaves out an added comment line whose text the same diff deleted, one deletion for one addition. What it still reads: the new module's `//!` header, and each line a doc-link edit touched. If such a line carries an old claim the check will report it; `citations_preview.py` shows this before the commit. Resolve it with the smallest edit that is true (name the test in the sentence where one exists) and say so in the commit message.
+
+**Tests.** `window.rs`'s `mod tests` uses `use super::*` and calls private methods, which is one reason a moved method needs `pub(super)`. A glob does not reach a child's items, so a moved private free item that `mod tests` names needs the `use` that `fix_imports.py` adds to `window.rs`.
+
+**rustfmt.** A method moved between `impl` blocks and a free item moved between files keep their indentation, so nothing is re-wrapped. `cargo fmt --all` sorts and wraps the `use` lines and the `mod` lines only.
+
+**Times on this machine, once a build slot is held.** `check` 35 to 45 seconds warm (4 minutes cold); `clippy` 40 seconds; `unit` 5 to 6 minutes, nearly all of it building the test binary; an end-to-end target about 40 seconds to build and seconds to run; `doc` 40 seconds; `fmt` 5 seconds. Waiting for a slot took between seconds and 16 minutes.
