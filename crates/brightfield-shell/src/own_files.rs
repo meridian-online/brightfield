@@ -1720,7 +1720,9 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::copy(dir.join(file), &to).map_err(|e| format!("{file}: {e}"))?;
+        // Name the file by its absolute path so a refusal in the text is read as one.
+        let from = std::path::absolute(dir.join(file)).unwrap_or_else(|_| dir.join(file));
+        std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
     }
     let loads_only = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?;
     let at = scratch.path().join("arcform.yaml");
