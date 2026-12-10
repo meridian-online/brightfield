@@ -159,3 +159,29 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 **rustfmt.** A method moved between `impl` blocks and a free item moved between files keep their indentation, so nothing is re-wrapped. `cargo fmt --all` sorts and wraps the `use` lines and the `mod` lines only.
 
 **Times on this machine, once a build slot is held.** `check` 35 to 45 seconds warm (4 minutes cold); `clippy` 40 seconds; `unit` 5 to 6 minutes, nearly all of it building the test binary; an end-to-end target about 40 seconds to build and seconds to run; `doc` 40 seconds; `fmt` 5 seconds. Waiting for a slot took between seconds and 16 minutes.
+
+### Found by moving boot, grants, start and open
+
+**Several modules, one build.** Four modules were moved before the first check: for each in turn, header, `move_items.py`, `fix_imports.py`, with no build between, then `cargo fmt --all` and the check rounds once for all four. A later module's `fix_imports.py` reads the earlier modules' `use super::` lines and re-imports into `window.rs` what they still name, so the order does not matter.
+
+**What left the plan's lists, and why.**
+
+- `adopt_boot` went to `boot.rs`, not `start.rs`: it takes a `Boot` into a window that exists, and the starts, the opens, the model pane and the restricted open all call it.
+- `load_saved_chart` and `saved_chart_base` went to `boot.rs`: only `Boot` calls them.
+- `open_data_file`, `archive_handed_over`, `request_paths` and the worker-open switches (`opening_protocols_on_a_worker`, `set_opening_protocols_on_a_worker`, `opening_protocol`) went to `open.rs`.
+- Left in `window.rs` from the ranges: `subject_name`, `recorded_run_state` and `shown_run_state` (the window's name and run state, read by run, save, trust and open); `previewed_step_columns` (the grid's, read by `draw`); `which_protocol_choices` (the Which Protocol sheet's hook, with the overlay); `empty_protocol` (New Protocol's, with the sources); `display_name` and `remembered_id` (shared); `fetch_urls_in` and `agent_protocol_inputs` (the run's); `panel_tiles_of` (the panel tiles'); the `CARD_*` measures (the door's).
+
+**Section banners.** A `// ----` banner with a blank line under it is attached to no item, so `move_items.py` leaves it behind and says so. Where every item under a banner moved, the banner was cut and pasted by hand above the same item in the new module.
+
+**rustfmt does re-wrap, a little.** `pub(super) ` is eleven characters, and a signature it pushes past the line width is wrapped one argument to a line by `cargo fmt` (four of this move's 61 widened methods). `moved_lines.py` now joins a wrapped `fn` signature into its one-line form on both sides before it counts, so this is not reported.
+
+**What the tools did not do, fixed by hand or in the tool.**
+
+- `fix_imports.py` took out of `window.rs` its own re-import of a sibling's item (`use start::REST_NOT_OPENED_BANNER`) because only the new child named it, while telling the child to reach it as `super::`. It now keeps such an import.
+- `fix_imports.py` prunes an import of `window.rs` only when the name appears nowhere in its code, so a name that is also another path's last part (`Layout` beside `egui::Layout`) stays and the compiler warns it is unused. `widen.py` lists those warnings; remove them by hand. An import only `mod tests` still uses moves into `mod tests`, under its `use super::*`.
+- `fix_imports.py` imported `Request` for an enum variant of that name; the compiler's unused-import warning named it.
+- `widen.py` now reads E0451 (a struct literal written where the struct's private fields are out of reach) and widens the fields named.
+- A doc link in `window.rs` to a private free item that moved and that `window.rs` no longer calls is not rewritten by `fix_imports.py`; the `doc` step names it, and it takes the module's name in front, and the item `pub(super)` so the link resolves from the parent ([`chrome_budget`] became [`boot::chrome_budget`], and `Surface`, the type of its argument, was widened with it, since the compiler refuses a function more visible than a type in its signature).
+
+
+**Two tests that fail before the move too.** `a_protocol_with_an_unreadable_step_file_opens_and_names_the_file` and `a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file` in `tests/open_makes_a_protocol.rs` fail on this machine at the commit before this move as they do after it (the open is refused over the step file made unreadable), so they are not the move's. `cargo test` stops at the first target that fails; pass `--no-fail-fast` so the targets after it still run.
