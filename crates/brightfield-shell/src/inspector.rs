@@ -209,6 +209,9 @@ pub struct InspectorPane {
     /// The retype picker the Column section draws under its commands, while
     /// the window has opened one. See [`RetypeHandle`].
     retype: RetypeHandle,
+    /// The format drop-down the Column section draws for the selected column, while the window offers
+    /// one. See [`crate::column_format`].
+    format: crate::column_format::FormatHandle,
     /// The rows the chart's presenting mark draws, with the session and the
     /// generation they were counted at, so the Reads section counts once per
     /// change rather than once per frame.
@@ -412,6 +415,7 @@ impl InspectorPane {
             commands: CommandsHandle::default(),
             sections: SectionHandle::default(),
             retype: RetypeHandle::default(),
+            format: crate::column_format::FormatHandle::default(),
             rows_drawn: None,
         }
     }
@@ -436,6 +440,13 @@ impl InspectorPane {
     #[must_use]
     pub fn with_retype(mut self, retype: RetypeHandle) -> Self {
         self.retype = retype;
+        self
+    }
+
+    /// This inspector, drawing the format drop-down the window offers through `format`.
+    #[must_use]
+    pub fn with_format(mut self, format: crate::column_format::FormatHandle) -> Self {
+        self.format = format;
         self
     }
 
@@ -779,6 +790,8 @@ pub fn column_figures(column: &ColumnFacts) -> Vec<(&'static str, String)> {
 pub struct ColumnDrawn {
     /// The command a click chose.
     pub chosen: Option<ColumnCommand>,
+    /// The row of the format drop-down a click chose.
+    pub format: Option<crate::column_format::FormatChoice>,
     /// The distribution bar's box, while one is drawn.
     pub bar: Option<egui::Rect>,
 }
@@ -797,6 +810,9 @@ pub struct ColumnDrawn {
 /// grid's header band answers *what shape is this column* for every column at
 /// once; this answers it at length for the one a click selected.
 ///
+/// How its values are printed: `format`, the window's offer, drawn as one drop-down whose rows
+/// are formats printed on the column's own greatest value. A column stored as text has none.
+///
 /// What can be done with it: `commands`, each a menu row with its key, greyed
 /// with its sentence when it cannot act now.
 fn column_body(
@@ -804,6 +820,7 @@ fn column_body(
     column: &ColumnFacts,
     table: Option<&ColumnTable>,
     commands: &[ColumnCommand],
+    format: Option<&crate::column_format::FormatOffer>,
     mode: Mode,
 ) -> ColumnDrawn {
     let sem = semantic(mode.is_dark());
@@ -846,6 +863,10 @@ fn column_body(
             None => field(ui, "tile", &column.because),
         }
     });
+
+    if let Some(offer) = format.filter(|o| o.column == column.column) {
+        drawn.format = format_row(ui, offer, mode);
+    }
 
     ui.add_space(spacing::SPACE_4);
     subheading(ui, "Values", mode);
@@ -905,6 +926,45 @@ fn column_body(
         }
     }
     drawn
+}
+
+/// The caption the Column section's format drop-down is drawn beside.
+pub const FORMAT_CAPTION: &str = "format";
+
+/// The Column section's format row: [`FORMAT_CAPTION`], then a drop-down showing the row of
+/// `offer` in use, which opens on the offer's rows. Answers the row a click chose, when it is not the one in
+/// use.
+fn format_row(
+    ui: &mut egui::Ui,
+    offer: &crate::column_format::FormatOffer,
+    mode: Mode,
+) -> Option<crate::column_format::FormatChoice> {
+    let sem = semantic(mode.is_dark());
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(FORMAT_CAPTION)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
+        );
+        let current = offer
+            .choices
+            .iter()
+            .find(|c| c.current)
+            .map_or(crate::column_format::DEFAULT_WORDS, |c| c.words.as_str());
+        egui::ComboBox::from_id_salt(("inspector-column-format", &offer.column))
+            .selected_text(egui::RichText::new(current).font(ui_font()))
+            .show_ui(ui, |ui| {
+                for choice in &offer.choices {
+                    if chrome::selectable_row(ui, choice.current, choice.words.as_str()).clicked()
+                        && !choice.current
+                    {
+                        chosen = Some(choice.clone());
+                    }
+                }
+            });
+    });
+    chosen
 }
 
 /// What the Column section lists for `column` of `doc`: the operations started
@@ -1120,9 +1180,20 @@ impl InspectorPane {
     fn column_section(&mut self, doc: &mut ChartDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         if let Some(column) = doc.selected_column().cloned() {
             let commands = column_commands(doc, &column.column, self.commands.get());
-            let drawn = column_body(ui, &column, self.table.get().as_ref(), &commands, cx.mode);
+            let offer = self.format.get();
+            let drawn = column_body(
+                ui,
+                &column,
+                self.table.get().as_ref(),
+                &commands,
+                offer.as_ref(),
+                cx.mode,
+            );
             doc.column_bar = drawn.bar;
             self.retype.ui(ui);
+            if let Some(choice) = &drawn.format {
+                self.format.choose(&column.column, choice);
+            }
             match drawn.chosen {
                 Some(command) if command.operation => {
                     doc.choose_column_operation(&column.column, command.verb);
