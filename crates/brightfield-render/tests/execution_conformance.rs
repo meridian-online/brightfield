@@ -28,8 +28,8 @@ use vello::Scene;
 /// Drive the full pipeline for a plot spec and return the rendered MARK
 /// geometry's (path count, glyph count). Renders each mark's renderer directly
 /// onto a fresh scene — NOT via `build_multi_mark_scene`, which paints a
-/// white background + grid that would satisfy `paths > 0` even when the mark
-/// itself draws nothing.
+/// white background + grid that would satisfy `paths > 0` for a mark that
+/// draws no geometry of its own.
 fn render_spec(yaml: &str) -> (usize, usize) {
     let (paths, glyphs, _) = render_spec_with_scales(yaml);
     (paths, glyphs)
