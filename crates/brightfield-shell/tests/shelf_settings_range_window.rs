@@ -14,6 +14,7 @@ use brightfield_render::past_ends::EndCounts;
 use brightfield_render::scale::Scale;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::INSPECTOR;
 use brightfield_shell::shelf::{
     foot_sentence, ColumnList, ListTab, LOG_CANNOT, RANGE_ROW, SCALE_ROW,
 };
@@ -452,6 +453,113 @@ fn a_log_axis_refuses_a_range_through_zero_in_the_window_and_keeps_its_drawn_end
         drawn,
         "the chart kept its drawn ends"
     );
+}
+
+/// The status band's refusal line is derived each frame from the open field's
+/// own refusal: typing 0 on a log axis shows it, a pointer move leaves it
+/// standing while the field is still refused, editing to a valid number or
+/// pressing Escape clears it, and closing the list by focusing another pane
+/// clears it rather than leaving a stale line.
+#[test]
+fn the_status_bands_refusal_line_lasts_as_long_as_the_open_fields_refusal() {
+    let mut win = Window::housing("refusal-lifetime");
+    win.keep_income_on_x();
+    win.open_x_settings();
+    win.cursor_to(SCALE_ROW);
+    win.type_letter(egui::Key::L, "l");
+    assert!(matches!(win.drawn_x_scale(), Some(Scale::Log { .. })));
+
+    win.cursor_to(RANGE_ROW);
+    win.press(egui::Key::Enter);
+    assert!(
+        !win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID),
+        "opening the field draws no refusal line"
+    );
+    assert_eq!(win.app.chart_doc().shelf_refusal(), None);
+
+    // Typing 0 on a log axis refuses immediately and shows on the status band.
+    win.type_text("0");
+    assert!(
+        win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID),
+        "typing 0 on a log axis puts the refusal on the status band"
+    );
+    assert!(
+        win.status_text().iter().any(|t| t.starts_with(LOG_CANNOT)),
+        "the band said {:?}",
+        win.status_text()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .shelf_refusal()
+        .is_some_and(|s| s.starts_with(LOG_CANNOT)));
+
+    // Pressing Enter keeps the field open and the refusal on the status band.
+    win.press(egui::Key::Enter);
+    assert!(win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID));
+
+    // A pointer move produces an empty report batch from the list; the refusal
+    // line stays standing while the field is still open and refused.
+    win.run(vec![egui::Event::PointerMoved(egui::pos2(320.0, 240.0))]);
+    assert!(
+        win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID),
+        "a pointer move must not clear the refusal while the field is still refused"
+    );
+    assert!(
+        win.status_text().iter().any(|t| t.starts_with(LOG_CANNOT)),
+        "the band said {:?}",
+        win.status_text()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .shelf_refusal()
+        .is_some_and(|s| s.starts_with(LOG_CANNOT)));
+
+    // Replacing 0 with a valid positive end clears the refusal while the field
+    // stays open.
+    win.press(egui::Key::Backspace);
+    win.type_text("1");
+    assert!(win.list().field().is_some(), "the field is still open");
+    assert_eq!(win.list().field().and_then(|f| f.refusal.as_deref()), None);
+    assert!(
+        !win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID),
+        "clearing the field's refusal clears the status band line"
+    );
+    assert_eq!(win.app.chart_doc().shelf_refusal(), None);
+
+    // Refusing again and pressing Escape closes the field and clears the line.
+    win.press(egui::Key::Backspace);
+    win.type_text("0");
+    assert!(win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID));
+    win.press(egui::Key::Escape);
+    assert!(win.list().field().is_none(), "Escape closed the field");
+    assert!(
+        !win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID),
+        "closing the field clears the status band line"
+    );
+    assert_eq!(win.app.chart_doc().shelf_refusal(), None);
+
+    // Refusing again and closing the list by focusing another pane clears the
+    // line instead of leaving a stale refusal standing.
+    win.press(egui::Key::Enter);
+    win.type_text("0");
+    win.press(egui::Key::Enter);
+    assert!(win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID));
+    assert!(
+        win.app.focus_pane(PaneKey::new(INSPECTOR)),
+        "the inspector pane takes focus"
+    );
+    win.run(Vec::new());
+    assert!(
+        win.app.protocol_model().column_list().is_none(),
+        "focusing another pane closed the settings list"
+    );
+    assert!(
+        !win.app.rail().drawn.contains(&SHELF_REFUSAL_STATUS_ID),
+        "closing the list by focusing another pane clears the status band line"
+    );
+    assert_eq!(win.app.chart_doc().shelf_refusal(), None);
 }
 
 /// In the live window, a fixed range shows the hero's out-of-range counts on

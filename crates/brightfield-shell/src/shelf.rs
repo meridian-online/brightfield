@@ -2890,7 +2890,8 @@ pub enum ListReport {
     /// emptied, or holds a value the row refuses.
     Preview(Option<RowEdit>),
     /// The range row refused a range the axis cannot draw, and the field stays
-    /// open: the status band says the sentence.
+    /// open: the window drops any preview, while the status band derives its
+    /// refusal line each frame from the open field.
     Refused(String),
 }
 
