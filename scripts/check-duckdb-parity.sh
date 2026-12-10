@@ -56,7 +56,9 @@
 # CAPTURE. For one run, a folder holding:
 #   exit         arc's exit status
 #   stdout       what arc printed on stdout, the asset graph and any rows a
-#                SELECT printed (stderr is kept beside it, and not compared)
+#                SELECT printed, with the durations that end its lines taken
+#                out (--strip-durations; stderr and the output as printed are
+#                kept beside it, and not compared)
 #   records/     each run record and its event log, with the run's id,
 #                timestamps and durations taken out (--normalise)
 #   files        the SHA-256 of every file the run left in the Protocol's
@@ -213,7 +215,20 @@ compare() {
   [ "$differs" -eq 0 ]
 }
 
+# --strip-durations: arc's run output on stdin, with each duration that ends a
+# line (a step's "Ran a -> a (344 rows) in 157ms", "Finished 2 steps in 1.05s")
+# replaced by "<duration>", on stdout. Durations change from one run to the
+# next; the rest of what arc printed is compared as it stands. A SELECT's row
+# that happens to end in a duration would lose it too, and no shipped Protocol
+# prints one.
+strip_durations() {
+  sed -E 's/ in ([0-9]+m [0-9]{2}s|[0-9]+\.[0-9]{2}s|[0-9]+ms|0\.[0-9]{2}ms)$/ in <duration>/'
+}
+
 case "${1:-}" in
+  --strip-durations)
+    [ $# -eq 1 ] || fail "usage: --strip-durations < arc-output"
+    strip_durations; exit $? ;;
   --normalise)
     if [ $# -eq 3 ]; then
       normalise "$2" "$3"; exit $?
@@ -232,7 +247,7 @@ case "${1:-}" in
   "") ;;
   --protocols-only) ARC_TESTS=0 ;;
   --arc-tests-only) PROTOCOLS=0 ;;
-  *) fail "usage: scripts/check-duckdb-parity.sh [--protocols-only | --arc-tests-only | --compare A B | --normalise RUNS OUT]" ;;
+  *) fail "usage: scripts/check-duckdb-parity.sh [--protocols-only | --arc-tests-only | --compare A B | --normalise RUNS OUT | --strip-durations]" ;;
 esac
 [ $# -le 1 ] || fail "one option at a time"
 
@@ -466,11 +481,13 @@ dump_tables() {
     qualified="\"${schema//\"/\"\"}\".\"${table//\"/\"\"}\""
     "${read[@]}" -csv -c "SELECT column_name, column_type, \"null\" FROM (DESCRIBE ${qualified})" > "${out}/${schema}.${table}.schema"
     # arc keeps its own state in tables named _arcform_*: the runs it made and
-    # when each step last ran. Their ids and times change on every run, so
-    # those columns are left out of the comparison. No other column is.
+    # when each step last ran. Their ids and times change on every run, and so
+    # does a step's input_hash, which folds in the last_run_at of each step
+    # that produces a table it reads, so those columns are left out of the
+    # comparison. No other column is.
     local columns='*'
     case "$table" in
-      _arcform_*) columns="COLUMNS(lambda c: c NOT IN ('run_id', 'started_at', 'finished_at', 'last_run_at'))" ;;
+      _arcform_*) columns="COLUMNS(lambda c: c NOT IN ('run_id', 'started_at', 'finished_at', 'last_run_at', 'input_hash'))" ;;
     esac
     "${read[@]}" -c "COPY (SELECT ${columns} FROM ${qualified} ORDER BY ALL) TO '${out}/${schema}.${table}.csv' (FORMAT csv, HEADER)" > /dev/null
   done < <("${read[@]}" -noheader -separator $'\t' -list -c \
@@ -485,13 +502,16 @@ run_and_capture() {
   local work="${PAR}/run"
   local copy
   copy="${work}/$(basename "$prepared")"
-  rm -rf "$work" "$capture" "${capture}.skipped"
+  rm -rf "$work" "$capture" "${capture}.skipped" "${capture}.stdout"
   mkdir -p "${work}/db" "${work}/history" "$capture"
   cp -R "$prepared" "$copy"
   local status=0
   ( cd "$copy" && env ARCFORM_DB_DIR="${work}/db" ARCFORM_HISTORY_DIR="${work}/history" \
-      ARC_DUCKDB_BIN="$cli" "$arc" run ) > "${capture}/stdout" 2> "${capture}/stderr.log" < /dev/null || status=$?
+      ARC_DUCKDB_BIN="$cli" "$arc" run ) > "${capture}.stdout" 2> "${capture}/stderr.log" < /dev/null || status=$?
   echo "$status" > "${capture}/exit"
+  # What arc printed is compared with its durations taken out; as printed, it
+  # is kept beside the capture.
+  strip_durations < "${capture}.stdout" > "${capture}/stdout"
   # stderr is kept to be read, under a name the comparison skips.
   mv "${capture}/stderr.log" "${capture}.stderr"
   # A run that died before writing its record leaves none, and the capture
