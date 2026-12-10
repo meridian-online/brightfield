@@ -699,10 +699,11 @@ pub const RELOAD_DATA: &str = "reload-data";
 /// column selected.
 pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
 
-/// What a toast says when a format is chosen while the dashboard holds edits no file holds: the
-/// file is opened again to show the format, which would ask to drop them.
+/// What a toast says when a format is chosen while the window holds edits no file holds (the
+/// dashboard's, the YAML editor's or the model pane's): the file is opened again to show the
+/// format, which would ask to drop them.
 const FORMAT_NEEDS_SAVED_EDITS: &str =
-    "Save or undo the dashboard's edits, then choose the column's format.";
+    "Save or undo the window's unsaved edits, then choose the column's format.";
 
 /// What a toast says when a format is chosen while an open is fetching or the window is closing.
 const FORMAT_NEEDS_A_SETTLED_WINDOW: &str =
@@ -14913,17 +14914,25 @@ impl MeridianApp {
         }
     }
 
-    /// Declare the format drop-down the inspector's Column section draws for the selected column: none
-    /// while no column is selected, while the model pane is behind the grid (whose rows are the
-    /// model's table, not the file the dashboard reads), or while no file is open to keep a
-    /// record of.
+    /// The file whose record a column's format is kept in: the file the dashboard reads, where its
+    /// record lasts. `None` while the model pane is behind the grid (its rows are the model's
+    /// table, not that file), while the dashboard reads a table held from a Protocol Brightfield
+    /// did not make (a temporary copy, deleted with its record when the window lets it go), or
+    /// while no file is open. Both the drop-down and the choice it makes ask this, so a choice is
+    /// never taken where no drop-down is offered.
+    fn format_file(&self) -> Option<PathBuf> {
+        if self.model_behind_grid() || self.run_table_copy.is_some() {
+            return None;
+        }
+        self.data_file_to_reload()
+    }
+
+    /// Declare the format drop-down the inspector's Column section draws for the selected
+    /// column: none while no column is selected, or while [`Self::format_file`] gives no file.
     fn declare_format_offer(&mut self) {
         let offer = (|| {
-            if self.model_behind_grid() {
-                return None;
-            }
+            let file = self.format_file()?;
             let column = self.charts.doc.selected_column()?.clone();
-            let file = self.data_file_to_reload()?;
             let fresh = self
                 .charts
                 .format_record
@@ -14958,7 +14967,7 @@ impl MeridianApp {
         let Some((column, kind, format)) = self.charts.inspector_format.take_chosen() else {
             return;
         };
-        let Some(file) = self.data_file_to_reload() else {
+        let Some(file) = self.format_file() else {
             return;
         };
         ctx.request_repaint();
