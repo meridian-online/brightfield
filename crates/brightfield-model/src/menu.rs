@@ -26,8 +26,8 @@ pub enum MenuStyle {
 }
 
 /// Marker for options derived from the data (`from:` + `column:` instead of
-/// a literal `options:` list) — resolved static-at-load via
-/// `Session::distinct_values` at assembly, never re-queried live in v1.
+/// a literal `options:` list), resolved once at assembly via
+/// `Session::distinct_values`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DerivedOptions {
     /// The `from:` source name.
@@ -66,9 +66,10 @@ impl MenuBinding {
     /// Construct a `MenuBinding` from an `Input` AST node (kind = Menu).
     ///
     /// Returns `(binding, degrade_reasons)` so this framework-free model is the
-    /// single source of the CONSTRUCTION-TIME degrade decisions and assembly only logs what the
-    /// model surfaced. Today the only construction-time class is
-    /// an unknown `style:` value (falls back to `Menu` + one reason); the
+    /// single source of the CONSTRUCTION-TIME degrade decisions, and assembly
+    /// logs what the model surfaced. The construction-time class is an
+    /// unknown or non-string `style:` value (falls back to `Menu` + one
+    /// reason, held by `style_parses_and_unknown_style_degrades_with_reason`); the
     /// assembly-time classes — post-reconciliation checkbox/radio, cap
     /// truncation — surface at assembly, where the param default and
     /// `distinct_values` result are in scope.

@@ -1048,9 +1048,11 @@ name = "brightfield-render"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "brightfield-engine",
  "brightfield-ossie",
  "brightfield-protocol",
  "brightfield-spec",
+ "brightfield-sql",
  "image",
  "indexmap",
  "kurbo",

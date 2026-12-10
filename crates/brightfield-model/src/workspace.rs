@@ -59,7 +59,7 @@ impl PresentationMode {
 /// Framed window content size for a dashboard bounding box: the canvas plus
 /// the chrome extents (header strip above, content padding on every side).
 ///
-/// INITIAL size only: the docked workspace feeds this through
+/// The first-boot size: the docked workspace feeds this through
 /// [`initial_window_size`](crate::shell_model::initial_window_size) (adding
 /// the default dock widths) to choose the first-boot window size; once open,
 /// the dock layout and the user own the window size. The formula takes no
