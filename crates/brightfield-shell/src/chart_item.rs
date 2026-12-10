@@ -52,6 +52,7 @@ use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::nearest::{BinProbe, NearestAxis, NearestProbe};
 use brightfield_engine::SqlPredicate;
 use brightfield_keys::BindingContext;
+use brightfield_render::axis::{AxisTargets, PlotAxes};
 use brightfield_render::canvas_host::{Color, OverlayPainter, SurfaceCursor};
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::Projection;
@@ -60,6 +61,7 @@ use brightfield_spec::analysis::{BrushKind, ChannelField};
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::ir::ScalarValue;
+use brightfield_workbench::channel::{self as shelf_channel, ShelfChannel};
 use brightfield_workbench::item::{ChartModule, ModuleHost};
 use brightfield_workbench::subject::RunState;
 use brightfield_workbench::{
@@ -71,14 +73,16 @@ use meridian_design::semantic::{semantic, Role};
 use meridian_design::{control, radius, spacing, typography, Elevation};
 
 use crate::app::{
-    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn,
-    UnmatchedNoteDrawn, CHART,
+    AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, ChartDoc, HoverReadout, NormaliseSwitchDrawn,
+    RegionsSwitchDrawn, ScaleSwitchDrawn, UnmatchedNoteDrawn, CHART,
 };
 use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
-use crate::pipeline::{GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer};
+use crate::pipeline::{
+    AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
+};
 use crate::starts;
 use crate::window::HERO_PLOT;
 
@@ -128,6 +132,10 @@ const HOVER_RADIUS: f64 = 12.0;
 /// and right of it: any smaller and the cursor glyph covers the first line it
 /// is meant to be reading out.
 const HOVER_READOUT_OFFSET: f32 = meridian_design::spacing::SPACE_6;
+
+/// Thickness of the channel-hue bar painted along an axis line's outer edge on
+/// hover or while that axis's shelf list is open.
+pub const AXIS_BAR_WIDTH: f32 = control::TAB_BAR_WIDTH;
 
 /// This frame's wheel travel in logical pixels, summed from the raw events.
 ///
@@ -504,6 +512,7 @@ impl ChartItem {
         doc: &mut ChartDoc,
         ctx: &egui::Context,
         raster: egui::Rect,
+        ui_layer: egui::LayerId,
     ) -> (bool, GestureFrame) {
         let mut repaint = false;
         // **The page's two origins, and which of them each reader gets.**
@@ -824,19 +833,50 @@ impl ChartItem {
         // nobody asked, over ink that is about to become a selection.
         let gesturing =
             down || secondary_down || self.drag.is_some() || self.pan.is_some() || scrolled;
+        let occluded = at.is_some_and(|p| {
+            ctx.layer_id_at(p)
+                .is_some_and(|layer| layer.order > ui_layer.order)
+        });
+        let axis_candidate = if doc.axis_targets_live && !gesturing && !on_chrome && !occluded {
+            pointer.and_then(|p| doc.composed.plots.get(HERO_PLOT)?.axis_part_at(p))
+        } else {
+            None
+        };
+        let on_outer_axis = axis_candidate.is_some_and(|hit| !hit.in_data_area);
+
         let moved = at != self.hover_at;
         self.hover_at = at;
-        if moved || gesturing {
-            // What is on screen names a pixel the pointer has left.
+        if moved || gesturing || on_outer_axis {
+            // What is on screen names a pixel the pointer has left (or an outer
+            // axis part, where the axis tooltip owns the pointer instead of a
+            // nearest-mark readout).
             doc.hover_readout = None;
             self.hover_read_at = None;
-            if at.is_some() && !gesturing {
+            if at.is_some() && !gesturing && !on_outer_axis {
                 repaint = true;
             }
         } else if at.is_some() && at != self.hover_read_at {
             self.hover_read_at = at;
             doc.hover_readout = pointer.zip(at).and_then(|(p, at)| hover_read(doc, p, at));
         }
+
+        let axis_hover = axis_candidate.and_then(|hit| {
+            if hit.in_data_area {
+                // Inside the axis line's reach into the data area, a mark under
+                // the pointer takes precedence over the axis. Wait for the
+                // stillness gate's single query instead of querying on every
+                // pointer-move frame.
+                let hero = doc.composed.plots.get(HERO_PLOT)?;
+                let p = pointer?;
+                if self.hover_read_at != at
+                    || doc.hover_readout.is_some()
+                    || mark_under_without_query(hero, p)
+                {
+                    return None;
+                }
+            }
+            Some((hit, at?))
+        });
 
         // The origin the transient ink is painted in: the drag's own while one
         // is in progress, and this frame's otherwise. A page drawn in two views
@@ -857,6 +897,7 @@ impl ChartItem {
                 hovered,
                 pointer,
                 page,
+                axis_hover,
             },
         )
     }
@@ -886,16 +927,9 @@ fn axis_target_under(
     Some(hit)
 }
 
-/// Whether a mark of `plot` is under `p` (page-local logical pixels): the
-/// category slot a point click would select, a shape that answers the press
-/// with a tip or a selection, or a row the hover reads within [`HOVER_RADIUS`]
-/// of it.
-///
-/// A shape that does neither, such as the countries drawn behind a map's
-/// points, is not a mark the press is for, so a press on land under an axis
-/// line is the axis's (`a_press_on_a_backdrop_country_under_the_axis_is_the_axis`).
-fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
-    let handle = &doc.composed.plots[plot];
+/// Cheap, query-free mark checks at `p` (page-local logical pixels): a point
+/// category slot or an interactive/tipped shape.
+fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
     if let Some(binding) = &handle.gesture {
         if gesture_for(binding.kind) == GestureClass::Point
             && point_predicate(binding, handle, p).is_some()
@@ -907,12 +941,24 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
         .gesture
         .as_ref()
         .is_some_and(|b| b.kind == BrushKind::Shape);
-    if handle
+    handle
         .shapes
         .as_ref()
         .filter(|s| s.tip || shapes_answer)
         .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
-    {
+}
+
+/// Whether a mark of `plot` is under `p` (page-local logical pixels): the
+/// category slot a point click would select, a shape that answers the press
+/// with a tip or a selection, or a row the hover reads within [`HOVER_RADIUS`]
+/// of it.
+///
+/// A shape that does neither, such as the countries drawn behind a map's
+/// points, is not a mark the press is for, so a press on land under an axis
+/// line is the axis's (`a_press_on_a_backdrop_country_under_the_axis_is_the_axis`).
+fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
+    let handle = &doc.composed.plots[plot];
+    if mark_under_without_query(handle, p) {
         return true;
     }
     hover_read(doc, p, egui::Pos2::ZERO).is_some()
@@ -1228,6 +1274,30 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
     })
 }
 
+/// The shared Meridian overlay card frame used by the chart's hover readout and
+/// its axis action tooltip: overlay fill, one-pixel default border, panel
+/// corner radius, and hard overlay shadow.
+fn overlay_card_frame(mode: Mode) -> egui::Frame {
+    let dark = mode.is_dark();
+    let sem = semantic(dark);
+    let mut frame = chrome::overlay_frame(mode)
+        .inner_margin(egui::Margin::symmetric(
+            spacing::SPACE_4 as i8,
+            spacing::SPACE_3 as i8,
+        ))
+        .stroke(egui::Stroke::new(1.0, chrome::colour(sem.borders.default_)))
+        .corner_radius(radius::PANEL);
+    if let Some(shadow) = Elevation::Overlay.shadow(dark) {
+        frame = frame.shadow(egui::epaint::Shadow {
+            offset: [shadow.x as i8, shadow.y as i8],
+            blur: shadow.blur as u8,
+            spread: 0,
+            color: chrome::colour(shadow.colour),
+        });
+    }
+    frame
+}
+
 /// The readout panel: what the mark under the pointer is, beside the pointer.
 ///
 /// **Native egui chrome, not raster ink**, and the two consequences are the
@@ -1248,23 +1318,8 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
 /// rest of the chrome. A card and hard: a one-pixel rule in the default border
 /// ink, the card's corner, and a shadow with no blur.
 fn hover_readout(ctx: &egui::Context, readout: &HoverReadout, mode: Mode) {
-    let dark = mode.is_dark();
-    let sem = semantic(dark);
-    let mut frame = chrome::overlay_frame(mode)
-        .inner_margin(egui::Margin::symmetric(
-            spacing::SPACE_4 as i8,
-            spacing::SPACE_3 as i8,
-        ))
-        .stroke(egui::Stroke::new(1.0, chrome::colour(sem.borders.default_)))
-        .corner_radius(radius::PANEL);
-    if let Some(shadow) = Elevation::Overlay.shadow(dark) {
-        frame = frame.shadow(egui::epaint::Shadow {
-            offset: [shadow.x as i8, shadow.y as i8],
-            blur: shadow.blur as u8,
-            spread: 0,
-            color: chrome::colour(shadow.colour),
-        });
-    }
+    let sem = semantic(mode.is_dark());
+    let frame = overlay_card_frame(mode);
     egui::Area::new(egui::Id::new("chart-hover-readout"))
         .order(egui::Order::Foreground)
         .fixed_pos(readout.at + egui::Vec2::splat(HOVER_READOUT_OFFSET))
@@ -1280,6 +1335,303 @@ fn hover_readout(ctx: &egui::Context, readout: &HoverReadout, mode: Mode) {
                 });
             });
         });
+}
+
+/// Map a positional render [`Channel`] to its [`ShelfChannel`].
+fn axis_shelf_channel(channel: Channel) -> Option<ShelfChannel> {
+    match channel {
+        Channel::X => Some(ShelfChannel::X),
+        Channel::Y => Some(ShelfChannel::Y),
+        _ => None,
+    }
+}
+
+/// Look up `channel`'s [`AxisTargets`] on `axes`.
+fn axis_targets_for(axes: &PlotAxes, channel: Channel) -> Option<AxisTargets> {
+    match channel {
+        Channel::X => axes.x,
+        Channel::Y => axes.y,
+        _ => None,
+    }
+}
+
+/// The [`AXIS_BAR_WIDTH`] bar along `channel`'s outer edge, immediately outside
+/// `data` (never inside the plot's data area).
+fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
+    match channel {
+        Channel::X => Some(egui::Rect::from_min_max(
+            data.left_bottom(),
+            egui::pos2(data.right(), data.bottom() + AXIS_BAR_WIDTH),
+        )),
+        Channel::Y => Some(egui::Rect::from_min_max(
+            egui::pos2(data.left() - AXIS_BAR_WIDTH, data.top()),
+            data.left_bottom(),
+        )),
+        _ => None,
+    }
+}
+
+/// The tinted rect for `part` on `channel`'s axis in window space, clamped
+/// strictly outside `data` so the axis line's 8 px hit reach into the data area
+/// draws no ink there.
+#[allow(clippy::cast_possible_truncation)]
+fn axis_part_tint_rect(
+    channel: Channel,
+    part: AxisPart,
+    tile_origin: egui::Pos2,
+    axis: &AxisTargets,
+    data: egui::Rect,
+) -> Option<egui::Rect> {
+    let local = match part {
+        AxisPart::Title => axis.title?,
+        AxisPart::Labels => axis.labels?,
+        AxisPart::Line => axis.line,
+    };
+    let mut rect = egui::Rect::from_min_max(
+        tile_origin + egui::vec2(local.x0 as f32, local.y0 as f32),
+        tile_origin + egui::vec2(local.x1 as f32, local.y1 as f32),
+    );
+    match channel {
+        Channel::X => rect.min.y = rect.min.y.max(data.bottom()),
+        Channel::Y => rect.max.x = rect.max.x.min(data.left()),
+        _ => return None,
+    }
+    rect.is_positive().then_some(rect)
+}
+
+/// Action label and keystroke chip text for hovering `part` on `channel`.
+fn axis_tooltip_text(
+    values: &AxisRowValues,
+    channel: Channel,
+    part: AxisPart,
+) -> Option<(String, String)> {
+    let shelf_ch = axis_shelf_channel(channel)?;
+    let (row, value) = values.for_part(channel, part);
+    let action = if value.is_empty() {
+        row.to_string()
+    } else {
+        format!("{row} \u{00b7} {value}")
+    };
+    let keys = format!("{} Tab", crate::shelf::cell_key(shelf_ch));
+    Some((action, keys))
+}
+
+/// Conservative estimate of the rendered axis action tooltip's outer size, used
+/// to choose a side that fits inside `screen` without entering `data`.
+fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: &str) -> egui::Vec2 {
+    let label = ui
+        .painter()
+        .layout_no_wrap(
+            action.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size();
+    let chip_text = ui
+        .painter()
+        .layout_no_wrap(
+            keys.to_owned(),
+            egui::FontId::monospace(typography::CHART_LABEL_SIZE),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size();
+    // Row keycap width: text + 2 * (chip padding + 1 px hairline), plus a small
+    // margin so the side-fit check never underestimates the painted area.
+    let chip_w = chip_text.x + 2.0 * (spacing::SPACE_3 + 1.0) + 4.0;
+    let width = label.x
+        + 2.0 * ui.spacing().item_spacing.x
+        + spacing::ICON_LABEL_GAP
+        + chip_w
+        + 2.0 * (spacing::SPACE_4 + 1.0);
+    let height = label.y.max(control::KEYCAP_HEIGHT) + 2.0 * (spacing::SPACE_3 + 1.0);
+    egui::vec2(width, height)
+}
+
+/// Place the axis action tooltip hanging from `pointer`, clear of the axis's
+/// tick labels and strictly outside `data`.
+#[allow(clippy::cast_possible_truncation)]
+fn axis_tooltip_anchor(
+    channel: Channel,
+    pointer: egui::Pos2,
+    tip_size: egui::Vec2,
+    data: egui::Rect,
+    axis: &AxisTargets,
+    tile_origin: egui::Pos2,
+    screen: egui::Rect,
+) -> (egui::Align2, egui::Pos2) {
+    let gap = spacing::SPACE_2;
+    let pad = spacing::SPACE_2;
+    let offset = HOVER_READOUT_OFFSET;
+    match channel {
+        Channel::X => {
+            let labels_bottom = axis
+                .labels
+                .map_or(data.bottom(), |l| tile_origin.y + l.y1 as f32);
+            let clear_below = if labels_bottom + gap + tip_size.y <= screen.bottom() - pad {
+                labels_bottom + gap
+            } else {
+                data.bottom() + gap
+            };
+            let max_y = (screen.bottom() - tip_size.y - pad).max(data.bottom());
+            let y = (pointer.y + offset)
+                .max(clear_below)
+                .clamp(data.bottom(), max_y);
+            let max_x = (screen.right() - tip_size.x - pad).max(screen.left() + pad);
+            let x = (pointer.x + offset).clamp(screen.left() + pad, max_x);
+            (egui::Align2::LEFT_TOP, egui::pos2(x, y))
+        }
+        _ => {
+            let labels_left = axis
+                .labels
+                .map_or(data.left(), |l| tile_origin.x + l.x0 as f32);
+            let clear_left = if labels_left - gap - tip_size.x >= screen.left() + pad {
+                labels_left - gap
+            } else {
+                data.left() - gap
+            };
+            if clear_left - tip_size.x >= screen.left() + pad {
+                let right =
+                    (pointer.x - offset).clamp(screen.left() + pad + tip_size.x, clear_left);
+                let max_y = (screen.bottom() - tip_size.y - pad).max(screen.top() + pad);
+                let y = (pointer.y + offset).clamp(screen.top() + pad, max_y);
+                (egui::Align2::RIGHT_TOP, egui::pos2(right, y))
+            } else {
+                let fits_above = data.top() - gap - tip_size.y >= screen.top() + pad;
+                let fits_below = data.bottom() + gap + tip_size.y <= screen.bottom() - pad;
+                let max_x = (screen.right() - tip_size.x - pad).max(screen.left() + pad);
+                let x = (pointer.x + offset).clamp(screen.left() + pad, max_x);
+                if (pointer.y < data.center().y && fits_above) || !fits_below {
+                    (egui::Align2::LEFT_BOTTOM, egui::pos2(x, data.top() - gap))
+                } else {
+                    (egui::Align2::LEFT_TOP, egui::pos2(x, data.bottom() + gap))
+                }
+            }
+        }
+    }
+}
+
+/// Paint the axis action tooltip in the design system's overlay card and action
+/// layout (`action` label + `key_chip`) at `(align, pos)`, returning its rect.
+fn axis_tooltip(
+    ctx: &egui::Context,
+    align: egui::Align2,
+    pos: egui::Pos2,
+    action: &str,
+    keys: &str,
+    mode: Mode,
+) -> egui::Rect {
+    let sem = semantic(mode.is_dark());
+    let frame = overlay_card_frame(mode);
+    let response = egui::Area::new(egui::Id::new("chart-axis-tooltip"))
+        .order(egui::Order::Foreground)
+        .pivot(align)
+        .fixed_pos(pos)
+        .constrain(true)
+        .interactable(false)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(action).color(chrome::colour(sem.text.primary)));
+                    ui.add_space(spacing::ICON_LABEL_GAP);
+                    meridian_egui::key_chip(ui, keys);
+                });
+            });
+        });
+    response.response.rect
+}
+
+/// Paint the hero plot's authoring axis chrome — open-list bar, hover part
+/// tint, hover axis bar and action tooltip — strictly outside the plot's data
+/// area, and record what was drawn in [`ChartDoc::axis_chrome`].
+///
+/// Does nothing when [`ChartDoc::axis_targets_live`] is false (presentation,
+/// captures, bandless and published dashboards).
+#[allow(clippy::cast_possible_truncation)]
+fn draw_axis_chrome(
+    doc: &mut ChartDoc,
+    ui: &mut egui::Ui,
+    axis_hover: Option<(AxisHit, egui::Pos2)>,
+    mode: Mode,
+) {
+    doc.axis_chrome = AxisChromeDrawn::default();
+    if !doc.axis_targets_live {
+        return;
+    }
+    let (Some(plot), Some(raster)) = (doc.composed.plots.get(HERO_PLOT), doc.raster_rect) else {
+        return;
+    };
+    let hero_rect = doc.plot_window_rect_at(raster, HERO_PLOT, plot);
+    let area = plot.data_area();
+    let data = egui::Rect::from_min_size(
+        raster.min + egui::vec2(area.x as f32, area.y as f32),
+        egui::vec2(area.width as f32, area.height as f32),
+    );
+    let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
+        views.first.intersect(ui.clip_rect())
+    });
+    let painter = ui.painter().with_clip_rect(pane);
+
+    let open_bar = doc.axis_list_open.and_then(|channel| {
+        axis_targets_for(&plot.axes, channel)?;
+        let shelf_ch = axis_shelf_channel(channel)?;
+        let bar = axis_bar_rect(channel, data)?.intersect(pane);
+        bar.is_positive().then_some((channel, shelf_ch, bar))
+    });
+
+    let hover_parts = axis_hover.and_then(|(hit, pointer_at)| {
+        let axis = axis_targets_for(&plot.axes, hit.channel)?;
+        let shelf_ch = axis_shelf_channel(hit.channel)?;
+        let tint =
+            axis_part_tint_rect(hit.channel, hit.part, hero_rect.min, &axis, data)?.intersect(pane);
+        let bar = axis_bar_rect(hit.channel, data)?.intersect(pane);
+        (tint.is_positive() && bar.is_positive())
+            .then_some((hit, pointer_at, axis, shelf_ch, tint, bar))
+    });
+
+    // Paint the hover tint first, then the opaque channel-hue bars on top so a
+    // line hover keeps a crisp bar along the axis's outer edge.
+    if let Some((_, _, _, shelf_ch, tint, _)) = hover_parts {
+        painter.rect_filled(
+            tint,
+            0.0,
+            chrome::colour(shelf_channel::tint(shelf_ch, mode)),
+        );
+    }
+    if let Some((open_ch, shelf_ch, bar)) = open_bar {
+        painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
+        doc.axis_chrome.open_marker = Some((open_ch, bar));
+    }
+    if let Some((hit, pointer_at, axis, shelf_ch, tint, bar)) = hover_parts {
+        if open_bar.is_none_or(|(open_ch, _, _)| open_ch != hit.channel) {
+            painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if let Some((action, keys)) = axis_tooltip_text(&doc.axis_row_values, hit.channel, hit.part)
+        {
+            let tip_size = estimate_axis_tooltip_size(ui, &action, &keys);
+            let screen = ui.ctx().content_rect();
+            let (align, pos) = axis_tooltip_anchor(
+                hit.channel,
+                pointer_at,
+                tip_size,
+                data,
+                &axis,
+                hero_rect.min,
+                screen,
+            );
+            let tooltip = axis_tooltip(ui.ctx(), align, pos, &action, &keys, mode);
+            doc.axis_chrome.hovered = Some(AxisHoverDrawn {
+                channel: hit.channel,
+                part: hit.part,
+                tint,
+                bar,
+                action,
+                keys,
+                tooltip,
+            });
+        }
+    }
 }
 
 /// `raster` moved by `by` — the page as the view with that translation draws it.
@@ -1348,6 +1700,9 @@ struct GestureFrame {
     /// `None` on a frame with neither a drag nor a pointer over a page. See
     /// [`crate::app::page_offset`].
     page: Option<egui::Rect>,
+    /// The hero axis part under the pointer and its window-space position, when
+    /// authoring axis targets are live and no gesture or mark owns the pointer.
+    axis_hover: Option<(AxisHit, egui::Pos2)>,
 }
 
 impl Default for ChartItem {
@@ -1565,6 +1920,7 @@ impl Item<ChartDoc> for ChartItem {
         // up: OUTSIDE every plot's rect, by layout rather than by hope.
         let ctx = ui.ctx().clone();
         let textured = doc.canvas_texture().is_some();
+        let mut axis_hover = None;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
 
@@ -1710,11 +2066,12 @@ impl Item<ChartDoc> for ChartItem {
             // The page as it was painted goes in; which of its two origins each
             // reader gets is decided inside, because a press and a sweep do not
             // get the same answer — `crate::app::page_offset`.
-            let (repaint, gesture) = self.drive_gestures(doc, &ctx, rect);
+            let (repaint, gesture) = self.drive_gestures(doc, &ctx, rect, ui.layer_id());
             if repaint {
                 cx.request_repaint();
             }
             let (hovered, pointer, page) = (gesture.hovered, gesture.pointer, gesture.page);
+            axis_hover = gesture.axis_hover;
 
             // The pick, applied after the gestures so one frame carries one
             // change to the page. It rewrites the plot's `xScale` in the live
@@ -1793,7 +2150,7 @@ impl Item<ChartDoc> for ChartItem {
                         painter.fill_rect(r, Color::from_token(tokens.brush_fill));
                         painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
                     }
-                } else if hovered {
+                } else if hovered && axis_hover.is_none() {
                     // The hover crosshair — the chart's own ink layer, matched
                     // to the raster's palette rather than the chrome's, and
                     // bounded by the plot the pointer is in. See
@@ -1919,6 +2276,11 @@ impl Item<ChartDoc> for ChartItem {
                 );
             }
         }
+
+        // **The hero's authoring axis chrome**: open-list bar, hover tint, hover
+        // bar and action tooltip, all strictly outside the data area and quiet
+        // whenever no shelf band is drawn.
+        draw_axis_chrome(doc, ui, axis_hover, mode);
 
         // The readout, outside the horizontal so its own layer is placed
         // against the window rather than against the raster's row. Drawn
@@ -4097,5 +4459,186 @@ hconcat:
             (band.x - swept.0).abs() < 1.0 && (band.x + band.width - swept.1).abs() < 1.0,
             "the band spans the swept x range {swept:?}, got {band:?}"
         );
+    }
+
+    #[test]
+    fn axis_bar_and_tint_rects_stay_outside_the_data_area() {
+        let tile = egui::pos2(240.0, 100.0);
+        let data = egui::Rect::from_min_max(egui::pos2(300.0, 140.0), egui::pos2(760.0, 620.0));
+        let x_axis = AxisTargets {
+            title: Some(kurbo::Rect::new(220.0, 545.0, 340.0, 560.0)),
+            labels: Some(kurbo::Rect::new(60.0, 525.0, 500.0, 540.0)),
+            // Reaches 8 px above data.bottom() (local y = 520) into the data area.
+            line: kurbo::Rect::new(60.0, 512.0, 520.0, 525.0),
+        };
+        let y_axis = AxisTargets {
+            title: Some(kurbo::Rect::new(4.0, 220.0, 18.0, 340.0)),
+            labels: Some(kurbo::Rect::new(24.0, 40.0, 52.0, 520.0)),
+            // Reaches 8 px right of data.left() (local x = 60) into the data area.
+            line: kurbo::Rect::new(52.0, 40.0, 68.0, 520.0),
+        };
+
+        let x_bar = axis_bar_rect(Channel::X, data).expect("x bar");
+        assert_eq!(x_bar.top(), data.bottom());
+        assert_eq!(x_bar.height(), AXIS_BAR_WIDTH);
+        assert_eq!(x_bar.width(), data.width());
+
+        let y_bar = axis_bar_rect(Channel::Y, data).expect("y bar");
+        assert_eq!(y_bar.right(), data.left());
+        assert_eq!(y_bar.width(), AXIS_BAR_WIDTH);
+        assert_eq!(y_bar.height(), data.height());
+
+        for part in [AxisPart::Title, AxisPart::Labels, AxisPart::Line] {
+            let xt = axis_part_tint_rect(Channel::X, part, tile, &x_axis, data)
+                .unwrap_or_else(|| panic!("x {part:?} tint"));
+            assert!(
+                xt.top() >= data.bottom(),
+                "x {part:?} tint {xt:?} enters data area {data:?}"
+            );
+            let yt = axis_part_tint_rect(Channel::Y, part, tile, &y_axis, data)
+                .unwrap_or_else(|| panic!("y {part:?} tint"));
+            assert!(
+                yt.right() <= data.left(),
+                "y {part:?} tint {yt:?} enters data area {data:?}"
+            );
+        }
+        // The line tint keeps only the outer tick-mark strip (5 px on x, 8 px on y).
+        let x_line_tint = axis_part_tint_rect(Channel::X, AxisPart::Line, tile, &x_axis, data)
+            .expect("x line tint");
+        assert_eq!(x_line_tint.top(), data.bottom());
+        assert_eq!(x_line_tint.height(), 5.0);
+        let y_line_tint = axis_part_tint_rect(Channel::Y, AxisPart::Line, tile, &y_axis, data)
+            .expect("y line tint");
+        assert_eq!(y_line_tint.right(), data.left());
+        assert_eq!(y_line_tint.width(), 8.0);
+    }
+
+    #[test]
+    fn axis_tooltip_anchor_stays_outside_data_area_and_clear_of_labels() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let tip_size = egui::vec2(170.0, 28.0);
+        let tile = egui::pos2(240.0, 100.0);
+        let data = egui::Rect::from_min_max(egui::pos2(300.0, 140.0), egui::pos2(760.0, 620.0));
+        let x_axis = AxisTargets {
+            title: Some(kurbo::Rect::new(220.0, 545.0, 340.0, 560.0)),
+            labels: Some(kurbo::Rect::new(60.0, 525.0, 500.0, 540.0)),
+            line: kurbo::Rect::new(60.0, 512.0, 520.0, 525.0),
+        };
+        let y_axis = AxisTargets {
+            title: Some(kurbo::Rect::new(4.0, 220.0, 18.0, 340.0)),
+            labels: Some(kurbo::Rect::new(24.0, 40.0, 52.0, 520.0)),
+            line: kurbo::Rect::new(52.0, 40.0, 68.0, 520.0),
+        };
+
+        // X axis: below data area and clear of x tick labels (640.0 in window space).
+        let (align, pos) = axis_tooltip_anchor(
+            Channel::X,
+            egui::pos2(500.0, 617.0),
+            tip_size,
+            data,
+            &x_axis,
+            tile,
+            screen,
+        );
+        assert_eq!(align, egui::Align2::LEFT_TOP);
+        assert!(
+            pos.y >= tile.y + 540.0,
+            "x tooltip top {} overlaps x tick labels",
+            pos.y
+        );
+        assert!(pos.y >= data.bottom());
+
+        // Y axis with open rail: right-aligned left of y tick labels (264.0 in window space).
+        let (align, pos) = axis_tooltip_anchor(
+            Channel::Y,
+            egui::pos2(290.0, 380.0),
+            tip_size,
+            data,
+            &y_axis,
+            tile,
+            screen,
+        );
+        assert_eq!(align, egui::Align2::RIGHT_TOP);
+        assert!(
+            pos.x <= tile.x + 24.0,
+            "y tooltip right {} overlaps y tick labels",
+            pos.x
+        );
+        assert!(pos.x <= data.left());
+
+        // Y axis with collapsed rail (narrow left margin): falls back above or below data.
+        let narrow_tile = egui::pos2(32.0, 100.0);
+        let narrow_data =
+            egui::Rect::from_min_max(egui::pos2(92.0, 140.0), egui::pos2(760.0, 620.0));
+        let (align_top, pos_top) = axis_tooltip_anchor(
+            Channel::Y,
+            egui::pos2(60.0, 200.0),
+            tip_size,
+            narrow_data,
+            &y_axis,
+            narrow_tile,
+            screen,
+        );
+        assert_eq!(align_top, egui::Align2::LEFT_BOTTOM);
+        assert!(pos_top.y <= narrow_data.top());
+
+        let (align_bot, pos_bot) = axis_tooltip_anchor(
+            Channel::Y,
+            egui::pos2(60.0, 550.0),
+            tip_size,
+            narrow_data,
+            &y_axis,
+            narrow_tile,
+            screen,
+        );
+        assert_eq!(align_bot, egui::Align2::LEFT_TOP);
+        assert!(pos_bot.y >= narrow_data.bottom());
+    }
+
+    #[test]
+    fn axis_tooltip_draws_action_label_and_key_chip_in_overlay_card() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let dark = mode.is_dark();
+            let sem = semantic(dark);
+            let ctx = egui::Context::default();
+            meridian_egui::theme::apply(&ctx, mode);
+            let mut rects = Vec::new();
+            let mut tip_rect = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    tip_rect = axis_tooltip(
+                        ui.ctx(),
+                        egui::Align2::LEFT_TOP,
+                        egui::pos2(120.0, 200.0),
+                        "format \u{00b7} auto",
+                        "x Tab",
+                        mode,
+                    );
+                });
+                rects.clear();
+                for clipped in &out.shapes {
+                    collect_rects(&clipped.shape, &mut rects);
+                }
+            }
+            assert!(
+                tip_rect.is_positive(),
+                "{mode:?}: tooltip has positive size"
+            );
+            assert!(
+                rects.iter().any(|r| {
+                    r.stroke.width == 1.0
+                        && r.stroke.color == chrome::colour(sem.borders.default_)
+                        && r.corner_radius == egui::CornerRadius::same(radius::PANEL as u8)
+                }),
+                "{mode:?}: axis tooltip did not draw the Meridian overlay card border"
+            );
+        }
     }
 }

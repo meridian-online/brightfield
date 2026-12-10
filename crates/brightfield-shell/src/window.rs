@@ -9181,6 +9181,9 @@ impl MeridianApp {
         // a bandless picture take a press the canvas should hear.
         self.charts.doc.axis_targets_live = false;
         self.charts.doc.colour_list_open = false;
+        self.charts.doc.axis_list_open = None;
+        self.charts.doc.axis_row_values = Default::default();
+        self.charts.doc.axis_chrome = Default::default();
 
         // The document's file watcher: poll on its own cadence, keep frames
         // coming while anything is watched (a poll nobody runs watches
@@ -31143,7 +31146,9 @@ fn carve_shelf_band(
     band.set_channels(channels.clone());
     // A cell marks what is set on its channel: the dot, and a scale that is not
     // linear. A hero with no spec to read from has nothing set to mark.
-    band.set_settings(hero_axis_settings(&charts.doc, &channels, table).unwrap_or_default());
+    let settings = hero_axis_settings(&charts.doc, &channels, table).unwrap_or_default();
+    charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
+    band.set_settings(settings);
     // The cell says *preview* while the chart document draws a column it has
     // not kept, and only then: the document's preview is the one record of it.
     match charts.doc.shelf_preview() {
@@ -31155,6 +31160,11 @@ fn carve_shelf_band(
     // the head of the next.
     charts.doc.axis_targets_live = true;
     charts.doc.colour_list_open = charts.shelf.list_channel == Some(ShelfChannel::Colour);
+    charts.doc.axis_list_open = match charts.shelf.list_channel {
+        Some(ShelfChannel::X) => Some(brightfield_render::channel::Channel::X),
+        Some(ShelfChannel::Y) => Some(brightfield_render::channel::Channel::Y),
+        _ => None,
+    };
     charts.shelf.tile = title.to_string();
     egui::Rect::from_min_max(egui::pos2(body.left(), body.top() + height), body.max)
 }

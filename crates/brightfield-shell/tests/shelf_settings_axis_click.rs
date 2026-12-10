@@ -106,13 +106,13 @@ impl Window {
         win
     }
 
-    fn run(&mut self, events: Vec<egui::Event>) {
+    fn run(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let raw = egui::RawInput {
             screen_rect: Some(self.screen),
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        self.ctx.run_ui(raw, |ui| self.app.draw(ui))
     }
 
     fn settle(&mut self) {
@@ -563,4 +563,394 @@ fn the_handle_names_the_part_under_a_point() {
         "where the two lines' reaches overlap, x has it"
     );
     assert_eq!(hit(kurbo::Point::new(-5.0, -5.0)), None);
+}
+
+/// The hero's data area in window-space logical points.
+fn hero_data_rect(win: &Window) -> egui::Rect {
+    let raster = win.app.chart_doc().raster_rect.expect("the hero rastered");
+    let area = win.hero().data_area();
+    egui::Rect::from_min_size(
+        raster.min + egui::vec2(area.x as f32, area.y as f32),
+        egui::vec2(area.width as f32, area.height as f32),
+    )
+}
+
+/// Whether two rectangles overlap in their interior (touching edges count as
+/// disjoint, since the axis bar and line tint meet the axis line from outside).
+fn overlaps_interior(a: egui::Rect, b: egui::Rect) -> bool {
+    let inter = a.intersect(b);
+    inter.width() > 0.01 && inter.height() > 0.01
+}
+
+/// Hovering each of the six axis parts (x and y title, tick labels and line)
+/// draws a tint over that part, a 2 px channel-hue bar along the axis line, and
+/// an action tooltip naming the row, its resolved value and its keys — all
+/// strictly outside the plot's data area, and clearing once the pointer leaves.
+#[test]
+fn hovering_each_part_of_x_and_y_draws_tint_bar_and_tooltip_outside_data_area() {
+    let mut win = Window::open();
+    let data = hero_data_rect(&win);
+
+    for (channel, expected_keys) in [(Channel::X, "x Tab"), (Channel::Y, "y Tab")] {
+        for (part, expected_row) in [
+            (AxisPart::Title, TITLE_ROW),
+            (AxisPart::Labels, FORMAT_ROW),
+            (AxisPart::Line, RANGE_ROW),
+        ] {
+            let at = win.part(channel, part);
+            win.point(at);
+            let hovered = win
+                .app
+                .chart_doc()
+                .axis_chrome
+                .hovered
+                .clone()
+                .unwrap_or_else(|| {
+                    panic!("hovering {channel:?} {part:?} at {at:?} drew no axis hover chrome")
+                });
+            assert_eq!((hovered.channel, hovered.part), (channel, part));
+            assert_eq!(hovered.keys, expected_keys);
+            assert!(
+                hovered.action == expected_row
+                    || hovered
+                        .action
+                        .starts_with(&format!("{expected_row} \u{00b7} ")),
+                "{channel:?} {part:?}: unexpected tooltip action {:?}",
+                hovered.action
+            );
+            assert!(
+                !overlaps_interior(hovered.tint, data),
+                "{channel:?} {part:?}: tint {:?} entered data area {data:?}",
+                hovered.tint
+            );
+            assert!(
+                !overlaps_interior(hovered.bar, data),
+                "{channel:?} {part:?}: bar {:?} entered data area {data:?}",
+                hovered.bar
+            );
+            assert!(
+                !overlaps_interior(hovered.tooltip, data),
+                "{channel:?} {part:?}: tooltip {:?} entered data area {data:?}",
+                hovered.tooltip
+            );
+            match channel {
+                Channel::X => {
+                    assert!(
+                        (hovered.bar.height() - brightfield_shell::chart_item::AXIS_BAR_WIDTH)
+                            .abs()
+                            < 0.01,
+                        "x bar height {:?}",
+                        hovered.bar
+                    );
+                    assert!((hovered.bar.top() - data.bottom()).abs() < 0.5);
+                }
+                _ => {
+                    assert!(
+                        (hovered.bar.width() - brightfield_shell::chart_item::AXIS_BAR_WIDTH).abs()
+                            < 0.01,
+                        "y bar width {:?}",
+                        hovered.bar
+                    );
+                    assert!((hovered.bar.right() - data.left()).abs() < 0.5);
+                }
+            }
+            assert!(
+                win.app.chart_doc().hover_readout.is_none(),
+                "{channel:?} {part:?}: data hover readout stacked with axis tooltip"
+            );
+        }
+    }
+
+    // Collapsing the navigator rail narrows the left margin; hovering y still
+    // keeps its tooltip outside the data area.
+    let collapse = win
+        .app
+        .rail_collapse_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("navigator rail collapse control")
+        .center();
+    win.click(collapse);
+    win.settle();
+    let collapsed_data = hero_data_rect(&win);
+    let y_title = win.part(Channel::Y, AxisPart::Title);
+    win.point(y_title);
+    let hovered = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .hovered
+        .clone()
+        .expect("hovering y title with rail shut drew axis chrome");
+    assert!(
+        !overlaps_interior(hovered.tooltip, collapsed_data),
+        "collapsed rail y tooltip {:?} entered data area {collapsed_data:?}",
+        hovered.tooltip
+    );
+
+    // Moving into the empty middle of the plot clears axis hover chrome.
+    win.point(collapsed_data.center());
+    assert!(
+        win.app.chart_doc().axis_chrome.hovered.is_none(),
+        "axis hover chrome stayed up off the axis"
+    );
+}
+
+/// Inside the axis line's 8 px reach into the data area, hovering a mark yields
+/// to the mark (data readout, no axis chrome), while hovering an empty gap
+/// shows the axis line's tint, bar and tooltip — all drawn strictly outside the
+/// data area.
+#[test]
+fn hovering_the_axis_lines_reach_respects_marks_and_draws_nothing_inside_data() {
+    let mut win = Window::open();
+    let data = hero_data_rect(&win);
+    let (on_mark, off_mark) = win.dot_and_gap_on_x_line();
+
+    win.point(on_mark);
+    assert!(
+        win.app.chart_doc().hover_readout.is_some(),
+        "fixture check: dot at {on_mark:?} raises data readout"
+    );
+    assert!(
+        win.app.chart_doc().axis_chrome.hovered.is_none(),
+        "a mark in the line's reach must suppress axis hover chrome"
+    );
+
+    win.point(off_mark);
+    assert!(win.app.chart_doc().hover_readout.is_none());
+    let hovered = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .hovered
+        .clone()
+        .expect("an empty gap in x line's reach shows line hover chrome");
+    assert_eq!(
+        (hovered.channel, hovered.part),
+        (Channel::X, AxisPart::Line)
+    );
+    assert!(
+        !overlaps_interior(hovered.tint, data)
+            && !overlaps_interior(hovered.bar, data)
+            && !overlaps_interior(hovered.tooltip, data),
+        "line reach hover drew inside data area {data:?}: {hovered:?}"
+    );
+}
+
+/// Opening x's or y's shelf list draws the 2 px channel-hue marker along that
+/// axis line's outer edge across every tab (columns, settings and set), moves
+/// to the other axis when switched, hides for colour (which rings the legend),
+/// and clears on Esc.
+#[test]
+fn opening_an_axis_list_draws_the_axis_marker_and_clears_on_close() {
+    let mut win = Window::open();
+    let data = hero_data_rect(&win);
+    assert!(win.app.chart_doc().axis_chrome.open_marker.is_none());
+
+    // Open x's list on columns, then step through settings and set.
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.settle();
+    for tab in [ListTab::Columns, ListTab::Settings, ListTab::Set] {
+        assert_eq!(win.list().map(|l| l.tab()), Some(tab));
+        let (ch, bar) = win
+            .app
+            .chart_doc()
+            .axis_chrome
+            .open_marker
+            .unwrap_or_else(|| panic!("x marker missing on {tab:?}"));
+        assert_eq!(ch, Channel::X);
+        assert!(!overlaps_interior(bar, data));
+        assert!((bar.height() - brightfield_shell::chart_item::AXIS_BAR_WIDTH).abs() < 0.01);
+        assert!((bar.top() - data.bottom()).abs() < 0.5);
+        if tab != ListTab::Set {
+            win.press(egui::Key::Tab);
+            win.settle();
+        }
+    }
+
+    // Clicking y's title moves the marker to y's outer edge.
+    let y_title = win.part(Channel::Y, AxisPart::Title);
+    win.click(y_title);
+    let (ch, bar) = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .open_marker
+        .expect("y marker after clicking y title");
+    assert_eq!(ch, Channel::Y);
+    assert!(!overlaps_interior(bar, data));
+    assert!((bar.width() - brightfield_shell::chart_item::AXIS_BAR_WIDTH).abs() < 0.01);
+    assert!((bar.right() - data.left()).abs() < 0.5);
+
+    // Closing the list clears the axis marker.
+    for _ in 0..3 {
+        win.press(egui::Key::Escape);
+    }
+    win.settle();
+    assert!(win.list().is_none());
+    assert!(win.app.chart_doc().axis_chrome.open_marker.is_none());
+}
+
+/// Without a shelf band (presentation / captures) or on a non-live published
+/// dashboard, no axis hover tint, bar, tooltip or open-list marker is drawn.
+#[test]
+fn no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard() {
+    let mut win = Window::open();
+    let x_labels = win.part(Channel::X, AxisPart::Labels);
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.settle();
+    assert!(win.app.chart_doc().axis_chrome.open_marker.is_some());
+
+    win.app.set_shelf_band_drawn(false);
+    win.point(x_labels);
+    assert!(
+        win.app.chart_doc().axis_chrome.hovered.is_none(),
+        "hover chrome drew with shelf band off"
+    );
+    assert!(
+        win.app.chart_doc().axis_chrome.open_marker.is_none(),
+        "open marker drew with shelf band off"
+    );
+
+    let mut published = Window::over(crossfilter_boot(false));
+    let at = published.part(Channel::X, AxisPart::Labels);
+    published.point(at);
+    assert!(
+        published.app.chart_doc().axis_chrome.hovered.is_none(),
+        "hover chrome drew on a published/non-live dashboard"
+    );
+    assert!(
+        published.app.chart_doc().axis_chrome.open_marker.is_none(),
+        "open marker drew on a published/non-live dashboard"
+    );
+}
+
+fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+    match shape {
+        egui::Shape::Rect(r) => out.push(r.clone()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_rects(s, out)),
+        _ => {}
+    }
+}
+
+/// Inspects the actual painted `egui` shapes on a frame where x's list is open
+/// and the pointer hovers y's title: x's teal open-list bar, y's violet hover
+/// bar and y's violet tint are all painted in their exact channel colours at
+/// the recorded rects, and none of them enter the plot's data area.
+#[test]
+fn painted_shapes_carry_both_open_marker_and_hover_chrome_in_channel_hues() {
+    use brightfield_workbench::channel::{hue, tint};
+    use brightfield_workbench::chrome;
+
+    let mut win = Window::open();
+    let data = hero_data_rect(&win);
+
+    // Open x's list so x carries its teal open-list marker.
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.settle();
+
+    // Hover y's title while x's list stays open.
+    let y_title = win.part(Channel::Y, AxisPart::Title);
+    win.point(y_title);
+    let out = win.run(Vec::new());
+
+    let mut rects = Vec::new();
+    for clipped in &out.shapes {
+        collect_rects(&clipped.shape, &mut rects);
+    }
+
+    let (open_ch, open_bar) = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .open_marker
+        .expect("x open marker recorded");
+    assert_eq!(open_ch, Channel::X);
+    let hovered = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .hovered
+        .clone()
+        .expect("y hover recorded");
+    assert_eq!(
+        (hovered.channel, hovered.part),
+        (Channel::Y, AxisPart::Title)
+    );
+
+    let x_hue = chrome::colour(hue(ShelfChannel::X, Mode::Light));
+    let y_hue = chrome::colour(hue(ShelfChannel::Y, Mode::Light));
+    let y_tint = chrome::colour(tint(ShelfChannel::Y, Mode::Light));
+
+    assert!(
+        rects.iter().any(|r| r.fill == x_hue
+            && (r.rect.min - open_bar.min).length() < 0.5
+            && (r.rect.max - open_bar.max).length() < 0.5),
+        "painted shapes missing x open-list bar in x's hue at {open_bar:?}"
+    );
+    assert!(
+        rects.iter().any(|r| r.fill == y_hue
+            && (r.rect.min - hovered.bar.min).length() < 0.5
+            && (r.rect.max - hovered.bar.max).length() < 0.5),
+        "painted shapes missing y hover bar in y's hue at {:?}",
+        hovered.bar
+    );
+    assert!(
+        rects.iter().any(|r| r.fill == y_tint
+            && (r.rect.min - hovered.tint.min).length() < 0.5
+            && (r.rect.max - hovered.tint.max).length() < 0.5),
+        "painted shapes missing y hover tint at {:?}",
+        hovered.tint
+    );
+    for painted in [open_bar, hovered.bar, hovered.tint, hovered.tooltip] {
+        assert!(
+            !overlaps_interior(painted, data),
+            "painted axis chrome {painted:?} entered data area {data:?}"
+        );
+    }
+}
+
+/// When the navigator rail is shut and a floating shelf card covers part of the
+/// y axis, hovering on the card over that part of the axis does not bleed
+/// through to show axis hover chrome.
+#[test]
+fn a_floating_shelf_card_occludes_axis_hover_behind_it() {
+    let mut win = Window::open();
+    let collapse = win
+        .app
+        .rail_collapse_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("navigator rail collapse control")
+        .center();
+    win.click(collapse);
+    win.settle();
+
+    // Open mark's card (the leftmost cell, hanging directly over the y axis).
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::M, "m");
+    win.settle();
+    let card = win
+        .app
+        .shelf_card_drawn()
+        .expect("hung shelf card drew")
+        .rect;
+
+    // Pick a point on y's line strip (outside the data area) covered by the card.
+    let y_axis = win.hero().axes.y.expect("y drew an axis");
+    let tile = win.tile_origin();
+    let y_line_outer = egui::Rect::from_min_max(
+        tile + egui::vec2(y_axis.line.x0 as f32, y_axis.line.y0 as f32),
+        egui::pos2(hero_data_rect(&win).left(), tile.y + y_axis.line.y1 as f32),
+    );
+    let overlap = card.intersect(y_line_outer);
+    assert!(
+        overlap.is_positive(),
+        "fixture check: hung card {card:?} must overlap y line {y_line_outer:?}"
+    );
+    let covered = overlap.center();
+    win.point(covered);
+    assert!(
+        win.app.chart_doc().axis_chrome.hovered.is_none(),
+        "axis hover bled through hung shelf card at {covered:?}"
+    );
 }
