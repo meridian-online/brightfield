@@ -3005,9 +3005,7 @@ fn collect_input_nodes_in<'a>(
 
 /// Positioned input widgets joined to their AST nodes: `(rect, &Input)` per
 /// composition-level input. This is the app-facing view — build a
-/// `SliderBinding` (in `brightfield-ui`, which depends on this crate, so it
-/// cannot be linked from here) from each `&Input` and host a widget at its
-/// `rect`.
+/// widget binding from each `&Input` and host a widget at its `rect`.
 #[must_use]
 pub fn placed_input_nodes(spec: &Spec, viewport: Rect) -> Vec<(Rect, &Input)> {
     let placed = placed_inputs(spec, viewport);

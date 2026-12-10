@@ -6009,11 +6009,7 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// mark on an unprojected plot draws the plate carrée, which
 /// `MarkProjection::of` supplies, and beside a layer that binds x and y it draws
 /// in that layer's scales rather than fitting its own
-/// ([`ChannelMap::draws_in_plot_scales`]). That a geo mark and a dot mark on one plot
-/// draw in the same coordinate system is held by
-/// `the_land_is_drawn_where_the_orthographic_puts_it` and
-/// `an_earthquake_lands_where_the_orthographic_puts_it` (brightfield-ui's
-/// `vendored_globe_one_coordinate_system`), over the vendored globe spec.
+/// ([`ChannelMap::draws_in_plot_scales`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GeoRenderer {
     /// Sequential scheme for a numeric `fill:` choropleth (default viridis).

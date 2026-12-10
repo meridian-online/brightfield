@@ -3092,8 +3092,8 @@ impl LiveDashboard {
     /// A `Predicate::Point` with no values and an empty `Predicate::Or` both
     /// render as `FALSE`, so the question is whether a gesture can make one:
     /// it cannot. Every structured point a click produces carries exactly one
-    /// value — `chart_item`'s band-scale resolution and `brightfield_ui`'s
-    /// `point_to_structured` each build a one-element `values` — nothing
+    /// value — `chart_item`'s band-scale resolution builds a one-element
+    /// `values` — nothing
     /// removes a value from a held clause, and `compile_selection` returns
     /// `TRUE` rather than an empty `Or`/`And` when a selection has no live
     /// contributor. If some future producer ever did hold one, `$name = FALSE`

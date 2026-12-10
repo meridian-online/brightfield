@@ -123,7 +123,7 @@ pub fn open_in_memory_default_user_agent(
 /// batch per mark, holding EVERY materialised row — never just the first chunk.
 ///
 /// Uses duckdb's bundled Arrow so callers in crates without a direct `arrow`
-/// dependency (e.g. `brightfield-ui`) can assemble re-execution results.
+/// dependency can assemble re-execution results.
 ///
 /// # Errors
 ///
@@ -405,9 +405,8 @@ use crate::facts::{
 /// with the batches it produced, or the error that stopped it.
 ///
 /// Named because the bare tuple is the return element of every propagate/
-/// dispatch entry point in this crate and of every widget dispatcher in
-/// `brightfield-ui`; spelling it out inline obscured that they are the same
-/// thing.
+/// dispatch entry point in this crate; spelling it out inline obscured that
+/// they are the same thing.
 pub type DispatchResult = (usize, Result<Vec<RecordBatch>, EngineError>);
 
 /// Result of loading a spec into a session.

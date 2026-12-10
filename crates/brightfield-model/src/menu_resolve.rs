@@ -12,11 +12,11 @@
 //! only a per-input resolution FAILURE skips its widget — isolated, every
 //! other widget and plot unaffected (the profile precedent).
 
+use crate::menu::{MenuBinding, MenuStyle};
 use brightfield_engine::Session;
 use brightfield_spec::ast::Spec;
 use brightfield_spec::layout::{placed_input_nodes, Rect};
 use brightfield_spec::vocab::InputKind;
-use brightfield_ui::{MenuBinding, MenuStyle};
 
 /// Cap on derived option lists (decisions_locked): beyond it the list
 /// truncates with a runtime Log Warning — no scrollable popup in v1.
@@ -141,7 +141,7 @@ pub fn resolve_menu_placements(
                     binding.param_name,
                     current
                         .as_ref()
-                        .map(brightfield_ui::option_label)
+                        .map(crate::menu::option_label)
                         .unwrap_or_default()
                 ));
                 binding.style = MenuStyle::Menu;

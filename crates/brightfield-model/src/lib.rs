@@ -21,6 +21,8 @@
 //! - [`log_model`] — the append-only reload/save feedback log (and the
 //!   notification [`log_model::Severity`] vocabulary it shares with the
 //!   reload-feedback router below).
+//! - [`menu`] — a menu-family widget's binding (param, style, options)
+//!   built from an `input: menu` node, and its option labels.
 //! - [`menu_resolve`] — resolving `input: menu` specs into launch-fixed
 //!   widget placements.
 //! - [`palette_history_file`] — the palette's frecency kept between
@@ -32,6 +34,8 @@
 //! - [`shell_model`] — panel identities, default dock geometry, the
 //!   initial-window-size formula, and the presentation-mode visibility
 //!   mapping.
+//! - [`workspace`] — the authoring/presentation mode machine and the framed
+//!   window formula.
 //! - [`spec_save`] — the spec editor's save intelligence: the atomic
 //!   temp+rename write, the two-writer conflict guard, and the pristine-
 //!   buffer reseed/commit gates. Bytes in, bytes out — no spec type, no
@@ -41,6 +45,7 @@ pub mod arg_collector;
 pub mod boot;
 pub mod dock_state_file;
 pub mod log_model;
+pub mod menu;
 pub mod menu_resolve;
 pub mod palette_history_file;
 pub mod panel_capture;
@@ -48,3 +53,4 @@ pub mod profile_model;
 pub mod reload_feedback;
 pub mod shell_model;
 pub mod spec_save;
+pub mod workspace;

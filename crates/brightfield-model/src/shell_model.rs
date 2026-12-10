@@ -7,12 +7,11 @@
 //! translation shim over this module. No UI-framework import may
 //! enter this file (semantic-layer rule).
 //!
-//! [`PresentationMode`] itself stays in `brightfield_ui::workspace` (the
-//! framework-free machine, deliberately unmoved); this module only maps it
-//! onto the dock shell: which panels report `visible()` and whether the
+//! [`PresentationMode`] itself lives in [`crate::workspace`]; this module
+//! only maps it onto the dock shell: which panels report `visible()` and whether the
 //! authoring docks are open.
 
-use brightfield_ui::{framed_window_size, PresentationMode};
+use crate::workspace::{framed_window_size, PresentationMode};
 
 /// The canvas panel's stable serialisation name. Once persisted layouts
 /// exist this must never change (it keys panel deserialisation).
