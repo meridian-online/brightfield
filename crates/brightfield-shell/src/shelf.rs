@@ -6437,6 +6437,8 @@ mod paint_words_tests {
     fn a_warning_triangle_and_a_scaled_word_keep_their_marks_too() {
         for scale in [None, Some("sqrt")] {
             let narrowest = narrowest(false, true, scale);
+            // The word and the triangle together need more than 88.
+            assert!(narrowest < 88.0, "narrowest {narrowest} for {scale:?}");
             for width in (narrowest as i32..300).map(|w| w as f32) {
                 assert!(
                     mark_drawn(width, false, true, scale),
