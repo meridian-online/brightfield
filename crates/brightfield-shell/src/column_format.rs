@@ -2,13 +2,14 @@
 //! section and kept in the column's record as its `prefer`, over FineType's default.
 //!
 //! The representation rule ([`crate::representation::representation_of`]) already reads a
-//! recorded preference on every surface: a generated tile's axis, the grid's cells and the
-//! tooltip. This module is the control that writes one. The section's drop-down lists a few formats for
-//! the column's kind of value, each printed on the column's own greatest value so the analyst sees
-//! what they are choosing, and *FineType's default*, which clears the preference. The window
-//! writes the choice into the record the open file is read with
-//! ([`crate::data_file::set_preference`]) and reads the file again, so every surface is drawn
-//! from the record as it now stands.
+//! recorded preference for a generated tile's axis, the grid's cells and the tooltip. This module
+//! is the control that writes one. The section's drop-down lists a few formats for the column's
+//! kind of value, each printed on the column's own greatest value so the analyst sees what they
+//! are choosing, and *FineType's default*, which clears the preference. The window writes the
+//! choice into the record the open file is read with ([`crate::data_file::set_preference`]) and
+//! reads the file again, so the tiles, the grid and the tooltip are drawn from the record as it
+//! now stands (`a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_chosen_again`
+//! in `tests/column_format.rs`).
 
 use std::cell::RefCell;
 use std::rc::Rc;

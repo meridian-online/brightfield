@@ -932,7 +932,7 @@ fn column_body(
 pub const FORMAT_CAPTION: &str = "format";
 
 /// The Column section's format row: [`FORMAT_CAPTION`], then a drop-down showing the row of
-/// `offer` in use and listing them all. Answers the row a click chose, when it is not the one in
+/// `offer` in use, which opens on the offer's rows. Answers the row a click chose, when it is not the one in
 /// use.
 fn format_row(
     ui: &mut egui::Ui,
