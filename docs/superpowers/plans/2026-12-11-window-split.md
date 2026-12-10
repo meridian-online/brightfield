@@ -105,10 +105,10 @@ Read what remains in `window.rs`. Move any remaining group that has a home in th
 
 ## Task 10: tests and prose that name `window.rs`
 
-1. Find tests that read source text: `grep -rn "src/window" crates/*/tests xtask scripts` and `grep -rln "include_str!\|read_to_string" crates/brightfield-shell/tests`. For each that scans `window.rs` (`token_discipline.rs`, `rail_entry_ids.rs` and any other), make it scan `src/window.rs` and every file under `src/window/`. Show each still fails on a planted violation in a moved module, then remove the plant.
+1. `token_discipline.rs` (`rs_files`) and `rail_entry_ids.rs` (`production_sources`) already walk `src/` recursively; do not narrow them. Find what is keyed to the path instead: `grep -rn "window\.rs" crates/*/tests xtask scripts`. That is each allowlist's path suffixes, and `token_discipline.rs`'s assertions that pass the literal `"src/window.rs"` (`window_rs_allows_no_hand_rolled_overlays` and the two beside it). Make each hold for `src/window.rs` and every file under `src/window/`. For `window_rs_allows_no_hand_rolled_overlays`, show it fails when an allowlist entry admits a line in a moved module, then remove the plant. If the search finds a scanner that reads one named file, give it the same treatment.
 2. Correct comments and `docs/` pages that cite `window.rs` with a line number or name an item as living in `window.rs` when it has moved (`grep -rn "window\.rs" crates docs`), per the spec.
 
-Verification: the scanning tests pass, and each failed on its plant; citations passes.
+Verification: `cargo test -p brightfield-shell --test token_discipline --test rail_entry_ids` passes, the path-keyed assertion failed on its plant, and citations passes.
 
 ## Task 11: the 24 `too_many_arguments` suppressions
 

@@ -17,7 +17,7 @@ Ten source files are over 5,000 lines, measured at `54d1992d`:
 | `crates/brightfield-shell/src/pipeline.rs` | 6,001 |
 | `crates/brightfield-spec/src/parse.rs` | 5,859 |
 
-There are also 55 `#[allow(clippy::too_many_arguments)]` attributes under `crates/*/src`, 24 of them in `window.rs`.
+There are also 58 `#[allow(clippy::too_many_arguments)]` attributes under `crates/*/src`, 24 of them in `window.rs`.
 
 A file this size is slow to review, conflicts whenever two branches touch it, and costs a reader (a person or a coding agent) far more than the part they came for. `window.rs` is the worst case: one `impl MeridianApp` block runs for 22,000 lines and holds 723 methods, with a further 11,000 lines of types, constants and free functions around it. Nine modules already sit in `crates/brightfield-shell/src/window/`, so the way to split it is set and unfinished.
 
@@ -43,12 +43,14 @@ The work is a series of pull requests, one stage each, so each is reviewable as 
 | Stage | Files | Suppressions removed |
 | --- | --- | --- |
 | 1 (this branch) | `brightfield-shell/src/window.rs` | 24 |
-| 2 | `brightfield-render/src/mark.rs` by mark kind, `scale.rs` by scale kind | 3 in `mark.rs`, 8 in `scene.rs` |
+| 2 | `brightfield-render/src/mark.rs` by mark kind, `scale.rs` by scale kind | 3 in `mark.rs`, 7 in `scene.rs` |
 | 3 | `brightfield-engine/src/lib.rs` | 3 in `preview.rs` |
 | 4 | `brightfield-shell/src/protocol.rs` | 1 there, 1 in `share_protocol.rs` |
 | 5 | `brightfield-shell/src/app.rs`, `pipeline.rs`, `shelf.rs` | 5 in `pipeline.rs` |
 | 6 | `brightfield-spec/src/layout.rs`, `parse.rs` | none |
 | 7 | none split | the remaining 14, listed below |
+
+An attribute that allows a second lint beside `too_many_arguments` (the one in `protocol.rs` also allows `fn_params_excessive_bools`) keeps the other lint when this one goes.
 
 The remaining suppressions for stage 7 are `capture.rs` (7), `column_list.rs` (3), `data_grid.rs` (1), `brightfield-workbench/src/persist.rs` (1), `brightfield-sql/src/lower.rs` (1) and `brightfield-bench/src/frames.rs` (1), 14 in all.
 
@@ -70,7 +72,7 @@ These rules hold for every stage.
 
 **Unit tests stay with what they test** when a test names one module's items, and stay in the parent's `mod tests` otherwise.
 
-**Tests that read source text follow the code.** A test that scans `src/window.rs` as text (a token allowlist, an id sweep) scans the modules under `src/window/` too, or it would pass over code it used to check.
+**Tests keyed to a file's path follow the code.** The tests that read source text (`token_discipline.rs`, `rail_entry_ids.rs`) walk every file under `src/`, so they read a new module without being told to. What a move can empty is an entry keyed by path: an allowlist's path suffix, or an assertion made about `"src/window.rs"` by name. Each such entry is made to hold for the modules the code moved to, so a rule that covered `window.rs` covers `window/*.rs`.
 
 **A path in a comment or a doc follows the code.** A comment or `docs/` page that names a file and line of a split file is corrected to the item's new home, or to the item's name where a line number added nothing.
 
