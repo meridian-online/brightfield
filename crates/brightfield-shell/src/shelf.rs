@@ -734,6 +734,34 @@ pub fn cell_key(channel: ShelfChannel) -> &'static str {
         .map_or("?", |b| b.keystrokes)
 }
 
+/// The key that hands keyboard focus from the canvas to the shelf band: the
+/// registry's Workspace binding for `set-channel`.
+#[must_use]
+pub fn enter_key() -> &'static str {
+    shelf_keys()
+        .rows()
+        .iter()
+        .find(|b| b.context == BindingContext::Workspace && b.longname == "set-channel")
+        .map_or("?", |b| b.keystrokes)
+}
+
+/// The key that turns an open shelf list between its columns, settings and set
+/// tabs: the registry's Shelf binding for `turn-shelf-list`, formatted for a
+/// keycap.
+#[must_use]
+pub fn turn_list_key() -> &'static str {
+    let raw = shelf_keys()
+        .rows()
+        .iter()
+        .find(|b| b.context == BindingContext::Shelf && b.longname == "turn-shelf-list")
+        .map_or("?", |b| b.keystrokes);
+    if raw == "tab" {
+        "Tab"
+    } else {
+        raw
+    }
+}
+
 /// The registry's bindings, projected into the table that resolves a keystroke
 /// in a dispatch context. Built once: the registry is data.
 fn shelf_keys() -> &'static ResolutionTable {

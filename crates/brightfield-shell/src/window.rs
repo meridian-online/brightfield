@@ -9182,6 +9182,7 @@ impl MeridianApp {
         self.charts.doc.axis_targets_live = false;
         self.charts.doc.colour_list_open = false;
         self.charts.doc.axis_list_open = None;
+        self.charts.doc.shelf_holds_keys = false;
         self.charts.doc.axis_row_values = Default::default();
         self.charts.doc.axis_chrome = Default::default();
 
@@ -31165,6 +31166,7 @@ fn carve_shelf_band(
         Some(ShelfChannel::Y) => Some(brightfield_render::channel::Channel::Y),
         _ => None,
     };
+    charts.doc.shelf_holds_keys = charts.shelf.holds;
     charts.shelf.tile = title.to_string();
     egui::Rect::from_min_max(egui::pos2(body.left(), body.top() + height), body.max)
 }

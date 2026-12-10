@@ -1401,8 +1401,14 @@ fn axis_part_tint_rect(
 }
 
 /// Action label and keystroke chip text for hovering `part` on `channel`.
+///
+/// When the shelf does not yet hold keyboard focus, prefixes the registry's
+/// `set-channel` key (`e`) so following the chip from the canvas opens the
+/// axis's settings instead of triggering Workspace's `x` (`cycle-axis-lock`) or
+/// `y` (`yank-address`).
 fn axis_tooltip_text(
     values: &AxisRowValues,
+    shelf_holds_keys: bool,
     channel: Channel,
     part: AxisPart,
 ) -> Option<(String, String)> {
@@ -1413,7 +1419,13 @@ fn axis_tooltip_text(
     } else {
         format!("{row} \u{00b7} {value}")
     };
-    let keys = format!("{} Tab", crate::shelf::cell_key(shelf_ch));
+    let cell = crate::shelf::cell_key(shelf_ch);
+    let turn = crate::shelf::turn_list_key();
+    let keys = if shelf_holds_keys {
+        format!("{cell} {turn}")
+    } else {
+        format!("{} {cell} {turn}", crate::shelf::enter_key())
+    };
     Some((action, keys))
 }
 
@@ -1609,8 +1621,12 @@ fn draw_axis_chrome(
             painter.rect_filled(bar, 0.0, chrome::colour(shelf_channel::hue(shelf_ch, mode)));
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if let Some((action, keys)) = axis_tooltip_text(&doc.axis_row_values, hit.channel, hit.part)
-        {
+        if let Some((action, keys)) = axis_tooltip_text(
+            &doc.axis_row_values,
+            doc.shelf_holds_keys,
+            hit.channel,
+            hit.part,
+        ) {
             let tip_size = estimate_axis_tooltip_size(ui, &action, &keys);
             let screen = ui.ctx().content_rect();
             let (align, pos) = axis_tooltip_anchor(

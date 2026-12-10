@@ -1529,6 +1529,11 @@ pub struct ChartDoc {
     /// frame with [`Self::axis_targets_live`] and set with it where the shelf band
     /// is carved.
     pub axis_list_open: Option<brightfield_render::channel::Channel>,
+    /// Whether the shelf band currently holds keyboard focus (`e` pressed or a
+    /// shelf list open), so axis action tooltips omit the `e` shelf-entry prefix
+    /// once the shelf already owns `x` and `y`. Cleared at the head of each
+    /// frame with [`Self::axis_targets_live`].
+    pub shelf_holds_keys: bool,
     /// Current values of the three settings rows reachable from the hero's x and
     /// y axes (`title`, `format`, `range`), read from the shelf's settings on
     /// frames that draw the shelf band.
@@ -2078,6 +2083,7 @@ impl ChartDoc {
             axis_targets_live: false,
             colour_list_open: false,
             axis_list_open: None,
+            shelf_holds_keys: false,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
             axis_request: None,
@@ -2187,6 +2193,7 @@ impl ChartDoc {
             axis_targets_live: false,
             colour_list_open: false,
             axis_list_open: None,
+            shelf_holds_keys: false,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
             axis_request: None,
@@ -2353,6 +2360,7 @@ impl ChartDoc {
         self.axis_targets_live = false;
         self.colour_list_open = false;
         self.axis_list_open = None;
+        self.shelf_holds_keys = false;
         self.axis_row_values = AxisRowValues::default();
         self.axis_chrome = AxisChromeDrawn::default();
         // The watch list described the replaced document's files, and any

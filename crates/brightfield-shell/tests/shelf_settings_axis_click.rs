@@ -589,9 +589,13 @@ fn overlaps_interior(a: egui::Rect, b: egui::Rect) -> bool {
 #[test]
 fn hovering_each_part_of_x_and_y_draws_tint_bar_and_tooltip_outside_data_area() {
     let mut win = Window::open();
+    // Leave the shelf band so the canvas holds focus at rest.
+    win.press(egui::Key::Escape);
+    win.settle();
+    assert!(!win.app.chart_doc().shelf_holds_keys);
     let data = hero_data_rect(&win);
 
-    for (channel, expected_keys) in [(Channel::X, "x Tab"), (Channel::Y, "y Tab")] {
+    for (channel, expected_keys) in [(Channel::X, "e x Tab"), (Channel::Y, "e y Tab")] {
         for (part, expected_row) in [
             (AxisPart::Title, TITLE_ROW),
             (AxisPart::Labels, FORMAT_ROW),
@@ -981,4 +985,84 @@ fn a_floating_shelf_card_occludes_axis_hover_behind_it() {
         win.app.chart_doc().axis_chrome.hovered.is_none(),
         "axis hover bled through hung shelf card at {covered:?}"
     );
+}
+
+/// Following the key sequence printed on an axis tooltip from the canvas opens
+/// that axis's settings list without changing the chart's axis lock; once the
+/// shelf already holds focus, the chip drops the leading `e` and still opens
+/// the axis's settings.
+#[test]
+fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
+    for (channel, shelf_ch) in [(Channel::X, ShelfChannel::X), (Channel::Y, ShelfChannel::Y)] {
+        let mut win = Window::open();
+        // Leave the shelf band so the canvas holds focus and `x` is axis-lock.
+        win.press(egui::Key::Escape);
+        win.settle();
+        assert!(!win.app.chart_doc().shelf_holds_keys);
+        let lock_before = win.app.chart_doc().axis_lock;
+        let at = win.part(channel, AxisPart::Labels);
+        win.point(at);
+        let keys = win
+            .app
+            .chart_doc()
+            .axis_chrome
+            .hovered
+            .as_ref()
+            .expect("hovering labels drew tooltip")
+            .keys
+            .clone();
+        assert_eq!(
+            keys,
+            if channel == Channel::X {
+                "e x Tab"
+            } else {
+                "e y Tab"
+            }
+        );
+        for token in keys.split_whitespace() {
+            match token {
+                "e" => win.type_letter(egui::Key::E, "e"),
+                "x" => win.type_letter(egui::Key::X, "x"),
+                "y" => win.type_letter(egui::Key::Y, "y"),
+                "Tab" => win.press(egui::Key::Tab),
+                other => panic!("unexpected key token {other:?} in axis tooltip {keys:?}"),
+            }
+        }
+        win.settle();
+        assert_eq!(
+            win.app.chart_doc().axis_lock,
+            lock_before,
+            "following {keys:?} for {channel:?} changed axis_lock"
+        );
+        let list = win.list().expect("following tooltip keys opened the list");
+        assert_eq!(list.channel(), shelf_ch);
+        assert_eq!(list.tab(), ListTab::Settings);
+    }
+
+    // Once the shelf holds focus (`e`), hovering x omits the leading `e` and
+    // following those keys also opens x's settings.
+    let mut win = Window::open();
+    win.press(egui::Key::Escape);
+    win.settle();
+    win.type_letter(egui::Key::E, "e");
+    win.settle();
+    assert!(win.app.chart_doc().shelf_holds_keys);
+    let x_labels = win.part(Channel::X, AxisPart::Labels);
+    win.point(x_labels);
+    let keys = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .hovered
+        .as_ref()
+        .expect("hovering x labels with shelf focused drew tooltip")
+        .keys
+        .clone();
+    assert_eq!(keys, "x Tab");
+    win.type_letter(egui::Key::X, "x");
+    win.press(egui::Key::Tab);
+    win.settle();
+    let list = win.list().expect("following x Tab opened x's list");
+    assert_eq!(list.channel(), ShelfChannel::X);
+    assert_eq!(list.tab(), ListTab::Settings);
 }
