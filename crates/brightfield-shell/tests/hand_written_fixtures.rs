@@ -156,3 +156,86 @@ fn runnable_shapes_succeed_and_only_refused_fails_order_validation() {
         "refused fixture must be rejected before starting a run"
     );
 }
+
+/// Running a Protocol with a `parquet_export` step twice with nothing changed
+/// skips the export as current on the second run; the exported file keeps its
+/// `Dataset` kind and has no issue on both runs.
+#[test]
+fn a_rerun_that_skips_an_export_as_current_keeps_its_dataset_kind() {
+    let dir = hand_written::fixture("op_fetch_and_export");
+    let db = tempfile::TempDir::new().expect("temp db dir");
+
+    let first = run_pinned_arc(dir.path(), db.path(), &["run"]);
+    assert!(
+        first.status.success(),
+        "first arc run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_view =
+        brightfield_shell::run::records_newest_first(dir.path(), "op_fetch_and_export")
+            .next()
+            .expect("first run wrote a contract record");
+
+    let dest_id = "file.op_fetch_and_export.build/orders.parquet";
+    assert_eq!(
+        first_view.steps["export_parquet"].state,
+        brightfield_protocol::contract::StepState::Success,
+        "first run executes export_parquet"
+    );
+    assert_eq!(
+        first_view.graph.nodes[dest_id].kind,
+        brightfield_protocol::AssetKind::Dataset,
+        "first run marks the terminal export as Dataset"
+    );
+    assert!(first_view.assets[dest_id].materialized);
+    assert!(!first_view.assets[dest_id].in_place);
+    assert_eq!(first_view.graph.nodes[dest_id].issue, None);
+
+    let second = run_pinned_arc(dir.path(), db.path(), &["run"]);
+    assert!(
+        second.status.success(),
+        "second arc run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let runs: Vec<_> =
+        brightfield_shell::run::records_newest_first(dir.path(), "op_fetch_and_export").collect();
+    assert_eq!(runs.len(), 2, "two runs wrote two contract records");
+    let second_view = runs
+        .into_iter()
+        .find(|view| view.run.run_id != first_view.run.run_id)
+        .expect("second run wrote a distinct run record");
+
+    let export_step = &second_view.steps["export_parquet"];
+    assert_eq!(
+        export_step.state,
+        brightfield_protocol::contract::StepState::Skipped,
+        "second run skips export_parquet as current (skip_reason={:?})",
+        export_step.skip_reason
+    );
+    assert!(
+        export_step
+            .skip_reason_kind()
+            .is_some_and(brightfield_protocol::SkipReason::proves_fresh),
+        "second run skip reason proves fresh (skip_reason={:?})",
+        export_step.skip_reason
+    );
+    assert!(
+        second_view.assets[dest_id].in_place,
+        "skipped-as-current export is marked in place"
+    );
+    assert!(
+        !second_view.assets[dest_id].materialized,
+        "second run did not rewrite the export"
+    );
+    assert_eq!(
+        second_view.graph.nodes[dest_id].issue, None,
+        "in-place export carries no issue"
+    );
+    assert_eq!(
+        second_view.graph.nodes[dest_id].kind,
+        brightfield_protocol::AssetKind::Dataset,
+        "export skipped as current must keep its Dataset kind"
+    );
+}
