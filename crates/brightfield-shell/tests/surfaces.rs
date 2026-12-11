@@ -76,7 +76,7 @@
 use std::path::PathBuf;
 
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::capture::{capture_png, capture_png_prepared};
+use brightfield_shell::capture::{capture_png, capture_png_prepared, WindowCapture};
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::compose_spec_in_mode;
 use brightfield_shell::protocol::load_protocol_offline;
@@ -1059,13 +1059,15 @@ impl OverlayCase {
                 let size = boot.window_size();
                 let out = scratch(&self.tag(mode, state));
                 capture_png_prepared(
-                    boot,
-                    brightfield_shell::startup::default_layout(),
-                    mode,
-                    SCALE,
-                    size,
-                    &out,
-                    Vec::new(),
+                    WindowCapture {
+                        boot,
+                        layout: brightfield_shell::startup::default_layout(),
+                        mode,
+                        scale: SCALE,
+                        size,
+                        out: &out,
+                        script: Vec::new(),
+                    },
                     prepare,
                 )
                 .unwrap_or_else(|e| panic!("capture {}: {e}", self.what));

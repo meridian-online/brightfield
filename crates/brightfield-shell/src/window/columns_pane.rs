@@ -660,13 +660,15 @@ pub(super) fn draw_list_columns_pane(
     let list_draw = crate::column_list::draw_column_list_planned(
         ui,
         plan,
-        profiles,
-        &tile_index,
+        &crate::column_list::ColumnListView {
+            columns: profiles,
+            tiles: &tile_index,
+            sort,
+            scale,
+            brush_enabled,
+            mode,
+        },
         open_columns,
-        sort,
-        scale,
-        brush_enabled,
-        mode,
     );
     let glyphs: Vec<crate::type_glyph::Glyph> = prepared.iter().map(|m| m.glyph).collect();
     record_column_list_draw(
@@ -806,13 +808,15 @@ fn draw_preview_column_list(
     let list_draw = crate::column_list::draw_column_list_planned(
         ui,
         &plan,
-        profiles,
-        &tile_index,
+        &crate::column_list::ColumnListView {
+            columns: profiles,
+            tiles: &tile_index,
+            sort,
+            scale,
+            brush_enabled: false,
+            mode,
+        },
         open_columns,
-        sort,
-        scale,
-        false,
-        mode,
     );
     record_column_list_draw(
         ui,

@@ -16,7 +16,7 @@ use crate::support::harness::{button, collect_text, housing};
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::data_grid::{
     show_table_sized, CellText, ColumnWidths, CursorDrawn, GridColumn, GridCursor, HeaderStyle,
-    RowGround, RowSource, SetWidths, TableCursor, TableDrawn, CURSOR_FOOT_HEIGHT,
+    RowGround, RowSource, SetWidths, TableCursor, TableDrawn, TableOptions, CURSOR_FOOT_HEIGHT,
     CURSOR_GROUND_OPACITY, CURSOR_RING_WIDTH, DATA,
 };
 use brightfield_shell::design::Mode;
@@ -388,10 +388,12 @@ fn a_selected_row_keeps_its_wash_and_the_ring_is_drawn_over_it() {
                 "selecting",
                 Mode::Light,
                 &mut source,
-                ColumnWidths::Declared,
-                HeaderStyle::Plain,
-                &SetWidths::new(),
-                Some(cursor),
+                TableOptions {
+                    widths: ColumnWidths::Declared,
+                    header: HeaderStyle::Plain,
+                    set: &SetWidths::new(),
+                    cursor: Some(cursor),
+                },
             ));
         });
         (drawn.expect("the table drew"), out.shapes)

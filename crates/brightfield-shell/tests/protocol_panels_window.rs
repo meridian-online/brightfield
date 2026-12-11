@@ -15,7 +15,7 @@ use agent_protocol::{copied_fixture, copied_fixture_in, ran_fixture, run_protoco
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
 use brightfield_render::Scale;
-use brightfield_shell::capture::capture_png_awaiting;
+use brightfield_shell::capture::{capture_png_awaiting, WindowCapture};
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol_panels::{
     strip_protocol_tables, with_protocol_tables, PanelProblem, ProtocolPanels,
@@ -252,13 +252,15 @@ fn the_co2_protocol_opens_as_two_tiles() {
     ));
     let mut bodies: Vec<egui::Rect> = Vec::new();
     let (w, h) = capture_png_awaiting(
-        boot,
-        default_layout(),
-        Mode::Light,
-        1.0,
-        DEFAULT_WINDOW,
-        &out,
-        Vec::new(),
+        WindowCapture {
+            boot,
+            layout: default_layout(),
+            mode: Mode::Light,
+            scale: 1.0,
+            size: DEFAULT_WINDOW,
+            out: &out,
+            script: Vec::new(),
+        },
         |_| {},
         |app| {
             bodies = app

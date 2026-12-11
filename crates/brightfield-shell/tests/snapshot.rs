@@ -146,13 +146,15 @@ fn capture_four_square(mode: Mode, name: &str) -> image::RgbaImage {
     std::fs::create_dir_all(out.parent().expect("a parent")).expect("the capture's folder");
     let mut cells = None;
     let (w, h) = brightfield_shell::capture::capture_png_staged(
-        boot,
-        brightfield_shell::startup::default_layout(),
-        mode,
-        1.0,
-        FOUR_SQUARE_WINDOW,
-        &out,
-        Vec::new(),
+        brightfield_shell::capture::WindowCapture {
+            boot,
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: FOUR_SQUARE_WINDOW,
+            out: &out,
+            script: Vec::new(),
+        },
         // The shelf band is authoring chrome a capture leaves out, and the
         // draft is drawn under it.
         |app| app.set_shelf_band_drawn(true),
@@ -314,13 +316,15 @@ fn capture_step_values(mode: Mode, narrow: bool, name: &str) -> image::RgbaImage
     // sentence when it refused, so a refusal fails here and not as a pixel diff.
     let mut answered: Option<Result<(), String>> = None;
     let (w, h) = brightfield_shell::capture::capture_png_awaiting(
-        boot,
-        brightfield_shell::startup::default_layout(),
-        mode,
-        1.0,
-        STEP_VALUES_WINDOW,
-        &out,
-        script,
+        brightfield_shell::capture::WindowCapture {
+            boot,
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: STEP_VALUES_WINDOW,
+            out: &out,
+            script,
+        },
         |app| app.set_runner(Some(operations::runner())),
         |app| match app.step_values_view() {
             // Nothing selected yet, so nothing to wait on.

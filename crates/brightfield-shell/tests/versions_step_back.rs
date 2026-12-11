@@ -778,13 +778,15 @@ fn capture_the_cursor(mode: Mode, name: &str) -> image::RgbaImage {
     // the chart file that Save wrote, so it replays only the frames after it.
     let frames = probe.frames[frames_before..].to_vec();
     let (w, h) = brightfield_shell::capture::capture_png_prepared(
-        boot,
-        brightfield_shell::startup::default_layout(),
-        mode,
-        1.0,
-        (1440.0, 900.0),
-        &out,
-        frames,
+        brightfield_shell::capture::WindowCapture {
+            boot,
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: (1440.0, 900.0),
+            out: &out,
+            script: frames,
+        },
         |app| {
             app.set_history(Some(store));
             app.set_versions_env(clock, Some(home));

@@ -720,10 +720,12 @@ pub fn show_table(
         salt,
         mode,
         source,
-        widths,
-        header,
-        &SetWidths::new(),
-        None,
+        TableOptions {
+            widths,
+            header,
+            set: &SetWidths::new(),
+            cursor: None,
+        },
     )
 }
 
@@ -731,26 +733,42 @@ pub fn show_table(
 /// is drawn at in place of its natural width. See [`DataGridItem`].
 pub type SetWidths = std::collections::BTreeMap<String, f32>;
 
+/// Column-width, header-style, reader-width, and cell-cursor options for
+/// [`show_table_sized`].
+pub struct TableOptions<'a> {
+    /// How column widths are chosen (`Declared` or `Natural`).
+    pub widths: ColumnWidths,
+    /// Plain single-row header or column statistics band.
+    pub header: HeaderStyle<'a>,
+    /// Reader-dragged column widths by column name.
+    pub set: &'a SetWidths,
+    /// Optional cell cursor state; `None` draws a non-pointable table.
+    pub cursor: Option<TableCursor>,
+}
+
 /// [`show_table`], with the widths a reader has set standing in for the natural
-/// width of the columns they name. [`ColumnWidths::Natural`] reads `set`; a
-/// declared table ignores it and is resized by `egui_table`'s own handle.
+/// width of the columns they name. [`ColumnWidths::Natural`] reads
+/// [`TableOptions::set`]; a declared table ignores it and is resized by
+/// `egui_table`'s own handle.
 ///
-/// And with the cell cursor `cursor`, where the caller has one: its cell
-/// ringed, its row and column on a quiet ground, its column's header with the
-/// focus ink along its foot, and a press on a cell reported back as
+/// And with the cell cursor [`TableOptions::cursor`], where the caller has one:
+/// its cell ringed, its row and column on a quiet ground, its column's header
+/// with the focus ink along its foot, and a press on a cell reported back as
 /// [`TableDrawn::pressed`]. Passed `None`, the table is drawn as the Steps
 /// sheet draws it.
-#[allow(clippy::too_many_arguments)]
 pub fn show_table_sized(
     ui: &mut egui::Ui,
     salt: &str,
     mode: Mode,
     source: &mut dyn RowSource,
-    widths: ColumnWidths,
-    header: HeaderStyle<'_>,
-    set: &SetWidths,
-    cursor: Option<TableCursor>,
+    options: TableOptions<'_>,
 ) -> TableDrawn {
+    let TableOptions {
+        widths,
+        header,
+        set,
+        cursor,
+    } = options;
     let binding = control::binding(spacing::ROW_DENSE);
     let stored = showing_stored(ui.ctx());
     let frame = header.frame(mode).map(|mut frame| {
@@ -3494,10 +3512,12 @@ impl DataGridItem {
                                 DATA.as_str(),
                                 mode,
                                 &mut source,
-                                ColumnWidths::Natural,
-                                header,
-                                set,
-                                Some(cursor),
+                                TableOptions {
+                                    widths: ColumnWidths::Natural,
+                                    header,
+                                    set,
+                                    cursor: Some(cursor),
+                                },
                             )
                         },
                     )
@@ -3806,10 +3826,12 @@ impl Item<ChartDoc> for DataGridItem {
                         DATA.as_str(),
                         mode,
                         source,
-                        ColumnWidths::Natural,
-                        header,
-                        set,
-                        Some(cursor),
+                        TableOptions {
+                            widths: ColumnWidths::Natural,
+                            header,
+                            set,
+                            cursor: Some(cursor),
+                        },
                     )
                 },
             )

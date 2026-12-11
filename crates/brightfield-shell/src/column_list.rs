@@ -669,51 +669,54 @@ fn draw_example_switch(
     response.clicked()
 }
 
+/// Borrowed table profiles, tile metadata, and view settings shared by
+/// [`draw_column_list`], [`draw_column_list_at`], and `draw_column_list_planned`.
+pub struct ColumnListView<'a, 't> {
+    /// Profiles of the table's columns.
+    pub columns: &'a [ColumnProfile],
+    /// Per-column tile metadata and omissions indexed by column name.
+    pub tiles: &'a TileIndex<'t>,
+    /// Active sort column and direction for the heading strip.
+    pub sort: GridSort,
+    /// Active scale choice for numeric histograms.
+    pub scale: GridScale,
+    /// Whether live sparklines accept brush drags.
+    pub brush_enabled: bool,
+    /// Light or dark theme mode.
+    pub mode: Mode,
+}
+
 /// Draw the sortable heading strip and scrollable column list at `scroll`
 /// inside `rect`, returning both [`ListOutcome`] and [`ColumnListDrawn`].
-#[allow(clippy::too_many_arguments)]
 pub fn draw_column_list_at(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    columns: &[ColumnProfile],
-    tiles: &TileIndex<'_>,
+    view: &ColumnListView<'_, '_>,
     order: &[usize],
     open: &mut BTreeSet<String>,
-    sort: GridSort,
-    scale: GridScale,
-    brush_enabled: bool,
     scroll: f32,
-    mode: Mode,
 ) -> ListDraw {
-    let mut plan = plan_list_layout(rect, columns, order, open, scroll);
+    let mut plan = plan_list_layout(rect, view.columns, order, open, scroll);
     plan.examples = shows_examples_in(ui.ctx(), plan.heading_rect);
-    draw_column_list_planned(
-        ui,
-        &plan,
-        columns,
-        tiles,
-        open,
-        sort,
-        scale,
-        brush_enabled,
-        mode,
-    )
+    draw_column_list_planned(ui, &plan, view, open)
 }
 
 /// Draw the sortable heading strip and scrollable column list from a
 /// precomputed [`ListPlan`], returning [`ListOutcome`] and [`ColumnListDrawn`].
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_column_list_planned(
     ui: &mut egui::Ui,
     plan: &ListPlan,
-    columns: &[ColumnProfile],
-    tiles: &TileIndex<'_>,
+    view: &ColumnListView<'_, '_>,
     open: &mut BTreeSet<String>,
-    sort: GridSort,
-    scale: GridScale,
-    brush_enabled: bool,
-    mode: Mode,
 ) -> ListDraw {
+    let ColumnListView {
+        columns,
+        tiles,
+        sort,
+        scale,
+        brush_enabled,
+        mode,
+    } = *view;
     let examples = plan.examples;
     let (sort_rect, example_switch) = split_example_switch(ui, plan.heading_rect);
     let (mut heading, clicked_sort) =
@@ -1057,33 +1060,14 @@ pub(crate) fn draw_column_list_planned(
 
 /// Draw the sortable column list inside `rect`, toggling clicked lines in `open`
 /// and returning [`ListOutcome`].
-#[allow(clippy::too_many_arguments)]
 pub fn draw_column_list(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    columns: &[ColumnProfile],
-    tiles: &TileIndex<'_>,
+    view: &ColumnListView<'_, '_>,
     order: &[usize],
     open: &mut BTreeSet<String>,
-    sort: GridSort,
-    scale: GridScale,
-    brush_enabled: bool,
-    mode: Mode,
 ) -> ListOutcome {
-    draw_column_list_at(
-        ui,
-        rect,
-        columns,
-        tiles,
-        order,
-        open,
-        sort,
-        scale,
-        brush_enabled,
-        0.0,
-        mode,
-    )
-    .outcome
+    draw_column_list_at(ui, rect, view, order, open, 0.0).outcome
 }
 
 #[cfg(test)]
@@ -1185,6 +1169,14 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
         let ctx = egui::Context::default();
 
+        let view = ColumnListView {
+            columns: &cols,
+            tiles: &tiles,
+            sort: GridSort::default(),
+            scale: GridScale::Auto,
+            brush_enabled: true,
+            mode: Mode::Light,
+        };
         let mut last = None;
         let _ = ctx.run_ui(
             egui::RawInput {
@@ -1192,19 +1184,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                last = Some(draw_column_list_at(
-                    ui,
-                    rect,
-                    &cols,
-                    &tiles,
-                    &order,
-                    &mut open,
-                    GridSort::default(),
-                    GridScale::Auto,
-                    true,
-                    0.0,
-                    Mode::Light,
-                ));
+                last = Some(draw_column_list_at(ui, rect, &view, &order, &mut open, 0.0));
             },
         );
         let first = last.take().expect("drawn");
@@ -1226,18 +1206,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    draw_column_list(
-                        ui,
-                        rect,
-                        &cols,
-                        &tiles,
-                        &order,
-                        &mut open,
-                        GridSort::default(),
-                        GridScale::Auto,
-                        true,
-                        Mode::Light,
-                    );
+                    draw_column_list(ui, rect, &view, &order, &mut open);
                 },
             );
         }
@@ -1256,19 +1225,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    last = Some(draw_column_list_at(
-                        ui,
-                        rect,
-                        &cols,
-                        &tiles,
-                        &order,
-                        &mut open,
-                        GridSort::default(),
-                        GridScale::Auto,
-                        true,
-                        0.0,
-                        Mode::Light,
-                    ));
+                    last = Some(draw_column_list_at(ui, rect, &view, &order, &mut open, 0.0));
                 },
             );
         }
@@ -1318,15 +1275,17 @@ mod tests {
                 drawn = Some(draw_column_list_at(
                     ui,
                     rect,
-                    &cols,
-                    &tiles,
+                    &ColumnListView {
+                        columns: &cols,
+                        tiles: &tiles,
+                        sort: GridSort::default(),
+                        scale: GridScale::Auto,
+                        brush_enabled: false,
+                        mode: Mode::Light,
+                    },
                     &order,
                     &mut open,
-                    GridSort::default(),
-                    GridScale::Auto,
-                    false,
                     0.0,
-                    Mode::Light,
                 ));
             },
         );
@@ -1368,15 +1327,17 @@ mod tests {
                     last = Some(draw_column_list_at(
                         ui,
                         rect,
-                        &cols,
-                        &tiles,
+                        &ColumnListView {
+                            columns: &cols,
+                            tiles: &tiles,
+                            sort: GridSort::default(),
+                            scale: GridScale::Auto,
+                            brush_enabled: true,
+                            mode: Mode::Light,
+                        },
                         &[0],
                         &mut open,
-                        GridSort::default(),
-                        GridScale::Auto,
-                        true,
                         0.0,
-                        Mode::Light,
                     ));
                 },
             );
@@ -1435,15 +1396,17 @@ mod tests {
                 drawn = Some(draw_column_list_at(
                     ui,
                     rect,
-                    &cols,
-                    &tiles,
+                    &ColumnListView {
+                        columns: &cols,
+                        tiles: &tiles,
+                        sort: GridSort::default(),
+                        scale: GridScale::Auto,
+                        brush_enabled: false,
+                        mode: Mode::Light,
+                    },
                     &order,
                     &mut open,
-                    GridSort::default(),
-                    GridScale::Auto,
-                    false,
                     0.0,
-                    Mode::Light,
                 ));
             },
         );
@@ -1486,15 +1449,17 @@ mod tests {
                 drawn = Some(draw_column_list_at(
                     ui,
                     rect,
-                    &cols,
-                    &tiles,
+                    &ColumnListView {
+                        columns: &cols,
+                        tiles: &tiles,
+                        sort: GridSort::default(),
+                        scale: GridScale::Auto,
+                        brush_enabled: false,
+                        mode: Mode::Light,
+                    },
                     &order,
                     &mut open,
-                    GridSort::default(),
-                    GridScale::Auto,
-                    false,
                     0.0,
-                    Mode::Light,
                 ));
             },
         );

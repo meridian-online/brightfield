@@ -110,19 +110,38 @@ pub fn capture_png_at(
     out: &Path,
     script: Vec<Vec<egui::Event>>,
 ) -> Result<(u32, u32), String> {
-    capture_png_at_with_layout(
+    capture_png_at_with_layout(WindowCapture {
         boot,
-        crate::startup::default_layout(),
+        layout: crate::startup::default_layout(),
         mode,
         scale,
         size,
         out,
         script,
-    )
+    })
 }
 
-/// [`capture_png_at`] over a window arranged as `layout` says, instead of over
-/// the default arrangement.
+/// Window, layout, theme, resolution, destination, and scripted events for a
+/// headless PNG capture.
+pub struct WindowCapture<'a> {
+    /// Document boot payload to open in the window.
+    pub boot: Boot,
+    /// Saved workbench layout handed to [`MeridianApp::with_layout`].
+    pub layout: brightfield_workbench::SavedLayout,
+    /// Light or dark theme mode.
+    pub mode: Mode,
+    /// Device pixels per logical point.
+    pub scale: f32,
+    /// Logical window size `(width, height)` in points.
+    pub size: (f32, f32),
+    /// Destination PNG path.
+    pub out: &'a Path,
+    /// Scripted input events, one entry per frame after the warm-up frame.
+    pub script: Vec<Vec<egui::Event>>,
+}
+
+/// [`capture_png_at`] over a window arranged as [`WindowCapture::layout`] says,
+/// instead of over the default arrangement.
 ///
 /// The caller that needs this is the front door's **returning** state: the
 /// door's two halves differ only in what the layout remembers, so
@@ -137,17 +156,8 @@ pub fn capture_png_at(
 ///
 /// # Errors
 /// As [`capture_png`].
-#[allow(clippy::too_many_arguments)]
-pub fn capture_png_at_with_layout(
-    boot: Boot,
-    layout: brightfield_workbench::SavedLayout,
-    mode: Mode,
-    scale: f32,
-    size: (f32, f32),
-    out: &Path,
-    script: Vec<Vec<egui::Event>>,
-) -> Result<(u32, u32), String> {
-    capture_png_prepared(boot, layout, mode, scale, size, out, script, |_| {})
+pub fn capture_png_at_with_layout(capture: WindowCapture<'_>) -> Result<(u32, u32), String> {
+    capture_png_prepared(capture, |_| {})
 }
 
 /// [`capture_png_at_with_layout`] over a window `prepare` has been handed before
@@ -160,28 +170,11 @@ pub fn capture_png_at_with_layout(
 ///
 /// # Errors
 /// As [`capture_png`].
-#[allow(clippy::too_many_arguments)]
 pub fn capture_png_prepared(
-    boot: Boot,
-    layout: brightfield_workbench::SavedLayout,
-    mode: Mode,
-    scale: f32,
-    size: (f32, f32),
-    out: &Path,
-    script: Vec<Vec<egui::Event>>,
+    capture: WindowCapture<'_>,
     prepare: impl FnOnce(&mut MeridianApp),
 ) -> Result<(u32, u32), String> {
-    capture_png_staged(
-        boot,
-        layout,
-        mode,
-        scale,
-        size,
-        out,
-        script,
-        prepare,
-        |_| {},
-    )
+    capture_png_staged(capture, prepare, |_| {})
 }
 
 /// [`capture_png_prepared`] with `after` handed the window once its script has
@@ -195,30 +188,12 @@ pub fn capture_png_prepared(
 ///
 /// # Errors
 /// As [`capture_png`].
-#[allow(clippy::too_many_arguments)]
 pub fn capture_png_staged(
-    boot: Boot,
-    layout: brightfield_workbench::SavedLayout,
-    mode: Mode,
-    scale: f32,
-    size: (f32, f32),
-    out: &Path,
-    script: Vec<Vec<egui::Event>>,
+    capture: WindowCapture<'_>,
     prepare: impl FnOnce(&mut MeridianApp),
     after: impl FnOnce(&mut MeridianApp),
 ) -> Result<(u32, u32), String> {
-    capture_window(
-        boot,
-        layout,
-        mode,
-        scale,
-        size,
-        out,
-        script,
-        prepare,
-        after,
-        |_| true,
-    )
+    capture_window(capture, prepare, after, |_| true)
 }
 
 /// [`capture_png_staged`] with `ready` in place of `after`: it waits, after
@@ -242,34 +217,27 @@ pub fn capture_png_staged(
 ///
 /// # Panics
 /// When `ready` does not hold within [`READY_PATIENCE`] of a frame.
-#[allow(clippy::too_many_arguments)]
 pub fn capture_png_awaiting(
-    boot: Boot,
-    layout: brightfield_workbench::SavedLayout,
-    mode: Mode,
-    scale: f32,
-    size: (f32, f32),
-    out: &Path,
-    script: Vec<Vec<egui::Event>>,
+    capture: WindowCapture<'_>,
     prepare: impl FnOnce(&mut MeridianApp),
     ready: impl FnMut(&MeridianApp) -> bool,
 ) -> Result<(u32, u32), String> {
-    capture_window(
-        boot,
-        layout,
-        mode,
-        scale,
-        size,
-        out,
-        script,
-        prepare,
-        |_| {},
-        ready,
-    )
+    capture_window(capture, prepare, |_| {}, ready)
 }
 
 /// How long [`capture_png_awaiting`] waits on one frame's `ready`.
 pub const READY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Borrowed headless egui/wgpu context and surface geometry shared by
+/// [`run_ui_frames`] and [`finish_capture`].
+struct CaptureHost<'a> {
+    ctx: &'a egui::Context,
+    egui_renderer: &'a SharedEguiRenderer,
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    screen: egui::Vec2,
+    scale: f32,
+}
 
 /// The window's capture behind [`capture_png_staged`] and
 /// [`capture_png_awaiting`]. `after` is counted in frames, so it is only
@@ -277,19 +245,21 @@ pub const READY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(6
 /// frame back, which is how the first of them calls this. The frames drawn
 /// while the window waits on a plot's regions are not counted, since they are
 /// no part of the script.
-#[allow(clippy::too_many_arguments)]
 fn capture_window(
-    boot: Boot,
-    layout: brightfield_workbench::SavedLayout,
-    mode: Mode,
-    scale: f32,
-    size: (f32, f32),
-    out: &Path,
-    script: Vec<Vec<egui::Event>>,
+    capture: WindowCapture<'_>,
     prepare: impl FnOnce(&mut MeridianApp),
     after: impl FnOnce(&mut MeridianApp),
     mut ready: impl FnMut(&MeridianApp) -> bool,
 ) -> Result<(u32, u32), String> {
+    let WindowCapture {
+        boot,
+        layout,
+        mode,
+        scale,
+        size,
+        out,
+        script,
+    } = capture;
     let (device, queue) = headless_device()?;
     let target_format = wgpu::TextureFormat::Rgba8Unorm;
     let egui_renderer = new_egui_renderer(&device, target_format);
@@ -306,7 +276,14 @@ fn capture_window(
     prepare(&mut app);
 
     let ctx = egui::Context::default();
-    let screen = egui::vec2(win_w, win_h);
+    let host = CaptureHost {
+        ctx: &ctx,
+        egui_renderer: &egui_renderer,
+        device: &device,
+        queue: &queue,
+        screen: egui::vec2(win_w, win_h),
+        scale,
+    };
 
     // The warm-up frame and the script's run first; `after` comes before the
     // frame that follows them, the first of the settle frames.
@@ -315,48 +292,26 @@ fn capture_window(
     let mut after = Some(after);
     let held = std::cell::Cell::new(false);
     let mut waiting_on_regions = false;
-    let full = run_ui_frames(
-        &ctx,
-        &egui_renderer,
-        &device,
-        &queue,
-        screen,
-        scale,
-        script,
-        &held,
-        |ui| {
-            let regions_wait = waiting_on_regions;
-            if !regions_wait {
-                if drawn == scripted {
-                    if let Some(after) = after.take() {
-                        after(&mut app);
-                    }
+    let full = run_ui_frames(&host, script, &held, |ui| {
+        let regions_wait = waiting_on_regions;
+        if !regions_wait {
+            if drawn == scripted {
+                if let Some(after) = after.take() {
+                    after(&mut app);
                 }
-                drawn += 1;
             }
-            app.draw(ui);
-            // A plot's regions arrive from a worker some frames after the
-            // plot is drawn, so the capture waits for them as it waits on
-            // `ready`: otherwise the picture would hold them or not by how
-            // fast the worker ran.
-            let unready = !ready(&app);
-            waiting_on_regions = !unready && app.chart_doc().regions_pending();
-            held.set(unready || waiting_on_regions);
-        },
-    );
-    finish_capture(
-        &ctx,
-        &egui_renderer,
-        &device,
-        &queue,
-        full,
-        win_w,
-        win_h,
-        scale,
-        mode,
-        target_format,
-        out,
-    )
+            drawn += 1;
+        }
+        app.draw(ui);
+        // A plot's regions arrive from a worker some frames after the
+        // plot is drawn, so the capture waits for them as it waits on
+        // `ready`: otherwise the picture would hold them or not by how
+        // fast the worker ran.
+        let unready = !ready(&app);
+        waiting_on_regions = !unready && app.chart_doc().regions_pending();
+        held.set(unready || waiting_on_regions);
+    });
+    finish_capture(&host, full, mode, target_format, out)
 }
 
 /// A headless `egui_wgpu` renderer with the shot's deterministic options
@@ -472,18 +427,20 @@ fn wants_another_frame(out: &egui::FullOutput) -> bool {
 /// `every_modal_card_is_opaque_over_whatever_it_covers` and
 /// `every_modal_backdrop_is_exactly_the_scrim_token_over_the_page`, over the
 /// overlays `every_modal_layer_the_shell_shows_is_covered` enumerates.
-#[allow(clippy::too_many_arguments)]
 fn run_ui_frames(
-    ctx: &egui::Context,
-    egui_renderer: &SharedEguiRenderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    screen: egui::Vec2,
-    scale: f32,
+    host: &CaptureHost<'_>,
     script: Vec<Vec<egui::Event>>,
     held: &std::cell::Cell<bool>,
     mut draw: impl FnMut(&mut egui::Ui),
 ) -> egui::FullOutput {
+    let CaptureHost {
+        ctx,
+        egui_renderer,
+        device,
+        queue,
+        screen,
+        scale,
+    } = *host;
     // A frame drawn while `held` is set keeps the clock where the frame
     // before it left it, so how long a worker takes does not move an
     // animation or a caret's blink in the picture.
@@ -553,24 +510,25 @@ fn run_ui_frames(
 
 /// Tessellate + render the final frame into an offscreen target on the page tone,
 /// read it back, and write the PNG. Returns the device pixel dimensions.
-#[allow(clippy::too_many_arguments)]
 fn finish_capture(
-    ctx: &egui::Context,
-    egui_renderer: &SharedEguiRenderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    host: &CaptureHost<'_>,
     full: egui::FullOutput,
-    win_w: f32,
-    win_h: f32,
-    scale: f32,
     mode: Mode,
     target_format: wgpu::TextureFormat,
     out: &Path,
 ) -> Result<(u32, u32), String> {
+    let CaptureHost {
+        ctx,
+        egui_renderer,
+        device,
+        queue,
+        screen,
+        scale,
+    } = *host;
     let clipped = ctx.tessellate(full.shapes, scale);
     let size_px = [
-        ((win_w * scale).round() as u32).max(1),
-        ((win_h * scale).round() as u32).max(1),
+        ((screen.x * scale).round() as u32).max(1),
+        ((screen.y * scale).round() as u32).max(1),
     ];
     let screen_desc = egui_wgpu::ScreenDescriptor {
         size_in_pixels: size_px,
@@ -829,34 +787,19 @@ pub fn capture_component(
     let egui_renderer = new_egui_renderer(&device, target_format);
 
     let ctx = egui::Context::default();
-    let screen = egui::vec2(win_w, win_h);
+    let host = CaptureHost {
+        ctx: &ctx,
+        egui_renderer: &egui_renderer,
+        device: &device,
+        queue: &queue,
+        screen: egui::vec2(win_w, win_h),
+        scale,
+    };
 
-    let full = run_ui_frames(
-        &ctx,
-        &egui_renderer,
-        &device,
-        &queue,
-        screen,
-        scale,
-        Vec::new(),
-        &std::cell::Cell::new(false),
-        |ui| {
-            crate::gallery::solo(ui, mode, component.as_mut());
-        },
-    );
-    finish_capture(
-        &ctx,
-        &egui_renderer,
-        &device,
-        &queue,
-        full,
-        win_w,
-        win_h,
-        scale,
-        mode,
-        target_format,
-        out,
-    )
+    let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
+        crate::gallery::solo(ui, mode, component.as_mut());
+    });
+    finish_capture(&host, full, mode, target_format, out)
 }
 
 /// Render just the composited Vello dashboard (no egui chrome) to a PNG on a
@@ -931,20 +874,18 @@ pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage
     let egui_renderer = new_egui_renderer(&device, format);
     let ctx = egui::Context::default();
     crate::apply_theme_without_unaligned_marker(&ctx, composed.mode);
-    let full = run_ui_frames(
-        &ctx,
-        &egui_renderer,
-        &device,
-        &queue,
-        egui::vec2(win_w, win_h),
+    let host = CaptureHost {
+        ctx: &ctx,
+        egui_renderer: &egui_renderer,
+        device: &device,
+        queue: &queue,
+        screen: egui::vec2(win_w, win_h),
         scale,
-        Vec::new(),
-        &std::cell::Cell::new(false),
-        |ui| {
-            crate::legend::draw_right(ui, egui::Pos2::ZERO, composed);
-            crate::legend::draw_below(ui, egui::Pos2::ZERO, composed, composed.mode);
-        },
-    );
+    };
+    let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
+        crate::legend::draw_right(ui, egui::Pos2::ZERO, composed);
+        crate::legend::draw_below(ui, egui::Pos2::ZERO, composed, composed.mode);
+    });
     let composed_mode = composed.mode;
     let scene = render_composed(composed, scale)?;
 
