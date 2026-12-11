@@ -369,7 +369,8 @@ pub struct ExtensionStamp {
     /// C API (`C_STRUCT`) this is a FLOOR, not an equality: an extension
     /// stamped `v1.2.0` loads on any DuckDB from 1.2.0 up. Under the unstable
     /// C API (`C_STRUCT_UNSTABLE`, used by the v2 registration), this is an
-    /// exact DuckDB release and loads on that version only.
+    /// exact DuckDB release and loads on that version only
+    /// (`abi_accepts_unstable_c_api_on_exact_version_only`).
     pub duckdb_version: String,
     /// The extension's own version, e.g. `0.6.69`.
     pub extension_version: String,
