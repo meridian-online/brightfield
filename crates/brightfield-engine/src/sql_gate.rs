@@ -534,3 +534,319 @@ pub(super) fn collect_column_refs(node: &serde_json::Value, out: &mut Vec<String
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::{
+        plain_select, read_only_statement, serialized_sql, statement_reading, PlainSelect,
+        StatementReading,
+    };
+
+    fn parse_tree(sql: &str) -> Value {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory DuckDB");
+        serialized_sql(&conn, sql).expect("DuckDB parses statement")
+    }
+
+    fn span_text<'a>(sql: &'a str, node: &Value) -> &'a str {
+        let start = usize::try_from(
+            node["query_location"]
+                .as_u64()
+                .expect("node has u64 query_location"),
+        )
+        .expect("query_location fits usize");
+        let len = usize::try_from(
+            node["query_location_length"]
+                .as_u64()
+                .expect("node has u64 query_location_length"),
+        )
+        .expect("query_location_length fits usize");
+        &sql[start..start + len]
+    }
+
+    /// Pin DuckDB 2.0's `json_serialize_sql` node shape for function calls,
+    /// binary operators, and constants (`arguments[].expression` rather than
+    /// `children`, `literal.{kind,text}` rather than `value`, plus source span
+    /// offsets). A DuckDB upgrade that reshapes expression nodes fails here.
+    #[test]
+    fn parse_tree_pins_function_and_constant_shapes() {
+        let sql = "SELECT round(median_income * 10000, 2) AS income_usd, \
+                   42, 3.14, 'inland', TRUE, NULL FROM california_housing";
+        let tree = parse_tree(sql);
+        let statements = tree["statements"].as_array().expect("statements array");
+        assert_eq!(statements.len(), 1);
+        let node = &statements[0]["node"];
+        assert_eq!(node["type"], "SELECT_NODE");
+
+        let select_list = node["select_list"].as_array().expect("select_list array");
+        assert_eq!(select_list.len(), 6);
+
+        // Nested function call with an arithmetic operator and constants.
+        let round_fn = &select_list[0];
+        assert_eq!(round_fn["class"], "FUNCTION");
+        assert_eq!(round_fn["type"], "FUNCTION");
+        assert_eq!(round_fn["function_name"], "round");
+        assert_eq!(round_fn["is_operator"], false);
+        assert_eq!(round_fn["alias"], "income_usd");
+        assert_eq!(span_text(sql, round_fn), "round(median_income * 10000, 2)");
+        assert!(
+            round_fn.get("children").is_none(),
+            "DuckDB 2.0 uses `arguments`, not legacy `children`"
+        );
+        let round_args = round_fn["arguments"].as_array().expect("arguments array");
+        assert_eq!(round_args.len(), 2);
+
+        let mul_fn = &round_args[0]["expression"];
+        assert_eq!(mul_fn["class"], "FUNCTION");
+        assert_eq!(mul_fn["type"], "FUNCTION");
+        assert_eq!(mul_fn["function_name"], "*");
+        assert_eq!(mul_fn["is_operator"], true);
+        assert_eq!(span_text(sql, mul_fn), "median_income * 10000");
+        let mul_args = mul_fn["arguments"].as_array().expect("mul arguments array");
+        assert_eq!(mul_args.len(), 2);
+
+        let col = &mul_args[0]["expression"];
+        assert_eq!(col["class"], "COLUMN_REF");
+        assert_eq!(col["column_names"], serde_json::json!(["median_income"]));
+        assert_eq!(span_text(sql, col), "median_income");
+
+        let scale = &mul_args[1]["expression"];
+        assert_eq!(scale["class"], "CONSTANT");
+        assert_eq!(scale["type"], "VALUE_CONSTANT");
+        assert_eq!(scale["literal"]["kind"], "INTEGER");
+        assert_eq!(scale["literal"]["text"], "10000");
+        assert_eq!(span_text(sql, scale), "10000");
+
+        let precision = &round_args[1]["expression"];
+        assert_eq!(precision["class"], "CONSTANT");
+        assert_eq!(precision["literal"]["kind"], "INTEGER");
+        assert_eq!(precision["literal"]["text"], "2");
+
+        // Constant node shapes across literal kinds.
+        let expected_constants = [
+            (1, "INTEGER", "42", "42"),
+            (2, "NUMERIC", "3.14", "3.14"),
+            (3, "STRING", "inland", "'inland'"),
+            (4, "BOOLEAN", "true", "TRUE"),
+            (5, "NULL_LITERAL", "", "NULL"),
+        ];
+        for (idx, kind, text, span) in expected_constants {
+            let constant = &select_list[idx];
+            assert_eq!(constant["class"], "CONSTANT", "index {idx}");
+            assert_eq!(constant["type"], "VALUE_CONSTANT", "index {idx}");
+            assert!(
+                constant.get("value").is_none(),
+                "DuckDB 2.0 uses `literal`, not legacy `value` (index {idx})"
+            );
+            assert_eq!(constant["literal"]["kind"], kind, "index {idx}");
+            assert_eq!(constant["literal"]["text"], text, "index {idx}");
+            assert_eq!(span_text(sql, constant), span, "index {idx}");
+        }
+    }
+
+    /// Pin DuckDB 2.0's `json_serialize_sql` node shape for chained CTEs,
+    /// window expressions, comparisons, and subqueries.
+    #[test]
+    fn parse_tree_pins_cte_window_and_subquery_shapes() {
+        let sql = "WITH old_blocks AS (\
+                       SELECT * FROM california_housing WHERE house_age > 10\
+                   ), \
+                   by_band AS (\
+                       SELECT round(latitude) AS band, count(*) AS blocks, \
+                              avg(median_income) AS income \
+                       FROM old_blocks GROUP BY ALL\
+                   ) \
+                   SELECT by_band.band, \
+                          sum(by_band.income * 10000) OVER (PARTITION BY by_band.band ORDER BY by_band.blocks) AS band_sum \
+                   FROM by_band \
+                   JOIN (SELECT * FROM regions) AS r ON by_band.band = r.band \
+                   WHERE by_band.blocks > 100 \
+                   ORDER BY by_band.band";
+        let tree = parse_tree(sql);
+        let statements = tree["statements"].as_array().expect("statements array");
+        assert_eq!(statements.len(), 1);
+        let outer = &statements[0]["node"];
+        assert_eq!(outer["type"], "SELECT_NODE");
+
+        // Chained CTEs in `cte_map.map`.
+        let ctes = outer["cte_map"]["map"].as_array().expect("cte_map.map");
+        assert_eq!(ctes.len(), 2);
+        assert_eq!(ctes[0]["key"], "old_blocks");
+        assert_eq!(ctes[1]["key"], "by_band");
+
+        let old_blocks = &ctes[0]["value"]["query_node"];
+        assert_eq!(old_blocks["type"], "SELECT_NODE");
+        assert_eq!(old_blocks["from_table"]["type"], "BASE_TABLE");
+        assert_eq!(old_blocks["from_table"]["table_name"], "california_housing");
+        assert_eq!(
+            span_text(sql, &old_blocks["from_table"]),
+            "california_housing"
+        );
+        assert_eq!(old_blocks["where_clause"]["class"], "COMPARISON");
+        assert_eq!(old_blocks["where_clause"]["left"]["class"], "COLUMN_REF");
+        assert_eq!(
+            old_blocks["where_clause"]["left"]["column_names"],
+            serde_json::json!(["house_age"])
+        );
+        assert_eq!(old_blocks["where_clause"]["right"]["class"], "CONSTANT");
+        assert_eq!(
+            old_blocks["where_clause"]["right"]["literal"],
+            serde_json::json!({ "kind": "INTEGER", "text": "10" })
+        );
+
+        let by_band = &ctes[1]["value"]["query_node"];
+        assert_eq!(by_band["type"], "SELECT_NODE");
+        assert_eq!(by_band["from_table"]["type"], "BASE_TABLE");
+        assert_eq!(by_band["from_table"]["table_name"], "old_blocks");
+        assert_ne!(by_band["aggregate_handling"], "STANDARD_HANDLING");
+        let by_band_select = by_band["select_list"]
+            .as_array()
+            .expect("by_band select_list");
+        assert_eq!(by_band_select[0]["class"], "FUNCTION");
+        assert_eq!(by_band_select[0]["function_name"], "round");
+        assert_eq!(by_band_select[0]["alias"], "band");
+        assert_eq!(
+            by_band_select[0]["arguments"]
+                .as_array()
+                .expect("round arguments")
+                .len(),
+            1
+        );
+
+        // Window expression over an arithmetic function call.
+        let outer_select = outer["select_list"].as_array().expect("outer select_list");
+        let window = &outer_select[1];
+        assert_eq!(window["class"], "WINDOW");
+        assert_eq!(window["function_name"], "sum");
+        assert_eq!(window["alias"], "band_sum");
+        assert_eq!(
+            window["partitions"][0]["column_names"],
+            serde_json::json!(["by_band", "band"])
+        );
+        assert_eq!(
+            window["orders"][0]["expression"]["column_names"],
+            serde_json::json!(["by_band", "blocks"])
+        );
+        let window_arg = &window["arguments"][0]["expression"];
+        assert_eq!(window_arg["class"], "FUNCTION");
+        assert_eq!(window_arg["function_name"], "*");
+        assert_eq!(window_arg["is_operator"], true);
+
+        // Joined subquery node shape.
+        assert_eq!(outer["from_table"]["type"], "JOIN");
+        let right = &outer["from_table"]["right"];
+        assert_eq!(right["type"], "SUBQUERY");
+        assert_eq!(right["alias"], "r");
+        assert_eq!(right["subquery"]["node"]["type"], "SELECT_NODE");
+        assert_eq!(
+            right["subquery"]["node"]["from_table"]["table_name"],
+            "regions"
+        );
+    }
+
+    #[test]
+    fn statement_reading_handles_function_calls_constants_and_ctes() {
+        // Chained CTEs with nested function calls and constants in select list and WHERE.
+        let reading = statement_reading(
+            "WITH filtered AS (SELECT * FROM california_housing WHERE house_age > 10), \
+             scored AS (SELECT round(median_income * 10000) AS income_usd, \
+                               coalesce(ocean_proximity, 'unknown') AS prox \
+                        FROM filtered WHERE abs(house_age - 20) < 5) \
+             SELECT income_usd, prox FROM scored WHERE lower(trim(prox)) = 'inland'",
+        )
+        .expect("chained CTEs with functions parse");
+        assert_eq!(
+            reading,
+            StatementReading {
+                tables: vec!["california_housing".to_string()],
+                name_column: Some("prox".to_string()),
+            }
+        );
+
+        // CTE joined with a second base table and a window function wrapping an expression.
+        let reading = statement_reading(
+            "WITH filtered AS (SELECT * FROM california_housing WHERE house_age > 10) \
+             SELECT round(median_income * 10000) AS income_usd, \
+                    sum(population * 2) OVER (PARTITION BY house_age ORDER BY latitude) \
+             FROM filtered JOIN regions ON filtered.region_id = regions.id",
+        )
+        .expect("CTE join with window expression parses");
+        assert_eq!(
+            reading,
+            StatementReading {
+                tables: vec!["california_housing".to_string(), "regions".to_string()],
+                name_column: Some("house_age".to_string()),
+            }
+        );
+
+        // GROUP BY a bare column vs GROUP BY a function expression.
+        let bare_group = statement_reading(
+            "SELECT house_age, round(avg(median_income * 10000), 2) \
+             FROM california_housing GROUP BY house_age",
+        )
+        .expect("bare group by parses");
+        assert_eq!(bare_group.tables, vec!["california_housing".to_string()]);
+        assert_eq!(bare_group.name_column.as_deref(), Some("house_age"));
+
+        let expr_group = statement_reading(
+            "SELECT round(latitude) AS band, avg(median_income) \
+             FROM california_housing GROUP BY round(latitude)",
+        )
+        .expect("expression group by parses");
+        assert_eq!(expr_group.tables, vec!["california_housing".to_string()]);
+        assert_eq!(expr_group.name_column, None);
+
+        // String constant with an escaped single quote exercises `serialized_sql` quoting.
+        let quoted_const = statement_reading("SELECT * FROM notes WHERE body = 'it''s fine'")
+            .expect("escaped string constant parses");
+        assert_eq!(
+            quoted_const,
+            StatementReading {
+                tables: vec!["notes".to_string()],
+                name_column: Some("body".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn read_only_statement_and_plain_select_handle_expressions_and_ctes() {
+        let cte_with_expressions = "WITH old_blocks AS (\
+                SELECT * FROM california_housing WHERE house_age > 10\
+            ) \
+            SELECT round(median_income * 10000) AS income_usd, 'it''s ok' AS tag \
+            FROM old_blocks WHERE abs(house_age - 20) < 5";
+        assert_eq!(read_only_statement(cte_with_expressions), Ok(()));
+
+        let plain = plain_select(
+            "SELECT * FROM california_housing \
+             WHERE round(median_income * 10000) > 30000 AND ocean_proximity = 'INLAND' \
+             ORDER BY house_age LIMIT 25",
+        )
+        .expect("plain SELECT * with expression WHERE parses");
+        assert_eq!(
+            plain,
+            PlainSelect {
+                table: "california_housing".to_string(),
+                has_where: true,
+                modifiers: vec!["ORDER_MODIFIER".to_string(), "LIMIT_MODIFIER".to_string()],
+            }
+        );
+
+        assert_eq!(
+            plain_select(cte_with_expressions).unwrap_err(),
+            "it opens with a WITH"
+        );
+        for sql in [
+            "SELECT round(median_income * 10000) FROM california_housing",
+            "SELECT 1 FROM california_housing",
+            "SELECT * EXCLUDE (house_age) FROM california_housing",
+        ] {
+            assert_eq!(
+                plain_select(sql).unwrap_err(),
+                "its select list is not one bare `*`",
+                "{sql}"
+            );
+        }
+    }
+}
