@@ -11,7 +11,7 @@ use crate::support::agent_protocol;
 use std::path::Path;
 
 use agent_protocol::ran_fixture;
-use arc::spec::{read_log, LOG_FILENAME};
+use arc::spec::{read_versions, VERSIONS_FILENAME};
 use brightfield_protocol::chart_history::{HistoryKind, Who};
 use brightfield_protocol::layout::Flow;
 use brightfield_protocol::{HistoryStore, VersionChange};
@@ -71,7 +71,7 @@ fn a_save_in_brightfield_joins_the_log() {
     let fixture = ran_fixture(CO2);
     let (_tmp, store) = empty_store();
     let panel = fixture.dir.join(SINCE);
-    let lines_before = read_log(&fixture.dir).expect("the log reads").len();
+    let lines_before = read_versions(&fixture.dir).expect("the log reads").len();
 
     // The panel open from its tile, with its x title edited, as an analyst
     // makes a change before saving.
@@ -112,10 +112,10 @@ fn a_save_in_brightfield_joins_the_log() {
         .expect("the panel saves");
     assert_eq!(not_recorded, None, "the Save recorded its version");
 
-    let log = read_log(&fixture.dir).expect("the log reads");
+    let log = read_versions(&fixture.dir).expect("the log reads");
     assert!(
         log.len() > lines_before,
-        "the Save added a line to {LOG_FILENAME}"
+        "the Save added a line to {VERSIONS_FILENAME}"
     );
     let added = log.last().expect("a line");
     assert_eq!(added.interface.as_deref(), Some("brightfield"));

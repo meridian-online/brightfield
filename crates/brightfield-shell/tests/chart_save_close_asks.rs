@@ -93,7 +93,7 @@ impl Drop for Restore {
 
 /// The log arc keeps beside the Protocol, which records every version it
 /// stores: the one file a close without saving adds to.
-const LOG: &str = arc::spec::LOG_FILENAME;
+const LOG: &str = arc::spec::VERSIONS_FILENAME;
 
 /// What a close without saving leaves in `folder`: every file but the log as
 /// it was in `before`, and the log one line longer than `logged`, that line an
@@ -102,7 +102,7 @@ fn assert_only_an_unsaved_version_was_logged(
     folder: &Path,
     before: &BTreeMap<String, Vec<u8>>,
     after: &BTreeMap<String, Vec<u8>>,
-    logged: &[arc::spec::LogLine],
+    logged: &[arc::spec::VersionLine],
     chart: &str,
 ) {
     let without_log = |files: &BTreeMap<String, Vec<u8>>| {
@@ -115,7 +115,7 @@ fn assert_only_an_unsaved_version_was_logged(
         without_log(before),
         "closing without saving changed a file other than the log"
     );
-    let now = arc::spec::read_log(folder).expect("the log reads");
+    let now = arc::spec::read_versions(folder).expect("the log reads");
     assert_eq!(now.len(), logged.len() + 1, "not one more line in the log");
     assert_eq!(
         &now[..logged.len()],
@@ -525,7 +525,7 @@ fn close_without_saving_closes_and_leaves_the_files_byte_identical() {
     // A second edit, unsaved: the window carries the mark again.
     session.throw("median_income", ScaleType::Log);
     let before = snapshot(&session.folder);
-    let logged = arc::spec::read_log(&session.folder).expect("the log reads");
+    let logged = arc::spec::read_versions(&session.folder).expect("the log reads");
     session.take_sent();
     assert!(
         session.carries_mark(),

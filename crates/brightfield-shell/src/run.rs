@@ -363,6 +363,46 @@ impl Runner {
     }
 }
 
+/// Ask the embedded `arc` runner for its `--version` line (for example
+/// `arc 0.2.0 (5b248c780fe4)`).
+///
+/// Runs `runner` under [`RUNNER_ENV`] so the answer comes from `arc`'s own
+/// compiled-in version and build commit, clearing
+/// [`crate::discovery::DOVETAIL_ENV`] so an inherited variable cannot divert
+/// the child. Does not probe staged engines or verify bundled models.
+///
+/// # Errors
+///
+/// Returns an error when `runner` cannot be started, exits non-zero, or prints
+/// nothing on stdout.
+pub fn embedded_arc_version(runner: &Runner) -> Result<String, String> {
+    let output = Command::new(runner.program())
+        .arg("--version")
+        .env(RUNNER_ENV, "1")
+        .env_remove(crate::discovery::DOVETAIL_ENV)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run {}: {e}", runner.program().display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{} --version exited with {}: {}",
+            runner.program().display(),
+            output.status,
+            stderr.trim()
+        ));
+    }
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if line.is_empty() {
+        return Err(format!(
+            "{} --version printed nothing",
+            runner.program().display()
+        ));
+    }
+    Ok(line)
+}
+
 /// Where `arc run` writes a run's contract and stream for the Protocol in
 /// `dir`.
 ///
@@ -1419,5 +1459,34 @@ echo "${PATH:-unset}|${HOME}|$(pwd -P)|$1 $2 $3 $4|$5|$init|${DUCKDB_AGENT_MODE:
         // A whole run on an earlier UTC calendar day marks this run as a rerun.
         let _prior_whole = write_contract("run-0", "2026-11-30T23:59:00Z");
         assert!(has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_arc_version_passes_runner_env_and_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_script = |name: &str, body: &str| -> PathBuf {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        let ok = make_script(
+            "ok.sh",
+            "#!/bin/sh\nprintf 'arc 0.2.0 (0123456789ab) [%s:%s:%s]\\n' \"$1\" \"${BRIGHTFIELD_RUN_AS_ARC-unset}\" \"${BRIGHTFIELD_RUN_AS_DOVETAIL-unset}\"\n",
+        );
+        let line = embedded_arc_version(&Runner::at(&ok)).expect("ok runner answers");
+        assert_eq!(line, "arc 0.2.0 (0123456789ab) [--version:1:unset]");
+
+        let failing = make_script("fail.sh", "#!/bin/sh\necho boom >&2\nexit 1\n");
+        let err = embedded_arc_version(&Runner::at(&failing)).unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+
+        let silent = make_script("empty.sh", "#!/bin/sh\nexit 0\n");
+        let err = embedded_arc_version(&Runner::at(&silent)).unwrap_err();
+        assert!(err.contains("printed nothing"), "{err}");
     }
 }

@@ -288,7 +288,7 @@ fn after_two_saves_the_chart_files_history_lists_the_text_the_second_save_replac
 /// two Saves inside arcform's merge window included: the written text is
 /// recorded with arcform's unmerged save, so neither Save's entry is merged
 /// into the other's or recorded under another kind, and each appends its own
-/// save line for the chart file to `arcform-log.txt`.
+/// save line for the chart file to `protocol-versions.jsonl`.
 #[test]
 fn two_saves_inside_the_merge_window_are_two_saves_and_two_lines_in_the_log() {
     let mut session = Session::open("unmerged");
@@ -311,7 +311,7 @@ fn two_saves_inside_the_merge_window_are_two_saves_and_two_lines_in_the_log() {
         "each Save is not its own save entry"
     );
 
-    let logged: Vec<String> = arc::spec::read_log(&session.folder)
+    let logged: Vec<String> = arc::spec::read_versions(&session.folder)
         .expect("the log reads")
         .into_iter()
         .filter(|line| line.file == format!("dashboards/{CHART_FILE}") && line.kind == "save")
@@ -430,7 +430,12 @@ fn two_saves_leave_the_data_folder_with_the_protocol_the_chart_and_nothing_else(
     let gained: Vec<&String> = after.iter().filter(|name| !before.contains(name)).collect();
     assert_eq!(
         gained,
-        vec!["arcform-log.txt", "arcform.yaml", "dashboards", "models"],
+        vec![
+            "arcform.yaml",
+            "dashboards",
+            "models",
+            arc::spec::VERSIONS_FILENAME
+        ],
         "the folder holds {after:?}"
     );
     assert!(
