@@ -1304,13 +1304,6 @@ fn plot_axis(channel: Channel) -> PlotAxis {
     }
 }
 
-/// The warnings for a plot's axis instructions that the axis they meet does not
-/// act on: `xZero`, `xNice` or `xTicks` (and the `y` of each) on an axis that
-/// does not follow it, `xTickFormat` (and `yTickFormat`) of either kind on an
-/// axis of names, and any x or y axis instruction (`xZero`, `xNice`, `xTicks`,
-/// `xTickFormat`, `xGrid`, `xReverse`, the bare `grid`) on a plot with a map
-/// projection, whose x and y are no axis.
-///
 /// Resolved per-plot axis instructions checked against drawn scales.
 struct PlotAxisSettings<'a> {
     ends: AxisEnds,
@@ -1320,6 +1313,13 @@ struct PlotAxisSettings<'a> {
     written: &'a DomainReadings,
 }
 
+/// The warnings for a plot's axis instructions that the axis they meet does not
+/// act on: `xZero`, `xNice` or `xTicks` (and the `y` of each) on an axis that
+/// does not follow it, `xTickFormat` (and `yTickFormat`) of either kind on an
+/// axis of names, and any x or y axis instruction (`xZero`, `xNice`, `xTicks`,
+/// `xTickFormat`, `xGrid`, `xReverse`, the bare `grid`) on a plot with a map
+/// projection, whose x and y are no axis.
+///
 /// Known here, where the data has typed the scales, and asked of the judges the
 /// draw goes through ([`axis_ends_apply`], [`tick_count_applies`],
 /// [`tick_format_applies`], [`axis_keys_apply`]), so an instruction the draw

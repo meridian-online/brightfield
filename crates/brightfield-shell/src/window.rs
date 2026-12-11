@@ -1403,7 +1403,7 @@ impl MeridianApp {
         let protocol = protocol_registry();
 
         // The registry still lays CONTROLS out as a rail of the dock's own
-        // `Slot::Rail` — that declaration stays app.rs's, untouched, so
+        // `Slot::Rail` — that declaration stays `app/controls.rs`'s, untouched, so
         // `chart_contract.rs`'s registry-level assertions about it keep
         // passing (see `crate::inspector`'s module docs). What draws there
         // now is a genuine `Panel::right` (`Self::draw`), sized from
@@ -1461,7 +1461,7 @@ impl MeridianApp {
         }
 
         // The registry still builds a `ControlsPane` at `CONTROLS` — that
-        // declaration lives in `app.rs` and stays untouched, so the
+        // declaration lives in `app/controls.rs` and stays untouched, so the
         // registry-level assertions in `chart_contract.rs` keep passing. What
         // actually draws is swapped here, one map entry, right after
         // construction: an `InspectorPane` sharing a `Selection` cell with

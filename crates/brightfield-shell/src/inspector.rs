@@ -1,10 +1,10 @@
 //! The inspector — the right-hand column that replaces the old "Controls"
 //! rail: it says what is selected, and what can be done with it.
 //!
-//! # Why this is not `app.rs::ControlsPane`, edited in place
+//! # Why this is not `app/controls.rs::ControlsPane`, edited in place
 //!
 //! `ControlsPane` — its id, its `describe`, its `ui` — is declared inside
-//! `app.rs`'s `chart_registry_with`, and `app.rs` is a concurrent lane's file
+//! `app/controls.rs`'s `chart_registry_with`, and `app.rs` was a concurrent lane's file
 //! this sprint (the chart canvas taking the mode the shell is in). So the
 //! swap happens one level up, in `window.rs::MeridianApp::assemble`: the
 //! registry goes on constructing that same `ControlsPane`, unedited, and
