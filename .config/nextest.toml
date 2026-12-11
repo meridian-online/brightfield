@@ -3,10 +3,9 @@
 
 # Terminate any individual test that hangs (for example, if the Mac's screen
 # locks mid-run while a window test is executing) rather than holding a build
-# slot for hours. The longest single test (`menu_commands`'
-# `every_menu_command_acts_where_it_is_available`) takes about 6 minutes, so
-# normal tests get 12 minutes and the full command and key sweeps get 20
-# minutes.
+# slot for hours. Normal tests get 12 minutes and the full command and key
+# sweeps in `menu_commands` and `keys_answered` keep 20 minutes under heavy
+# load.
 [profile.default]
 slow-timeout = { period = "120s", terminate-after = 6 }
 
