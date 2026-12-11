@@ -1,0 +1,1027 @@
+//! Running a Protocol: what Run writes and starts, the runs the window is waiting on and their
+//! progress, when the Protocol last ran and its run state, and landing a finished run.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use brightfield_workbench::RunState;
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
+
+use crate::panel_tiles::PanelTiles;
+
+use super::model_pane::ModelDoc;
+use super::{
+    asset_gate, display_name, preview_run, Ask, MeridianApp, PendingLanding, RESTRICTED_BANNER,
+    RUN_IN_FULL_REFUSED,
+};
+
+/// A run of a Protocol, started from this window and not yet finished.
+///
+/// **Which Protocol it is for is part of the latch**, and it is read every time
+/// the latch is: the ledger strip's control reads *running* only over the
+/// document the run is of, and a run that finishes after the window has moved
+/// to another document lands on nothing. That is identity rather than a list
+/// of call sites that clear the latch, for the reason `documents_changed`
+/// gives about the fetch latch — and unlike a fetch, a run that is not landed
+/// is not lost: `arc` wrote its record beside the spec, and the next open of
+/// that file reads it.
+///
+/// The window keeps one per folder it is running, not one in all: a reader
+/// who takes a second shipped start while the first runs leaves the first's
+/// run going, and coming back to the first finds it rather than starting a
+/// second `arc` over the folder it is writing.
+pub(super) struct PendingRun {
+    /// The worker waiting on the runner.
+    pub(super) run: crate::run::Run,
+    /// The name of the Protocol being run. With [`crate::run::Run::dir`], the
+    /// identity a document is compared against.
+    protocol: String,
+    /// The URLs the Protocol's `http_fetch` steps fetch, read when the run
+    /// began: what the panel tiles name while it runs.
+    pub(super) fetching: Vec<String>,
+    /// Whether this is a shipped Protocol start's run, the only kind whose
+    /// failure removes the database it left: a shipped folder is the
+    /// binary's own and runs again from nothing, where a reader's Protocol
+    /// keeps the tables its earlier runs made.
+    pub(super) shipped: bool,
+    /// The live stream `arc` writes beside the record as each step finishes, once
+    /// [`crate::run::live_stream`] has found it: what [`MeridianApp::run_progress`] reads.
+    stream: Option<brightfield_protocol::stream::StreamReader>,
+    /// The streams in the runs folder before the run began, so the stream found is this run's
+    /// and not an earlier one's.
+    earlier: BTreeSet<PathBuf>,
+    /// Steps from [`Self::stream`] already turned into console lines.
+    reported: BTreeSet<String>,
+    /// Each step's console line, in the order the steps finished on the stream.
+    step_lines: Vec<String>,
+}
+
+/// Read what `arc` has added to `pending`'s live stream since the last frame:
+/// find the stream once it is there, read only what was appended, and turn any
+/// step that reached a terminal state since the last poll into a console line.
+/// Returns `true` when at least one new step line was recorded.
+fn follow_stream(pending: &mut PendingRun) -> bool {
+    if pending.stream.is_none() {
+        pending.stream = crate::run::live_stream(pending.run.dir(), &pending.earlier)
+            .map(brightfield_protocol::stream::StreamReader::open);
+    }
+    let Some(stream) = pending.stream.as_mut() else {
+        return false;
+    };
+    if let Err(e) = stream.poll() {
+        eprintln!(
+            "could not read the run's stream {}: {e}",
+            stream.path().display()
+        );
+        return false;
+    }
+    let state = stream.state();
+    let mut added = false;
+    for step in &state.finished {
+        if pending.reported.contains(step) {
+            continue;
+        }
+        let Some(entry) = state.steps.get(step) else {
+            continue;
+        };
+        if let Some(line) = crate::protocol::format_step_line(step, entry) {
+            pending.reported.insert(step.clone());
+            pending.step_lines.push(line);
+            added = true;
+        }
+    }
+    added
+}
+
+/// The URLs the `http_fetch` steps of the Protocol in `dir` fetch, read off
+/// its manifest, or an empty list for a folder whose manifest will not read.
+pub(super) fn fetch_urls_in(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).map_or_else(
+        |_| Vec::new(),
+        |manifest| crate::starts::fetch_urls(&manifest),
+    )
+}
+
+/// The line of a run's `log` that says what went wrong: the first that mentions an error, else
+/// the first with anything on it, else words saying the run printed nothing.
+pub(crate) fn first_error_line(log: &str) -> &str {
+    let mut lines = log.lines().map(str::trim).filter(|l| !l.is_empty());
+    log.lines()
+        .map(str::trim)
+        .find(|l| l.to_lowercase().contains("error"))
+        .or_else(|| lines.next())
+        .unwrap_or("it printed nothing")
+}
+
+/// Classify a finished Protocol Run into its telemetry outcome, optional
+/// allowlisted failing operator, and optional structured failure kind without
+/// scanning free-text logs (`protocol_run_classification_uses_structured_signals`).
+pub(super) fn classify_protocol_run_outcome(
+    dir: &std::path::Path,
+    finished: &crate::run::Finished,
+    contract: Option<&brightfield_protocol::Contract>,
+) -> (
+    crate::telemetry::events::ProtocolRunOutcome,
+    Option<&'static str>,
+    Option<crate::telemetry::events::ProtocolRunFailureKind>,
+) {
+    use crate::telemetry::events::{
+        classify_operator_kind, ProtocolRunFailureKind, ProtocolRunOutcome,
+    };
+    use brightfield_protocol::contract::{StepKind, StepState};
+
+    if finished.succeeded && finished.record.is_some() {
+        return (ProtocolRunOutcome::Succeeded, None, None);
+    }
+
+    let failed_step =
+        contract.and_then(|c| c.steps.iter().find(|s| s.status.state == StepState::Failed));
+    let failing_operator = failed_step.map(|step| {
+        let raw = step.op_name().unwrap_or(match step.kind {
+            StepKind::Sql => "sql",
+            StepKind::Op => "other",
+            StepKind::Command => "command",
+            StepKind::Hook => "hook",
+            StepKind::Check | StepKind::Measure | StepKind::Unknown => "other",
+        });
+        classify_operator_kind(raw)
+    });
+
+    let failure_kind = if crate::refusal::refusal_in_run(finished).is_some() {
+        ProtocolRunFailureKind::SandboxRefused
+    } else if failed_step.is_some() {
+        ProtocolRunFailureKind::StepFailed
+    } else if finished.record.is_none() {
+        if dir.join("arcform.yaml").is_file() {
+            // Asked first, as it reads past a step whose operator arc does not know, which arc's
+            // own load refuses: a Protocol held back for that is refused, not malformed.
+            if crate::beyond_edition::of_folder(dir, crate::edition::current()).is_some() {
+                ProtocolRunFailureKind::EditionRefused
+            } else if brightfield_protocol::Manifest::load(dir).is_err() {
+                ProtocolRunFailureKind::ManifestInvalid
+            } else if crate::trust::revoked_and_untrusted(dir) {
+                ProtocolRunFailureKind::Untrusted
+            } else {
+                ProtocolRunFailureKind::RunnerError
+            }
+        } else {
+            ProtocolRunFailureKind::RunnerError
+        }
+    } else {
+        ProtocolRunFailureKind::Other
+    };
+
+    (
+        ProtocolRunOutcome::Failed,
+        failing_operator,
+        Some(failure_kind),
+    )
+}
+
+impl MeridianApp {
+    /// The run state **this window** was last seen in — what a Protocols row
+    /// draws beside the name.
+    ///
+    /// The window's, not the opened start's, and that is the difference that
+    /// stops the front door's Protocols heading lying. A window is one
+    /// Protocol whose panes may be a chart, a grid or the asset graph, so the
+    /// run state of the row it leaves behind is the run state of that
+    /// Protocol: whatever the run contract behind this window recorded, folded
+    /// by [`crate::protocol::ProtocolModel::recorded_run_state`]. Reading it off the start
+    /// instead answered [`RunState::NeverRun`] whenever a chart start opened
+    /// it — including a chart opened into a window whose protocol *had*
+    /// run, where the row then contradicted the window it came from.
+    ///
+    /// A window with no protocol behind it folds to
+    /// [`RunState::NeverRun`] anyway, which is the honest answer for a
+    /// Protocol that has not been run: a chart's tables are materialised by the
+    /// engine as it composes and no run contract is written, so there is no
+    /// run to report, and reporting one would be the shell computing what the
+    /// engine is the thing that computes.
+    ///
+    /// While a refusal stands it is not [`RunState::Fresh`]: the Protocol is drawn without what
+    /// was refused, so it is not shown as complete, and a record that says fresh is shown as
+    /// [`RunState::Failed`] until the refusal is lifted.
+    pub(super) fn recorded_run_state(&self) -> RunState {
+        match self.protocol.doc.model.recorded_run_state() {
+            RunState::Fresh if !self.refused.is_empty() => RunState::Failed,
+            state => state,
+        }
+    }
+
+    /// The run state this window records for its Protocol's Recents row, which is where a
+    /// Protocol is shown as fresh: not fresh while [`Self::refused`] holds a refusal.
+    #[must_use]
+    pub fn shown_run_state(&self) -> RunState {
+        self.recorded_run_state()
+    }
+
+    /// [`Self::run_protocol`] over a trusted Protocol opened through arc's
+    /// reading with no table held: `arc run` on its folder as written, since
+    /// Brightfield has no data-file source or pending steps to write first.
+    /// The landed run reloads the Protocol through arc's reading.
+    fn run_reading_protocol(&mut self, ctx: &egui::Context, dir: PathBuf, name: String) -> bool {
+        if self.run_in_progress() || self.runs_folder(&dir) {
+            return true;
+        }
+        if self.node_preview.runs_in(&dir) {
+            self.node_preview
+                .run_after_it(&dir, preview_run::DeferredRun::Run);
+            return true;
+        }
+        let banner = NotificationId::new("run-protocol");
+        if self.runner.is_none() {
+            let body = "this window was started without a runner to hand the run to";
+            eprintln!("could not run the Protocol: {body}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body(body),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        self.gate_run(ctx, dir, name, asset_gate::RunKind::Document)
+    }
+
+    /// [`Self::run_protocol`] over a Protocol whose panels the window holds
+    /// as tiles: `arc run` on its folder as written, since the agent wrote
+    /// the folder and the window does not write its spec first, as it does
+    /// for one of its own. The tiles reload when the run lands.
+    pub(super) fn run_panel_protocol(&mut self, ctx: &egui::Context) -> bool {
+        let banner = NotificationId::new("run-protocol");
+        let Some((dir, name)) = self
+            .tiles
+            .as_ref()
+            .map(|t| (t.dir().to_path_buf(), t.name().to_string()))
+        else {
+            eprintln!("could not run the Protocol: none is open");
+            self.notifications.raise(
+                Notification::new(banner, Severity::Warning, "Could not run this Protocol")
+                    .body("this window holds no Protocol to run"),
+            );
+            ctx.request_repaint();
+            return false;
+        };
+        if self.run_in_progress() || self.runs_folder(&dir) {
+            return true;
+        }
+        if self.runner.is_none() {
+            eprintln!("could not run the Protocol: no runner");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body("this window was started without a runner to hand the run to"),
+            );
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        self.gate_run(ctx, dir, name, asset_gate::RunKind::Panel)
+    }
+
+    /// Hand the Protocol `protocol` in `dir` to the runner on a worker the private `poll_run`
+    /// lands, once [`asset_gate`] has the downloaded packs its steps read: the end of
+    /// [`Self::run_protocol`], [`Self::run_as_it_stands`] and a panel Protocol's Run. A window
+    /// with no runner starts nothing; the caller checked for one.
+    pub(super) fn launch_run(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        protocol: String,
+        kind: asset_gate::RunKind,
+    ) {
+        let Some(runner) = self.runner.as_ref() else {
+            return;
+        };
+        // A run held for its packs may start after the window moved to another document, whose
+        // log and reload it leaves alone
+        // (`a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone`);
+        // `land_run` lands a run of a Protocol the window no longer holds on nothing.
+        if self.holds_protocol(&dir, &protocol) {
+            self.notifications
+                .dismiss(NotificationId::new("run-protocol"));
+            if kind == asset_gate::RunKind::Panel {
+                if let Some(tiles) = self.tiles.as_mut() {
+                    tiles.cancel_reload();
+                }
+                self.landing_reload = None;
+            }
+            self.protocol.doc.model.begin_run_log();
+        }
+        let wake = ctx.clone();
+        let fetching = fetch_urls_in(&dir);
+        let earlier = crate::run::streams_in(&dir);
+        self.running.push(PendingRun {
+            run: crate::run::Run::begin(runner, &dir, move || wake.request_repaint()),
+            protocol,
+            fetching,
+            shipped: false,
+            stream: None,
+            earlier,
+            reported: BTreeSet::new(),
+            step_lines: Vec::new(),
+        });
+        ctx.request_repaint();
+    }
+
+    /// **Run the Protocol this window holds** — the `run-protocol` verb, and
+    /// what the ledger strip's Run control takes.
+    ///
+    /// The entry point a test drives and the one the control, the key and the
+    /// palette reach through, the arrangement [`Self::save_protocol`] has.
+    ///
+    /// What it does before it returns is cheap and its failures are the
+    /// reader's to see at once: the spec is written where Save writes it,
+    /// because `arc run` reads `arcform.yaml` off disk, the applied grid view
+    /// and the kept statements are recorded as Save records them (a refusal
+    /// is a banner and no run),
+    /// and a run is started on
+    /// a worker ([`crate::run::Run::begin`]). What it does not do is wait. The
+    /// private `poll_run`, at the head of [`Self::draw`], lands the run on the
+    /// frame after it finishes, by reloading the document through
+    /// [`OneStepProtocol::inputs_with_last_run`](crate::one_step::OneStepProtocol::inputs_with_last_run)
+    /// — the function a relaunch opens the file through.
+    ///
+    /// Answers whether a run of this document is under way when it returns:
+    /// `false` for a window with no Protocol source to run (a chart spec, a
+    /// shipped start, the front door), for a spec that would not write, and for
+    /// a window given no runner, each with a banner; `true` when it
+    /// started one, and when one was already running for this document — a
+    /// second press while it runs is the same press.
+    pub fn run_protocol(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+                return self.run_model_protocol(ctx);
+            }
+            if let Some((dir, name)) = self.reading_protocol() {
+                return self.run_reading_protocol(ctx, dir, name);
+            }
+            return self.run_panel_protocol(ctx);
+        };
+        if self.run_in_progress() || self.runs_folder(&source.dir) {
+            return true;
+        }
+        // A preview running in the folder writes the database this run would:
+        // the run starts when the preview lands.
+        if self.node_preview.runs_in(&source.dir) {
+            self.node_preview
+                .run_after_it(&source.dir, preview_run::DeferredRun::Run);
+            return true;
+        }
+        let banner = NotificationId::new("run-protocol");
+        let refused = |this: &mut Self, body: String| {
+            eprintln!("could not run the Protocol: {body}");
+            this.note_run_not_started();
+            this.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body(body),
+            );
+            ctx.request_repaint();
+            false
+        };
+        if let Err(e) = self.write_source(&source) {
+            return refused(self, e);
+        }
+        let recorded = self.record_pending();
+        // A Run says a refusal under its own title.
+        self.refusal_title = None;
+        // A part recorded before a refusal is in the folder all the same.
+        if self.charts.doc.take_pending_settled() {
+            self.adopt_saved_protocol();
+        }
+        if let Err(e) = recorded {
+            return refused(self, e);
+        }
+        self.start_run(ctx, source)
+    }
+
+    /// **Run the Protocol as its folder holds it**: what *Run in full* takes
+    /// over a node whose rows are a sample, or that a sample could not show.
+    ///
+    /// [`Self::run_protocol`] writes the data file's declaration first, which a
+    /// hand-written manifest refuses, and a Protocol that fetches its sources
+    /// is one. This leaves the folder's files as they are: with no work
+    /// pending to record, its manifest is already what a run should run, so
+    /// the run starts on it as `run_protocol`'s does. Work no file holds yet would be left out
+    /// of that run, so it is refused, as a move is, until it is saved or
+    /// discarded. Answers whether a run of this document is under way.
+    pub fn run_as_it_stands(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            return self.run_protocol(ctx);
+        };
+        if self.run_in_progress() || self.runs_folder(&source.dir) {
+            return true;
+        }
+        if self.node_preview.runs_in(&source.dir) {
+            self.node_preview
+                .run_after_it(&source.dir, preview_run::DeferredRun::AsItStands);
+            return true;
+        }
+        if !self.charts.doc.pending_in_order().is_empty() {
+            self.toasts
+                .push(Toast::new(Severity::Warning, RUN_IN_FULL_REFUSED));
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return false;
+        }
+        self.start_run(ctx, source)
+    }
+
+    /// Whether a run of the Protocol this window holds is refused before it
+    /// starts, whatever asked for it: its folder is gone, it has a step this
+    /// edition cannot run, or it is not trusted. Each says why in a banner.
+    pub(super) fn run_is_refused(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return true;
+        }
+        // A Protocol with a step this edition cannot run runs nothing in it, trusted or not: one
+        // held restricted for it, and one a Save just gave such a step.
+        let beyond = self
+            .held_protocol_dir()
+            .and_then(|dir| crate::beyond_edition::of_folder(&dir, crate::edition::current()));
+        if let Some(beyond) = beyond {
+            let body = format!(
+                "{} {}",
+                crate::beyond_edition::sentence(&beyond),
+                beyond.runs_it()
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    beyond.title(),
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        // A Protocol whose trust was taken away while it was open runs nothing either, though a
+        // draft kept it on the canvas rather than opening it again restricted.
+        if let Some(dir) = self.held_untrusted() {
+            let body = format!(
+                "You stopped trusting {}, and its steps run once it is trusted again. Open it \
+                 again and trust it from the band over its canvas.",
+                display_name(&dir)
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    "This Protocol is not trusted, so it was not run",
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        // A restricted Protocol runs nothing until it is trusted.
+        if let Some(restricted) = &self.restricted {
+            let body = format!(
+                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
+                 over its canvas.",
+                display_name(&restricted.dir),
+                restricted.origin
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    "This Protocol is restricted, so it was not run",
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
+
+    /// Start `runner` on `source`'s folder as it is on disk, on a worker the
+    /// private `poll_run` lands, once the downloaded packs its steps read are in
+    /// ([`asset_gate`]): the end of [`Self::run_protocol`] and of
+    /// [`Self::run_as_it_stands`]. Answers whether it started or is held for its packs.
+    fn start_run(&mut self, ctx: &egui::Context, source: crate::one_step::OneStepProtocol) -> bool {
+        let banner = NotificationId::new("run-protocol");
+        if self.runner.is_none() {
+            let body = "this window was started without a runner to hand the run to";
+            eprintln!("could not run the Protocol: {body}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body(body),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        self.gate_run(ctx, source.dir, source.name, asset_gate::RunKind::Document)
+    }
+
+    /// Whether a run this window started is under way **for the document it
+    /// holds now** — what the ledger strip's control reads.
+    ///
+    /// `false` while a run of some other Protocol is outstanding: that run is
+    /// not this document's, and the control over this document can be taken.
+    /// A run held while its downloaded packs are checked or downloaded is under
+    /// way; one waiting on the Download confirmation sheet's answer is not.
+    #[must_use]
+    pub fn run_in_progress(&self) -> bool {
+        self.running_here().is_some() || self.asset_run_here()
+    }
+
+    /// The run under way for the document this window holds now, if one is.
+    pub(super) fn running_here(&self) -> Option<&PendingRun> {
+        self.running
+            .iter()
+            .find(|pending| self.holds_protocol(pending.run.dir(), &pending.protocol))
+    }
+
+    /// Whether a run this window started of the Protocol folder `dir` is
+    /// still going, whichever document is open: a second run of a folder
+    /// would write the database the first is writing. A run held while its
+    /// packs are checked or downloaded counts, so a preview waits for it too.
+    pub(super) fn runs_folder(&self, dir: &std::path::Path) -> bool {
+        self.running.iter().any(|pending| pending.run.dir() == dir) || self.asset_runs_folder(dir)
+    }
+
+    /// Whether any run this window started has yet to land, whichever
+    /// document it was started over. [`Self::run_in_progress`] answers for the
+    /// document open now; this one stays `true` after the reader opens
+    /// something else, until the private `poll_run` has taken the runs that
+    /// finished (`coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run`).
+    /// A run held while its packs are checked or downloaded counts.
+    #[must_use]
+    pub fn run_outstanding(&self) -> bool {
+        !self.running.is_empty() || self.asset_run_outstanding()
+    }
+
+    /// Whether a close waits: a run this window started has yet to land, or a held run's check
+    /// of its downloaded packs has yet to answer, or a worker is still making a Protocol or
+    /// running one through arc for an open, whether or not the window still wants what it opens. Ending the
+    /// process under such a worker would leave a Protocol half made in the Protocols folder, or
+    /// a run half written. A download of packs does not hold a close: the close stops it, and
+    /// `arc` clears what it left half downloaded.
+    #[must_use]
+    pub fn work_outstanding(&self) -> bool {
+        !self.running.is_empty() || self.asset_preflight_outstanding() || self.open_writing()
+    }
+
+    /// How far the run under way for the document open now has got, read from the live stream
+    /// `arc` writes beside its record; `None` while no run of it is under way.
+    ///
+    /// Before `arc` has written the stream, which it opens as its step loop begins, the run reads
+    /// as none done. The total is the Protocol's step count, the number the spine's caption
+    /// gives.
+    #[must_use]
+    pub fn run_progress(&self) -> Option<crate::run::RunProgress> {
+        let pending = self.running_here()?;
+        let total = self.protocol.doc.model.step_count();
+        Some(match &pending.stream {
+            Some(stream) => crate::run::progress(stream.state(), total),
+            None => crate::run::RunProgress {
+                running: None,
+                done: 0,
+                total,
+            },
+        })
+    }
+
+    fn describe_run_at(&self, at_rfc3339: &str) -> Option<(String, String)> {
+        match self.run_clock {
+            // Under a fixed clock, a run recorded after it finished at it.
+            Some(clock) => {
+                let at = chrono::DateTime::parse_from_rfc3339(at_rfc3339).ok()?;
+                crate::run::describe_ran(&at.min(clock).to_rfc3339(), clock)
+            }
+            None => crate::run::describe_ran(at_rfc3339, chrono::Local::now()),
+        }
+    }
+
+    /// When the last recorded run finished (falling back to when it started),
+    /// formatted as `(when, age)` for a ran step's header. Reads the run record
+    /// alone, so an unrecorded failed attempt since then does not replace the
+    /// time of the run whose table is in the working database.
+    pub(super) fn recorded_run_time(&self) -> Option<(String, String)> {
+        let run = self.protocol.doc.model.run()?;
+        let at = run.finished_at.as_deref().or(run.started_at.as_deref())?;
+        self.describe_run_at(at)
+    }
+
+    /// When the Protocol this window holds last ran, and how that run went; `None` when it has
+    /// no run to report.
+    ///
+    /// A run this window took that ended without a record, refused or never started, is the
+    /// last run, and it failed: no record says so, so the window does, until a run of the same
+    /// folder records one. Otherwise it is the record the window read, its finish time described
+    /// by [`crate::run::describe_ran`] and its state the one the window draws.
+    #[must_use]
+    pub fn last_run(&self) -> Option<crate::run::LastRun> {
+        if let Some(at) = self
+            .held_protocol_dir()
+            .and_then(|dir| self.unrecorded_failures.get(&dir))
+        {
+            let (when, age) = self.describe_run_at(&at.to_rfc3339())?;
+            return Some(crate::run::LastRun {
+                when,
+                age,
+                state: RunState::Failed,
+            });
+        }
+        let finished_at = self.protocol.doc.model.run()?.finished_at.as_deref()?;
+        let (when, age) = self.describe_run_at(finished_at)?;
+        Some(crate::run::LastRun {
+            when,
+            age,
+            state: self.recorded_run_state(),
+        })
+    }
+
+    /// Note how a run of the Protocol folder `dir` ended, whichever document the window holds:
+    /// with a record, which clears the folder's unrecorded failure, or without one, which is it.
+    pub(super) fn note_run_landed(&mut self, dir: &Path, recorded: bool) {
+        if recorded {
+            self.unrecorded_failures.remove(dir);
+        } else {
+            self.unrecorded_failures
+                .insert(dir.to_path_buf(), chrono::Local::now());
+        }
+    }
+
+    /// Note that a run of the Protocol this window holds was asked for and refused before it
+    /// started, for [`Self::last_run`] to say it failed.
+    pub(super) fn note_run_not_started(&mut self) {
+        if let Some(dir) = self.held_protocol_dir() {
+            self.unrecorded_failures.insert(dir, chrono::Local::now());
+        }
+    }
+
+    /// Whether the document open now is the Protocol named `protocol` whose
+    /// spec lives in `dir`.
+    fn holds_protocol(&self, dir: &std::path::Path, protocol: &str) -> bool {
+        self.protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|source| source.dir == dir && source.name == protocol)
+            || self
+                .tiles
+                .as_ref()
+                .is_some_and(|tiles| tiles.dir() == dir && tiles.name() == protocol)
+            || (!self.front_door_is_live()
+                && self.tiles.is_none()
+                && self.model.is_none()
+                && self.restricted.is_none()
+                && self.protocol.doc.model.reading().is_some()
+                && self.protocol.doc.model.manifest_dir() == Some(dir)
+                && self.protocol.doc.model.protocol == protocol)
+    }
+
+    /// Land each run that has finished.
+    ///
+    /// Called at the head of [`Self::draw`], once a frame — the shape
+    /// `poll_fetch` has. A run of a Protocol the window no longer holds lands
+    /// on nothing: its record is on disk, and opening that file reads it.
+    ///
+    /// **The document is reloaded, not patched.** The reload goes through
+    /// [`OneStepProtocol::inputs_with_last_run`](crate::one_step::OneStepProtocol::inputs_with_last_run)
+    /// when the window holds a data-file source, or through
+    /// [`crate::protocol::load_protocol_through_arc`] for a Protocol opened
+    /// through arc's reading with no table held,
+    /// so the strip, the spine's step row and the Log and Quality panes read
+    /// the record exactly as they will on the next launch. Only the protocol
+    /// document is replaced — the chart half, the rails' collapsed state and
+    /// whether the split is open are the reader's and stay where they were — and the
+    /// run's log is kept on the new model for the session.
+    pub(super) fn poll_run(&mut self, ctx: &egui::Context) {
+        let mut stream_updated = false;
+        for idx in 0..self.running.len() {
+            if follow_stream(&mut self.running[idx]) {
+                stream_updated = true;
+            }
+            if self.holds_protocol(self.running[idx].run.dir(), &self.running[idx].protocol) {
+                let have = self.protocol.doc.model.step_lines().len();
+                let total = self.running[idx].step_lines.len();
+                if have < total {
+                    let fresh: Vec<String> = self.running[idx].step_lines[have..].to_vec();
+                    for line in fresh {
+                        self.protocol.doc.model.push_step_line(line);
+                    }
+                    stream_updated = true;
+                }
+            }
+        }
+        if stream_updated {
+            ctx.request_repaint();
+        }
+        let mut at = 0;
+        while at < self.running.len() {
+            match self.running[at].run.take() {
+                Some(finished) => {
+                    let mut pending = self.running.remove(at);
+                    follow_stream(&mut pending);
+                    self.land_run(ctx, pending, finished);
+                }
+                None => at += 1,
+            }
+        }
+        if !self.running.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Land one finished run, of whichever Protocol it was: on the document
+    /// open now when it is that Protocol, and otherwise on nothing, settled
+    /// when it was a shipped start's.
+    fn land_run(
+        &mut self,
+        ctx: &egui::Context,
+        pending: PendingRun,
+        finished: crate::run::Finished,
+    ) {
+        // A run wrote a record, so the door reads its rows' run states again.
+        self.door_runs.clear();
+        // A run may have written or updated inputs that operator bounds count.
+        self.bump_step_values_revision();
+        let dir = pending.run.dir().to_path_buf();
+        self.record_telemetry_protocol_run(&dir, &finished);
+        let protocol = pending.protocol;
+        let shipped = pending.shipped;
+        let landing = self.landing.take_if(|landing| landing.dir == dir);
+        // Whichever document is open: the failure is the folder's.
+        self.note_run_landed(&dir, finished.record.is_some());
+        if !self.holds_protocol(&dir, &protocol) {
+            // Gone to another document: a start that was waiting on this run
+            // has nothing to land on. A shipped start's failed run still
+            // leaves no database, so its folder's next open runs it again; a
+            // reader's own Protocol keeps its database whatever this run did.
+            if shipped && !(finished.succeeded && finished.record.is_some()) {
+                let _ = crate::starts::settle_run(&dir, &finished);
+            }
+            return;
+        }
+        if let Some(landing) = landing {
+            self.land_shipped_run(ctx, landing, &finished);
+            if self.holds_protocol(&dir, &protocol) {
+                self.settle_console_log(pending.step_lines, &finished);
+            }
+            // After the landing, which may have gone back to the door and so taken down the
+            // banners of the document it left, or read the start's models again.
+            self.say_refused(Ask::Now);
+            self.note_run_refusal(&finished);
+            ctx.request_repaint();
+            return;
+        }
+        let mode = self.mode;
+        if let Some(tiles) = self.tiles.as_mut() {
+            // A Protocol drawn as panel tiles: the run's tables are what they
+            // draw, so they reload on a worker from it. The rails are refreshed
+            // and the run log settled right below, so the worker landing does
+            // not overwrite them.
+            if tiles.selected().is_none() {
+                let wake = ctx.clone();
+                tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+            }
+            // A run landed, so the run records the rails read have moved.
+            self.refresh_agent_protocol();
+            self.settle_console_log(pending.step_lines, &finished);
+            // The refresh read the models again, so their refusals are read again too.
+            self.say_refused(Ask::Now);
+            self.note_run_refusal(&finished);
+            let banner = NotificationId::new("run-protocol");
+            if finished.succeeded && finished.record.is_some() {
+                self.notifications.dismiss(banner);
+                self.toasts
+                    .push(Toast::new(Severity::Success, format!("Ran {protocol}")));
+            } else {
+                eprintln!("the run of {protocol} did not finish:\n{}", finished.log);
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Error, "The run did not finish")
+                        .body(finished.log.trim().to_string()),
+                );
+            }
+            self.refresh_share_dialog(&dir);
+            ctx.request_repaint();
+            return;
+        }
+        let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
+            // The statements kept and not yet saved stay laid out after the run.
+            source.inputs_with_typed(self.charts.doc.typed_steps())
+        } else if self.reading_protocol().is_some() {
+            let duckdb = crate::run::reading_duckdb();
+            crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())
+        } else {
+            return;
+        };
+        match reloaded {
+            Ok(inputs) => {
+                self.protocol.doc.open(inputs);
+                // What the folder holds has changed, so a node whose preview
+                // failed or made no rows is asked for again.
+                self.node_preview.run_landed();
+                let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
+                self.table_sessions.drop_except(keep.as_deref());
+                self.sync_table_sessions_type_source();
+                self.rows_unread = None;
+                self.hold_moved_node(true);
+                self.read_run_table_again();
+                self.say_folder_refused();
+                self.say_reading_refused();
+                self.say_refused(Ask::Now);
+                self.wire_chart_columns();
+            }
+            Err(e) => eprintln!("the Protocol could not be rebuilt after its run: {e}"),
+        }
+        if let Some(ask) = self.pending_foot_ask.as_mut().filter(|ask| ask.dir == dir) {
+            if finished.succeeded && finished.record.is_some() {
+                ask.ready = true;
+            } else {
+                self.pending_foot_ask = None;
+            }
+        }
+        let banner = NotificationId::new("run-protocol");
+        if finished.record.is_none() {
+            // No record: the run ended before `arc` reached its steps, so the
+            // strip has no new outcome to read and the log is the whole of
+            // the answer. The banner carries it as well as the Log pane, since
+            // the ledger is closed to its strip on a file of one step.
+            eprintln!("the run of {protocol} wrote no record:\n{}", finished.log);
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "The run did not start")
+                    .body(finished.log.trim().to_string()),
+            );
+        } else {
+            self.notifications.dismiss(banner);
+            let word = self.protocol.doc.model.last_run_word();
+            let severity = if finished.succeeded {
+                Severity::Success
+            } else {
+                Severity::Error
+            };
+            self.toasts.push(Toast::new(
+                severity,
+                format!("Ran {protocol} \u{b7} {word}"),
+            ));
+        }
+        // The Protocol was laid out again above, which read its refused models afresh, so the
+        // run's own refusal is noted again on top of them.
+        self.note_run_refusal(&finished);
+        self.settle_console_log(pending.step_lines, &finished);
+        self.refresh_share_dialog(&dir);
+        ctx.request_repaint();
+    }
+
+    /// Put a finished run's live step lines ahead of its captured output on
+    /// the currently held Protocol model, ending the live streaming state.
+    fn settle_console_log(&mut self, step_lines: Vec<String>, finished: &crate::run::Finished) {
+        self.protocol.doc.model.clear_step_lines();
+        for line in step_lines {
+            self.protocol.doc.model.push_step_line(line);
+        }
+        if finished.record.is_none() {
+            self.protocol
+                .doc
+                .model
+                .set_unrecorded_run_log(finished.log.clone());
+        } else {
+            self.protocol.doc.model.set_run_log(finished.log.clone());
+        }
+    }
+
+    /// Land a shipped Protocol start whose run has finished: on a success, its
+    /// tiles drawn again from the run and its first panel opened beside its
+    /// grid; on a failure, its database removed and its banner raised over
+    /// the door.
+    ///
+    /// **Unsaved work is kept.** Opening the panel replaces the chart
+    /// document, so when the chart open now has edits no file holds, the panel
+    /// is not opened: the tiles stay, with the banner
+    /// [`Self::back_to_panel_tiles`] raises for the same reason, and the
+    /// reader opens the panel from its tile once the edits are saved or
+    /// undone. A failure leaves such a window as it is, with the banner.
+    fn land_shipped_run(
+        &mut self,
+        ctx: &egui::Context,
+        landing: PendingLanding,
+        finished: &crate::run::Finished,
+    ) {
+        // Settled first, so a failure's database is gone before anything
+        // reads the folder, and the tiles are drawn again only from a run
+        // that succeeded.
+        if let Err(why) = crate::starts::settle_run(&landing.dir, finished) {
+            eprintln!(
+                "the run of {} did not finish:\n{}",
+                landing.dir.display(),
+                finished.log
+            );
+            if !self.charts.doc.has_unsaved_work() {
+                self.back_to_the_door();
+            }
+            self.refuse_start(ctx, landing.id, &why);
+            return;
+        }
+        self.dismiss_start_banner(landing.id);
+        self.refresh_agent_protocol();
+        let mode = self.mode;
+        if let Some(tiles) = self.tiles.as_mut().filter(|t| t.selected().is_none()) {
+            let wake = ctx.clone();
+            tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+            self.landing_reload = Some(landing);
+            return;
+        }
+        self.finish_shipped_landing(ctx, landing);
+    }
+
+    /// Open a shipped start's first panel and record it as landed once its
+    /// post-run panel reload finishes.
+    pub(super) fn finish_shipped_landing(&mut self, ctx: &egui::Context, landing: PendingLanding) {
+        // Not recorded as landed: the start did not open what it opens, and
+        // the next launch restoring it would claim it had.
+        if self.charts.doc.has_unsaved_work() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("panel-unsaved"),
+                    Severity::Warning,
+                    "The panel was not opened over unsaved edits",
+                )
+                .body("Save the chart, or undo its edits, then open the panel from its tile."),
+            );
+            return;
+        }
+        // Recorded when the panel opened, and not otherwise
+        // (`a_start_whose_panel_does_not_open_is_not_recorded_as_landed`).
+        if self.tiles.as_ref().and_then(PanelTiles::panels).is_some()
+            && self.open_panel_with_grid(0)
+        {
+            self.record_landed(ctx, landing.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_protocol_run_outcome;
+
+    #[test]
+    fn protocol_run_classification_uses_structured_signals() {
+        use crate::telemetry::events::{ProtocolRunFailureKind, ProtocolRunOutcome};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let disconnected = crate::run::Finished {
+            record: None,
+            log: "the run of /x/trust-edition-yaml stopped without an answer".into(),
+            succeeded: false,
+        };
+        assert_eq!(
+            classify_protocol_run_outcome(tmp.path(), &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::RunnerError),
+            )
+        );
+
+        let broken_manifest_dir = tmp.path().join("broken");
+        std::fs::create_dir_all(&broken_manifest_dir).expect("mkdir");
+        std::fs::write(broken_manifest_dir.join("arcform.yaml"), ":\n  - [\n").expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&broken_manifest_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::ManifestInvalid),
+            )
+        );
+
+        // A Protocol held back for an operator this Brightfield does not know is refused, not
+        // malformed, though arc's own load refuses its manifest.
+        let unknown_operator_dir = tmp.path().join("unknown-operator");
+        std::fs::create_dir_all(&unknown_operator_dir).expect("mkdir");
+        std::fs::write(
+            unknown_operator_dir.join("arcform.yaml"),
+            "name: newer\nengine: duckdb\nsteps:\n  - name: geocode_places\n    op: geocode@1\n",
+        )
+        .expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&unknown_operator_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::EditionRefused),
+            )
+        );
+    }
+}

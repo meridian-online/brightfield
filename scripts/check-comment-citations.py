@@ -78,6 +78,20 @@ WHAT IS *NOT* CHECKED (scope, stated so nobody reads this as more than it is)
       residue, which is the same for rules A/B/C: rewording an unrelated word
       ON a line that carries an old quantifier does add that line, so its
       pre-existing claim is reported. `--all` audits the tree.
+    - Rule D does not read a comment line the diff only MOVED. An item cut
+      from one file and pasted into another, or reordered within one, arrives
+      as added lines whose text the same diff deleted, and reading those as
+      new would report every old completeness claim the moved code carries,
+      on a change that wrote none of them. So rule D passes over an added
+      comment line when the same diff deleted a comment line with the same
+      text, indentation aside, one deletion standing for one addition; see
+      moved_comment_lines(). A line that was reworded as it moved matches
+      nothing and is read as any added line is. Rules A, B and C still read
+      a moved line, because a move is what makes their citations stale: the
+      path a moved comment cites may be the file the code just left. The
+      residue is rule D's usual one: a moved quantifier line whose sentence
+      the move re-joined to different neighbours is old debt by this
+      reckoning.
     - Only `.rs` files, and only `//`, `///`, `//!` lines.
     - Bare `a::b` Rust paths are deliberately NOT resolved. Precision matters
       more than recall here — a gate that cries wolf gets disabled, and this
@@ -1148,6 +1162,62 @@ def added_comment_lines(path: Path, repo: Path, base: str, head: str) -> list[tu
     return hits
 
 
+def moved_comment_lines(repo: Path, base: str, head: str) -> dict[str, set[int]]:
+    """The added comment lines that are an old line in a new place: for each
+    file (repo-relative), their line numbers at `head`.
+
+    A line counts as moved when the same diff deleted a comment line with the
+    same text. The text is the whole line less its indentation, comment marker
+    included, so a `//` that became a `///` or a line with one word changed is
+    not the line that was deleted. Indentation is left out because a method
+    that becomes a free function, or the reverse, moves four columns and says
+    nothing new.
+
+    Counted, not merely looked up: one deleted line stands for one added line.
+    A claim that is cut once and pasted twice is one move and one new line,
+    and the second copy is read.
+
+    One diff for the whole change, with rename detection off. A renamed file
+    is then a file deleted and a file added, which is what the per-file diff
+    in added_comment_lines() sees of it as well, so both name the same lines.
+    """
+    out = subprocess.run(
+        ["git", "-C", str(repo), "diff", "-U0", "--no-renames", "--no-color",
+         base, head, "--", "*.rs"],
+        capture_output=True,
+        text=True,
+    )
+    deleted: dict[str, int] = {}
+    added: list[tuple[str, int, str]] = []
+    old = new = ""
+    lineno = 0
+    for line in (out.stdout or "").splitlines():
+        if line.startswith("--- "):
+            old = line[6:] if line.startswith("--- a/") else ""
+            continue
+        if line.startswith("+++ "):
+            new = line[6:] if line.startswith("+++ b/") else ""
+            continue
+        hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
+        if hunk:
+            lineno = int(hunk.group(1))
+            continue
+        if line.startswith("-"):
+            if COMMENT.match(line[1:]) and not is_third_party(old):
+                text = line[1:].strip()
+                deleted[text] = deleted.get(text, 0) + 1
+        elif line.startswith("+"):
+            if COMMENT.match(line[1:]) and not is_third_party(new):
+                added.append((new, lineno, line[1:].strip()))
+            lineno += 1
+    moved: dict[str, set[int]] = {}
+    for rel, n, text in added:
+        if deleted.get(text, 0) > 0:
+            deleted[text] -= 1
+            moved.setdefault(rel, set()).add(n)
+    return moved
+
+
 def all_comment_lines(path: Path, source: Source) -> list[tuple[int, str]]:
     hits = []
     for i, line in enumerate(source.text(path).splitlines(), 1):
@@ -1169,12 +1239,17 @@ class Unit(NamedTuple):
     `source` is where the bodies came from, and it stays with the unit: check()
     reads the surrounding file through it for the resolving mark, and names the
     finding relative to its repo.
+
+    `moved` is the part of `scope` the diff added only by moving it. Rules A, B
+    and C read those lines as they read any added line; rule D does not admit a
+    claim whose quantifier sits on one. See moved_comment_lines().
     """
 
     path: Path
     lines: list[tuple[int, str]]
     scope: frozenset[int]
     source: Source = WORKTREE
+    moved: frozenset[int] = frozenset()
 
 
 def comment_blocks(lines: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
@@ -1191,10 +1266,16 @@ def comment_blocks(lines: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
     return out
 
 
-def units(path: Path, source: Source, scope: set[int] | None = None) -> list[Unit]:
+def units(
+    path: Path,
+    source: Source,
+    scope: set[int] | None = None,
+    moved: set[int] | None = None,
+) -> list[Unit]:
     """The comment blocks of a file as `source` has it, restricted to `scope`.
 
     `scope=None` means every comment line, which is what `--all` audits.
+    `moved` names the lines of `scope` rule D passes over.
     """
     blocks = comment_blocks(all_comment_lines(path, source))
     out = []
@@ -1202,17 +1283,28 @@ def units(path: Path, source: Source, scope: set[int] | None = None) -> list[Uni
         here = {n for n, _ in block}
         keep = here if scope is None else here & scope
         if keep:
-            out.append(Unit(path, block, frozenset(keep), source))
+            out.append(Unit(path, block, frozenset(keep), source, frozenset(keep & (moved or set()))))
     return out
 
 
-def diff_units_for(repo: Path, base: str, head: str) -> list[Unit]:
-    """The comment blocks between `base` and `head`, read at `head`."""
+def diff_units_for(repo: Path, base: str, head: str, moved_too: bool = False) -> list[Unit]:
+    """The comment blocks between `base` and `head`, read at `head`.
+
+    Every added comment line is in scope. The ones the diff only moved are
+    marked, for rule D to pass over, unless `moved_too`, which --self-test
+    passes to show what rule D would have said of them.
+    """
     source = Source(repo, head)
+    moved = {} if moved_too else moved_comment_lines(repo, base, head)
     return [
         u
         for f in changed_files(repo, base, head)
-        for u in units(f, source, {n for n, _ in added_comment_lines(f, repo, base, head)})
+        for u in units(
+            f,
+            source,
+            {n for n, _ in added_comment_lines(f, repo, base, head)},
+            moved.get(f.relative_to(repo).as_posix(), set()),
+        )
     ]
 
 
@@ -1548,7 +1640,11 @@ def check(units: list[Unit]) -> list[str]:
             # sentence spans reports an old claim on a diff that only reworded
             # the prose under it, which is blocking on debt the author did not
             # write. Held by the wrapped-quantifier pairs in --self-test.
-            if claim.lineno not in unit.scope:
+            # A line the diff only moved carries a claim the diff did not
+            # write. Rule D alone passes over it: the three rules above read a
+            # moved line, since a move is what makes a citation stale. Held by
+            # moved_comment_guards().
+            if claim.lineno not in unit.scope or claim.lineno in unit.moved:
                 continue
             failures.append(
                 f"{rel}:{claim.lineno} says \"{claim.word}\" of `{claim.symbol}` — "
@@ -1865,6 +1961,146 @@ def revision_guards() -> list[tuple[bool, str]]:
             len(found) == 1 and not any(m.startswith(f"{rel}:{moved} ") for m in found),
             f"and nothing is reported at {rel}:{moved}, where reading the content "
             f"from disk would have put a claim the diff never added",
+        ),
+    ]
+
+
+def moved_comment_guards() -> list[tuple[bool, str]]:
+    """Gate a diff that MOVES a claim, and check which lines it still reads.
+
+    Built here, as revision_guards() is, because the shape needs two commits
+    and two files:
+
+        origin/main    `src/a.rs` holds three claims, each over its own item
+        HEAD           the first is cut and pasted into `src/b.rs` twice,
+                       indented once; the second is pasted there with one
+                       word added; the third is pasted there as a `///`; and
+                       `src/b.rs` has one claim nobody wrote before
+
+    The first paste is the move and rule D does not read it. Everything else
+    it does: the second copy, since one deletion stands for one addition; the
+    reworded line and the re-marked line, since neither is the text that was
+    deleted; and the new claim. The same diff read with the moved lines left
+    in reports all of them, which is what pins the rest to the exemption
+    rather than to the claims' own shape.
+
+    A fourth comment moves with them, unchanged, and cites a path the same
+    diff deleted. It claims no completeness, so rule D has nothing to say of
+    it, and rule B must still report it: the exemption is rule D's alone. (A
+    path resolves against this checkout, not the fixture's repo, so the path
+    is also one this tree does not hold.)
+    """
+    gone = "crates/a-crate-this-tree-does-not-hold/src/gone.rs"
+    stale = f"// the rest of this sits in `{gone}`"
+    kept = "// every path through here re-checks [`Widget`]"
+    reworded = "// every caller of this one rebuilds [`Widget`]"
+    remarked = "// every frame of this one redraws [`Widget`]"
+    fresh = "// every row of this one repaints [`Widget`]"
+    base_lines = [
+        "fn a() {}", kept, "fn b() {}", "", reworded, "fn c() {}", "", remarked, "fn d() {}",
+        "", stale, "fn f() {}",
+    ]
+    a_head = ["fn a() {}"]
+    b_head = [
+        "mod m {",
+        "    " + kept,
+        "    fn b() {}",
+        "}",
+        "",
+        kept,
+        "fn b2() {}",
+        "",
+        reworded + " twice",
+        "fn c() {}",
+        "",
+        "/" + remarked,
+        "fn d() {}",
+        "",
+        fresh,
+        "fn e() {}",
+        "",
+        stale,
+        "fn f() {}",
+    ]
+    first = b_head.index("    " + kept) + 1
+    second = b_head.index(kept) + 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp).resolve()
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                [
+                    "git", "-C", str(repo),
+                    "-c", "user.name=citation gate",
+                    "-c", "user.email=gate@invalid",
+                    "-c", "commit.gpgsign=false",
+                    "-c", f"core.hooksPath={repo / 'absent-hooks'}",
+                    *args,
+                ],
+                capture_output=True,
+                check=True,
+            )
+
+        a, b = repo / "src/a.rs", repo / "src/b.rs"
+        a.parent.mkdir(parents=True)
+        git("init", "-q")
+        a.write_text("\n".join(base_lines) + "\n")
+        (repo / gone).parent.mkdir(parents=True)
+        (repo / gone).write_text("fn g() {}\n")
+        git("add", "src/a.rs", gone)
+        git("commit", "-qm", "base")
+        base = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+        ).stdout.strip()
+        git("update-ref", "refs/remotes/origin/main", base)
+        a.write_text("\n".join(a_head) + "\n")
+        b.write_text("\n".join(b_head) + "\n")
+        (repo / gone).unlink()
+        git("add", "src/a.rs", "src/b.rs", gone)
+        git("commit", "-qm", "head")
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+        ).stdout.strip()
+
+        found = check(diff_units(repo))
+        unexempted = check(diff_units_for(repo, base, head, moved_too=True))
+
+    def at(n: int) -> bool:
+        return any(m.startswith(f"src/b.rs:{n} ") for m in found)
+
+    return [
+        (
+            len(unexempted) == 6,
+            "a diff that pastes five claims and a stale path into a new file reports "
+            "six when its moved lines are read as added",
+        ),
+        (
+            not at(first),
+            f"a claim the diff only moved, indentation aside, is not reported "
+            f"(src/b.rs:{first})",
+        ),
+        (
+            at(second),
+            f"its second copy is: one deleted line stands for one added line "
+            f"(src/b.rs:{second})",
+        ),
+        (
+            at(b_head.index(reworded + " twice") + 1),
+            "a claim reworded as it moved is reported",
+        ),
+        (
+            at(b_head.index("/" + remarked) + 1),
+            "a claim whose `//` became `///` as it moved is reported",
+        ),
+        (
+            at(b_head.index(fresh) + 1),
+            "and so is the claim nobody wrote before",
+        ),
+        (
+            at(b_head.index(stale) + 1) and len(found) == 5,
+            "a moved line that cites a path the diff deleted is still reported: "
+            "the exemption is rule D's alone, five findings in all",
         ),
     ]
 
@@ -2610,7 +2846,7 @@ def self_test() -> int:
          "DEFN does not read `type` inside `retype` as a definition of `only`"),
         (bool(re.search(DEFN.format(sym="only"), "pub type only = u8;")),
          "DEFN still reads a real `type only` as a definition"),
-    ] + resolver_verdicts + revision_guards() + doc_attachment_guards() + resolver_stub_guard() + acknowledged_kind_guard()
+    ] + resolver_verdicts + revision_guards() + moved_comment_guards() + doc_attachment_guards() + resolver_stub_guard() + acknowledged_kind_guard()
 
     # A finding has to say WHERE, or a reader cannot act on it. Asserted on
     # every case that is meant to be reported, not on a sample of them.

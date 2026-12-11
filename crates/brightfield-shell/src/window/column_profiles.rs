@@ -1,0 +1,236 @@
+//! Column profiles: the columns of a table as the inspector and the grid's header band read them,
+//! the worker read behind each, and the profile of the rows the grid's `where` keeps.
+
+use crate::column_profiles::{ColumnProfiles, PreviewProfilesRead, ProfileRead};
+use crate::inspector::InspectedTable;
+
+use super::{MeridianApp, PREVIEW_REQUIRES_DATA_FILE};
+
+/// How a profile of a table is asked for.
+#[derive(Clone, Copy)]
+enum ProfileAsk {
+    /// Say where it stands, and start nothing.
+    Peek,
+    /// Start its read when none is kept or under way.
+    Read {
+        /// Whether the inspector is asking, so the read stops when the canvas
+        /// leaves the table.
+        for_inspector: bool,
+    },
+}
+
+/// The name the rows the grid's `where` keeps are made under, on the preview
+/// connection that measures them for the header band
+/// ([`MeridianApp::follow_grid_condition`]). Chosen to stay clear of a step's
+/// name: arc names a step after its table, in plain words.
+const GRID_ROWS_TABLE: &str = "__brightfield_grid_rows";
+
+impl MeridianApp {
+    /// **The columns of `table`, profiled**: the file's own table's from its
+    /// profile, and any other's once it has been read.
+    ///
+    /// A table a later step makes is profiled on a worker the first time it is
+    /// asked about, and kept against its content hash and the steps it is made
+    /// through ([`crate::column_profiles::ProfileKey`]); `None` until the read
+    /// has an answer, and for a table whose columns could not be read.
+    pub fn column_facts_for(&mut self, table: &str) -> Option<&[crate::one_step::ColumnFacts]> {
+        let model = &self.protocol.doc.model;
+        if model
+            .source()
+            .is_some_and(|source| source.name.eq_ignore_ascii_case(table))
+        {
+            return Some(self.protocol.doc.model.columns());
+        }
+        match self.column_profile_for(
+            table,
+            ProfileAsk::Read {
+                for_inspector: false,
+            },
+        ) {
+            ProfileRead::Read(columns) => self.charts.column_profiles.kept(&columns),
+            ProfileRead::Reading | ProfileRead::Failed(_) => None,
+        }
+    }
+
+    /// Where the profile of `table` stands, starting its read under `ask`
+    /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
+    fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
+        let Some(source) = self.typed_source(None) else {
+            return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
+        };
+        let model = &self.protocol.doc.model;
+        let hash = model
+            .node_of_step_table(table)
+            .and_then(|node| model.content_hash_of(node));
+        let key = ColumnProfiles::key(table, hash, &source);
+        let profiles = &mut self.charts.column_profiles;
+        match ask {
+            // Until the inspector draws the table, nothing is read, and what
+            // it will draw first is the reading line.
+            ProfileAsk::Peek => profiles.peek(&key).unwrap_or(ProfileRead::Reading),
+            ProfileAsk::Read { for_inspector } => profiles.read(
+                key,
+                &source,
+                &self.charts.doc.preview_hooks().beside_the_grid(),
+                for_inspector,
+            ),
+        }
+    }
+
+    /// **Measure the grid's columns over the rows its `where` keeps**, so the
+    /// header band's counts, ranges and histograms describe the rows the grid
+    /// shows. The rows are read as a preview reads a step's table: the data
+    /// file loaded on a connection of its own, the condition kept as one more
+    /// step, and that table profiled on a worker, under the preview's limits.
+    /// After a move to another node, the file loaded is the copy of that
+    /// node's rows the grid reads, under the casts its session read it
+    /// through ([`Self::moved_source`]).
+    /// An answer is kept against the condition and the file, so returning to
+    /// a condition already read reads nothing.
+    ///
+    /// With no condition, the band describes the whole table again. A read
+    /// that cannot be made (a file over the preview's size, a condition
+    /// DuckDB refuses, a read that runs out of time) leaves the band on the
+    /// whole table's figures, and is not read again until the condition or
+    /// the file changes.
+    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context) {
+        let condition = self
+            .charts
+            .doc
+            .grid_view()
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        let Some(condition) = condition else {
+            self.charts.doc.clear_grid_rows_facts();
+            // A condition kept again after this is a fresh ask, and a read
+            // of the one cleared stops rather than holding the preview gate.
+            self.charts.grid_rows_profiles.stop_the_inspectors();
+            return;
+        };
+        if self.charts.doc.column_facts().is_empty() {
+            return;
+        }
+        // The rows the grid reads: the file's own table under the window's
+        // casts, or after a move the copy of the moved-to node's rows under
+        // the casts its session read them through. A model's join is held by
+        // no file, and keeps its own figures.
+        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
+        let source = if in_join {
+            None
+        } else if self.has_moved() {
+            self.moved_source()
+        } else {
+            self.typed_source(None)
+        };
+        let Some(source) = source else {
+            self.charts.doc.clear_grid_rows_facts();
+            self.charts.grid_rows_profiles.stop_the_inspectors();
+            return;
+        };
+        let mut key = ColumnProfiles::key(&source.root_table, None, &source);
+        key.chain.1.push((
+            GRID_ROWS_TABLE.to_string(),
+            brightfield_engine::PreviewOp::Where(condition.clone()),
+        ));
+        key.table = GRID_ROWS_TABLE.to_string();
+        let hooks = self.charts.doc.preview_hooks().beside_the_grid();
+        // Asked as the inspector asks, once per frame for what it shows: a
+        // refusal that may pass, such as running out of time, is read again
+        // only when the condition or the file changes, not on every frame.
+        match self.charts.grid_rows_profiles.read_profiles(
+            key,
+            &source,
+            &hooks,
+            true,
+            Some(ctx.clone()),
+        ) {
+            PreviewProfilesRead::Read(table) => {
+                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
+                    self.charts
+                        .doc
+                        .set_grid_rows_profile(condition, &table.profiles);
+                }
+            }
+            PreviewProfilesRead::Reading => {}
+            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
+        }
+    }
+
+    /// Whether the grid's band is waiting on a read of the rows its `where`
+    /// keeps.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn grid_rows_profile_under_way(&self) -> bool {
+        self.charts.grid_rows_profiles.is_reading()
+    }
+
+    /// Whether the inspector is describing a step's table whose columns it
+    /// has not yet had: it draws the reading line in their place.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn inspector_awaits_columns(&self) -> bool {
+        self.charts
+            .inspector_inspected
+            .get()
+            .is_some_and(|inspected| inspected.columns == ProfileRead::Reading)
+    }
+
+    /// Whether a column profile is being read.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn column_profile_under_way(&self) -> bool {
+        self.charts.column_profiles.is_reading()
+    }
+
+    /// How many column profiles the window has started reading.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn column_profiles_started(&self) -> usize {
+        self.charts.column_profiles.started()
+    }
+
+    /// What a selected column of `table` belongs to: the step that makes it,
+    /// that step's kind and its state, read from the Protocol's model.
+    #[must_use]
+    pub fn column_table_for(&self, table: &str) -> Option<crate::inspector::ColumnTable> {
+        let model = &self.protocol.doc.model;
+        let node = model.node_of_step_table(table)?;
+        model.column_table(node)
+    }
+
+    /// The table the inspector describes this frame, when the canvas holds
+    /// one a step after the load makes: what makes it, and its columns as far
+    /// as they have been read. The file's own table is described by its
+    /// tiles, so it is not among them.
+    ///
+    /// The columns are read only once the inspector has drawn the table
+    /// (`asked`), and a read the inspector started is stopped once the canvas
+    /// no longer holds a table to describe, so the grid's own reads of the
+    /// table in view do not wait behind it.
+    pub(super) fn inspected_table(&mut self, asked: bool) -> Option<InspectedTable> {
+        let model = &self.protocol.doc.model;
+        let table = self
+            .protocol
+            .doc
+            .canvas_holds
+            .node()
+            .filter(|node| model.table() != Some(*node) && model.is_viewable(node))
+            .and_then(|node| model.column_table(node));
+        let Some(table) = table else {
+            self.charts.column_profiles.stop_the_inspectors();
+            return None;
+        };
+        let ask = if asked {
+            ProfileAsk::Read {
+                for_inspector: true,
+            }
+        } else {
+            ProfileAsk::Peek
+        };
+        let columns = self.column_profile_for(&table.table, ask);
+        Some(InspectedTable { table, columns })
+    }
+}

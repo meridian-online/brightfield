@@ -1296,7 +1296,7 @@ impl Component for FeedbackLayersDemo {
 const PICKER_EVIDENCE: &str = "the query narrowed the corpus";
 
 /// The picker — drawn inline rather than behind `ModalLayer`, over the SAME
-/// [`CommandPalette`] delegate `window.rs` opens on `space`: `query_line` and
+/// [`CommandPalette`] delegate the window opens on `space`: `query_line` and
 /// `list_row` are gated above on their own; this is the composite that
 /// stacks them.
 struct PickerDemo {

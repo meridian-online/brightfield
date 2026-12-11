@@ -3312,7 +3312,8 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
 /// (`src/capture.rs:606`) letterboxes a capture that is not exactly 16:10
 /// with **transparent** padding, and `door_card` composites that padding
 /// over the card's own fill (`sem.surfaces.raised`), not over the
-/// thumbnail's ink (`capture.rs:600`, `window.rs:2881-2884`) — so a point
+/// thumbnail's ink (the doc comment on `capture::thumbnail`, and `door_card` in
+/// `crates/brightfield-shell/src/window/front_door.rs`) — so a point
 /// chosen inside that band reads the card's fill instead of shipped
 /// thumbnail content. `edgar-gleif-crosswalk-dark.png` and
 /// `edgar-gleif-crosswalk-chart-dark.png` — the two this walk reaches — each
@@ -3322,9 +3323,10 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
 ///
 /// `SPACE_2` is [`meridian_design::spacing::SPACE_2`] — the same shared
 /// design token `door_card`'s own `img_rect` is built from
-/// (`window.rs:2882`), read here rather than duplicated. `card.width()` comes
-/// from the rect [`front_door_card_rect`] already returns, leaving
-/// `CARD_IMAGE_HEIGHT` (130.0) as the one number duplicated from `window.rs`,
+/// (in `crates/brightfield-shell/src/window/front_door.rs`), read here rather
+/// than duplicated. `card.width()` comes from the rect
+/// [`front_door_card_rect`] already returns, leaving the thumbnails' 16:10 as
+/// the one number duplicated from that file's `CARD_IMAGE_HEIGHT`,
 /// which has no public accessor to read instead; scanning a shade short of
 /// the true image height costs a thin strip of the card's own fill at the
 /// bottom (still not light), and scanning a shade past it stops short of

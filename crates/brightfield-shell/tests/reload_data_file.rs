@@ -4,8 +4,9 @@
 //!
 //! `MeridianApp::reload_data_file` is deliberately a re-run of the ordinary
 //! open on the same path rather than a second, patched-in-place mechanism —
-//! see its doc comment in `window.rs` for why a materialised source cannot be
-//! safely re-copied onto itself. So the tests here compare what reload
+//! see its doc comment in `crates/brightfield-shell/src/window/open.rs` for
+//! why a materialised source cannot be safely re-copied onto itself. So the
+//! tests here compare what reload
 //! produces against what [`data_file::open_traced`] produces on the same
 //! file, the same way `open_materialise.rs` compares its own two branches,
 //! rather than asserting on any one tile's exact shape.
@@ -267,7 +268,8 @@ fn an_edit_over_the_copy_threshold_falls_back_to_the_view_on_reload() {
 /// can never resolve. `MeridianApp::open_remote_start` only reads this string
 /// to decide whether a fetch is fetchable and to latch the pending state; it
 /// does not connect until a second frame is drawn, which this test never
-/// draws — see its doc comment on `window.rs`.
+/// draws — see its doc comment in
+/// `crates/brightfield-shell/src/window/start.rs`.
 fn spec_naming_a_remote_source(url: &str) -> String {
     format!(
         "data:\n  t:\n    file: \"{url}\"\nplot:\n  - mark: rectY\n    \

@@ -1,0 +1,337 @@
+//! The window's standing notices: the banners over what a chart document's
+//! load had to say and over a chart the engine would not fully draw, the
+//! banners over a Protocol folder's steps or manifest that could not be read,
+//! and the refused-access banner over the paths the system refused the
+//! window, with the question that asks for a refused folder.
+
+use std::path::PathBuf;
+
+use meridian_egui::{Notification, NotificationId, Severity};
+
+use super::{plural, Ask, GrantAsk, GrantThen, MeridianApp, ProtocolOpenTelemetry};
+
+/// The banner saying the system refused a read or a write, naming the paths
+/// (raised as the window opens a Protocol, and after its runs).
+pub const REFUSED_BANNER: &str = "refused-access";
+
+/// That banner's title.
+pub const REFUSED_TITLE: &str = "Brightfield was refused access";
+
+impl MeridianApp {
+    /// Raise a banner for everything the chart document's load had to say,
+    /// and take down whatever the previous document's load had said.
+    ///
+    /// One banner per distinct unrenderable feature, titled with its Mosaic
+    /// **wire name** — the string the reader wrote in their own file, so the
+    /// banner names something they can search for — and bodied with where it
+    /// appeared and how often. Nine `voronoi` marks are one problem, so nine
+    /// occurrences make one banner; two different unrenderable features are
+    /// two problems and make two.
+    ///
+    /// Then one banner carrying every remaining diagnostic: the parse and
+    /// analysis warnings that four spec-load entry points used to drop on the
+    /// floor. Grouped rather than one-per-line because these are degradations
+    /// rather than failures and a wall of separate banners would bury the
+    /// blockers above them — but every distinct line is in the body, because
+    /// a warning summarised into a count has not been told.
+    pub(super) fn say_load_diagnostics(&mut self) {
+        for id in std::mem::take(&mut self.diagnostic_banners) {
+            self.notifications.dismiss(id);
+        }
+        // The dismissed-fault memory belongs to the document that raised it.
+        // Two documents can produce a byte-identical fault, and without this a
+        // fault dismissed on the first would open the second already silenced —
+        // narrow, since any fault-free frame resets it, but free to close here
+        // beside the banners it travels with.
+        self.last_chart_fault = None;
+        let diagnostics = self.charts.doc.composed.diagnostics.clone();
+        let document = diagnostics
+            .source
+            .clone()
+            .unwrap_or_else(|| "this spec".to_string());
+
+        for name in diagnostics.blocking_names() {
+            let occurrences: Vec<&brightfield_conformance::Diagnostic> = diagnostics
+                .blocking()
+                .into_iter()
+                .filter(|d| d.wire_name == name)
+                .collect();
+            let mut surfaces: Vec<&str> = Vec::new();
+            for d in &occurrences {
+                if !surfaces.contains(&d.surface) {
+                    surfaces.push(d.surface);
+                }
+            }
+            let id = NotificationId::composite("spec-diagnostics", &name);
+            self.notifications.raise(
+                Notification::new(id, Severity::Error, format!("Cannot render `{name}`")).body(
+                    format!(
+                        "{} in {document}, {} — brightfield does not draw it, so that part of \
+                         the chart is missing.",
+                        plural(occurrences.len(), "occurrence", "occurrences"),
+                        surfaces.join(" / "),
+                    ),
+                ),
+            );
+            self.diagnostic_banners.push(id);
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        for d in diagnostics.advisory() {
+            let line = d.to_string();
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        if !lines.is_empty() {
+            let id = NotificationId::new("spec-advisories");
+            self.notifications.raise(
+                Notification::new(
+                    id,
+                    Severity::Warning,
+                    format!(
+                        "{} in {document} had no effect",
+                        plural(lines.len(), "instruction", "instructions")
+                    ),
+                )
+                .body(lines.join("\n")),
+            );
+            self.diagnostic_banners.push(id);
+        }
+    }
+
+    /// Raise a banner for a chart the engine would not fully draw, and take it
+    /// down again the moment it would.
+    ///
+    /// A load diagnostic is what a spec had to say before anyone touched it;
+    /// this is what a spec had to say only once someone did. The two cannot be
+    /// merged, because the failure this reports is **not decidable at load**:
+    /// a cross-filter column that a `query:` source does not expose has no
+    /// schema to check against until DuckDB has one, so the binder's rejection
+    /// is the first moment the fact exists. It used to go to stderr, which for
+    /// a windowed application means the chart quietly emptied itself under a
+    /// control that claimed to be filtering it and nothing on screen said so.
+    ///
+    /// One banner, replaced in place while the fault persists — a drag emits a
+    /// value per frame and a stack of identical banners would bury the picture
+    /// it is about.
+    ///
+    /// The headline comes from the fault rather than from here. A mark the
+    /// binder rejected and a pan onto empty space are both "the gesture did not
+    /// change the picture" and are not the same news, and the document is where
+    /// the difference is known — see [`crate::app::ChartFault`].
+    pub(super) fn say_interaction_fault(&mut self) {
+        let id = NotificationId::new("chart-interaction-fault");
+        match self.charts.doc.chart_fault() {
+            // Raise on the frame the fault appears, and on any frame it says
+            // something different. NOT on every frame it persists: `raise`
+            // replaces in place, so that would put the banner back one frame
+            // after the user dismissed it, and a mistyped column does not clear
+            // until the spec is edited.
+            Some(fault) if self.last_chart_fault.as_ref() != Some(&fault) => {
+                self.last_chart_fault = Some(fault.clone());
+                self.notifications
+                    .raise(Notification::new(id, Severity::Error, fault.title).body(fault.detail));
+            }
+            Some(_) => {}
+            None => {
+                self.last_chart_fault = None;
+                self.notifications.dismiss(id);
+            }
+        }
+    }
+
+    /// What the current chart document's load had to say — the read-only hook
+    /// a headless test asks "did the window receive it?" through.
+    #[must_use]
+    pub fn load_diagnostics(&self) -> &brightfield_conformance::LoadDiagnostics {
+        &self.charts.doc.composed.diagnostics
+    }
+
+    /// Raise the banner saying why the steps the folder's manifest holds after
+    /// the load were not laid out, or take it down when they were — see
+    /// [`crate::protocol::ProtocolInputs::folder_refused`]. Called wherever a Protocol document
+    /// is taken on.
+    pub(super) fn say_folder_refused(&mut self) {
+        let banner = NotificationId::new("folder-steps");
+        match self.protocol.doc.model.folder_refused() {
+            Some(why) => {
+                let why = why.to_string();
+                eprintln!("the folder's steps were not laid out: {why}");
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Error,
+                        "The steps saved beside this file could not be read",
+                    )
+                    .body(format!("{why}. Only the file's load is shown.")),
+                );
+            }
+            None => {
+                self.notifications.dismiss(banner);
+            }
+        }
+    }
+
+    /// Raise a warning banner carrying arc's refusal when reading the
+    /// manifest was refused on the agent-panels route, or dismiss it when the
+    /// manifest read cleanly (see [`crate::protocol::ProtocolInputs::reading_refused`]). Called
+    /// wherever a Protocol document is taken on or refreshed.
+    pub(super) fn say_reading_refused(&mut self) {
+        let banner = NotificationId::new("protocol-reading-refused");
+        match self.protocol.doc.model.reading_refused() {
+            Some(why) => {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Warning, "Could not read arcform.yaml")
+                        .body(why.to_string()),
+                );
+            }
+            None => {
+                self.notifications.dismiss(banner);
+            }
+        }
+    }
+
+    /// **Raise the refused-access banner over the open Protocol's refused model reads**, or take
+    /// it down when there are none. Called beside [`Self::say_folder_refused`], so it follows the
+    /// document swaps that one does. In the managed edition each refused folder is also asked for
+    /// once, after the frame, and the Protocol opened again when it is granted. `ask` says whether
+    /// this call may ask: an open or a run landing may, a lay-out again after a typed statement or
+    /// a Save may not. A launch's restore, and a window holding unsaved work, report the folder in
+    /// the banner and leave it to the next open or run to ask. In the full edition the banner names System Settings, since a grant there is not
+    /// Brightfield's to make.
+    ///
+    /// A lay-out again (`Ask::Not`) reads the models again but no run, so the refusals the last
+    /// run reported stay in the banner until the next run lands; an open or a run landing
+    /// (`Ask::Now`) drops them, and a run landing notes its own after this call.
+    pub(super) fn say_refused(&mut self, ask: Ask) {
+        let mut now = self.protocol.doc.model.refusals();
+        if ask == Ask::Not {
+            for run in self.refused.iter().filter(|r| r.during.from_a_run()) {
+                match now.iter_mut().find(|r| r.path == run.path) {
+                    // The open's run said which step's file it was: that sentence stands.
+                    Some(same) if run.during == crate::refusal::RefusedDuring::StepFile => {
+                        same.during = run.during;
+                    }
+                    Some(_) => {}
+                    None => now.push(run.clone()),
+                }
+            }
+        }
+        let was = std::mem::replace(&mut self.refused, now);
+        // Printed once per path: a lay-out again after a run reads the same refusals.
+        for refusal in self.refused.iter().filter(|r| !was.contains(r)) {
+            eprintln!("refused access: {}", refusal.path.display());
+        }
+        self.raise_refused();
+        if crate::edition::current().allows(crate::edition::Capability::UngrantedPaths) {
+            return;
+        }
+        let folders: Vec<PathBuf> = self
+            .refused
+            .iter()
+            .map(crate::refusal::Refusal::folder)
+            .filter(|f| !self.refusal_asked.contains(f))
+            // A folder a grant already covers was refused for another reason (its permissions),
+            // which granting it again cannot lift.
+            .filter(|f| {
+                !crate::grants::store()
+                    .needs(std::slice::from_ref(f))
+                    .is_empty()
+            })
+            .fold(Vec::new(), |mut all, f| {
+                if !all.contains(&f) {
+                    all.push(f);
+                }
+                all
+            });
+        let Some(manifest) = self
+            .refused
+            .first()
+            .and_then(|r| crate::refusal::manifest_above(&r.path))
+        else {
+            return;
+        };
+        if folders.is_empty() {
+            return;
+        }
+        // Granting the folder opens the Protocol again, so the ask waits for an open or a run
+        // over no unsaved work; a held-back ask is not counted as asked, and the next open or run
+        // asks it.
+        if ask == Ask::Not
+            || self.grant_report_only
+            || self.grant_ask.is_some()
+            || self.has_unsaved_work()
+        {
+            return;
+        }
+        self.refusal_asked.extend(folders.iter().cloned());
+        self.grant_ask = Some(GrantAsk {
+            folders,
+            why: crate::refusal::why_refused,
+            then: GrantThen::Protocol(
+                manifest.to_string_lossy().into_owned(),
+                ProtocolOpenTelemetry::Internal,
+            ),
+            granted: Vec::new(),
+            waiting: None,
+        });
+    }
+
+    /// Note a refusal the failed run `finished` reports in its log, and raise the banner over it.
+    /// Called on each way a run of the open Protocol lands: a graph, panel tiles, a shipped start
+    /// or the model pane's Run.
+    ///
+    /// The refusals the previous run reported are dropped first, so a run that no longer meets
+    /// one takes the banner down; the model reads' refusals stay until the models are read again.
+    pub(super) fn note_run_refusal(&mut self, finished: &crate::run::Finished) {
+        self.refused.retain(|r| !r.during.from_a_run());
+        let Some(refusal) = crate::refusal::refusal_in_run(finished) else {
+            self.raise_refused();
+            return;
+        };
+        if self.refused.iter().all(|r| r.path != refusal.path) {
+            eprintln!("refused access: {}", refusal.path.display());
+            self.refused.push(refusal);
+        }
+        self.raise_refused();
+    }
+
+    /// Note the step file `path` that the preview run of an open was refused, and raise the
+    /// refused-access banner over it. It stands until the next run lands, as a run's refusal does.
+    /// The model read may have named the same file as unreadable already; the step file's
+    /// sentence replaces its, since it says what to do about this one file.
+    pub(super) fn note_refused_step_file(&mut self, path: PathBuf) {
+        let during = crate::refusal::RefusedDuring::StepFile;
+        match self.refused.iter_mut().find(|r| r.path == path) {
+            Some(same) => same.during = during,
+            None => {
+                eprintln!("refused access: {}", path.display());
+                self.refused.push(crate::refusal::Refusal { path, during });
+            }
+        }
+        self.raise_refused();
+    }
+
+    /// The refused-access banner over [`Self::refused`], dismissed when it is empty.
+    fn raise_refused(&mut self) {
+        let banner = NotificationId::new(REFUSED_BANNER);
+        if self.refused.is_empty() {
+            self.notifications.dismiss(banner);
+            return;
+        }
+        let body: Vec<String> = self
+            .refused
+            .iter()
+            .map(crate::refusal::Refusal::sentence)
+            .collect();
+        self.notifications
+            .raise(Notification::new(banner, Severity::Error, REFUSED_TITLE).body(body.join(" ")));
+    }
+
+    /// The paths the system refused this window, as the refused-access banner names them.
+    #[must_use]
+    pub fn refused(&self) -> &[crate::refusal::Refusal] {
+        &self.refused
+    }
+}

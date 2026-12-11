@@ -27,7 +27,8 @@
 //! immediately before the dock draws, rather than recomputing its own answer.
 //! Focusing the inspector's own pane (clicking the checkbox, say) leaves the
 //! last real selection standing rather than blanking it — see
-//! [`Selection::set`]'s caller in `window.rs` for the guard.
+//! [`Selection::set`]'s caller in `crates/brightfield-shell/src/window/frame.rs`
+//! for the guard.
 //!
 //! # What still lives here from `ControlsPane`
 //!
