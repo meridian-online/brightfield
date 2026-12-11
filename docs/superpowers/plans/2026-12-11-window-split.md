@@ -185,3 +185,24 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 
 
 **Two tests that fail before the move too.** `a_protocol_with_an_unreadable_step_file_opens_and_names_the_file` and `a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file` in `tests/open_makes_a_protocol.rs` fail on this machine at the commit before this move as they do after it (the open is refused over the step file made unreadable), so they are not the move's. `cargo test` stops at the first target that fails; pass `--no-fail-fast` so the targets after it still run.
+
+### Found by moving keys, ribbon, situation and apply
+
+**What left the plan's lists, and why.** The plan's key ranges were read as: `keys.rs` takes the key handlers the plan names, the tokens and bindings, and the frame's record of the keys answered; what a verb does once its key or its request arrives stays with the module of the region it acts on.
+
+- Went to `keys.rs` and not `ribbon.rs`: `dispatch_context` (where the keys are, read by the frame, the overlays, the dispatch, telemetry, the Share menu and the operation host) and `keycap_of` (the key that performs a command there).
+- Went to `apply.rs`: `verbs_applied`, the record `apply` writes, though it sat among the menu accessors.
+- Left in `window.rs` for the shelf's module: `shelf_owns`, `hero_has_focus`, `shelf_undo`, `rebind_shelf_after_keep`, `rebind_shelf`. `shelf_entry_key` and `is_bare_tab` did move to `keys.rs`: the first is a binding read off the registry that another moved comment links to, the second a key predicate the operation host reads too.
+- Left for the save module: `save_everything` and `anything_to_save`. For the rails: `toggle_inspector_rail` and `toggle_navigator_focus`. For the grid pane: `toggle_stored_values`. For the title band, with `perform_activity`: `activity_keys`, though the plan's ribbon range ends on it.
+- Left with no home in the spec's table, for the last moving task to place: `toggle_console`, `open_console_tab` and `console_tab_of` (the console's), `model_keys` and `perform_model_verb` (the model pane's, outside its listed range), `node_in_focus`, `chart_reading` and `chart_for`.
+- Left for the typed module: `NOT_KEPT_READS_REMOVED` and `reads_removed_sentence`, which keeping a statement says. `named_list`, which they call, went to `apply.rs` with its other three callers and is `pub(super)`.
+- Left where they were: the menu accessors and `take_menu_verbs`, the overlay accessors and palette openers, and the verbs' longname constants (`QUIT`, `OPEN_VERB`, `NAVIGATOR_TOGGLE` and the rest), which every module reads.
+- The "overlay slot" banner stayed in `window.rs` above the overlay's methods.
+
+**What the tools did not do.**
+
+- A free item an earlier module of the same batch took, which only a later module calls (`registered_longname` and `navigation_verb`, in `keys.rs`, called by `apply`): `window.rs` no longer names it, so `fix_imports.py` did not see it. It now reads the sibling modules' free items, imports one as `use super::<sibling>::Name;` and widens it in the sibling's file. So the order of the modules in a batch can matter; run `fix_imports.py` once more over each new module after the last one.
+- A sibling that names a moved item in place as `super::name` (the operation host's `super::is_bare_tab`), with no `use super::` line: `fix_imports.py` now reads those paths too and keeps the item imported in `window.rs`.
+- Still by hand, from the compiler's messages: a lower-case name used as a value and not called (`.any(is_bare_tab)`), and a name imported for the module that a `use` inside a function already brings in (`Selection` in `situation.rs`, reported as unused).
+
+**Tests.** No test failed. The region targets were `ribbon`, `ribbon_keys`, `keys_answered`, `menu_commands`, `availability`, `remove_step`, `model_inspector`, `overlay_wiring`, `palette_words`, `operation_registry`, `cmd_s_saves_the_protocol`, `grid_cursor`, `versions_panel` and `shelf_undo`.
