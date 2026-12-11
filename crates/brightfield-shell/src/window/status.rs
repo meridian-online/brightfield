@@ -1,0 +1,689 @@
+//! The status band: its leading line, the entries it carries for the grid,
+//! the shelf, a shown version and a held selection, the command it teaches
+//! after a pointer use, and its trailing count.
+
+use brightfield_workbench::{
+    chrome, Activity, ActivityIndicator, HideAffordance, Request, StatusEntry, StatusSide, Subject,
+    Tone, Verb,
+};
+
+use crate::app::ChartDoc;
+use crate::chart_item::PREDICATE_READOUT;
+use crate::pipeline::Composed;
+use crate::protocol::{graph_grammar_line, NodeView};
+
+use super::{display_name, plural, CanvasHolds, MeridianApp, ModelDoc, KEEP_SELECTION_AS_FILTER};
+
+/// The status band's line naming where the grid's cursor is: its row among the
+/// rows the grid shows, its column's name and the cell's value —
+/// `row 4 of 240 · house_age · 28`.
+///
+/// Read off this frame's grid record, so the line names the cell the frame
+/// drew the ring on, and a frame whose grid drew nowhere says nothing. A value
+/// the grid holds no row for is left out rather than guessed.
+fn grid_cursor_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    use brightfield_model::profile_model::thousands;
+    let table = doc.grid_drawn()?;
+    let cursor = table.cursor.as_ref()?;
+    // A preview claims no count, so its row is placed on the first page and
+    // not among the step's rows.
+    let mut text = if doc.grid_preview().is_some() {
+        format!(
+            "row {} of the first page \u{b7} preview",
+            thousands(cursor.at.row + 1)
+        )
+    } else {
+        format!(
+            "row {} of {}",
+            thousands(cursor.at.row + 1),
+            thousands(table.rows)
+        )
+    };
+    for part in [&cursor.column, &cursor.value].into_iter().flatten() {
+        text.push_str(" · ");
+        text.push_str(part);
+    }
+    Some(StatusEntry {
+        id: GRID_CURSOR_STATUS_ID,
+        side: StatusSide::Leading,
+        text,
+        tone: Tone::Neutral,
+        hide: HideAffordance::WithRail,
+    })
+}
+
+/// The status band's line for the field of the grid's foot row being edited:
+/// the comparison a condition filled in from a cell makes, in words —
+/// `house_age over 28` — or DuckDB's words for a text it refused, which leaves
+/// the rows as they were.
+fn grid_foot_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    let text = doc.foot_said()?;
+    let refused = doc.grid_foot().refused();
+    Some(StatusEntry {
+        id: GRID_FOOT_STATUS_ID,
+        side: StatusSide::Leading,
+        text,
+        tone: if refused {
+            Tone::Warning
+        } else {
+            Tone::Neutral
+        },
+        hide: HideAffordance::WithRail,
+    })
+}
+
+/// The stable id `grid_foot_status_entry` writes — the handle a test reads the
+/// line by.
+pub const GRID_FOOT_STATUS_ID: &str = "grid-foot";
+
+/// The status band's line naming the last column kept from the shelf, in the
+/// shelf's words, with the key that takes it back —
+/// `x axis: longitude → median_income · u undo`. Clicking it sends the verb the
+/// key is bound to ([`HideAffordance::Verb`]), the band's one way of taking a
+/// click. The key is read off the registry, so a rebinding cannot leave the
+/// band naming a key that does nothing.
+fn last_shelf_edit_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    let words = doc.last_shelf_edit()?;
+    let verb = Verb::new(crate::shelf::UNDO);
+    let text = match verb.keys() {
+        Some(key) => format!("{words} \u{b7} {key} undo"),
+        None => words.to_string(),
+    };
+    Some(StatusEntry {
+        id: SHELF_EDIT_STATUS_ID,
+        side: StatusSide::Leading,
+        text,
+        tone: Tone::Neutral,
+        hide: HideAffordance::Verb(verb),
+    })
+}
+
+/// The stable id of the status band's line naming a value an open settings field refused.
+pub const SHELF_REFUSAL_STATUS_ID: &str = "shelf-range-refused";
+
+/// The stable id `last_shelf_edit_status_entry` writes — the handle a test
+/// reads the line by.
+pub const SHELF_EDIT_STATUS_ID: &str = "shelf-last-edit";
+
+/// **The status band's line while the Versions panel's cursor draws a saved
+/// version**: which version is shown, and the keys that step back to it and
+/// return to now — `showing the version saved at 14:02 · Enter steps back to it
+/// as an unsaved edit · Esc returns to now`. The keys are read off the
+/// registry, so a rebinding cannot leave the band naming a key that does
+/// nothing.
+fn version_shown_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    let (_, at, kind) = doc.shown_version()?;
+    let key = |verb: &'static str| Verb::new(verb).keys().map(crate::versions::key_word);
+    let mut text = format!(
+        "showing the version {} at {}",
+        crate::versions::as_words(kind),
+        doc.versions().time_words(at)
+    );
+    if let Some(enter) = key(crate::versions::STEP_BACK_VERB) {
+        text.push_str(&format!(
+            " \u{b7} {enter} steps back to it as an unsaved edit"
+        ));
+    }
+    if let Some(esc) = key("return-to-now") {
+        text.push_str(&format!(" \u{b7} {esc} returns to now"));
+    }
+    Some(StatusEntry {
+        id: VERSION_SHOWN_STATUS_ID,
+        side: StatusSide::Leading,
+        text,
+        tone: Tone::Neutral,
+        hide: HideAffordance::WithRail,
+    })
+}
+
+/// The stable id `version_shown_status_entry` writes — the handle a test reads
+/// the line by.
+pub const VERSION_SHOWN_STATUS_ID: &str = "version-shown";
+
+/// The stable id `grid_cursor_status_entry` writes — the handle a test reads
+/// the cursor's address by.
+pub const GRID_CURSOR_STATUS_ID: &str = "grid-cursor";
+
+/// The stable id for the status band's leading node/activity/selection line.
+pub const STATUS_LEAD_ID: &str = "status-lead";
+
+/// How long a taught command's key stays in the status band after a pointer
+/// use: matches the design system's default toast lifetime
+/// (`meridian_egui::notify::DEFAULT_TOAST_SECONDS`).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub const TEACH_FOR: std::time::Duration = std::time::Duration::from_millis(
+    (meridian_egui::notify::DEFAULT_TOAST_SECONDS * 1000.0) as u64,
+);
+
+/// A command's label and keystroke shown in the status band's centre after a
+/// pointer use, with the monotonic instant it expires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TeachingShown {
+    command: String,
+    keystroke: String,
+    until: std::time::Instant,
+}
+
+/// The stable id for a transient graph yank confirmation in the status band.
+const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
+
+/// The stable id for the status band's trailing count and idle line.
+const IDLE_STATUS_ID: &str = "chart-idle";
+
+/// Format a row count with thousands grouping, singular for 1.
+fn rows_count_words(n: u64) -> String {
+    if n == 1 {
+        "1 row".to_string()
+    } else {
+        format!("{} rows", brightfield_model::profile_model::thousands(n))
+    }
+}
+
+/// The count clause read off a composed chart alone: its row count when the
+/// composition carries one, else its sample or mark count.
+pub(super) fn composed_count_words(composed: &Composed) -> Option<String> {
+    if let Some(rows) = composed.rows {
+        return Some(if rows.selected == rows.total {
+            rows_count_words(rows.total)
+        } else {
+            format!(
+                "{} of {} rows",
+                brightfield_model::profile_model::thousands(rows.selected),
+                brightfield_model::profile_model::thousands(rows.total),
+            )
+        });
+    }
+    if composed.plots.is_empty() {
+        return None;
+    }
+    let marks: usize = composed.plots.iter().map(|plot| plot.marks.len()).sum();
+    Some(
+        match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
+            Some(sample) if sample.of > sample.drawn => {
+                format!("{} of {} rows sampled", sample.drawn, sample.of)
+            }
+            _ => plural(marks, "mark", "marks"),
+        },
+    )
+}
+
+/// The stable id `selected_rows_status_entry` writes — the handle a test
+/// reads the selected count by while a selection is held.
+pub const SELECTED_ROWS_STATUS_ID: &str = "chart-selected-rows";
+
+/// How many rows a held selection admits, said beside the predicate readout:
+/// `1,204 of 16,640 rows selected`. The same two figures from
+/// [`crate::pipeline::Composed::rows`], so the band says the count beside the
+/// predicate. `None` when the composition carries no row count.
+fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
+    let rows = composed.rows?;
+    Some(StatusEntry {
+        id: SELECTED_ROWS_STATUS_ID,
+        side: StatusSide::Leading,
+        text: format!(
+            "{} of {} rows selected",
+            brightfield_model::profile_model::thousands(rows.selected),
+            brightfield_model::profile_model::thousands(rows.total),
+        ),
+        tone: Tone::Neutral,
+        hide: HideAffordance::WithRail,
+    })
+}
+
+/// The stable id `keep_brush_status_entry` writes — the handle a test reads
+/// the status-band action by while a brushed selection can be kept as `where`.
+pub const KEEP_BRUSH_STATUS_ID: &str = "grid-keep-brush";
+
+/// Actionable status-band entry shown right beside the brushed SQL and row
+/// count while a chart gesture can be promoted into the grid's footer `where`.
+fn keep_brush_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    if !doc.can_keep_selection_as_filter() {
+        return None;
+    }
+    Some(StatusEntry {
+        id: KEEP_BRUSH_STATUS_ID,
+        side: StatusSide::Leading,
+        text: "Keep as filter".to_owned(),
+        tone: Tone::Accent,
+        hide: HideAffordance::Verb(Verb::new(KEEP_SELECTION_AS_FILTER)),
+    })
+}
+
+impl MeridianApp {
+    /// The command label and keystroke currently taught in the status band,
+    /// when a pointer use set one and [`TEACH_FOR`] has not yet elapsed.
+    #[must_use]
+    pub fn teaching(&self) -> Option<(String, String)> {
+        let shown = self.teaching.as_ref()?;
+        (self.now() < shown.until).then(|| (shown.command.clone(), shown.keystroke.clone()))
+    }
+
+    /// Record a teaching message for `longname` when it has a registry binding
+    /// that fires in `dispatch`, replacing any earlier message and holding it
+    /// for [`TEACH_FOR`]. No-op on the front door, where no status band draws.
+    pub(super) fn teach_for_verb(
+        &mut self,
+        ctx: &egui::Context,
+        longname: &str,
+        dispatch: brightfield_keys::DispatchContext,
+    ) {
+        if self.front_door_is_live() {
+            return;
+        }
+        let reg = brightfield_keys::registry();
+        let Some(verb) = reg.iter().find(|v| v.longname == longname) else {
+            return;
+        };
+        let Some(keystroke) =
+            crate::ribbon::keycap_of(longname, dispatch, brightfield_keys::KeyPlatform::host())
+        else {
+            return;
+        };
+        let now = self.now();
+        self.teaching = Some(TeachingShown {
+            command: crate::operation_ui::verb_label(verb),
+            keystroke,
+            until: now + TEACH_FOR,
+        });
+        ctx.request_repaint();
+        ctx.request_repaint_after(TEACH_FOR);
+    }
+
+    /// The leading summary the status band always opens with:
+    /// `"{node} · {activity} · {selection}"` (omitting the selection clause
+    /// when nothing is selected), for example `"ranking · Grid · column installs_30d"`.
+    /// Empty on the front door.
+    #[must_use]
+    pub fn status_lead(&self) -> String {
+        if self.front_door_is_live() {
+            return String::new();
+        }
+        let graph_on_canvas = self.graph_on_canvas();
+        let (node, activity): (String, &'static str) =
+            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+                (self.subject_title(), "Model")
+            } else if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.as_deref()) {
+                (showing.to_string(), "Grid")
+            } else if let Some(tiles) = &self.tiles {
+                let open = tiles.panels().and_then(|panels| {
+                    let tile = panels.tiles.get(tiles.selected()?)?;
+                    Some(crate::panel_tiles::panel_name(&tile.file))
+                });
+                match open {
+                    Some(panel) => (panel, "Chart"),
+                    None => (tiles.name().to_string(), "Panels"),
+                }
+            } else if let Some(empty) = &self.empty_protocol {
+                (display_name(&empty.dir), "Protocol")
+            } else {
+                let model = &self.protocol.doc.model;
+                match &self.canvas_holds {
+                    CanvasHolds::View { node, view } => {
+                        let act = match view {
+                            NodeView::Grid => "Grid",
+                        };
+                        (model.node_label(node).to_string(), act)
+                    }
+                    CanvasHolds::Dashboard { node, .. } => {
+                        (model.node_label(node).to_string(), "Chart")
+                    }
+                    CanvasHolds::Draft { table } => (model.node_label(table).to_string(), "Chart"),
+                    CanvasHolds::Graph => {
+                        let node = model
+                            .selected()
+                            .map(|id| model.node_label(id).to_string())
+                            .unwrap_or_else(|| self.subject_title());
+                        let act = if model.show_sheet() { "Steps" } else { "Graph" };
+                        (node, act)
+                    }
+                    CanvasHolds::Chart => (self.subject_title(), "Chart"),
+                }
+            };
+
+        let selection = if graph_on_canvas {
+            let model = &self.protocol.doc.model;
+            (model.selected() == model.table())
+                .then(|| model.selected_column())
+                .flatten()
+                .map(|col| format!("column {col}"))
+                .or_else(|| {
+                    model
+                        .is_drilled()
+                        .then(|| "focused - Esc to widen".to_string())
+                })
+        } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            None
+        } else if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+            self.charts
+                .doc
+                .grid_drawn()
+                .and_then(|t| t.cursor.as_ref())
+                .and_then(|c| c.column.as_deref())
+                .map(|col| format!("column {col}"))
+        } else {
+            match &self.canvas_holds {
+                CanvasHolds::View { node, .. } => self
+                    .charts
+                    .doc
+                    .grid_drawn()
+                    .and_then(|t| t.cursor.as_ref())
+                    .and_then(|c| c.column.as_deref())
+                    .or_else(|| {
+                        (self.protocol.doc.model.table() == Some(node))
+                            .then(|| {
+                                self.charts
+                                    .doc
+                                    .selected_column_name()
+                                    .or_else(|| self.protocol.doc.model.selected_column())
+                            })
+                            .flatten()
+                    })
+                    .map(|col| format!("column {col}")),
+                _ => self
+                    .charts
+                    .doc
+                    .grid_drawn()
+                    .and_then(|t| t.cursor.as_ref())
+                    .and_then(|c| c.column.as_deref())
+                    .or_else(|| self.charts.doc.selected_column_name())
+                    .or_else(|| self.protocol.doc.model.selected_column())
+                    .map(|col| format!("column {col}")),
+            }
+        };
+
+        match selection {
+            Some(sel) => format!("{node} \u{b7} {activity} \u{b7} {sel}"),
+            None => format!("{node} \u{b7} {activity}"),
+        }
+    }
+
+    /// The count the status band's trailing entry opens with this frame, such
+    /// as `8,831 of 16,640 rows` — a test hook, since the band's text is
+    /// painted rather than kept.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn status_count_words(&self) -> Option<String> {
+        self.status_count(self.graph_on_canvas())
+    }
+
+    /// The count clause the status band's right end carries beside `idle` or
+    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
+    ///
+    /// Chosen from what the canvas holds so a grid view of one table does not
+    /// inherit a stale row count from a chart composed over another table.
+    fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
+        if graph_on_canvas {
+            return Some(self.protocol.doc.model.graph_counts());
+        }
+        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            return None;
+        }
+        if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+            return self
+                .charts
+                .doc
+                .grid_drawn()
+                .map(|table| rows_count_words(table.rows));
+        }
+        match &self.canvas_holds {
+            CanvasHolds::View { node, .. } => self
+                .charts
+                .doc
+                .grid_drawn()
+                .map(|table| rows_count_words(table.rows))
+                .or_else(|| {
+                    self.protocol
+                        .doc
+                        .model
+                        .node_row_count(node)
+                        .map(rows_count_words)
+                }),
+            CanvasHolds::Dashboard { node, .. } | CanvasHolds::Draft { table: node } => {
+                composed_count_words(&self.charts.doc.composed)
+                    .or_else(|| {
+                        self.charts
+                            .doc
+                            .grid_drawn()
+                            .map(|table| rows_count_words(table.rows))
+                    })
+                    .or_else(|| {
+                        self.protocol
+                            .doc
+                            .model
+                            .node_row_count(node)
+                            .map(rows_count_words)
+                    })
+            }
+            CanvasHolds::Chart => composed_count_words(&self.charts.doc.composed).or_else(|| {
+                self.charts
+                    .doc
+                    .grid_drawn()
+                    .map(|table| rows_count_words(table.rows))
+            }),
+            CanvasHolds::Graph => Some(self.protocol.doc.model.graph_counts()),
+        }
+    }
+
+    /// The status band: a fixed bottom band naming where the window is at the
+    /// left, optional key grammar or teaching message in the centre, and
+    /// counts plus whether the engine is idle or working at the right.
+    ///
+    /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via
+    /// [`chrome::status_band`]. Dismissal verbs the band's entries declare are
+    /// routed into the same request queue as pane requests.
+    pub(super) fn status_rail_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: Option<(egui::Rect, egui::Rect)>,
+        graph_on_canvas: bool,
+        requests: &mut Vec<Request>,
+    ) {
+        // Derive the status band's refusal line each frame from the open
+        // settings field's own refusal, so unrelated event batches (such as a
+        // pointer move) do not clear it while the field is still open and
+        // refused, and closing the list clears it at once.
+        let shelf_refusal = (!graph_on_canvas)
+            .then(|| {
+                self.protocol
+                    .doc
+                    .model
+                    .column_list()
+                    .and_then(crate::shelf::ColumnList::field)
+                    .and_then(|field| field.refusal.clone())
+            })
+            .flatten();
+        self.charts.doc.set_shelf_refusal(shelf_refusal);
+        let Some((outer_rect, inner_rect)) = slot else {
+            self.rail = chrome::StatusDrawn::default();
+            return;
+        };
+        let mode = self.mode;
+        let chart_subjects: Vec<Subject> = self
+            .charts
+            .items
+            .values()
+            .map(|item| item.subject(&self.charts.doc))
+            .collect();
+        let protocol_subjects: Vec<Subject> = self
+            .protocol
+            .items
+            .values()
+            .map(|item| item.subject(&self.protocol.doc))
+            .collect();
+
+        let mut entries: Vec<StatusEntry> = Vec::new();
+        for key in self.ws().panes() {
+            let subject = if graph_on_canvas {
+                self.protocol
+                    .items
+                    .get(&key)
+                    .map(|item| item.subject(&self.protocol.doc))
+            } else {
+                self.charts
+                    .items
+                    .get(&key)
+                    .map(|item| item.subject(&self.charts.doc))
+            };
+            if let Some(subject) = subject {
+                // Every placed pane's own lines, focused or not. Typed
+                // activity entries are filtered out here because the
+                // indicator below says them — once, merged with everyone
+                // else's, never per-pane and never twice.
+                entries.extend(
+                    subject
+                        .status
+                        .into_iter()
+                        .filter(|entry| Activity::of_entry(entry).is_none()),
+                );
+            }
+        }
+        let count = self.status_count(graph_on_canvas);
+        if let Some(mut indicator) =
+            ActivityIndicator::compose(chart_subjects.iter().chain(protocol_subjects.iter()))
+        {
+            indicator.text = match count {
+                Some(c) => format!("{c} \u{b7} working"),
+                None => "working".to_string(),
+            };
+            entries.push(indicator);
+        } else {
+            if !graph_on_canvas {
+                // While a selection is held and no activity is in flight, keep
+                // the selected count right beside the predicate readout, then
+                // offer the action that promotes an active brush into `where`.
+                if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
+                    let mut insert_at = at + 1;
+                    if let Some(selected) = selected_rows_status_entry(&self.charts.doc.composed) {
+                        entries.insert(insert_at, selected);
+                        insert_at += 1;
+                    }
+                    if let Some(keep) = keep_brush_status_entry(&self.charts.doc) {
+                        entries.insert(insert_at, keep);
+                    }
+                }
+            }
+            let text = match count {
+                Some(c) => format!("{c} \u{b7} idle"),
+                None => "idle".to_string(),
+            };
+            entries.push(StatusEntry {
+                id: IDLE_STATUS_ID,
+                side: StatusSide::Trailing,
+                text,
+                tone: Tone::Neutral,
+                hide: HideAffordance::WithRail,
+            });
+        }
+        if graph_on_canvas {
+            if let Some(addr) = &self.graph_yank {
+                entries.push(StatusEntry {
+                    id: GRAPH_YANK_STATUS_ID,
+                    side: StatusSide::Leading,
+                    text: format!("yanked {addr}"),
+                    tone: Tone::Accent,
+                    hide: HideAffordance::Transient { ms: 2000 },
+                });
+            }
+        }
+        // The last kept column is named after the pane entries, and a click on
+        // it takes the column back.
+        if !graph_on_canvas {
+            if let Some(edit) = last_shelf_edit_status_entry(&self.charts.doc) {
+                entries.push(edit);
+            }
+            if let Some(sentence) = self.charts.doc.shelf_refusal() {
+                entries.push(StatusEntry {
+                    id: SHELF_REFUSAL_STATUS_ID,
+                    side: StatusSide::Leading,
+                    text: sentence.to_string(),
+                    tone: Tone::Warning,
+                    hide: HideAffordance::WithRail,
+                });
+            }
+        }
+        // Existing leading entries follow `status_lead`: insert them in order
+        // ahead of pane entries, then put `status_lead` at index 0.
+        if !graph_on_canvas {
+            if let Some(address) = grid_cursor_status_entry(&self.charts.doc) {
+                entries.insert(0, address);
+            }
+        }
+        if !graph_on_canvas {
+            if let Some(foot) = grid_foot_status_entry(&self.charts.doc) {
+                entries.insert(0, foot);
+            }
+        }
+        if let Some(operation) = self.operation_status_entry() {
+            entries.insert(0, operation);
+        }
+        if !graph_on_canvas {
+            if let Some(shown) = version_shown_status_entry(&self.charts.doc) {
+                entries.insert(0, shown);
+            }
+        }
+        let lead = self.status_lead();
+        if !lead.is_empty() {
+            entries.insert(
+                0,
+                StatusEntry {
+                    id: STATUS_LEAD_ID,
+                    side: StatusSide::Leading,
+                    text: lead,
+                    tone: Tone::Neutral,
+                    hide: HideAffordance::WithRail,
+                },
+            );
+        }
+
+        let now = self.now();
+        if self.teaching.as_ref().is_some_and(|t| now >= t.until) {
+            self.teaching = None;
+        }
+        let teaching = self.teaching.as_ref().map(|t| {
+            ui.ctx()
+                .request_repaint_after(t.until.saturating_duration_since(now));
+            (t.command.as_str(), t.keystroke.as_str())
+        });
+        let centre = if let Some((command, keystroke)) = teaching {
+            chrome::StatusCentre::Teaching { command, keystroke }
+        } else if graph_on_canvas {
+            chrome::StatusCentre::Grammar(graph_grammar_line(&self.protocol.doc.model))
+        } else {
+            chrome::StatusCentre::None
+        };
+
+        if self.charts.doc.take_editor_saved() {
+            chrome::reset_status_transient(ui.ctx(), "editor-saved");
+        }
+
+        let mut band_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        band_ui.shrink_clip_rect(inner_rect);
+        self.rail = chrome::status_band(&mut band_ui, &entries, centre, mode);
+        self.rail.rect = Some(outer_rect);
+        for verb in self.rail.dismissed.clone() {
+            requests.push(Request::VerbByPointer(verb));
+        }
+    }
+
+    /// Copy any pending graph yank request to the clipboard and, when the graph
+    /// holds the canvas, show it as a fresh transient notice in the status band.
+    pub(super) fn take_graph_yank(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if let Some(addr) = self.protocol.doc.model.take_yank_request() {
+            ctx.copy_text(addr.clone());
+            if graph_on_canvas {
+                self.graph_yank = Some(addr);
+                chrome::reset_status_transient(ctx, GRAPH_YANK_STATUS_ID);
+            }
+        }
+    }
+
+    /// What the status rail drew last frame, read-only — the test hook.
+    #[must_use]
+    pub fn rail(&self) -> &chrome::StatusDrawn {
+        &self.rail
+    }
+}

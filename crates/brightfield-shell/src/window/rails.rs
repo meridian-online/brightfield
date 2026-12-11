@@ -1,0 +1,918 @@
+//! The navigator rail, the inspector rail and the console: their widths and
+//! collapse, what a rail's strip drew and where, the inspector's sections
+//! and what its Operation and Step sections are handed, and the extents the
+//! arrangement declares for a rail.
+
+use std::path::PathBuf;
+
+use brightfield_workbench::arrangement::{Occupant, Region, RegionId};
+use brightfield_workbench::{arrangement, chrome, ItemId, PaneChrome, PaneKey, Request, Workspace};
+use egui::containers::Panel;
+use meridian_design::spacing;
+
+use crate::app::CONTROLS;
+use crate::design::Mode;
+use crate::protocol::{INSPECTOR as PROTOCOL_INSPECTOR, OUTLINE};
+
+use super::{panel_id, ChartView, MeridianApp, ProtocolView, INSPECTOR_TOGGLE, TOGGLE_CONSOLE};
+
+/// Last observed stat of the open Protocol's `arcform.yaml`, used to notice
+/// external edits on disk and bump `step_values_revision`.
+#[derive(PartialEq, Eq)]
+pub(super) struct ManifestMark {
+    path: PathBuf,
+    stat: Option<(Option<std::time::SystemTime>, u64)>,
+}
+
+impl ManifestMark {
+    fn of(path: &std::path::Path) -> Self {
+        let stat = std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        Self {
+            path: path.to_path_buf(),
+            stat,
+        }
+    }
+}
+
+/// How the Inspector rail stood before a key opened its Operation section.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RailBeforeAsk {
+    /// Whether it was collapsed.
+    collapsed: bool,
+    /// Whether the reader had set the Operation section open or closed, or
+    /// left it at its default.
+    operation_open: Option<bool>,
+}
+
+/// The pane of the console a tab's verb opens it on, for each of the console's
+/// tabs that has a verb. The Editor has none: it is the chart's, opened where
+/// the chart is.
+pub(super) fn console_tab_of(verb: &str) -> Option<ItemId> {
+    match verb {
+        "open-run-log" => Some(crate::protocol::LOG),
+        "open-run-quality" => Some(crate::protocol::QUALITY),
+        "open-chart-versions" => Some(crate::versions::VERSIONS),
+        _ => None,
+    }
+}
+
+/// Build the left `Panel` for the navigator rail at `width`, with a distinct
+/// panel id per width so `List` and `Graph` each keep their dragged extent.
+pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    match width {
+        crate::spine::SpineWidth::Thin => Panel::left(panel_id(navigator, width.panel_state()))
+            .resizable(false)
+            .exact_size(rail_collapsed(navigator)),
+        crate::spine::SpineWidth::List => Panel::left(panel_id(navigator, width.panel_state()))
+            .default_size(rail_default(navigator))
+            .min_size(rail_min(navigator))
+            .resizable(true),
+        crate::spine::SpineWidth::Graph => Panel::left(panel_id(navigator, width.panel_state()))
+            .default_size(arrangement::NAVIGATOR_GRAPH_WIDTH)
+            .min_size(rail_min(navigator))
+            .resizable(true),
+    }
+}
+
+/// What a rail opens at.
+///
+/// # Panics
+///
+/// If the region is not a rail — as [`super::band_extent`].
+pub(super) fn rail_default(region: &Region) -> f32 {
+    match region.extent {
+        arrangement::Extent::Rail { default, .. } => default,
+        other => panic!("{} is drawn as a rail but declared {other:?}", region.id),
+    }
+}
+
+/// What a rail refuses to narrow past.
+///
+/// # Panics
+///
+/// If the region is not a rail — as [`super::band_extent`].
+pub(super) fn rail_min(region: &Region) -> f32 {
+    match region.extent {
+        arrangement::Extent::Rail { min, .. } => min,
+        other => panic!("{} is drawn as a rail but declared {other:?}", region.id),
+    }
+}
+
+/// What a rail takes while it is collapsed.
+///
+/// # Panics
+///
+/// If the region declares no collapsed extent — as [`super::band_extent`]. The draw
+/// path reaches this for a region the arrangement says can collapse, so a
+/// `None` here is the declaration and the draw path disagreeing about which
+/// regions those are.
+pub(super) fn rail_collapsed(region: &Region) -> f32 {
+    region.collapsed_extent().unwrap_or_else(|| {
+        panic!(
+            "{} is drawn collapsed but declares no collapsed extent",
+            region.id
+        )
+    })
+}
+
+/// A rail's collapse control as its strip draws it: the caret
+/// [`collapse_caret`] points, and the words [`collapse_hint`] offers on hover.
+pub(super) fn rail_collapse(
+    region: &arrangement::Region,
+    collapsed: bool,
+) -> chrome::Collapse<'static> {
+    chrome::Collapse {
+        caret: collapse_caret(region.edge, collapsed),
+        hint: collapse_hint(region.id, collapsed),
+    }
+}
+
+/// What hovering each collapsible rail's caret says, open and collapsed — the
+/// verb the click takes, and the rail it takes it on.
+///
+/// The caret draws no words, so these are the whole of the control's name,
+/// and the rail's own id is the key rather than its edge: two rails on one
+/// edge would otherwise say the same thing.
+const COLLAPSE_HINTS: [(arrangement::RegionId, &str, &str); 3] = [
+    (
+        arrangement::NAVIGATOR_RAIL,
+        "Hide the navigator",
+        "Show the navigator",
+    ),
+    (
+        arrangement::INSPECTOR_RAIL,
+        "Hide the inspector",
+        "Show the inspector",
+    ),
+    (
+        arrangement::LEDGER_RAIL,
+        "Hide the ledger",
+        "Show the ledger",
+    ),
+];
+
+/// [`COLLAPSE_HINTS`]' words for `rail` in its `collapsed` state — empty for
+/// a rail the table does not name, which the named-controls test reads as a
+/// control with no name rather than this function guessing one.
+fn collapse_hint(rail: arrangement::RegionId, collapsed: bool) -> &'static str {
+    COLLAPSE_HINTS
+        .iter()
+        .find(|(id, _, _)| *id == rail)
+        .map_or("", |(_, open, shut)| if collapsed { shut } else { open })
+}
+
+/// Which way a rail's collapse control points: the direction the rail moves
+/// when it is clicked, so an open rail's caret points at the edge it folds
+/// into and a collapsed one's points back at the room it would take.
+///
+/// # Panics
+///
+/// If the region takes no edge. A region that is the remainder has no
+/// direction to fold in, and the arrangement's audit refuses a collapsed
+/// extent on one — `the_audit_refuses_a_collapsed_extent_on_something_that_is_not_a_rail`.
+const fn collapse_caret(edge: arrangement::Edge, collapsed: bool) -> chrome::Caret {
+    match (edge, collapsed) {
+        (arrangement::Edge::Left, false) | (arrangement::Edge::Right, true) => chrome::Caret::Left,
+        (arrangement::Edge::Left, true) | (arrangement::Edge::Right, false) => chrome::Caret::Right,
+        (arrangement::Edge::Top, false) | (arrangement::Edge::Bottom, true) => chrome::Caret::Up,
+        (arrangement::Edge::Top, true) | (arrangement::Edge::Bottom, false) => chrome::Caret::Down,
+        (arrangement::Edge::Centre, _) => {
+            panic!("a region with no edge has no direction to fold in")
+        }
+    }
+}
+
+/// The panes a rail was declared to hold.
+///
+/// # Panics
+///
+/// If the region holds something other than panes — as [`super::band_extent`].
+pub(super) fn region_panes(region: &Region) -> &'static [ItemId] {
+    match region.occupant {
+        Occupant::Panes(panes) => panes,
+        other => panic!("{} is drawn as a rail but declared {other:?}", region.id),
+    }
+}
+
+/// The two documents and the workspace the inspector's sections draw from.
+pub(super) struct InspectorDocs<'a> {
+    pub(super) protocol: &'a mut ProtocolView,
+    pub(super) charts: &'a mut ChartView,
+    pub(super) ws: &'a Workspace,
+}
+
+/// Draw the one inspector into `body`: each of `sections`, stacked, with the
+/// design system's section header over the body of the pane that describes
+/// it. Returns the section whose header was clicked, for the caller to flip.
+///
+/// A section's body is the pane that drew it when the rail held three panes,
+/// drawn without its frame: Operation is the operation panel, Column,
+/// Encoding, Reads, Fields and Parameters the chart's inspector, told which
+/// it draws through [`crate::inspector::SectionHandle`], and Step the operator's facts. Each open
+/// body scrolls within the room the headers below it leave, so those headers
+/// stay in the rail where a click can reach them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_inspector_sections(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    sections: &[(crate::inspector::Section, bool)],
+    docs: InspectorDocs<'_>,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    headed: &std::collections::HashSet<egui_tiles::TileId>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::inspector::Section> {
+    use crate::inspector::Section;
+    let InspectorDocs {
+        protocol,
+        charts,
+        ws,
+    } = docs;
+    // One pane's frame round the whole stack, with no header band: the rail's
+    // strip names it, and the frame is the raised surface every pane stands
+    // on, as the spine's does across the window.
+    let mut outer = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    outer.shrink_clip_rect(body);
+    let subject = brightfield_workbench::Subject::new(
+        "Inspector",
+        brightfield_workbench::Icon("info-panel"),
+        brightfield_keys::BindingContext::Workspace,
+    );
+    let mut column = chrome::pane_frame(&mut outer, &subject, false, mode);
+    let body = column.max_rect();
+    let mut toggled = None;
+    // What one closed section below takes: its header and the gap the column
+    // leaves before it. An open one also keeps its body's inset above and
+    // below, however little room its body is left.
+    let header_step = meridian_design::control::HEIGHT_MD + column.spacing().item_spacing.y;
+    let body_inset = spacing::SPACE_2 + spacing::SPACE_5;
+    charts.inspector_sections.begin();
+    for (index, (section, open)) in sections.iter().enumerate() {
+        let headers_below: f32 = sections[index + 1..]
+            .iter()
+            .map(|(_, open)| header_step + if *open { body_inset } else { 0.0 })
+            .sum();
+        let mut header = meridian_egui::Section::new(section.title(), *open);
+        if *section == Section::Fields {
+            let count = charts.doc.column_facts().len();
+            charts.inspector_sections.counted(*section, count);
+            header = header.count(count);
+        }
+        charts.inspector_sections.drawing(Some(*section));
+        let drawn = meridian_egui::section(&mut column, header, |ui| {
+            // The body scrolls within the room the headers below leave
+            // it, so a tall body cannot push them out of the rail.
+            let room =
+                (body.bottom() - headers_below - spacing::SPACE_5 - ui.cursor().min.y).max(0.0);
+            // While the body scrolls its bar keeps its own strip, so it never
+            // covers the right-hand ends of a row; the body's own widgets keep
+            // the window's floating bars.
+            let content_scroll = ui.spacing().scroll;
+            ui.spacing_mut().scroll = section_scroll_style(content_scroll);
+            egui::ScrollArea::vertical()
+                .id_salt(("inspector-section", *section))
+                .max_height(room)
+                // egui keeps a scroll area at least 64 tall by default,
+                // which a body given less room would push the headers
+                // below it out of the rail with.
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().scroll = content_scroll;
+                    let item = match section {
+                        Section::Operation => crate::operation_panel::OPERATION,
+                        Section::Step => PROTOCOL_INSPECTOR,
+                        _ => CONTROLS,
+                    };
+                    let key = PaneKey::new(item);
+                    let Some(tile) = ws.tile_of(key) else {
+                        return;
+                    };
+                    if *section == Section::Step {
+                        PaneChrome::new(
+                            &mut protocol.doc,
+                            &mut protocol.items,
+                            mode,
+                            focused,
+                            headed,
+                            requests,
+                            affordances,
+                        )
+                        .body_ui(ui, tile, key);
+                    } else {
+                        PaneChrome::new(
+                            &mut charts.doc,
+                            &mut charts.items,
+                            mode,
+                            focused,
+                            headed,
+                            requests,
+                            affordances,
+                        )
+                        .body_ui(ui, tile, key);
+                    }
+                });
+            ui.spacing_mut().scroll = content_scroll;
+        });
+        if drawn.toggled {
+            toggled = Some(*section);
+        }
+    }
+    charts.inspector_sections.drawing(None);
+    toggled
+}
+
+/// The scroll style an inspector section's body scrolls with: `content`'s
+/// bar, which still fades in over the body's right edge, but which takes the
+/// width of its widest, hovered bar and the gap inside it from the body while
+/// the body scrolls. With egui's floating bar taking no width, a body that
+/// overflowed a narrow rail drew its rows' right-hand ends under the bar.
+pub(super) fn section_scroll_style(content: egui::style::ScrollStyle) -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating_allocated_width: content.bar_width + content.bar_inner_margin,
+        ..content
+    }
+}
+
+impl MeridianApp {
+    /// Whether this window's ledger rail **opens closed to its strip**.
+    ///
+    /// A Protocol of one step, which is what a data file opens as: the rail's
+    /// declared 180 points would hold a list of one row, so the rail reads as
+    /// ceremony under the data rather than as the spine. Collapsed, it is its
+    /// strip — the step named at that strip's trailing end by
+    /// [`Self::latest_log_entry`], and the way back in one click.
+    ///
+    /// A property of the document, so it is re-derived when a document is
+    /// adopted rather than decided once at construction: opening a Protocol of
+    /// several steps into this window gives that Protocol its rail back.
+    pub(super) fn ledger_opens_collapsed(&self) -> bool {
+        self.protocol.doc.model.sheet().len() == 1
+    }
+
+    /// Put the ledger AND the inspector rail at the state
+    /// [`Self::ledger_opens_collapsed`] gives the document this window is now
+    /// holding, and put the inspector's sections back at their defaults.
+    ///
+    /// One function for the three because they are one fact about the
+    /// document just adopted, read at one moment: a caller that ran the
+    /// ledger's half alone would leave the inspector rail open on a Protocol
+    /// of one step, and a caller that kept the sections the reader set would
+    /// carry them over to a document they were not set on. The inspector rail's own default is the ledger's,
+    /// copied rather than re-derived from a rule of its own.
+    pub(super) fn apply_rail_defaults(&mut self) {
+        if self.ledger_opens_collapsed() {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+        } else {
+            self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+        }
+        self.inspector_open.clear();
+        // **A Protocol's panel tiles take the window's width.** The ledger
+        // and the inspector have nothing to say about the tiles, so they stay
+        // shut while the tiles hold the canvas. The navigator lists the
+        // Protocol's steps and tables; it opens shut, so two tiles stand side
+        // by side at the default window size, and stays as the reader leaves
+        // it after that. It opens again with the next document.
+        match &self.tiles {
+            Some(tiles) => {
+                if tiles.selected().is_none() {
+                    self.collapsed.insert(arrangement::LEDGER_RAIL);
+                    self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+                }
+                if !self.rails_shut_for_tiles {
+                    self.set_spine_width(crate::spine::SpineWidth::Thin);
+                }
+                self.rails_shut_for_tiles = true;
+            }
+            None if self.rails_shut_for_tiles => {
+                self.set_spine_width(self.spine_open_width);
+                self.rails_shut_for_tiles = false;
+            }
+            None => {}
+        }
+    }
+
+    /// Whether rail `id` is put away right now — drawing its strip rather than
+    /// the room its [`Extent::Rail`] default names.
+    ///
+    /// **Asked rather than assumed**, which is what this exists for. A rail's
+    /// state used to be the arrangement's default until something moved it, so
+    /// a freshly booted window was a window with every rail open and a test
+    /// could compare a drawn extent against the declaration and stop there.
+    /// `apply_rail_defaults` ended that: the ledger and inspector rails open
+    /// closed on a Protocol of one step, which is what a data file opens as,
+    /// so *the default* is now a property of the document. The first window in
+    /// the corpus with one step failed `every_regions_drawn_extent_is_the_one_it_declares`
+    /// at 56pt against 180pt — a correct rail, measured against the wrong one
+    /// of its two declared extents.
+    ///
+    /// [`Extent::Rail`]: brightfield_workbench::arrangement::Extent::Rail
+    #[must_use]
+    pub fn rail_is_collapsed(&self, id: RegionId) -> bool {
+        self.collapsed.contains(&id)
+    }
+
+    /// The navigator spine's current width: Thin, List, or Graph.
+    #[must_use]
+    pub fn spine_width(&self) -> crate::spine::SpineWidth {
+        self.spine_width
+    }
+
+    /// The step marks drawn in the navigator's Thin width on the last frame.
+    #[must_use]
+    pub fn thin_marks(&self) -> &[crate::protocol::ThinMarkDrawn] {
+        &self.protocol.doc.thin_marks
+    }
+
+    /// The node cards drawn in the navigator's Graph width on the last frame.
+    #[must_use]
+    pub fn rail_graph_nodes(&self) -> &[crate::protocol::RailGraphNodeDrawn] {
+        &self.protocol.doc.rail_graph_nodes
+    }
+
+    /// Where the rail DAG image landed on screen on the last frame.
+    #[must_use]
+    pub fn rail_graph_rect(&self) -> Option<egui::Rect> {
+        self.protocol.doc.rail_graph_rect
+    }
+
+    /// The texture id presented into the rail DAG's canvas slot, if any.
+    #[must_use]
+    pub fn rail_graph_texture(&self) -> Option<egui::TextureId> {
+        self.protocol.doc.rail_graph_texture()
+    }
+
+    /// Put the navigator rail at `width`, keeping `self.collapsed` and the
+    /// rail DAG cache in sync.
+    pub(super) fn set_spine_width(&mut self, width: crate::spine::SpineWidth) {
+        if self.spine_width == crate::spine::SpineWidth::Graph
+            && width != crate::spine::SpineWidth::Graph
+        {
+            self.protocol.doc.invalidate_rail_graph();
+        }
+        self.spine_width = width;
+        match width {
+            crate::spine::SpineWidth::Thin => {
+                self.collapsed.insert(arrangement::NAVIGATOR_RAIL);
+            }
+            crate::spine::SpineWidth::List | crate::spine::SpineWidth::Graph => {
+                self.spine_open_width = width;
+                self.collapsed.remove(&arrangement::NAVIGATOR_RAIL);
+            }
+        }
+    }
+
+    /// Toggle a rail's collapsed state, keeping the navigator's `SpineWidth` in
+    /// sync when the rail is the navigator.
+    pub(super) fn toggle_rail_collapsed(&mut self, id: RegionId) {
+        if id == arrangement::NAVIGATOR_RAIL {
+            if self.spine_width == crate::spine::SpineWidth::Thin {
+                self.set_spine_width(self.spine_open_width);
+            } else {
+                self.set_spine_width(crate::spine::SpineWidth::Thin);
+            }
+        } else if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+    }
+
+    /// Cycle the navigator spine through `Thin -> List -> Graph -> Thin`.
+    pub(super) fn cycle_spine_width(&mut self, ctx: &egui::Context) {
+        let next = self.spine_width.next();
+        self.set_spine_width(next);
+        ctx.request_repaint();
+    }
+
+    /// Where the collapse control of rail `id` drew in the last frame this
+    /// window drew, or `None` on a frame that rail did not draw one.
+    ///
+    /// The gesture that puts a rail away and brings it back, at the place a
+    /// pointer would find it — recorded and read back for the reason
+    /// [`MeridianApp::home_rect`] is.
+    #[must_use]
+    pub fn rail_collapse_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.control)
+    }
+
+    /// Where the trailing summary of rail `id`'s strip drew in the last frame
+    /// this window drew, or `None` on a frame that strip was given no summary.
+    ///
+    /// Recorded and read back for the reason [`Self::rail_collapse_rect`] is:
+    /// whether a line of chrome reached the screen, and where, is a fact about
+    /// a frame, and a test that read it off the document the line is derived
+    /// from would be asserting the derivation against itself.
+    #[must_use]
+    pub fn rail_summary_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.summary)
+    }
+
+    /// Where the keycap of rail `id`'s strip drew in the last frame this
+    /// window drew, or `None` on a frame that strip was given no keycap: the
+    /// console's key, drawn where its command is available.
+    #[must_use]
+    pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.keycap)
+    }
+
+    /// Where the trailing action of rail `id`'s strip drew in the last frame
+    /// this window drew, or `None` on a frame that strip was given no action. The
+    /// ledger's strip has none since Run moved to the title band
+    /// (`the_housing_file_offers_run_in_the_title_band`).
+    ///
+    /// Recorded and read back for the reason [`Self::rail_summary_rect`] is.
+    #[must_use]
+    pub fn rail_action_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.action)
+    }
+
+    /// Where the `index`-th name in rail `id`'s strip drew in the last frame,
+    /// or `None` where that rail drew no such name.
+    #[must_use]
+    pub fn rail_name_rect(&self, id: RegionId, index: usize) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.names.get(index).copied())
+    }
+
+    /// The `Subject` title of the pane rail `id` is **showing** — the item at
+    /// the rail's live index, named by its own document.
+    ///
+    /// The test hook for *which pane did the rail open on*, which the frame's
+    /// galleys cannot answer on their own: a rail draws every one of its
+    /// panes' names in its strip, and the pane's own header band is suppressed
+    /// under that strip, so the words on the screen say which panes the rail
+    /// HAS and not which one is under them. Read through the same private
+    /// `pane_title_of` the strip reads, so a pane renamed in its registry
+    /// moves this and the strip together.
+    ///
+    /// `None` for a region that is not a rail of panes.
+    #[must_use]
+    pub fn rail_pane_title(&self, id: RegionId) -> Option<String> {
+        let region = arrangement::default_arrangement().region(id)?;
+        let Occupant::Panes(items) = region.occupant else {
+            return None;
+        };
+        let index = match id {
+            arrangement::LEDGER_RAIL => self.ledger_panel,
+            _ => 0,
+        };
+        items
+            .get(index.min(items.len().saturating_sub(1)))
+            .map(|item| self.pane_title_of(*item))
+    }
+
+    /// Where a collapsed rail `id`'s stub drew its rotated label in the last
+    /// frame, or `None` on a frame that stub drew no label.
+    ///
+    /// The **visual** bounding rect, read straight off
+    /// [`chrome::StripDrawn::stub_label`] — see its own doc for why a reader
+    /// of a rotated galley wants this rather than `region_rect` or
+    /// `rail_collapse_rect`.
+    #[must_use]
+    pub fn rail_stub_label_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.stub_label)
+    }
+
+    /// Where a collapsed rail `id`'s stub drew its selection dot in the last
+    /// frame, or `None` on a stub whose frame drew no dot.
+    #[must_use]
+    pub fn rail_stub_dot(&self, id: RegionId) -> Option<egui::Pos2> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.stub_dot)
+    }
+
+    /// Open the ledger rail on `pane`, one of the panes the arrangement declares in it.
+    pub(super) fn open_ledger_on(&mut self, pane: ItemId) {
+        if let Some(index) =
+            region_panes(arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL))
+                .iter()
+                .position(|item| *item == pane)
+        {
+            self.ledger_panel = index;
+            self.collapsed.remove(&arrangement::LEDGER_RAIL);
+        }
+    }
+
+    /// **Open the Inspector rail on its Operation section**, remembering how
+    /// the rail stood so Esc, or keeping or dropping the operation, can put it
+    /// back. The section is drawn at the top of the rail while an operation is
+    /// in hand.
+    pub(super) fn open_operation_section(&mut self) {
+        self.rail_before_ask = Some(RailBeforeAsk {
+            collapsed: self.collapsed.remove(&arrangement::INSPECTOR_RAIL),
+            operation_open: self
+                .inspector_open
+                .insert(crate::inspector::Section::Operation, true),
+        });
+    }
+
+    /// **Open the Inspector rail on its Operation section**, for a key that
+    /// has just asked a field at the grid's foot.
+    ///
+    /// Only when there is an operation in hand to explain: a grid with no
+    /// table in view asks with nothing for the section to say, and the rail is
+    /// left as it is.
+    pub(super) fn open_rail_on_operation(&mut self) {
+        if self.charts.doc.operation_in_hand().is_none() {
+            return;
+        }
+        self.open_operation_section();
+    }
+
+    /// **Close the Operation section and put the Inspector rail back** as it
+    /// stood before the key opened it, for Esc from the field: the section at
+    /// whatever the reader had set, and the rail collapsed, if it was.
+    pub(super) fn restore_rail_after_ask(&mut self) {
+        let Some(before) = self.rail_before_ask.take() else {
+            return;
+        };
+        match before.operation_open {
+            Some(open) => {
+                self.inspector_open
+                    .insert(crate::inspector::Section::Operation, open);
+            }
+            None => {
+                self.inspector_open
+                    .remove(&crate::inspector::Section::Operation);
+            }
+        }
+        if before.collapsed {
+            self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+        }
+    }
+
+    /// Open or close one of the inspector's sections, as a click or Enter on
+    /// its header does, against the sections the last frame drew.
+    pub fn toggle_inspector_section(&mut self, section: crate::inspector::Section) {
+        crate::inspector::toggle_section(section, &self.inspector_drawn, &mut self.inspector_open);
+    }
+
+    /// What the Step section holds of arc's answer for the inspected operator
+    /// step's values: `None` when the section shows no operator step.
+    #[must_use]
+    pub fn step_values_view(&self) -> Option<&crate::protocol::StepValuesView> {
+        self.protocol.doc.step_values.as_ref()
+    }
+
+    /// The inspector's sections as the last frame drew them, top to bottom,
+    /// each with whether it was open. Empty while the rail is collapsed.
+    #[must_use]
+    pub fn inspector_sections(&self) -> &[(crate::inspector::Section, bool)] {
+        &self.inspector_drawn
+    }
+
+    /// The rows the inspector's Encoding section drew on the last frame.
+    #[must_use]
+    pub fn inspector_encoding(&self) -> Vec<crate::inspector::EncodingRow> {
+        self.charts.inspector_sections.encoding()
+    }
+
+    /// The columns the inspector's Fields section listed on the last frame.
+    #[must_use]
+    pub fn inspector_fields(&self) -> Vec<String> {
+        self.charts.inspector_sections.fields()
+    }
+
+    /// The line the inspector's Reads section drew on the last frame.
+    #[must_use]
+    pub fn inspector_reads(&self) -> Option<String> {
+        self.charts.inspector_sections.reads()
+    }
+
+    /// The count `section`'s header carried on the last frame, for a section
+    /// whose header carries one.
+    #[must_use]
+    pub fn inspector_section_count(&self, section: crate::inspector::Section) -> Option<usize> {
+        self.charts.inspector_sections.count(section)
+    }
+
+    /// Hand the operation panel the state of arc's description of the
+    /// operation in hand, asking for it on the first frame that has one in
+    /// hand. A window with no runner has none to ask, and the panel says so.
+    pub(super) fn sync_operation(&mut self, ctx: &egui::Context) {
+        use crate::operation::{DescriptionState, Descriptions};
+        use crate::operation_panel::Described;
+        let Some(hand) = self.charts.doc.operation_in_hand() else {
+            // Nothing is asked, however the asking ended, so a later Esc from
+            // a field opened some other way moves no rail. An operation being
+            // made with a form holds the rail it opened until it is kept or
+            // dropped.
+            if self
+                .charts
+                .doc
+                .making()
+                .is_none_or(|making| making.form().is_none())
+            {
+                self.rail_before_ask = None;
+            }
+            self.charts.doc.set_described(Described::Nothing);
+            return;
+        };
+        // A description the cache holds does not change for the session, so
+        // one already handed over is not copied again each frame.
+        if matches!(self.charts.doc.described(), Described::Ready(d) if d.long_name == hand.long_name)
+        {
+            return;
+        }
+        let described = match &self.runner {
+            None => Described::Missing("this window has no runner to ask arc".to_owned()),
+            Some(runner) => {
+                let descriptions = self.descriptions.get_or_insert_with(|| {
+                    let ctx = ctx.clone();
+                    Descriptions::with_wake(move || ctx.request_repaint())
+                });
+                match descriptions.get(runner, hand.long_name) {
+                    DescriptionState::Pending => Described::Reading,
+                    DescriptionState::Ready(d) => Described::Ready(d.clone()),
+                    DescriptionState::Failed(why) => Described::Missing(why.to_owned()),
+                }
+            }
+        };
+        self.charts.doc.set_described(described);
+    }
+
+    /// Invalidate cached and in-flight operator step values after a document
+    /// switch, manifest reload, or finished run.
+    pub(super) fn bump_step_values_revision(&mut self) {
+        self.step_values_revision = self.step_values_revision.wrapping_add(1);
+        self.step_values_manifest_mark = None;
+        self.step_values_mirrored = None;
+    }
+
+    /// Hand the Step section arc's answer for the selected operator step's
+    /// values, asking on a worker when the Step section is open over a node
+    /// produced by an operator step.
+    pub(super) fn sync_step_values(&mut self, ctx: &egui::Context, visible: bool) {
+        use crate::operation::{DescriptionState, StepDescriptions};
+        use crate::protocol::StepValuesView;
+
+        if !visible {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        }
+        let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+        let Some(step) = self
+            .protocol
+            .doc
+            .model
+            .inspected_operator_step(canvas_node.as_ref())
+            .map(str::to_owned)
+        else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+        let Some(dir) = self.step_values_dir() else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+        let Some(runner) = self.runner.as_ref() else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+
+        // Notice external edits to `arcform.yaml` on disk so a new ask runs.
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        let mark = ManifestMark::of(&manifest);
+        if let Some(prev) = &self.step_values_manifest_mark {
+            if prev.path == mark.path && prev.stat != mark.stat {
+                self.step_values_revision = self.step_values_revision.wrapping_add(1);
+                self.step_values_mirrored = None;
+            }
+        }
+        self.step_values_manifest_mark = Some(mark);
+        ctx.request_repaint_after(crate::watch::WATCH_POLL);
+
+        let key = (dir.clone(), step.clone(), self.step_values_revision);
+        if self.step_values_mirrored.as_ref() == Some(&key)
+            && !matches!(
+                self.protocol.doc.step_values,
+                None | Some(StepValuesView::Pending)
+            )
+        {
+            return;
+        }
+
+        let cache = self.step_descriptions.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            StepDescriptions::with_wake(move || ctx.request_repaint())
+        });
+        let view = match cache.get(runner, &dir, &step, self.step_values_revision) {
+            DescriptionState::Pending => StepValuesView::Pending,
+            DescriptionState::Ready(values) => StepValuesView::Ready(values.clone()),
+            DescriptionState::Failed(sentence) => StepValuesView::Failed(sentence.to_owned()),
+        };
+        self.step_values_mirrored = (!matches!(view, StepValuesView::Pending)).then_some(key);
+        self.protocol.doc.step_values = Some(view);
+    }
+
+    /// Open the console, or collapse it to its one line, where its verb is
+    /// available, over an open Protocol. Answers whether the console moved.
+    pub(super) fn toggle_console(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(
+            self.availability_of(TOGGLE_CONSOLE),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+        }
+        ctx.request_repaint();
+        true
+    }
+
+    /// Open the console on the pane `verb` names, one of its tabs' verbs,
+    /// where the verb is available. Answers whether it was opened.
+    pub(super) fn open_console_tab(&mut self, ctx: &egui::Context, verb: &str) -> bool {
+        let Some(pane) = console_tab_of(verb) else {
+            return false;
+        };
+        if !matches!(
+            self.availability_of(verb),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        self.open_ledger_on(pane);
+        ctx.request_repaint();
+        true
+    }
+
+    /// Collapse the inspector rail, or open it, where its verb is available,
+    /// over an open Protocol. Answers whether the rail moved.
+    pub(super) fn toggle_inspector_rail(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(
+            self.availability_of(INSPECTOR_TOGGLE),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        if !self.collapsed.remove(&arrangement::INSPECTOR_RAIL) {
+            self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+        }
+        ctx.request_repaint();
+        true
+    }
+
+    /// The navigator rail's round trip: the same verb reaches the protocol
+    /// spine and returns focus to where it came from.
+    ///
+    /// The round trip is the whole of the semantics, and it is what a dock
+    /// toggle has that a view switch does not: a glance at the protocol costs
+    /// one key each way and never leaves the cursor parked in a rail. Held by
+    /// `pressing_the_navigator_toggle_twice_returns_focus`, which breaks if
+    /// the second press is treated as a second move rather than as a return.
+    ///
+    /// "Where it came from" includes **nowhere**: a window nobody has clicked
+    /// in has no focused pane, and putting focus back there is a state the
+    /// window can be in rather than a missing answer.
+    pub(super) fn toggle_navigator_focus(&mut self, ctx: &egui::Context) {
+        let rail = PaneKey::new(OUTLINE);
+        if self.ws().focus() == Some(rail) {
+            let back = self.focus_return.take();
+            self.ws_mut().clear_focus();
+            if let Some(key) = back {
+                self.ws_mut().set_focus(key);
+            }
+        } else {
+            self.focus_return = self.focused_pane();
+            // One record for the window, so moving it is a move rather than a
+            // move plus a tidy-up: both documents' panes are drawn in the same
+            // frame, and two live records would mean two panes wearing the
+            // focus ring.
+            self.ws_mut().set_focus(rail);
+        }
+        ctx.request_repaint();
+    }
+}
