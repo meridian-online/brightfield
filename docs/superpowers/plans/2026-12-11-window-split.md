@@ -275,3 +275,31 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 **Three more tests that fail before the move too.** `door_tree_dark_surface` and `door_tree_light_surface` in `tests/door_tree.rs` (21 and 20 pixels off their baselines, low at the right of the door) and `either_route_to_the_same_subject_leaves_the_same_window` in `tests/front_door.rs` (the card records no work to restore for `palmer-penguins`) fail on this machine at the commit before this move as they do after it, with the same pixel counts. They were checked from a second worktree of that commit built into the same target folder. The baselines were not redrawn.
 
 **Tests.** No other test failed. The region targets were `front_door`, `front_door_open`, `door_tree`, `rename_protocol`, `sources_browser_view`, `new_protocol`, `open_gestures`, `preferences`, `telemetry_ui`, `telemetry_events`, `protocols_dir`, `protocol_archive`, `beyond_edition` and `open_hand_written`.
+
+### Found by moving saving, exporting, Share, the panel tiles, the runs and the model pane
+
+**Two modules more than planned.** `save.rs` as planned held three concerns, so it was cut in three. `save.rs` holds what Cmd+S saves (the YAML editor's buffer, the Protocol and the chart beside it), the work recorded through arc as steps, and taking on the Protocol the folder then holds. `export.rs` holds a chart's picture and a table's rows, each held for the save dialog that runs after the frame. `share.rs` holds the Share menu, the Save a copy to share dialog, the run state it reads and the archive it saves.
+
+**What left the plan's lists, and why.**
+
+- Went to `open.rs`, an earlier module, and not `save.rs`: `reload_key`, `reload_data_file`, `data_file_to_reload` and `reload_now` (a reload is the open of the same file again), `pending_open` (the open's test hook, which sat in the model pane's range) and `open_writing` (whether an open's worker is still writing, which sat in the run's range).
+- Went to `save.rs` beyond the list: `save_everything`, `anything_to_save`, `editor_unsaved`, `editor_unsaved_name`, `perform_on_editor` and `save_editor_buffer` (the first half of Cmd+S) with `EDITOR_NOT_SAVED_BANNER`, `record_one`, and `BEYOND_EDITION_TITLE` and `BEYOND_EDITION_BANNER`.
+- Went to `share.rs`: `share_dialog_drawn`, `share_menu_rows` and `protocol_run_state_on_disk` (only `share_run_state` calls it).
+- Went to `panel_tiles.rs` beyond the list: `save_panel_tile` (the open panel saved to its own file, from the save's range), `refresh_agent_protocol` (it reads the tiles' Protocol into the rails again, from the run's range) and `agent_protocol_inputs`, which it, the boot, the starts and the model pane's spine call.
+- Went to `run.rs` beyond the list: `recorded_run_state` and `shown_run_state`, `fetch_urls_in` and `first_error_line`. `reads_table` had already gone to `typed.rs`.
+- Went to `model_pane.rs` beyond the list: `model_draft_unsaved`, `save_model_draft` and `keep_model_draft`, `model_keys` and `perform_model_verb`, `open_organise_joins` and `organise_joins_rows`, `run_model_protocol`, `model_pane_run_said` and `model_pane_run` (from the run's range), and `DISCOVERY_POLL_MS`.
+- Left in `window.rs` from the ranges: `preview_request` (the preview the grid shows, for the grid pane's module); `plot_under` (the plot under the pointer, read by `draw`) and `crumb_link_rect` (the pane header's record), for the canvas's module; `document_source_about` (the title band's hover; it could join `title_band.rs`); `drop_editor_buffer` (only the close calls it; it could join `closing.rs`); `subject_name` and `Ask`, which several modules read; `RUN_LABEL`, which only the title band reads, and `RUN_PROTOCOL` with the other longname constants; the builders and setters a window is made with (`exporting_files_to`, `exporting_pictures_to`, `running_with`, `set_runner`, `set_run_clock`, `keeping_history`, `set_history`).
+- `has_unsaved_work` and `carries_unsaved_mark` stayed with `title`: the title, Cmd+S and the close question each read them.
+
+**Module names.** `window/run.rs`, `export.rs`, `panel_tiles.rs` and `model_pane.rs` share a name with a module of the crate. Nothing clashes, since every path to the crate's module is written `crate::<name>::`; keep writing it so in `window.rs` and its children.
+
+**Doc links.** Five links took a path, each written by `fix_imports.py`: [`ChartDoc::…`] became [`crate::app::ChartDoc::…`] three times in `save.rs` and once in `panel_tiles.rs`, and [`ProtocolModel::recorded_run_state`] became [`crate::protocol::ProtocolModel::recorded_run_state`] in `run.rs`. The comment check reported nothing on them.
+
+**What the tools did not do.**
+
+- `moved_lines.py` reported a struct field as changed where `pub(super)` pushed it past the line width and rustfmt put its type on the next line (`marks:` in `ModelSpine`). It now joins a field written `name:` alone with the type line under it, on both sides, as it joins a wrapped signature.
+- `ModelSpine` was widened by hand: `widen.py` widened `ModelDoc::spine`, which returns it, and its fields, and the compiler then said the type was more private than the method.
+- Removed by hand from `window.rs`: the unused `Path` import. `Flow` is an import only `mod tests` still uses, so it moved under its `use super::*`.
+- Three checks were needed: the first widened 73 methods and fields, the second the seven fields it uncovered, the third `ModelSpine`.
+
+**Tests.** No test failed. The region targets were `cmd_s_saves_the_protocol`, `chart_save_writes_chart`, `save_records_operation`, `reload_data_file`, `chart_picture`, `share_rows`, `share_menu`, `share_protocol_window`, `protocol_panels_window`, `run_control`, `protocol_run_start`, `model_pane`, `dashboard_baseline` and `close_question_baseline`.
