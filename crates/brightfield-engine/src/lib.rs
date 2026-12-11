@@ -4879,7 +4879,7 @@ impl<'a> Profiler<'a> {
             sampled.push(e);
             // The semantic pass rides HERE, in the aggregate that is already
             // being issued, rather than in a second scan beside it: FineType's
-            // `ft_profile` is a true DuckDB aggregate, so one extra term per
+            // `finetype_profile` is a true DuckDB aggregate, so one extra term per
             // column costs one extra accumulator on the same pass over the
             // same rows.
             // A label already settled is not asked again, so no typing term

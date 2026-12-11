@@ -138,7 +138,7 @@ expect_refusal "the host's extension in the x86_64 artifact" "built for 'osx_arm
 	x86_64-apple-darwin "BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/hostarch"
 
 make_bundle "$TMP/cpp" osx_arm64 "${TAG#v}" CPP
-expect_refusal "an unstable-C-API build" "not C_STRUCT" \
+expect_refusal "a C++ ABI build" "not C_STRUCT or C_STRUCT_UNSTABLE" \
 	aarch64-apple-darwin "BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/cpp"
 
 make_bundle "$TMP/gutted" osx_arm64
@@ -208,6 +208,12 @@ echo "== a bundle packaging must accept"
 expect_reaches_build "a bundle matching the target and the pin" \
 	aarch64-apple-darwin \
 	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
+	"BRIGHTFIELD_FINETYPE_SRC=$TMP/ft-src-ok"
+
+make_bundle "$TMP/pinned-unstable" osx_arm64 "${TAG#v}" C_STRUCT_UNSTABLE
+expect_reaches_build "a C_STRUCT_UNSTABLE bundle matching the target and the pin" \
+	aarch64-apple-darwin \
+	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned-unstable" \
 	"BRIGHTFIELD_FINETYPE_SRC=$TMP/ft-src-ok"
 
 # The supported build with no type source: a message, not a failure. This is

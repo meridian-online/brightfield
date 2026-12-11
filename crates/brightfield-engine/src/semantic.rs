@@ -43,7 +43,7 @@
 //!
 //! The check is deliberately not the classifier's own opinion. It is the
 //! label's declared JSON Schema constraint, run by the extension's
-//! `ft_validate_text` — a regex/length/enum test, not a neural one. Two
+//! `finetype_validate_text` — a regex/length/enum test, not a neural one. Two
 //! judgements drawn through one routine cannot disagree; these two can.
 //!
 //! [`ColumnProfile::semantic`]: crate::ColumnProfile::semantic
@@ -366,13 +366,15 @@ pub struct ExtensionStamp {
     /// engine's `pragma_platform()`.
     pub platform: String,
     /// The DuckDB version the extension was stamped against. Under the stable
-    /// C API this is a FLOOR, not an equality: an extension stamped `v1.2.0`
-    /// loads on any DuckDB from 1.2.0 up.
+    /// C API (`C_STRUCT`) this is a FLOOR, not an equality: an extension
+    /// stamped `v1.2.0` loads on any DuckDB from 1.2.0 up. Under the unstable
+    /// C API (`C_STRUCT_UNSTABLE`, used by the v2 registration), this is an
+    /// exact DuckDB release and loads on that version only.
     pub duckdb_version: String,
-    /// The extension's own version, e.g. `0.6.56`.
+    /// The extension's own version, e.g. `0.6.69`.
     pub extension_version: String,
-    /// `C_STRUCT` for the stable C API. Anything else version-locks the
-    /// artefact to one exact DuckDB release.
+    /// `C_STRUCT` for the stable C API, or `C_STRUCT_UNSTABLE` for the
+    /// version-pinned unstable C API (v2). Anything else is refused.
     pub abi_type: String,
 }
 
@@ -443,17 +445,17 @@ fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
 /// Three conditions, and each one reddens on a real change rather than on a
 /// comment going stale:
 ///
-/// 1. **The ABI must be `C_STRUCT`.** That is DuckDB's stable C API, and it is
-///    the only reason one extension artefact survives a DuckDB patch bump at
-///    all. An artefact rebuilt against the unstable API stamps something else
-///    and is refused here rather than at a segfault.
+/// 1. **The ABI must be `C_STRUCT` or `C_STRUCT_UNSTABLE`.** `C_STRUCT` is
+///    DuckDB's stable C API, where the stamped DuckDB version is a floor.
+///    `C_STRUCT_UNSTABLE` is DuckDB's unstable C API (used by the v2
+///    registration), where the artefact is pinned to one exact DuckDB release.
+///    Any other ABI (such as `CPP`) is refused here rather than at a segfault.
 /// 2. **The platform must match** the running engine's `pragma_platform()`.
 ///    Cross-packaging an `osx_arm64` extension into a `linux_amd64` artefact
 ///    fails here, in the packaging run, not on a stranger's machine.
-/// 3. **The stamped DuckDB version is a floor** and must not exceed the
-///    running one. Bump the extension's floor past this build's DuckDB and
-///    this turns red; bump this build's DuckDB and it stays green, which is
-///    correct — that is the compatibility the stable ABI buys.
+/// 3. **The stamped DuckDB version must agree with the running one** under the
+///    ABI's own rule: `stamped <= running` for `C_STRUCT` (a floor), and
+///    `stamped == running` for `C_STRUCT_UNSTABLE` (exact match).
 ///
 /// What it does NOT stop: a DuckDB bump that keeps the floor below and still
 /// breaks something at runtime. Nothing static can see that, which is why
@@ -468,14 +470,17 @@ pub fn check_abi(
     running_platform: &str,
     running_version: &str,
 ) -> Result<(), String> {
-    if stamp.abi_type != "C_STRUCT" {
-        return Err(format!(
-            "extension ABI is {:?}, not \"C_STRUCT\" — only the stable C API survives a \
-             DuckDB version bump, so this artefact is pinned to one exact release and \
-             cannot be bundled",
-            stamp.abi_type
-        ));
-    }
+    let exact_version = match stamp.abi_type.as_str() {
+        "C_STRUCT" => false,
+        "C_STRUCT_UNSTABLE" => true,
+        _ => {
+            return Err(format!(
+                "extension ABI is {:?}, not \"C_STRUCT\" or \"C_STRUCT_UNSTABLE\" — only \
+                 DuckDB's C API ABIs are supported",
+                stamp.abi_type
+            ));
+        }
+    };
     if stamp.platform != running_platform {
         return Err(format!(
             "extension is built for {:?} and this DuckDB is {:?}",
@@ -491,7 +496,15 @@ pub fn check_abi(
             stamp.duckdb_version, running_version
         ));
     };
-    if stamped > running {
+    if exact_version {
+        if stamped != running {
+            return Err(format!(
+                "extension uses C_STRUCT_UNSTABLE for DuckDB {} and this build links {} — an \
+                 unstable C API extension loads only on its exact DuckDB release",
+                stamp.duckdb_version, running_version
+            ));
+        }
+    } else if stamped > running {
         return Err(format!(
             "extension needs DuckDB {} or newer and this build links {}",
             stamp.duckdb_version, running_version
@@ -573,7 +586,7 @@ impl FinetypeBundle {
     /// is loaded.
     ///
     /// The last step is not ceremony. With no model reachable, the extension's
-    /// classifier panics inside its own `catch_unwind` and `ft_profile` returns
+    /// classifier panics inside its own `catch_unwind` and `finetype_profile` returns
     /// `unknown` at confidence 0 — which is indistinguishable, at the SQL
     /// surface, from an honest "I have nothing to say about this column". A
     /// bundle that cannot classify email addresses as email addresses is
@@ -688,8 +701,8 @@ impl FinetypeBundle {
             .map_err(|e| at("LOAD", e.to_string()))?;
 
         let name = conn
-            .query_row("SELECT ft_version()", [], |r| r.get::<_, String>(0))
-            .map_err(|e| at("ft_version()", e.to_string()))?;
+            .query_row("SELECT finetype_version()", [], |r| r.get::<_, String>(0))
+            .map_err(|e| at("finetype_version()", e.to_string()))?;
 
         // Immediately before the first call that needs a model, not earlier: a
         // bundle whose extension will not even load must not leave a pointer to
@@ -737,10 +750,10 @@ impl FinetypeBundle {
         coverage.accept().map_err(|e| at("coverage", e))?;
 
         let name = conn
-            .query_row("SELECT ft_version()", [], |r| r.get::<_, String>(0))
+            .query_row("SELECT finetype_version()", [], |r| r.get::<_, String>(0))
             .map_err(|e| {
                 at(
-                    "ft_version()",
+                    "finetype_version()",
                     format!("this DuckDB has no FineType compiled in: {e}"),
                 )
             })?;
@@ -755,7 +768,7 @@ impl FinetypeBundle {
     fn canary(&self, conn: &Connection) -> Result<(), String> {
         let label: String = conn
             .query_row(
-                "SELECT ft_profile(v, 'email').\"type\" FROM (VALUES \
+                "SELECT finetype_profile(v, 'email').\"type\" FROM (VALUES \
                  ('alice@example.com'), ('bob@example.org'), ('carol@example.net')) t(v)",
                 [],
                 |r| r.get(0),
@@ -796,7 +809,7 @@ impl FinetypeBundle {
             "SELECT CAST(count(*) AS BIGINT), \
              CAST(count(*) FILTER (WHERE NOT v.valid) AS BIGINT), \
              min(v.message) FILTER (WHERE NOT v.valid) \
-             FROM (SELECT ft_validate_text(CAST(\"{c}\" AS VARCHAR), ?::VARCHAR) AS v \
+             FROM (SELECT finetype_validate_text(CAST(\"{c}\" AS VARCHAR), ?::VARCHAR) AS v \
              FROM \"{v}\" WHERE \"{c}\" IS NOT NULL LIMIT {}) s",
             Self::CHECK_ROWS
         )
@@ -1312,7 +1325,9 @@ impl TypeSource for FinetypeBundle {
         // called `email` is a different question from profiling the same
         // values anonymously.
         let header = column.replace('\'', "''");
-        Ok(format!("ft_profile(CAST(\"{c}\" AS VARCHAR), '{header}')"))
+        Ok(format!(
+            "finetype_profile(CAST(\"{c}\" AS VARCHAR), '{header}')"
+        ))
     }
 
     fn read_and_check(
@@ -1326,7 +1341,7 @@ impl TypeSource for FinetypeBundle {
         let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
             return SemanticType::Unanswered {
                 reason: format!(
-                    "ft_profile returned {:?}, not the STRUCT it documents",
+                    "finetype_profile returned {:?}, not the STRUCT it documents",
                     cell.data_type()
                 ),
             };
@@ -1345,7 +1360,7 @@ impl TypeSource for FinetypeBundle {
             .map_or(0.0, |a| a.value(row));
         let Some(label) = label else {
             return SemanticType::Unanswered {
-                reason: "ft_profile returned no type for this column".to_string(),
+                reason: "finetype_profile returned no type for this column".to_string(),
             };
         };
         if label == "unknown" {
@@ -1507,8 +1522,36 @@ mod tests {
 
         stamp.platform = "osx_arm64".into();
         stamp.abi_type = "CPP".into();
-        let err = check_abi(&stamp, "osx_arm64", "v1.5.2").expect_err("unstable ABI");
-        assert!(err.contains("C_STRUCT"), "{err}");
+        let err = check_abi(&stamp, "osx_arm64", "v1.5.2").expect_err("non-C-API ABI");
+        assert!(
+            err.contains("C_STRUCT") && err.contains("C_STRUCT_UNSTABLE"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn abi_accepts_unstable_c_api_on_exact_version_only() {
+        let stamp = ExtensionStamp {
+            platform: "osx_arm64".into(),
+            duckdb_version: "v2.0.1".into(),
+            extension_version: "0.6.69".into(),
+            abi_type: "C_STRUCT_UNSTABLE".into(),
+        };
+        assert_eq!(check_abi(&stamp, "osx_arm64", "v2.0.1"), Ok(()));
+
+        let newer = check_abi(&stamp, "osx_arm64", "v2.0.2")
+            .expect_err("unstable C API must not accept a newer DuckDB");
+        assert!(
+            newer.contains("v2.0.1") && newer.contains("v2.0.2"),
+            "{newer}"
+        );
+
+        let older = check_abi(&stamp, "osx_arm64", "v2.0.0")
+            .expect_err("unstable C API must not accept an older DuckDB");
+        assert!(
+            older.contains("v2.0.1") && older.contains("v2.0.0"),
+            "{older}"
+        );
     }
 
     const CATALOGUE: &str = r#"[
@@ -1648,7 +1691,7 @@ mod tests {
             sql.contains(&format!("LIMIT {}", FinetypeBundle::CHECK_ROWS)),
             "the cap never reaches the query: {sql}"
         );
-        assert!(sql.contains("ft_validate_text"));
+        assert!(sql.contains("finetype_validate_text"));
         assert!(sql.contains("IS NOT NULL"));
 
         #[allow(clippy::cast_precision_loss)]
