@@ -1,0 +1,751 @@
+//! Saving: what Cmd+S saves (the YAML editor's buffer, the model pane's draft, the Protocol and
+//! the chart beside it), the work no file holds yet recorded through arc as steps, and taking on
+//! the Protocol the folder holds once it is written.
+
+use std::path::PathBuf;
+
+use brightfield_workbench::{PaneKey, Verb};
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
+
+use crate::editor::EDITOR;
+use crate::protocol::NodeView;
+
+use super::{
+    not_put_back_sentence, now_secs, readers_sentence, remembered_id, Ask, CanvasHolds,
+    MeridianApp, FOLDER_GONE_TITLE, REMOVAL_NOT_PUT_BACK, SQL_FILE_LEFT_BEHIND,
+};
+
+/// The banner that says the YAML editor's buffer was not saved, and why.
+const EDITOR_NOT_SAVED_BANNER: &str = "editor-not-saved";
+
+/// The headline of the banner that says a step this edition cannot run was not run, or was added.
+pub const BEYOND_EDITION_TITLE: &str = crate::beyond_edition::EDITION_TITLE;
+
+/// The banner that says a step just added is one this edition cannot run.
+const BEYOND_EDITION_BANNER: &str = "beyond-edition";
+
+/// One `arc operation record` of `operation` on `on` as the step `name`, with
+/// the operation's one argument.
+fn record_one(
+    runner: &crate::run::Runner,
+    dir: &std::path::Path,
+    operation: crate::generated::KnownOperation,
+    on: &str,
+    name: &str,
+    argument: &str,
+) -> Result<(), String> {
+    crate::operation::record(
+        runner,
+        dir,
+        operation.long_name(),
+        on,
+        name,
+        &[(operation.argument_key(), argument)],
+    )
+    .map(|_| ())
+}
+
+/// Why a Save did not complete: the Protocol could not be written, or arc
+/// refused to record an applied view.
+enum Refused {
+    Writing(String),
+    Recording(String),
+}
+
+impl MeridianApp {
+    /// Whether the YAML editor's buffer holds edits its file does not, as the
+    /// editor itself says it in its pane's subject.
+    pub(super) fn editor_unsaved(&self) -> bool {
+        self.charts
+            .items
+            .get(&PaneKey::new(EDITOR))
+            .is_some_and(|editor| {
+                editor.describe(&self.charts.doc).dirty == brightfield_workbench::Dirty::Edited
+            })
+    }
+
+    /// The YAML editor's file name, as its pane names it, while its buffer is
+    /// unsaved.
+    pub(super) fn editor_unsaved_name(&self) -> Option<String> {
+        self.editor_unsaved().then(|| {
+            self.charts
+                .items
+                .get(&PaneKey::new(EDITOR))
+                .map(|editor| editor.describe(&self.charts.doc).title)
+                .unwrap_or_default()
+        })
+    }
+
+    /// Perform `verb` on the YAML editor wherever it is, drawn or not, and
+    /// drop what it asks of the window: the window is the caller, and does
+    /// what follows itself.
+    fn perform_on_editor(&mut self, verb: &'static str) {
+        let key = PaneKey::new(EDITOR);
+        let Some(editor) = self.charts.items.get_mut(&key) else {
+            return;
+        };
+        let mut requests = Vec::new();
+        // Not a tile's draw, so the widget ids hang off a fixed tile, as the model pane's do.
+        let mut cx = brightfield_workbench::ItemCtx::new(
+            self.mode,
+            key,
+            egui_tiles::TileId::from_u64(0),
+            false,
+            &mut requests,
+        );
+        let _ = editor.perform(&mut self.charts.doc, Verb::new(verb), &mut cx);
+    }
+
+    /// **Save the YAML editor's buffer when it holds edits its file does not,
+    /// whether or not the editor has the keyboard**: the first half of Cmd+S,
+    /// answering whether the save may go on to the Protocol.
+    ///
+    /// The save is the window's, made away from the editor, so it never
+    /// confirms an overwrite of a change made to the file on disk: only the
+    /// editor's own Cmd+S, with its warning in view, does that. A buffer that
+    /// was not written, over such a change, a file the editor never read, or a
+    /// write that failed, is said in a banner, and the save stops there.
+    pub(super) fn save_editor_buffer(&mut self) -> bool {
+        use crate::editor::SaveReport;
+        let banner = NotificationId::new(EDITOR_NOT_SAVED_BANNER);
+        if !self.editor_unsaved() {
+            return true;
+        }
+        let name = self.editor_unsaved_name().unwrap_or_default();
+        self.charts.doc.ask_editor_save();
+        self.perform_on_editor("save-spec");
+        let why = match self.charts.doc.take_editor_save_report() {
+            None
+            | Some(
+                SaveReport::Written
+                | SaveReport::ForcedWrite
+                | SaveReport::Unchanged
+                | SaveReport::NoFile,
+            ) => {
+                self.notifications.dismiss(banner);
+                return true;
+            }
+            Some(SaveReport::ConflictArmed) => format!(
+                "{name} changed on disk since the editor read it. Save it from the editor to \
+                 overwrite that change."
+            ),
+            Some(SaveReport::RefusedUnseeded) => format!(
+                "{name} could not be read when the editor opened it, so the editor will not \
+                 write over it."
+            ),
+            Some(SaveReport::Failed(e)) => format!("{name} could not be written: {e}."),
+        };
+        self.notifications.raise(
+            Notification::new(
+                banner,
+                Severity::Error,
+                "The YAML editor's buffer was not saved",
+            )
+            .body(why),
+        );
+        false
+    }
+
+    /// **Save what the window holds that no file does**: the YAML editor's buffer when it is
+    /// edited, whether or not the editor has the keyboard, then the Protocol while work is left
+    /// to write ([`Self::anything_to_save`]). With no work pending it writes no file
+    /// (`cmd_s_with_nothing_pending_writes_nothing`).
+    pub(super) fn save_everything(&mut self, ctx: &egui::Context) {
+        // An operation being made is kept first, when Enter would keep it, and recorded with
+        // the rest. One that cannot be kept stays open, saying why, and the rest is saved.
+        if self.charts.doc.making().is_some() {
+            self.keep_making(ctx);
+        }
+        if !self.anything_to_save() {
+            return;
+        }
+        if !self.save_editor_buffer() || !self.save_model_draft(ctx) {
+            return;
+        }
+        if self.anything_to_save() {
+            self.save_protocol(ctx);
+        }
+    }
+
+    /// Whether `save-protocol` has anything to write: work the chart document holds and no file
+    /// does, or a Protocol whose manifest is not on disk yet. With neither, Cmd+S writes nothing,
+    /// so a habitual press touches no file and wakes no watcher.
+    pub(super) fn anything_to_save(&self) -> bool {
+        self.has_unsaved_work()
+            || self.protocol.doc.model.source().is_some_and(|source| {
+                !crate::one_step::OneStepProtocol::manifest_path_in(&source.dir).is_file()
+            })
+    }
+
+    /// Write `source`'s declaration where Save and Run write it, and answer its manifest's path.
+    ///
+    /// A one-step Protocol is written to its directory ([`crate::one_step::OneStepProtocol::save_to`]).
+    /// The grid of an own-files Protocol's table, its one table or one of a folder's, is written
+    /// nothing: that Protocol's manifest was written when it was made and is the file a recorded
+    /// view extends, so Save and Run record into it as it stands.
+    pub(super) fn write_source(
+        &self,
+        source: &crate::one_step::OneStepProtocol,
+    ) -> Result<PathBuf, String> {
+        let own_folder = crate::own_files::own_protocol_dir(&source.dir).is_some();
+        match &self.own_protocol {
+            Some(own) if own.dir == source.dir => {
+                Ok(crate::one_step::OneStepProtocol::manifest_path_in(&own.dir))
+            }
+            _ if own_folder => Ok(crate::one_step::OneStepProtocol::manifest_path_in(
+                &source.dir,
+            )),
+            _ => source.save_to(&source.dir),
+        }
+    }
+
+    /// Write this window's Protocol to disk: `arcform.yaml` and its one model,
+    /// in the data file's own directory, and the chart beside them.
+    ///
+    /// **Then the applied grid view and the kept statements are recorded
+    /// through arc** in the order they were made ([`Self::record_pending`]),
+    /// as steps appended to that manifest, which a later Save leaves as it is.
+    /// A recording arc refused raises a banner in arc's words, leaves what it
+    /// refused and what follows applied or kept and the mark on, and is this
+    /// Save's failure, so a close that saved first stays open; the Protocol
+    /// file was written all the same, so the chart is still written and the
+    /// path still remembered. Once a view is wholly recorded or a statement
+    /// recorded, the window takes on the Protocol the folder now holds, with
+    /// the statements still kept laid out after it.
+    ///
+    /// **The chart is written after the Protocol and is its own success.** The
+    /// edits made to it since the last Save go into its chart file under the
+    /// same directory ([`OneStepProtocol::chart_file`](crate::one_step::OneStepProtocol::chart_file)),
+    /// through [`crate::app::ChartDoc::save_chart_at`], and the
+    /// unsaved mark clears when they are in. A chart that could not be written
+    /// leaves the mark and raises a banner of its own saying why, over a
+    /// Protocol that was written: the two files are not one transaction, and
+    /// the return value is the Protocol's.
+    ///
+    /// **The entry point a test drives and the entry point the Save verb
+    /// reaches through**, the same arrangement [`Self::open_data_file`] has and
+    /// for the same reason: everything worth gating — what is written, where,
+    /// what is remembered afterwards — is on this side of the dispatch.
+    ///
+    /// A window with no Protocol behind it (a chart spec, a shipped start, the
+    /// front door) has no spec to write and says so by returning `None`, which
+    /// raises no banner and writes no toast. That is what leaves the Save verb
+    /// doing on those windows what it did before this existed.
+    ///
+    /// What is remembered is a **path**, not a start id: `SavedLayout::opened`
+    /// holds an id this build ships and cannot name a file, but
+    /// `SavedLayout::recents` is keyed by a string and the front door reopens a
+    /// row by whichever of the two its id turns out to be. So a saved Protocol
+    /// is listed on the next launch and the Protocols section leads with it —
+    /// which is the whole of what saving buys a reader who closes the window.
+    pub fn save_protocol(&mut self, ctx: &egui::Context) -> Option<Result<PathBuf, String>> {
+        // A folder deleted or moved in the Finder is not made again by a Save.
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return Some(Err(FOLDER_GONE_TITLE.to_string()));
+        }
+        // A column kept while its page loaded is one of the edits Save writes.
+        self.charts.doc.settle_shelf_keep();
+        // A Protocol's panel open from its tile is saved to its own file: the
+        // Protocol around it is the agent's, and this window writes nothing
+        // else of it.
+        if let Some(saved) = self.save_panel_tile(ctx) {
+            return Some(saved);
+        }
+        let banner = NotificationId::new("save-protocol");
+        // Chart edits over a node the window moved to have no chart file of
+        // their own yet unless they belong to a draft or saved chart. Protocol
+        // work over a ran step (a grid filter or sort, a kept step, or a
+        // removal) records into the Protocol manifest against the table in
+        // view, while `save_chart_beside_protocol` leaves the opened table's
+        // chart untouched.
+        let unsaved_chart_without_file =
+            self.charts.doc.has_unsaved_chart_edit() && !self.chart_has_its_own_file();
+        if unsaved_chart_without_file {
+            if let Some(why) = self.moved_save_refusal() {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Warning, "These edits were not saved")
+                        .body(why.clone()),
+                );
+                ctx.request_repaint();
+                return Some(Err(why));
+            }
+        }
+        let source = self.protocol.doc.model.source()?.clone();
+        let written = self
+            .write_source(&source)
+            .map_err(Refused::Writing)
+            .and_then(|path| {
+                let recorded = self.record_pending();
+                // The Protocol was written whether or not a view was recorded:
+                // remember it, and write the chart, which is its own success.
+                let name = self.protocol.doc.model.protocol.clone();
+                let run = self.recorded_run_state();
+                // `path` is spelled against this process's working
+                // directory — relative when the data file was opened by a
+                // relative path — and the next launch starts in another.
+                let id = remembered_id(&path.to_string_lossy());
+                self.open_doc_id = Some(id.clone());
+                self.layout.live_mut().remember(
+                    &id,
+                    &name,
+                    run,
+                    self.grid_layout,
+                    self.grid_sort,
+                    self.grid_scale,
+                    now_secs(),
+                );
+                self.save_chart_beside_protocol(&source);
+                recorded.map(|_| path).map_err(Refused::Recording)
+            });
+        // What a refusal left unrecorded leads the pending work, since what
+        // was made before it was recorded and left it.
+        let refused_first = self.charts.doc.pending_in_order().first().cloned();
+        // Whether that work is a step an operation made, which is named a step and not SQL.
+        let refused_operation = matches!(
+            &refused_first,
+            Some(crate::app::PendingWork::Typed(name))
+                if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.operation.is_some())
+        );
+        // A part recorded before a refusal is in the folder all the same.
+        if self.charts.doc.take_pending_settled() {
+            self.adopt_saved_protocol();
+        }
+        let written = match written {
+            Ok(path) => {
+                self.notifications.dismiss(banner);
+                let name = self.protocol.doc.model.protocol.clone();
+                self.toasts
+                    .push(Toast::new(Severity::Success, format!("Saved {name}")));
+                // A picked draft goes to its own file once the Protocol it is a
+                // chart of is on disk.
+                match self.save_draft(ctx) {
+                    Some(Err(why)) => Err(why),
+                    _ => Ok(path),
+                }
+            }
+            Err(refused) => {
+                let (title, why) = match refused {
+                    Refused::Writing(why) => ("Could not save this Protocol", why),
+                    Refused::Recording(why) if self.refusal_title.is_some() => {
+                        (self.refusal_title.take().unwrap_or_default(), why)
+                    }
+                    Refused::Recording(why) => match refused_first {
+                        Some(crate::app::PendingWork::View) => {
+                            ("Could not record the grid view", why)
+                        }
+                        Some(crate::app::PendingWork::Remove(_)) => {
+                            ("Could not remove the step", why)
+                        }
+                        Some(crate::app::PendingWork::Typed(_)) if refused_operation => {
+                            ("Could not record the step", why)
+                        }
+                        _ => ("Could not record the SQL step", why),
+                    },
+                };
+                eprintln!("could not save the Protocol: {why}");
+                self.notifications
+                    .raise(Notification::new(banner, Severity::Error, title).body(why.clone()));
+                Err(why)
+            }
+        };
+        ctx.request_repaint();
+        Some(written)
+    }
+
+    /// **Record the work no file holds yet through arc, in the order it was
+    /// made** ([`crate::app::ChartDoc::pending_in_order`]): the applied grid view as
+    /// `Self::record_view` records it, and each kept statement as the SQL
+    /// step `arc sql record` writes ([`crate::operation::record_sql`]) under
+    /// the name it was kept with. Answers the names recorded, in order.
+    ///
+    /// Each piece is marked recorded as arc takes it, so a refusal leaves what
+    /// came before it recorded, as it is in the folder, and what it refused
+    /// and what follows pending for the next Save. A recorded statement leaves
+    /// the kept statements (`ChartDoc::mark_typed_recorded`).
+    ///
+    /// Each recording runs arc on the calling thread, so a Save or Run waits
+    /// on arc for each piece it records, as it already waits on the files it
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// arc's words for the first recording it refused, or why there was no
+    /// runner to ask. The pieces after it are not tried.
+    pub fn record_pending(&mut self) -> Result<Vec<String>, String> {
+        use crate::app::PendingWork;
+        let pending = self.charts.doc.pending_in_order();
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            return Ok(Vec::new());
+        };
+        let runner = self
+            .runner
+            .clone()
+            .ok_or("this window was started without a runner to record with")?;
+        let mut recorded = Vec::new();
+        for work in pending {
+            match work {
+                PendingWork::View => recorded.extend(self.record_view(&runner, &source)?),
+                PendingWork::Typed(name) => {
+                    let Some(step) = self
+                        .charts
+                        .doc
+                        .typed_steps()
+                        .iter()
+                        .find(|s| s.name == name)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    // A step an operation made is recorded as that operation, so the file is
+                    // the one arc writes for it however it is recorded; a statement as typed.
+                    match &step.operation {
+                        Some(request) => {
+                            crate::operation::record_step(
+                                &runner,
+                                &source.dir,
+                                &step.name,
+                                request,
+                            )?;
+                        }
+                        None => {
+                            crate::operation::record_sql(
+                                &runner,
+                                &source.dir,
+                                &step.statement,
+                                &step.name,
+                            )?;
+                        }
+                    }
+                    self.charts.doc.mark_typed_recorded(&name);
+                    // A step this edition cannot run is recorded as typed, and said so as it is
+                    // added: the Protocol keeps it, and runs it in the full edition.
+                    if let Some(beyond) = crate::beyond_edition::statement(
+                        &step.name,
+                        &step.statement,
+                        crate::edition::current(),
+                    ) {
+                        self.notifications.raise(
+                            Notification::new(
+                                NotificationId::new(BEYOND_EDITION_BANNER),
+                                Severity::Warning,
+                                BEYOND_EDITION_TITLE,
+                            )
+                            .body(format!(
+                                "{} The step is kept, and the full edition runs it: {}",
+                                crate::beyond_edition::sentence(&beyond),
+                                crate::edition::full_edition_url()
+                            )),
+                        );
+                    }
+                    recorded.push(name);
+                }
+                // Applied to `arcform.yaml` as it stands at this Save, which an agent may have
+                // written meanwhile: a step already gone from it is a draft with nothing left to
+                // do, and goes quietly.
+                //
+                // Whether later steps read it is asked again here, over the Protocol as it stands
+                // with the statements still kept: a reader an agent added, or a statement kept,
+                // since the removal was drafted refuses it, naming them, and the draft stays. A
+                // reader also being removed does not count. A removal is not one of the steps
+                // this answers, which are the steps a Save added.
+                PendingWork::Remove(name) => {
+                    let inputs = source.inputs_with_typed(self.charts.doc.typed_steps())?;
+                    let readers: Vec<String> =
+                        crate::protocol::readers_in(&inputs.graph_full, &name)
+                            .into_iter()
+                            .filter(|r| !self.charts.doc.is_removing(r))
+                            .collect();
+                    if !readers.is_empty() {
+                        return Err(readers_sentence(&name, &readers));
+                    }
+                    use crate::operation::StepRemoval;
+                    match crate::operation::remove_step(&runner, &source.dir, &name)? {
+                        // The manifest changed meanwhile and could not be put back, so the draft
+                        // stays and nothing is marked recorded; the banner says only what is known.
+                        StepRemoval::NotPutBack { missing } => {
+                            self.refusal_title = Some(REMOVAL_NOT_PUT_BACK);
+                            return Err(not_put_back_sentence(&name, missing.as_deref()));
+                        }
+                        StepRemoval::Removed {
+                            left_behind: Some(why),
+                        } => {
+                            eprintln!("the removed step's SQL file was left behind: {why}");
+                            self.notifications.raise(
+                                Notification::new(
+                                    NotificationId::new("remove-step-file"),
+                                    Severity::Warning,
+                                    SQL_FILE_LEFT_BEHIND,
+                                )
+                                .body(format!(
+                                    "{name} is out of the Protocol, but its SQL file could not be deleted. {why}"
+                                )),
+                            );
+                        }
+                        StepRemoval::Removed { left_behind: None } | StepRemoval::Gone => {}
+                    }
+                    self.charts.doc.mark_removal_recorded(&name);
+                }
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// **Record the applied grid view through arc as generated steps**: the
+    /// condition as `filter-rows`, then the order as `sort-rows` on the
+    /// condition's table, each named by its effect
+    /// ([`crate::generated::step_name_for`]) with a name no step of the folder
+    /// and no kept statement holds. Answers the names recorded, in order.
+    ///
+    /// `--on` is the table the node in view makes, which for a data file is
+    /// the load's table, never the step's own name. A part already recorded is
+    /// not recorded again: after a Save that recorded the condition and not
+    /// the order, this records only the order, on the condition's step.
+    ///
+    /// Each part is marked recorded as arc takes it, so a refusal of the second
+    /// leaves the first recorded, as it is in the folder. A view recorded whole
+    /// leaves the grid's row ([`crate::app::ChartDoc::mark_grid_order_recorded`]).
+    ///
+    /// # Errors
+    ///
+    /// arc's words for the first part it refused. The part after it is not
+    /// tried.
+    fn record_view(
+        &mut self,
+        runner: &crate::run::Runner,
+        source: &crate::one_step::OneStepProtocol,
+    ) -> Result<Vec<String>, String> {
+        use crate::generated::{generated_protocol_in, step_name_for, KnownOperation};
+        let manifest_path = crate::one_step::OneStepProtocol::manifest_path_in(&source.dir);
+        let manifest_text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        let manifest = brightfield_protocol::parse_manifest_str(&manifest_text)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        // A kept statement's name was fixed when it was kept, and it may be
+        // recorded after this view, so the view's steps do not take it.
+        let mut taken: std::collections::BTreeSet<String> = manifest
+            .steps
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()))
+            .collect();
+        let root = generated_protocol_in(&manifest_text, &source.dir)
+            .ok()
+            .flatten()
+            .map_or_else(|| source.name.clone(), |g| g.root_table);
+        let in_view = self
+            .charts
+            .doc
+            .operation_table()
+            .map_or_else(|| root.clone(), str::to_owned);
+        let mut recorded = Vec::new();
+
+        if let Some(condition) = self
+            .charts
+            .doc
+            .grid_condition_unrecorded()
+            .map(str::to_owned)
+        {
+            let columns = self.view_columns(KnownOperation::FilterRows, &condition);
+            let name = step_name_for(KnownOperation::FilterRows, &root, &columns, &taken);
+            record_one(
+                runner,
+                &source.dir,
+                KnownOperation::FilterRows,
+                &in_view,
+                &name,
+                &condition,
+            )?;
+            taken.insert(name.clone());
+            self.charts.doc.mark_grid_condition_recorded(name.clone());
+            recorded.push(name);
+        }
+        if let Some(order) = self.charts.doc.grid_view().order.clone() {
+            let on = self
+                .charts
+                .doc
+                .grid_condition_held()
+                .map_or_else(|| in_view.clone(), str::to_owned);
+            let columns = self.view_columns(KnownOperation::SortRows, &order);
+            let name = step_name_for(KnownOperation::SortRows, &root, &columns, &taken);
+            record_one(
+                runner,
+                &source.dir,
+                KnownOperation::SortRows,
+                &on,
+                &name,
+                &order,
+            )?;
+            self.charts.doc.mark_grid_order_recorded();
+            recorded.push(name);
+        }
+        // The view is recorded whole, so the grid goes on to the last step it was recorded as.
+        if self.charts.doc.grid_condition_held().is_none() {
+            self.view_recorded_as = recorded.last().cloned();
+        }
+        Ok(recorded)
+    }
+
+    /// The columns a view's condition or order names, as DuckDB parses it;
+    /// none when there is no session to ask or it will not parse, which
+    /// names the step by its effect alone.
+    fn view_columns(
+        &mut self,
+        operation: crate::generated::KnownOperation,
+        text: &str,
+    ) -> Vec<String> {
+        use crate::generated::KnownOperation;
+        let Some(coordinator) = self.charts.doc.live_coordinator() else {
+            return Vec::new();
+        };
+        let session = coordinator.session();
+        match operation {
+            KnownOperation::FilterRows => session.condition_columns(text),
+            KnownOperation::SortRows => session.order_columns(text),
+        }
+        .unwrap_or_default()
+    }
+
+    /// **Take on the Protocol the folder holds now**, after a Save or a Run
+    /// recorded the applied view whole or a kept statement.
+    ///
+    /// The manifest is read back as written, so the Steps sheet lists the
+    /// steps arc appended, and the statements still kept (a refusal stopped
+    /// the Save before them) are laid out after them, not recorded. The
+    /// document keeps the data file it came from as its source, so Save and
+    /// Run go on writing the load and running the folder, and the charts stay
+    /// on the load's table. The ledger rail takes the default a Protocol of
+    /// several steps opens with, and the newest step arc recorded is selected.
+    ///
+    /// A grid view recorded whole leaves its last step's table in the grid, as
+    /// opening the Protocol again puts it there
+    /// ([`Self::front_the_last_recorded_step`]): the rows the view showed stay
+    /// on screen, now the step's, rather than the grid going back to the whole
+    /// table.
+    pub(super) fn adopt_saved_protocol(&mut self) {
+        self.step_sql_read = None;
+        let view_recorded_as = self.view_recorded_as.take();
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            return;
+        };
+        // Through the call opening the folder makes, so what the window shows
+        // after a Save is what reopening the folder would show, with what is
+        // still kept after it
+        // (`a_refusal_leaves_what_was_recorded_and_lays_out_the_rest_unrecorded`
+        // in `tests/typed_sql_save.rs`).
+        let typed = self.charts.doc.typed_steps();
+        match source.inputs_with_typed(typed) {
+            Ok(inputs) => {
+                let newest = inputs
+                    .generated
+                    .as_ref()
+                    .and_then(|g| {
+                        g.steps
+                            .iter()
+                            .rev()
+                            .find(|step| !typed.iter().any(|t| t.name == step.name))
+                    })
+                    .map(|step| step.name.clone());
+                self.protocol.doc.open(inputs);
+                self.bump_step_values_revision();
+                self.hold_moved_node(false);
+                if let Some(newest) = &newest {
+                    self.protocol.doc.model.select_step_table(newest);
+                }
+                // Only when the view's step is the newest: a statement kept after the view
+                // is the last thing made, and the spine selects its step.
+                if let Some(node) = view_recorded_as
+                    .filter(|step| newest.as_ref() == Some(step))
+                    .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
+                {
+                    self.canvas_holds = CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    };
+                }
+                self.apply_rail_defaults();
+                self.say_folder_refused();
+                self.say_reading_refused();
+                self.say_refused(Ask::Not);
+                self.wire_chart_columns();
+            }
+            Err(e) => eprintln!("the saved Protocol could not be taken on: {e}"),
+        }
+    }
+
+    /// The chart half of [`Self::save_protocol`]: write the edits held since
+    /// the last Save into the chart file beside `source`'s Protocol, and say
+    /// why when they cannot be written.
+    ///
+    /// The banner is keyed, so a second failed Save replaces the first
+    /// failure's words rather than stacking beside them, and a Save that
+    /// writes the chart takes it down.
+    fn save_chart_beside_protocol(&mut self, source: &crate::one_step::OneStepProtocol) {
+        // A saved chart read from its own file is saved into that file.
+        if self.save_the_saved_chart().is_some() {
+            return;
+        }
+        // The chart document holds a node the window moved to or a draft,
+        // whose chart would be written as the chart of the table the Protocol
+        // opened as: a draft is written to its own file after the Protocol.
+        if self.holds_a_moved_node() || self.charts.draft.is_some() {
+            return;
+        }
+        let saved = self
+            .charts
+            .doc
+            .save_chart_at(&source.chart_file(), self.history.as_ref());
+        let _ = self.say_chart_saved(saved);
+    }
+
+    /// What a chart Save came to, said: the chart banner for a chart that was
+    /// not written, and the history banner for a version that was not
+    /// recorded. Each banner is keyed, so a second failed Save replaces the
+    /// first failure's words rather than stacking beside them, and a Save that
+    /// writes the chart takes it down. Answers whether the chart was written,
+    /// with the reason when it was not.
+    pub(super) fn say_chart_saved(
+        &mut self,
+        saved: Result<Option<brightfield_protocol::NotRecorded>, crate::app::ChartSaveError>,
+    ) -> Result<(), String> {
+        let banner = NotificationId::new("save-chart");
+        let history_banner = NotificationId::new("save-history");
+        // A Save may have recorded a version; the panel reads the store again.
+        self.charts.doc.versions_mut().invalidate();
+        match saved {
+            Ok(not_recorded) => {
+                self.notifications.dismiss(banner);
+                // The chart was written either way; the history is the part
+                // that can fail, and it says so rather than staying quiet. A
+                // Save that recorded takes a failed one's banner down.
+                match not_recorded {
+                    None => {
+                        self.notifications.dismiss(history_banner);
+                    }
+                    Some(why) => {
+                        eprintln!("no version of the chart was recorded: {why}");
+                        self.notifications.raise(
+                            Notification::new(
+                                history_banner,
+                                Severity::Warning,
+                                "No version of this chart was recorded",
+                            )
+                            .body(format!("The chart was saved. {why}")),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("could not save the chart: {e}");
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Error, "Could not save this chart")
+                        .body(e.to_string()),
+                );
+                Err(e.to_string())
+            }
+        }
+    }
+}

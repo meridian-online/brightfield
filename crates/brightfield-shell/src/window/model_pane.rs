@@ -1,0 +1,926 @@
+//! The model pane of an own-files Protocol: its document and spine, opening it, its keys and
+//! actions, its rows opened in the grid and the way back, its draft, its run, and drawing the
+//! pane and its navigator rail.
+
+use brightfield_keys::Altitude;
+use brightfield_protocol::layout::Flow;
+use brightfield_workbench::arrangement::Region;
+use brightfield_workbench::{chrome, ItemMap, PaneKey, Request};
+use meridian_design::spacing;
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
+
+use crate::design::Mode;
+use crate::protocol::{ProtocolDoc, ProtocolModel, SpineRole};
+
+use super::{
+    agent_protocol_inputs, consume_token, declared_sentence, display_name, first_error_line,
+    navigator_panel, rail_collapse, remembered_id, Boot, MeridianApp, Overlay,
+    ProtocolOpenTelemetry,
+};
+
+/// The model pane's document and its live item, while the window holds an own-files Protocol.
+///
+/// It is kept, as the panel tiles are, while the inspector's Open in grid puts rows on the
+/// canvas: `in_grid` names what the grid holds then, and the canvas draws the dock with the way
+/// back above it. Only an opener of a different document lets the pane go.
+pub(super) struct ModelDoc {
+    pub(super) doc: crate::model_pane::ModelPane,
+    items: ItemMap<crate::model_pane::ModelPane>,
+    /// What the grid holds while the pane waits behind it: `None` while the pane is on the canvas.
+    pub(super) in_grid: Option<String>,
+    /// The record of the last whole run Run started from the pane, read by the manifest's name.
+    last_run: Option<brightfield_protocol::RunView>,
+    /// What the toast said when that run landed, since the pane draws no strip to say it.
+    last_run_said: Option<String>,
+    /// The model table whose rows the grid holds while the pane waits behind it: `None` while the
+    /// pane is on the canvas, and for a join's rows. Held beside [`Self::in_grid`], whose words
+    /// are for the header, so the table's name is not read back out of them.
+    pub(super) grid_table: Option<String>,
+    /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
+    /// pane is on the canvas, and for a table's rows.
+    grid_join: Option<String>,
+    /// The places the reader has been while the window holds the model, listed above its spine:
+    /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
+    /// they go when it does.
+    pub(super) places: crate::spine::OpenPlaces<crate::spine::ModelPlace>,
+    /// The Protocol's spine as the pane's model makes it, built on a frame and kept until the
+    /// model, the run or the manifest's modification time moves on.
+    spine: Option<ModelSpine>,
+}
+
+/// The Protocol's spine kept for the model pane, with the key it was built for.
+pub(super) struct ModelSpine {
+    pub(super) spine: crate::protocol::Spine,
+    /// The words the spine's rail captions it with, read by the rail beside the pane.
+    pub(super) caption: String,
+    /// Which row stands for each of the model's tables, the rows a click opens a table from.
+    pub(super) tables: crate::protocol::SpineTables,
+    /// The Protocol's graph, statuses and step marks, used when the navigator
+    /// rail is in [`crate::spine::SpineWidth::Graph`] width.
+    pub(super) graph: brightfield_protocol::graph::AssetGraph,
+    pub(super) statuses: std::collections::BTreeMap<
+        brightfield_protocol::graph::StepId,
+        brightfield_protocol::contract_graph::SeamStatus,
+    >,
+    pub(super) marks:
+        std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
+    /// The pane's model generation, the id of the last run the pane started when it has, and the
+    /// manifest's modification time. A save from a table's grid writes a step into the manifest
+    /// without moving either of the first two.
+    key: (u64, Option<String>, Option<std::time::SystemTime>),
+}
+
+impl ModelDoc {
+    /// The spine of the Protocol the pane opened, built again whenever the model's generation,
+    /// the last run's id or the manifest's modification time differs from the one it was built
+    /// for. The manifest is read afresh for each build, and one that cannot be read leaves the
+    /// spine empty rather than the pane unusable. The model's own joins stand in for the ones the
+    /// manifest's models declare, so the spine's order follows the pane.
+    ///
+    /// The spine lists every step of its own, with no family folded to one row. The silver and
+    /// failed-value steps of tables with one-word names, such as `silver_stores` and
+    /// `failed_stores`, have the shape of a parameterised family, and folded they would leave
+    /// those tables with no row a click could open them from.
+    pub(super) fn spine(&mut self) -> &ModelSpine {
+        let manifest = self.doc.protocol.dir.join(arc::spec::MANIFEST_FILENAME);
+        let key = (
+            self.doc.generation(),
+            self.last_run.as_ref().map(|r| r.run_id.clone()),
+            std::fs::metadata(manifest).and_then(|m| m.modified()).ok(),
+        );
+        if self.spine.as_ref().is_none_or(|s| s.key != key) {
+            let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
+            inputs.graph_collapsed = inputs.graph_full.clone();
+            inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
+            let model = ProtocolModel::new(inputs, Flow::Vertical);
+            let mut spine = model.spine_with_joins();
+            // The pane always lists the model's step, which the spine leaves out while the model
+            // joins no two tables it lists.
+            if !spine.rows.iter().any(|r| r.role == SpineRole::Model) {
+                spine.rows.push(crate::protocol::model_step_row(0));
+            }
+            let tables: Vec<String> = self
+                .doc
+                .model
+                .datasets
+                .iter()
+                .map(|d| d.name.clone())
+                .filter(|name| crate::model_inspector::materialised(&self.doc.model, name))
+                .collect();
+            let marks = model.step_marks();
+            let graph = model.displayed_graph().clone();
+            let statuses = model.statuses().clone();
+            self.spine = Some(ModelSpine {
+                tables: crate::protocol::SpineTables::of(&spine, &tables),
+                spine,
+                caption: model.spine_caption(),
+                graph,
+                statuses,
+                marks,
+                key,
+            });
+        }
+        self.spine.as_ref().expect("built above")
+    }
+
+    /// Whether the pane is on the canvas, rather than waiting behind the grid.
+    pub(super) fn shown(&self) -> bool {
+        self.in_grid.is_none()
+    }
+
+    /// The place the canvas shows: the pane, or the rows it opened in the grid.
+    pub(super) fn place_shown(&self) -> crate::spine::ModelPlace {
+        use crate::spine::ModelPlace;
+        match (&self.in_grid, &self.grid_table, &self.grid_join) {
+            (None, _, _) => ModelPlace::Model,
+            (Some(_), Some(table), _) => ModelPlace::Table(table.clone()),
+            (Some(_), None, Some(join)) => ModelPlace::Join(join.clone()),
+            (Some(_), None, None) => ModelPlace::Model,
+        }
+    }
+
+    /// Whether the model still has what `place` shows: its table, or its join.
+    pub(super) fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
+        use crate::spine::ModelPlace;
+        let model = &self.doc.model;
+        match place {
+            ModelPlace::Model => true,
+            ModelPlace::Table(name) => model.datasets.iter().any(|d| d.name == *name),
+            ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
+        }
+    }
+}
+
+/// Draw the navigator rail beside the model pane in Thin, List, or Graph width.
+///
+/// Kept out of `MeridianApp::draw`'s stack frame (`#[inline(never)]`) so the
+/// model branch's graph and map clones stay off `draw`'s frame on other
+/// branches.
+#[inline(never)]
+pub(super) fn draw_model_navigator_rail(
+    ui: &mut egui::Ui,
+    navigator: &Region,
+    spine_width: crate::spine::SpineWidth,
+    model: &mut ModelDoc,
+    protocol_doc: &mut ProtocolDoc,
+    mode: Mode,
+) -> (Option<chrome::StripDrawn>, egui::Rect, Option<String>) {
+    let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
+    let navigator_widget = navigator_panel(navigator, spine_width);
+    let (mut spine, caption, tables, model_graph, model_statuses, model_marks) = {
+        let held = model.spine();
+        (
+            held.spine.clone(),
+            held.caption.clone(),
+            held.tables.clone(),
+            held.graph.clone(),
+            held.statuses.clone(),
+            held.marks.clone(),
+        )
+    };
+    for row in &mut spine.rows {
+        row.selected = row.role == SpineRole::Model;
+    }
+    let mut rail_strip = None;
+    let mut rail_clicked: Option<String> = None;
+    let drawn = navigator_widget
+        .frame(chrome::region_frame(navigator.frame, ui, mode))
+        .show(ui, |ui| {
+            let collapse = rail_collapse(navigator, navigator_collapsed);
+            if navigator_collapsed {
+                let (strip, body) = chrome::rail_thin_head(ui, ui.max_rect(), collapse, mode);
+                rail_strip = Some(strip);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                child.shrink_clip_rect(body);
+                let focused_model = spine.rows.iter().position(|r| r.role == SpineRole::Model);
+                let (marks, clicked_idx) =
+                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, mode);
+                protocol_doc.thin_marks = marks;
+                if let Some(idx) = clicked_idx {
+                    rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);
+                }
+                return;
+            }
+            ui.set_min_width(ui.available_width());
+            let (strip, body) = chrome::rail_split(ui.max_rect());
+            rail_strip = Some(chrome::rail_selector(
+                ui,
+                strip,
+                &["Protocol"],
+                0,
+                Some(collapse),
+                chrome::Trailing::default(),
+                mode,
+            ));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(body)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            child.shrink_clip_rect(body);
+            // The model's open places stand above its spine, as a
+            // Protocol's stand above its own.
+            if protocol_doc.places.is_empty() {
+                protocol_doc.spine_body = Some(body);
+                protocol_doc.places_drawn.clear();
+            } else {
+                let (drawn, ask) = crate::protocol::places_ui(&mut child, &protocol_doc.places);
+                protocol_doc.spine_body = Some(child.available_rect_before_wrap());
+                protocol_doc.places_drawn = drawn;
+                if let Some(ask) = ask {
+                    protocol_doc.ask_place(ask);
+                }
+            }
+            if spine_width == crate::spine::SpineWidth::Graph {
+                let input = crate::protocol::RailGraphInput {
+                    graph: &model_graph,
+                    statuses: &model_statuses,
+                    marks: &model_marks,
+                    override_hash: crate::protocol::hash_graph(&model_graph),
+                };
+                let clicked = protocol_doc.draw_rail_graph_over(&mut child, &input, None, mode);
+                if let Some(id) = clicked {
+                    rail_clicked = model_graph
+                        .nodes
+                        .get(&id)
+                        .and_then(|n| {
+                            spine.rows.iter().find_map(|r| {
+                                (r.id.as_ref() == Some(&id) || r.label == n.label)
+                                    .then(|| tables.table(r))
+                                    .flatten()
+                            })
+                        })
+                        .map(str::to_string);
+                }
+            } else {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(&mut child, |ui| {
+                        ui.add_space(spacing::SPACE_1);
+                        let style = crate::protocol::SpineListStyle {
+                            caption: &caption,
+                            holds_graph: false,
+                            chip_live: false,
+                            shows: &|row| row.role == SpineRole::Model,
+                            senses_click: &|row| tables.table(row).is_some(),
+                            muted: &|_| false,
+                            folds: false,
+                        };
+                        let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
+                        protocol_doc.spine_drawn = listed.rows;
+                        protocol_doc.spine_curves = listed.curves;
+                        rail_clicked = listed
+                            .clicked
+                            .and_then(|i| spine.rows.get(i))
+                            .and_then(|row| tables.table(row))
+                            .map(str::to_string);
+                    });
+            }
+        });
+    (rail_strip, drawn.response.rect, rail_clicked)
+}
+
+/// The model pane, framed with its header band, into the whole of `ui`: its empty state when
+/// the model names no table, its item's body otherwise.
+pub(super) fn draw_model_pane(
+    ui: &mut egui::Ui,
+    model: &mut ModelDoc,
+    mode: Mode,
+    requests: &mut Vec<Request>,
+) {
+    let key = PaneKey::new(crate::model_pane::MODEL);
+    let ModelDoc { doc, items, .. } = model;
+    let Some(pane) = items.get_mut(&key) else {
+        chrome::orphan_pane(ui, key, mode);
+        return;
+    };
+    let subject = pane.subject(&*doc);
+    let mut body = chrome::pane_frame(ui, &subject, true, mode);
+    if let Some(empty) = &subject.empty_state {
+        chrome::empty_state(&mut body, empty, mode);
+    } else {
+        // The pane is not a tile of the workspace's tree, so its widget ids hang off a fixed one.
+        let tile = egui_tiles::TileId::from_u64(0);
+        let mut cx = brightfield_workbench::ItemCtx::new(mode, key, tile, true, requests);
+        pane.ui(doc, &mut body, &mut cx);
+    }
+    // The file view's pause, on the frame clock: a read that changed the model draws again at
+    // once, and a pause still running draws again when it is out.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // seconds since start
+    let now_ms = (ui.input(|i| i.time) * 1000.0) as u64;
+    if doc.tick_file_edit(now_ms).is_some() {
+        ui.ctx().request_repaint();
+    }
+    if doc.file_edit_armed() {
+        let pause = std::time::Duration::from_millis(crate::model_pane::FILE_PAUSE_MS);
+        ui.ctx().request_repaint_after(pause);
+    }
+    // Discovery's full pass, on its worker: a fold draws again at once, and a pass still running
+    // is looked for again shortly.
+    if doc.poll_discovery(now_ms).is_some() {
+        ui.ctx().request_repaint();
+    }
+    if doc.discovering() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(DISCOVERY_POLL_MS));
+    }
+}
+
+/// How often a frame looks for discovery's full pass while it runs, in milliseconds.
+const DISCOVERY_POLL_MS: u64 = 100;
+
+impl MeridianApp {
+    /// Whether the model pane holds what its file and the Protocol's tables do not yet: an edit
+    /// in its file view not yet read or refused when it was, or a model read from one that no run
+    /// has followed.
+    pub(super) fn model_draft_unsaved(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_some_and(|m| m.doc.file_edit_unsaved() || m.doc.run_waiting())
+    }
+
+    /// Settle the model pane's draft, as Save does ([`crate::model_pane::ModelPane::save_draft`]),
+    /// answering whether it was settled. A draft that does not read, or a run that fails, is said
+    /// in a banner.
+    pub(super) fn save_model_draft(&mut self, ctx: &egui::Context) -> bool {
+        if !self.model_draft_unsaved() {
+            return true;
+        }
+        let Some(model) = self.model.as_mut() else {
+            return true;
+        };
+        match model.doc.save_draft() {
+            Ok(()) => true,
+            Err(why) => {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("save-model"),
+                        Severity::Error,
+                        "Could not save the model",
+                    )
+                    .body(why),
+                );
+                ctx.request_repaint();
+                false
+            }
+        }
+    }
+
+    /// Keep the model pane's file-view edit, not yet read or refused, as a version of the model
+    /// file, in arcform's unsaved kind, writing no file: the model pane's half of a close without
+    /// saving.
+    /// A model already read, whose run is all that is owed, is in its file, and keeps itself.
+    ///
+    /// # Errors
+    ///
+    /// A window given no store, and a store that does not take the version.
+    pub(super) fn keep_model_draft(&self) -> Result<(), String> {
+        let Some(model) = self.model.as_ref().filter(|m| m.doc.file_edit_unsaved()) else {
+            return Ok(());
+        };
+        let store = self
+            .history
+            .as_ref()
+            .ok_or_else(|| crate::app::NO_STORE.to_string())?;
+        let file = model.doc.protocol.dir.join(crate::discovery::MODEL_FILE);
+        brightfield_protocol::record_unsaved(store, &file, model.doc.file_draft(), &[])
+            .map_err(|e| e.reason().to_string())
+    }
+
+    /// The model pane's keys, while it is open: each binding the registry declares for a verb at
+    /// the model altitude, gated exactly as [`Self::home_key`] is. Only those keys are taken, so
+    /// `h`, `j`, `k` and `l` go on to the window's own handlers.
+    pub(super) fn model_keys(&mut self, ctx: &egui::Context) {
+        if !self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+        {
+            return;
+        }
+        let mut pressed = Vec::new();
+        for verb in brightfield_keys::registry()
+            .iter()
+            .filter(|v| v.applies_at(Altitude::Model))
+        {
+            for spec in &verb.binding_specs {
+                if consume_token(ctx, spec.keystrokes) {
+                    pressed.push(verb.longname);
+                }
+            }
+        }
+        for longname in pressed {
+            // A key whose pick is missing says so as a Global key does, and
+            // performs nothing; a refusal that is not a missing need is the
+            // reshape's own, said in its toast.
+            if self.refuse_key(ctx, longname) {
+                continue;
+            }
+            self.answered(longname);
+            self.perform_model_verb(ctx, longname);
+        }
+    }
+
+    /// Perform one of the model pane's verbs: a view verb changes the view, and a reshape verb
+    /// acts on the selection and says what came of it in a toast.
+    pub(super) fn perform_model_verb(&mut self, ctx: &egui::Context, longname: &str) {
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        ctx.request_repaint();
+        if model.doc.perform(longname) {
+            return;
+        }
+        if let Some(dispatched) = model.doc.perform_reshape(longname) {
+            self.report_model_dispatch(ctx, dispatched);
+        }
+    }
+
+    /// **Open the organise sheet over the model's joins**, as `o` and the palette do. Over a
+    /// Protocol of fewer than two tables, or with no model, a toast says organising joins needs
+    /// two sources, and nothing opens.
+    pub fn open_organise_joins(&mut self, ctx: &egui::Context) {
+        if self.front_door_is_live() {
+            return;
+        }
+        match self
+            .model_pane()
+            .and_then(|pane| crate::organise_joins::Organise::over(&pane.model))
+        {
+            Some(sheet) => self.overlay = Some(Overlay::OrganiseJoins(Box::new(sheet))),
+            None => self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    crate::protocol::ORGANISE_JOINS,
+                    brightfield_keys::Need::Sources(2),
+                ),
+            )),
+        }
+        ctx.request_repaint();
+    }
+
+    /// The organise sheet's rows while it is open, each as it reads and whether it is ticked: a
+    /// test hook.
+    #[must_use]
+    pub fn organise_joins_rows(&self) -> Option<Vec<(String, bool)>> {
+        match &self.overlay {
+            Some(Overlay::OrganiseJoins(sheet)) => Some(
+                sheet
+                    .rows
+                    .iter()
+                    .map(|r| (r.label.clone(), r.kept))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Open the own-files Protocol in `dir` again into the model pane, with the model its folder
+    /// holds: the Protocol is run for that model ([`crate::own_files::reopen`]) and its joins are
+    /// measured again as the pane opens. No folder is made, and no discovery pass runs.
+    pub(super) fn reopen_model_pane(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        runner: crate::run::Runner,
+        telemetry: ProtocolOpenTelemetry,
+    ) {
+        let read = crate::own_files::reopen(dir, &runner);
+        self.land_model_pane(ctx, dir, read, runner, telemetry);
+    }
+
+    /// Take the own-files Protocol in `dir` that [`crate::own_files::reopen`] ran, on whichever
+    /// thread, into the model pane, or say why it did not open.
+    pub(super) fn land_model_pane(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        read: Result<crate::own_files::Reopened, String>,
+        runner: crate::run::Runner,
+        telemetry: ProtocolOpenTelemetry,
+    ) {
+        match read {
+            Ok(crate::own_files::Reopened { protocol, refused }) => {
+                let record_open = match telemetry {
+                    ProtocolOpenTelemetry::User(how) => {
+                        self.telemetry_open_how = how;
+                        true
+                    }
+                    ProtocolOpenTelemetry::Internal => false,
+                };
+                self.open_model_pane_with(ctx, protocol, runner, false, record_open);
+                // The pane holds the Protocol only when it opened; a failed open says why itself.
+                let opened = self
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| m.doc.protocol.dir == dir);
+                if let (Some(path), true) = (refused, opened) {
+                    self.note_refused_step_file(path);
+                }
+            }
+            Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
+        }
+    }
+
+    /// Open the model pane over an own-files Protocol, in place of whatever the window held: both
+    /// documents are emptied and the pane takes the canvas. `runner` is the one the open ran the
+    /// Protocol with, and the pane runs it again when the model is saved. `full_pass` starts
+    /// discovery's full pass, for a model the open has just found from the sample.
+    pub(super) fn open_model_pane(
+        &mut self,
+        ctx: &egui::Context,
+        protocol: crate::own_files::OwnProtocol,
+        runner: crate::run::Runner,
+        full_pass: bool,
+    ) {
+        self.open_model_pane_with(ctx, protocol, runner, full_pass, true);
+    }
+
+    pub(super) fn open_model_pane_with(
+        &mut self,
+        ctx: &egui::Context,
+        protocol: crate::own_files::OwnProtocol,
+        runner: crate::run::Runner,
+        full_pass: bool,
+        record_open: bool,
+    ) {
+        self.restricted = None;
+        let dir = protocol.dir.clone();
+        let discoverer = crate::discovery::Dovetail::new(&runner);
+        let doc = match crate::model_pane::ModelPane::open(protocol, runner) {
+            Ok(mut doc) => {
+                // The open wrote the sample pass's model; the full pass lands while it shows.
+                if full_pass {
+                    doc.start_full_pass(discoverer);
+                }
+                doc
+            }
+            Err(e) => {
+                self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
+                return;
+            }
+        };
+        self.notifications
+            .dismiss(NotificationId::new("open-data-file"));
+        self.adopt_boot(Boot::empty());
+        let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
+        let tables = doc.protocol.sources.tables.len();
+        self.model = Some(ModelDoc {
+            doc,
+            items: crate::model_pane::model_registry().instantiate(),
+            in_grid: None,
+            last_run: None,
+            last_run_said: None,
+            grid_table: None,
+            grid_join: None,
+            places: crate::spine::OpenPlaces::default(),
+            spine: None,
+        });
+        self.remember_own_protocol(&dir, false);
+        if record_open {
+            if let Some(src) = first_source {
+                self.record_telemetry_file_opened(&src);
+            }
+        }
+        self.toasts.push(Toast::new(
+            Severity::Success,
+            format!(
+                "Opened {} table{} as a Protocol in {}",
+                tables,
+                if tables == 1 { "" } else { "s" },
+                dir.display()
+            ),
+        ));
+        ctx.request_repaint();
+    }
+
+    /// Whether the model pane is waiting behind the grid, which holds rows opened from it.
+    pub(super) fn model_behind_grid(&self) -> bool {
+        self.model.as_ref().is_some_and(|m| m.in_grid.is_some())
+    }
+
+    /// Whether the model pane is waiting behind the grid. A test hook.
+    #[must_use]
+    pub fn is_model_behind_grid(&self) -> bool {
+        self.model_behind_grid()
+    }
+
+    /// The model's table whose rows the grid holds over the waiting model pane, if one does. A
+    /// test hook.
+    #[must_use]
+    pub fn model_grid_table(&self) -> Option<&str> {
+        self.model.as_ref()?.grid_table.as_deref()
+    }
+
+    /// Carry out one of the model inspector's actions: the pane takes the edits and the view
+    /// change, and the window opens rows in the grid and says what came of it in a toast.
+    pub fn perform_model_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::model_inspector::ModelAction,
+    ) {
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return;
+        }
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        let dispatched = model.doc.dispatch(action);
+        self.report_model_dispatch(ctx, dispatched);
+    }
+
+    /// Carry out the organise sheet's changes: the model pane's own Keep and Drop, applied in
+    /// order with one save and one run ([`crate::model_pane::ModelPane::apply_joins`]), each
+    /// reported as the pane reports it; one the model refuses leaves the others.
+    pub(super) fn apply_organised_joins(
+        &mut self,
+        ctx: &egui::Context,
+        actions: &[crate::model_inspector::ModelAction],
+    ) {
+        if actions.is_empty() || self.refuse_if_the_folder_is_gone(ctx) {
+            return;
+        }
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        for answer in model.doc.apply_joins(actions) {
+            self.report_model_dispatch(ctx, answer);
+        }
+    }
+
+    /// Say what came of a model action in a toast, or open the rows it names in the grid. A picker
+    /// that opened is drawn in the inspector, and needs no toast.
+    pub(super) fn report_model_dispatch(
+        &mut self,
+        ctx: &egui::Context,
+        dispatched: crate::model_pane::Dispatched,
+    ) {
+        let (severity, said) = match dispatched {
+            crate::model_pane::Dispatched::Done(said) => (Severity::Success, said),
+            crate::model_pane::Dispatched::Picking(_) => {
+                ctx.request_repaint();
+                return;
+            }
+            crate::model_pane::Dispatched::Failed(said) => (Severity::Error, said),
+            crate::model_pane::Dispatched::OpenInGrid(target) => {
+                self.open_model_in_grid(ctx, &target);
+                return;
+            }
+        };
+        self.toasts.push(Toast::new(severity, said));
+        ctx.request_repaint();
+    }
+
+    /// **Open the rows `target` names in the grid**, with the model pane kept behind it: a
+    /// table's silver rows, or a join's joined rows, opened as an opened Parquet file is, so its
+    /// dashboard and charts are reached as that file's are. The canvas draws the way back to the
+    /// model above it ([`Self::back_to_model`]).
+    ///
+    /// Answers whether the rows opened. When they cannot be, a banner says why and the pane stays.
+    pub fn open_model_in_grid(
+        &mut self,
+        ctx: &egui::Context,
+        target: &brightfield_render::model_scene::Selection,
+    ) -> bool {
+        let Some(mut model) = self.model.take() else {
+            return false;
+        };
+        let opened = model
+            .doc
+            .grid_snapshot(target)
+            .and_then(|path| crate::data_file::open(&path.to_string_lossy()));
+        match opened {
+            Ok(mut opened) => {
+                // The grid is the Protocol's own, as the grid of a Protocol of one source is:
+                // what a Save writes for it goes into the Protocol's folder, never into the
+                // folder its rows were copied to, which holds data only. A view kept on a
+                // table's rows is a step recorded into the Protocol's manifest. A join's rows are
+                // no table a manifest step makes, so a view on them only shows them, and its
+                // chart is saved beside the Protocol's panels under the join's name.
+                opened.protocol.dir.clone_from(&model.doc.protocol.dir);
+                let join = matches!(
+                    target,
+                    brightfield_render::model_scene::Selection::Relationship(_)
+                );
+                opened.protocol.model_grid = Some(if join {
+                    crate::one_step::ModelGrid::Join
+                } else {
+                    crate::one_step::ModelGrid::Table
+                });
+                // The chart saved for these rows, when one was, from the file a Save writes. One
+                // that will not be read does not keep the rows from opening: they open on their
+                // generated dashboard, and a warning names the file. The document remembers it was
+                // not adopted, so a Save replaces it with what is shown, keeping its text as a
+                // version, and nothing is placed into it.
+                let chart = opened.protocol.chart_file();
+                let unread = Boot::read_saved_chart_tried(&mut opened).err();
+                self.adopt_boot(Boot::of_opened_file(opened));
+                let id = remembered_id(
+                    &model
+                        .doc
+                        .protocol
+                        .dir
+                        .join(arc::spec::MANIFEST_FILENAME)
+                        .to_string_lossy(),
+                );
+                self.restore_grid_view(&id);
+                let unread_banner = NotificationId::new("model-grid-chart-unread");
+                match unread {
+                    Some((tried, e)) => {
+                        // A Save writes `chart`; the file that would not read may be the older
+                        // `panels/` one, and the banner names that.
+                        self.charts.doc.set_unread_chart(chart.clone());
+                        self.notifications.raise(
+                            Notification::new(
+                                unread_banner,
+                                Severity::Warning,
+                                "The saved chart for these rows could not be read",
+                            )
+                            .body(format!(
+                                "{} could not be read, so these rows show their generated \
+                                 dashboard. Saving replaces it; the old chart is kept in \
+                                 Versions. {e}",
+                                tried.display()
+                            )),
+                        );
+                    }
+                    None => {
+                        self.notifications.dismiss(unread_banner);
+                    }
+                }
+                self.charts.doc.set_views_are_steps(!join);
+                let showing = match target {
+                    brightfield_render::model_scene::Selection::Dataset(name) => {
+                        format!("Table {name}")
+                    }
+                    brightfield_render::model_scene::Selection::Relationship(name) => {
+                        format!("Join {name}")
+                    }
+                };
+                model.grid_table = match target {
+                    brightfield_render::model_scene::Selection::Dataset(name) => Some(name.clone()),
+                    brightfield_render::model_scene::Selection::Relationship(_) => None,
+                };
+                model.grid_join = match target {
+                    brightfield_render::model_scene::Selection::Dataset(_) => None,
+                    brightfield_render::model_scene::Selection::Relationship(name) => {
+                        Some(name.clone())
+                    }
+                };
+                model.in_grid = Some(showing);
+                self.model = Some(model);
+                self.notifications
+                    .dismiss(NotificationId::new("open-model-grid"));
+                ctx.request_repaint();
+                true
+            }
+            Err(e) => {
+                self.model = Some(model);
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("open-model-grid"),
+                        Severity::Error,
+                        "Could not open these rows in the grid",
+                    )
+                    .body(e),
+                );
+                ctx.request_repaint();
+                false
+            }
+        }
+    }
+
+    /// **Go back from the grid to the model pane** it was opened from: the grid's document goes,
+    /// and the pane is on the canvas again as it was left, over the same Protocol folder. Held, as
+    /// going back to the panel tiles is, while the grid's dashboard has edits no file holds.
+    pub fn back_to_model(&mut self) -> bool {
+        if !self.model_behind_grid() {
+            return false;
+        }
+        let banner = NotificationId::new("model-grid-unsaved");
+        if self.charts.doc.has_unsaved_work() {
+            self.notifications.raise(
+                Notification::new(banner, Severity::Warning, "These rows have unsaved edits")
+                    .body("Save the dashboard, or undo its edits, before going back to the model."),
+            );
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        let Some(mut model) = self.model.take() else {
+            return false;
+        };
+        self.adopt_boot(Boot::empty());
+        model.in_grid = None;
+        model.grid_table = None;
+        model.grid_join = None;
+        model.doc.forget_raster();
+        self.model = Some(model);
+        true
+    }
+
+    /// The model pane's document, while the window holds one.
+    #[must_use]
+    pub fn model_pane(&self) -> Option<&crate::model_pane::ModelPane> {
+        self.model.as_ref().map(|model| &model.doc)
+    }
+
+    /// The rows of the spine the model pane holds, as last built on a frame: `None` before one
+    /// has been, or while the window holds no model pane. A test hook; it reads what is held,
+    /// not what was drawn.
+    #[must_use]
+    pub fn model_spine_rows(&self) -> Option<Vec<crate::protocol::SpineRow>> {
+        let spine = self.model.as_ref()?.spine.as_ref()?;
+        Some(spine.spine.rows.clone())
+    }
+
+    /// The model pane's document, mutably — the seam a test or a later verb saves a model
+    /// through.
+    pub fn model_pane_mut(&mut self) -> Option<&mut crate::model_pane::ModelPane> {
+        self.model.as_mut().map(|model| &mut model.doc)
+    }
+
+    /// Run the whole Protocol the model pane is over, from Run in its window: through arc, as a
+    /// run the analyst asked for, and waited on as the pane's own runs are. Its record, found by
+    /// the manifest's name, is kept on the pane ([`Self::model_pane_run`]), and a toast or a
+    /// banner says how it went.
+    pub(super) fn run_model_protocol(&mut self, ctx: &egui::Context) -> bool {
+        let banner = NotificationId::new("run-protocol");
+        let Some(model) = self.model.as_mut() else {
+            return false;
+        };
+        let dir = model.doc.protocol.dir.clone();
+        let name = arc::spec::Manifest::load(&dir).map_or_else(|_| display_name(&dir), |m| m.name);
+        let finished = match model.doc.run_whole() {
+            Ok(finished) => finished,
+            Err(why) => {
+                self.note_run_not_started();
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                        .body(why),
+                );
+                ctx.request_repaint();
+                return false;
+            }
+        };
+        model.last_run = finished
+            .record
+            .as_deref()
+            .and_then(|record| brightfield_protocol::load_contract(record).ok())
+            .filter(|view| view.run.protocol == name)
+            .map(|view| view.run);
+        let succeeded = finished.succeeded
+            && model
+                .last_run
+                .as_ref()
+                .is_some_and(|run| run.outcome == brightfield_protocol::contract::Outcome::Success);
+        // The pane draws no strip, so the toast is where the run's outcome is said.
+        let (severity, said) = if succeeded {
+            (Severity::Success, format!("Ran {name}"))
+        } else {
+            (
+                Severity::Error,
+                format!(
+                    "The run of {name} failed: {}",
+                    first_error_line(&finished.log)
+                ),
+            )
+        };
+        model.last_run_said = Some(said.clone());
+        let landed = model.last_run.is_some();
+        self.note_run_landed(&dir, finished.record.is_some());
+        // The door reads this Protocol's rows afresh.
+        self.door_runs.clear();
+        if succeeded {
+            self.notifications.dismiss(banner);
+        } else {
+            eprintln!("the run of {name} did not finish:\n{}", finished.log);
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "The run did not finish")
+                    .body(finished.log.trim().to_string()),
+            );
+        }
+        self.note_run_refusal(&finished);
+        self.record_telemetry_protocol_run(&dir, &finished);
+        self.toasts.push(Toast::new(severity, said));
+        self.refresh_share_dialog(&dir);
+        ctx.request_repaint();
+        landed
+    }
+
+    /// What the toast said when the last run Run started from the model pane landed — a test
+    /// hook.
+    #[must_use]
+    pub fn model_pane_run_said(&self) -> Option<&str> {
+        self.model.as_ref().and_then(|m| m.last_run_said.as_deref())
+    }
+
+    /// The record of the last whole run Run started from the model pane, while the window holds
+    /// the pane — a test hook, and what a run strip over the pane would read.
+    #[must_use]
+    pub fn model_pane_run(&self) -> Option<&brightfield_protocol::RunView> {
+        self.model.as_ref().and_then(|m| m.last_run.as_ref())
+    }
+}

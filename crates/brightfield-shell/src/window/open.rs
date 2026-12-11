@@ -11,9 +11,9 @@ use meridian_egui::{Notification, NotificationId, Severity, Toast};
 use crate::protocol::NodeView;
 
 use super::{
-    display_name, door_row_dir, now_secs, remembered_id, Boot, CanvasHolds, GrantThen, Leaving,
-    MeridianApp, Overlay, ProtocolsFolderThen, WhichProtocolSheet, FINDER_MOVE_NOT_FOLLOWED_TITLE,
-    NOT_FOLLOWED_BANNER, REST_NOT_OPENED_BANNER,
+    consume_token, display_name, door_row_dir, now_secs, remembered_id, Boot, CanvasHolds,
+    GrantThen, Leaving, MeridianApp, Overlay, ProtocolsFolderThen, WhichProtocolSheet,
+    FINDER_MOVE_NOT_FOLLOWED_TITLE, NOT_FOLLOWED_BANNER, RELOAD_DATA, REST_NOT_OPENED_BANNER,
 };
 
 /// Why [`MeridianApp::adopt_one_source`] is loading a single-table own-files Protocol.
@@ -1634,5 +1634,118 @@ impl MeridianApp {
         ));
         self.retitle(ctx);
         ctx.request_repaint();
+    }
+
+    /// Read the open Protocol's data file again if the registry's
+    /// `reload-data` keystroke is down this frame, on the same gate.
+    pub(super) fn reload_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.reload_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, RELOAD_DATA)
+        {
+            self.answered(RELOAD_DATA);
+            self.reload_data_file(ctx);
+        }
+    }
+
+    /// The path whose open is waiting for a frame to draw the fetch notice first.
+    #[must_use]
+    pub fn pending_open(&self) -> Option<&str> {
+        self.pending_open
+            .as_ref()
+            .and_then(|(paths, _)| paths.first())
+            .and_then(|path| path.to_str())
+    }
+
+    /// Reload the data file behind the open chart document: re-run
+    /// [`Self::open_data_file`] on the same path.
+    ///
+    /// This is deliberately the same route a fresh open takes rather than a
+    /// second one that patches the live session in place. A materialised
+    /// source cannot be safely re-copied on top of itself — the view it
+    /// backs no longer reads the file once it has been copied once — so the
+    /// way to read a change on disk is a session that starts over
+    /// against the file, which is exactly what [`crate::data_file::open`]
+    /// already does. It also means the budget fallback needs no second
+    /// implementation: a file that has grown past the copy threshold, or
+    /// whose table no longer fits the memory budget, takes the same view
+    /// branch an ordinary open of that file would.
+    ///
+    /// Refuses rather than racing when a remote start is still fetching
+    /// its own sources into this window (the private `fetching` field) —
+    /// that fetch ends by adopting its own boot, and running this at the same time
+    /// would leave whichever finished last as the only one that happened.
+    /// It is also a no-op when the canvas holds no data-file document to
+    /// reload: the click that raised this verb named a file the window no
+    /// longer has open, and there is nothing left to race.
+    ///
+    /// A reload opens the Protocol afresh, which replaces the chart, the grid
+    /// view, the statements and the removals the window holds, so it goes
+    /// through [`Self::leave`] as `Leaving::Reload`: over a draft the close
+    /// question asks first, and the reload waits for its answer.
+    pub fn reload_data_file(&mut self, ctx: &egui::Context) {
+        if self.fetching.is_some() || self.data_file_to_reload().is_none() {
+            return;
+        }
+        self.leave(ctx, Leaving::Reload);
+    }
+
+    /// The data file the open chart document reads, the one a reload reads again.
+    pub(super) fn data_file_to_reload(&self) -> Option<PathBuf> {
+        self.charts
+            .doc
+            .live_dashboard()
+            .and_then(|live| live.data_files(live.base_dir()).into_iter().next())
+    }
+
+    /// Reload the data file once the close question is answered or not needed, as
+    /// [`Self::reload_data_file`] describes.
+    pub(super) fn reload_now(&mut self, ctx: &egui::Context) {
+        if self.fetching.is_some() {
+            return;
+        }
+        let Some(path) = self.data_file_to_reload() else {
+            return;
+        };
+        // The grid of a Protocol's one table reads the Protocol's copy of it, which was written
+        // once, so the Protocol is read again from the analyst's file, its columns as they are
+        // now, and the copy is written afresh from it.
+        if let Some(dir) = self.own_protocol.as_ref().map(|p| p.dir.clone()) {
+            match self.runner.clone().or_else(crate::run::Runner::this_binary) {
+                Some(runner) => match crate::data_file::reload_one_table(&dir, &runner) {
+                    Ok((opened, protocol)) => {
+                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
+                    }
+                    Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
+                },
+                None => self.say_protocol_open_failed(
+                    ctx,
+                    &dir.to_string_lossy(),
+                    "no runner to run its Protocol with".to_string(),
+                ),
+            }
+            return;
+        }
+        let preserved = (
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            self.open_doc_id.clone(),
+        );
+        self.open_data_file(ctx, &path.to_string_lossy());
+        self.grid_layout = preserved.0;
+        self.grid_sort = preserved.1;
+        self.grid_scale = preserved.2;
+        self.open_doc_id = preserved.3;
+    }
+
+    /// Whether a worker is still making a Protocol or running one through arc for an open,
+    /// whether or not the window still wants what it opens. Either writes into the Protocols
+    /// folder, so a rename, a move or a source added waits for it as it waits for a run.
+    #[must_use]
+    pub fn open_writing(&self) -> bool {
+        self.open_writers.iter().any(|w| !w.is_finished())
     }
 }
