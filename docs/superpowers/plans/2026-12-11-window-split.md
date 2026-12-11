@@ -227,3 +227,27 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 - The field errors come in rounds: a struct's private fields are reported only once its type is reachable, so this move took four checks.
 
 **Tests.** No test failed. The region targets were `overlay_wiring`, `palette_words`, `palette_history`, `quick_open`, `typed_sql_keep`, `typed_sql_palette`, `typed_sql_end_to_end`, `typed_sql_reads`, `operation_keep`, `close_question_every_way_out`, `close_question_keeps_unsaved`, `chart_save_close_asks`, `draft_leave_asks`, `new_protocol` and `open_gestures`.
+
+### Found by moving places, the title band, the status band and the rails
+
+**What left the plan's lists, and why.**
+
+- "Activity" names two things. The title band's activity area tells of the Protocol's runs: `activity`, `TitleActivity`, `title_activity_ui` and `activity_area_rect` went to `title_band.rs`, `activity` from the run's range. A node's activities (Grid, Chart, Relate) are the switcher in the canvas's pane header: `activity_keys`, `perform_activity` and `activity_keycap` stayed in `window.rs` with `node_in_focus`, `chart_reading` and `chart_for`, for the canvas's module or the last moving task.
+- The console is the ledger rail: it is collapsed, drawn and measured by the same record and functions as the other two rails, so `toggle_console`, `open_console_tab`, `console_tab_of` and `open_ledger_on` went to `rails.rs` with `toggle_inspector_rail` and `toggle_navigator_focus`.
+- Went to `rails.rs` beyond the list: `ledger_opens_collapsed` and `apply_rail_defaults`, `ManifestMark` (the Step section's mark of the manifest it last read), `bump_step_values_revision`, and `region_panes` (the panes a rail declares).
+- Went to `status.rs` and not `rails.rs`: `teaching`, `teach_for_verb`, `TEACH_FOR` and `TeachingShown` (the command the status band teaches), and `rail`, which is the status band's drawn record.
+- Went to `places.rs`: `place_field`, `title_place_rects` and `open_place_field` from the preferences range, and `NAME_FIELD_EDIT_WIDTH` and `name_field_width` from the title band's.
+- Went to `title_band.rs` beyond the list: `mark_rect`, `mark_menu_drawn`, `home_rect`, `run_control_rect`, `share_control_rect`, `TITLE_MARK_SIDE`, `HOME_CONTROL_NAME` and `MENUS_CONTROL_NAME`.
+- Left in `window.rs`: `Move` (a rename or a move of the Protocol's folder, for the preferences module; the place field only makes one); `name_controls` (it reads every region's records, with `named_controls`); `sync_versions` (the Versions panel's listing, not the inspector's); `step_values_dir` (the open Protocol's folder, read by the asset gate and the downloaded assets in ten places and by the Step section in one); `panel_id`, `band_extent` and `canvas_occupants` under the "Reading the arrangement" banner (every region's, the bands' and the canvas's); `draw_model_navigator_rail` (the model pane's); `share_menu_rows` (Share's); `spine_rows`, `spine_curves`, `spine_body`, `inspector_selection`, `region_rect` and `drawn_regions`; `INSPECTOR_RAIL_WIDTH` and `INSPECTOR_RAIL_MIN_WIDTH` (with `BAR_HEIGHT` and `DOCK_INSET`, the window's chrome budget); `plural`, `declared_sentence`, `steps_tab_is_active` and `GRID_ROWS_TABLE`; the verbs' longname constants.
+- The menu accessors (`menu_rows`, `menu_state`, `menu_host`, `set_menu_host`, `on_menu_host`, `menu_said`, `take_menu_verbs`) stayed in `window.rs`. They are the menu bar's, which the host's native bar draws on a host that has one; the title band draws them only where the mark opens the menus. They want a module of their own in the last moving task.
+
+**What the tools did not do.**
+
+- `fix_imports.py` took `mut` before a name as a binding being made (`let mut x`), so a type first written as `&'a mut ProtocolView` was not imported. A capitalised name after `mut` is now read as a use.
+- `fix_imports.py` rewrote a link's reference definition (``[`Verb`]: brightfield_workbench::Verb`` became ``[`brightfield_workbench::Verb`]: ...``). It now leaves a definition line and the links it defines alone.
+- An import only `mod tests` still uses (`section_scroll_style`, `composed_count_words`) moved under its `use super::*` by hand, written as `use super::rails::section_scroll_style;`.
+- Removed by hand from the compiler's warnings: `Stage`, `needed` and `Selection` (each a variant or a name a `use` inside a function brings in), and a top-level `use crate::operation::{DescriptionState, Descriptions}` beside the same `use` inside `sync_operation`. Do not run `fix_imports.py` again after removing them: it puts them back.
+
+**Two more tests that fail before the move too.** `every_control_on_the_housing_baseline_carries_a_name` and `with_the_graph_on_the_canvas_every_control_still_carries_a_name` in `tests/named_controls.rs` fail on this machine at `54d1992d` and at the commit before this move as they do after it (the spine row named `load` is recorded where no widget senses a click).
+
+**Tests.** No other test failed. The region targets were `title_band`, `mark_menu`, `open_places`, `rename_protocol`, `status_rail`, `teaching`, `navigator_spine`, `spine_widths`, `inspector_contract`, `step_values`, `console`, `named_controls`, `arrangement`, `dashboard_baseline` and `spine_beside_the_model`.
