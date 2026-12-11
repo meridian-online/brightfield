@@ -52,6 +52,17 @@ impl MeridianApp {
         }
     }
 
+    /// The columns of `table` if a profile of it is already kept, without starting a read.
+    pub(super) fn peek_column_profile(
+        &mut self,
+        table: &str,
+    ) -> Option<std::rc::Rc<[crate::one_step::ColumnFacts]>> {
+        match self.column_profile_for(table, ProfileAsk::Peek) {
+            ProfileRead::Read(columns) => Some(columns),
+            ProfileRead::Reading | ProfileRead::Failed(_) => None,
+        }
+    }
+
     /// Where the profile of `table` stands, starting its read under `ask`
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {

@@ -23,6 +23,18 @@ use super::ProtocolModel;
 // The spine: the Protocol as an ordered list of what it reads, does and makes
 // ---------------------------------------------------------------------------
 
+/// One column of a previewed step listed in the Outline before a run has made
+/// the step's table: its name and the type note drawn beside it (from the
+/// step's kept profile when read, or from the preview batch's schema before
+/// then).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewedColumn {
+    /// The column's name in the previewed step's table.
+    pub name: String,
+    /// The type note drawn on the trailing edge of its Outline row.
+    pub leaf: String,
+}
+
 /// One way of looking at a tabular node.
 ///
 /// **One today: the grid**, the node listed as rows, which any tabular node
@@ -733,20 +745,12 @@ impl ProtocolModel {
                 .as_ref()
                 .filter(|(node, _)| row_id == *node)
             {
-                // A step's preview is not profiled, so a column carries a type
-                // only where the held table has one of its name.
-                out.extend(previewed.iter().map(|name| {
-                    let leaf = self
-                        .columns
-                        .iter()
-                        .find(|c| c.column == *name)
-                        .map(|c| c.leaf.clone())
-                        .unwrap_or_default();
+                out.extend(previewed.iter().map(|column| {
                     OutlineRow::column(
-                        column_row_id(&row_id, name),
-                        name.clone(),
-                        leaf,
-                        self.selected_column.as_deref() == Some(name.as_str()),
+                        column_row_id(&row_id, &column.name),
+                        column.name.clone(),
+                        column.leaf.clone(),
+                        self.selected_column.as_deref() == Some(column.name.as_str()),
                     )
                 }));
             }
