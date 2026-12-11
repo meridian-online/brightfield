@@ -35,8 +35,8 @@ options: [a, b]
     }
 }
 
-/// `style:` lands VERBATIM in `Input.options` (the parse.rs
-/// catch-all) with no warning — the key rides the preserved options bag,
+/// `style:` lands VERBATIM in `Input.options` (the `parse/walk.rs`
+/// `walk_input` catch-all) with no warning — the key rides the preserved options bag,
 /// untyped at parse time.
 #[test]
 fn style_key_lands_verbatim_in_options_no_warning() {

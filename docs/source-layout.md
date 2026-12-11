@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `mark/`, `scale/`, and `brightfield-engine`'s child modules) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -153,22 +153,42 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 
 In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.
 
+## The spec crate's layout and parse modules
+
+`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its six child modules under `crates/brightfield-spec/src/layout/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `axis.rs` | `FixedDomains`, `resolve_fixed_domains`, `DomainReading`, `DomainReadings`, `read_domains_in`, `resolve_domains`, `TickCounts`, `tick_count_target`, `resolve_tick_counts*`, `AxisFormat`, `TickFormats`, `TickFormatReading`, `read_tick_format`, `resolve_tick_formats*`, `GridLines`, `grid_switch`, `resolve_grid_lines*`, `AxisEnd`, `AxisEnds`, `axis_end_switch`, `resolve_axis_ends*`, `AxisReverse`, `axis_reverse_switch`, `resolve_axis_reverse*`, and `param_held_axis_warnings`. |
+| `colour.rs` | `DRAWN_COLOUR_SCHEMES`, `ColourSchemeReading`, `read_colour_scheme`, `resolve_colour_scheme_name`, `DRAWN_COLOUR_SCALES`, `ColourScaleReading`, `read_colour_scale`, `resolve_colour_scale_*`, `ColourStepsReading`, `read_colour_steps`, `resolve_colour_steps`, `colour_pivot`, `resolve_colour_pivot`, `colour_reverse_switch`, `resolve_colour_reverse`, `ColourDomain`, `colour_domain`, `resolve_colour_domain`, `colour_range`, `resolve_colour_range`, and `param_held_colour_warnings`. |
+| `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `plot_label`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
+| `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, and `below_legends*`. |
+| `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
+| `scale.rs` | `PlotAxis`, `ScaleType`, `PlotScales`, `StackOffset`, `STACK_OFFSET_KEY`, `resolve_plot_stack_offset`, `plot_scale_key`, `ScaleReading`, `PlotScaleReadings`, `read_plot_scales_in`, and `resolve_plot_scales*`. |
+
+`crates/brightfield-spec/src/parse.rs` holds `LIFT_SURFACE_FIELDS`, `Format`, `ParseOutput`, `parse_spec`, `parse_spec_path`, `refuse_unframed_plots`, `REGIONS_KEY`, `REGIONS_OFF`, `is_regions_off`, `written_value_text`, value-lifting and version/JSON conversion helpers, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::parse`, and entry-point and lifting tests. Its four child modules under `crates/brightfield-spec/src/parse/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `serialise.rs` | `MERIDIAN_COLOR_RANGE_HEX`, `serialise_spec`, `serialise_value`, and the `Serialize` implementations and wrappers for `Spec`, `Meta`, data sources, params, values, components, and mark data. |
+| `transforms.rs` | `AGGREGATE_CHANNEL_FIELDS`, positional bin-and-count histogram lifting (`BinnedHistogram`, `binned_histogram`), banded aggregates (`BandedAggregate`, `banded_aggregate`), ranked bar sorts (`MarkSort`, `mark_sort`), inline source column harvesting (`InlineColumns`, `inline_source_columns`), shadowed-colour detection (`ShadowedColour`, `shadowed_colour`), and mark option shape checks. |
+| `walk.rs` | `Walker` and its `Value` to typed-AST traversal methods, plot/mark/interactor/input warning emission, and plot-attribute key tables and deferral checks. |
+| `warnings.rs` | `ParseWarning`, `COLOURS_REPEAT_MARK`, and `Display` formatting for every parse warning. |
+
 ## What is left to split
 
-Six source files are over 5,000 lines:
+Four source files are over 5,000 lines:
 
 | File | Lines |
 | --- | --- |
 | `crates/brightfield-shell/src/protocol.rs` | 11,160 |
 | `crates/brightfield-shell/src/app.rs` | 7,641 |
 | `crates/brightfield-shell/src/shelf.rs` | 6,451 |
-| `crates/brightfield-spec/src/layout.rs` | 6,004 |
 | `crates/brightfield-shell/src/pipeline.rs` | 6,004 |
-| `crates/brightfield-spec/src/parse.rs` | 5,859 |
 
 Each splits along the concern its items already group by: stage, region, or domain.
 
-21 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files, `brightfield-render`, or `brightfield-engine`:
+21 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files, `brightfield-render`, `brightfield-engine`, or `brightfield-spec`:
 
 | File | Attributes |
 | --- | --- |

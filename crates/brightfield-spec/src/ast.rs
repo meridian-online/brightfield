@@ -494,8 +494,8 @@ pub enum SpecValue {
     /// Deliberately a separate variant rather than a widening of
     /// [`Self::Aggregate`]'s channel list: a bin is an interval and an
     /// aggregate is a scalar, and each reaches a positional channel through
-    /// its OWN pair resolver (`parse::binned_histogram`,
-    /// `parse::banded_aggregate`) rather than through
+    /// its OWN pair resolver (`parse::transforms::binned_histogram`,
+    /// `parse::transforms::banded_aggregate`) rather than through
     /// `AGGREGATE_CHANNEL_FIELDS`, which stays `fill`/`r`. So neither lift can
     /// quieten the other's diagnostic: `seattle-temp.yaml`'s `y1: {max: …}` is
     /// on an interval channel no lowerer computes and keeps warning, while
