@@ -1,0 +1,1338 @@
+//! Step row queries, windowed grid reads, hover point and bin probes, unmatched keys, and distinct column values.
+
+use brightfield_spec::ast::SpecValue;
+use brightfield_spec::vocab::MarkKind;
+use brightfield_sql::emit::{collect_marks, emit_rows_query, RowsAudience};
+use brightfield_sql::ir::SelectionPredicate;
+use duckdb::arrow::record_batch::RecordBatch;
+use duckdb::Connection;
+
+use crate::error::{self, EngineError};
+use crate::nearest;
+
+use super::{
+    collect_column_refs, escape_ident, gate_condition, gate_order, ordered_window_sql,
+    serialized_sql, unordered_window_sql, Session,
+};
+
+/// The ordered distinct values of a source column, resolved for a
+/// data-derived input widget's options. Produced by
+/// [`Session::distinct_values`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DistinctValues {
+    /// The distinct values in `ORDER BY value` order (NULL rows excluded),
+    /// each in its native [`SpecValue`] variant.
+    pub values: Vec<SpecValue>,
+    /// `true` when the column held more than the requested cap of distinct
+    /// values and `values` was truncated to the cap.
+    pub truncated: bool,
+}
+
+/// The rows of a table that matched no shape through its key, as
+/// [`Session::unmatched`] counts them: how many, and the values of the
+/// analyst's own column they hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Unmatched {
+    /// Every row whose key is null, over the whole table.
+    pub rows: u64,
+    /// Up to five of the values those rows hold, each with its count of rows,
+    /// most rows first and ties in the order of the value. A null or blank
+    /// value is named [`UNMATCHED_BLANK`].
+    pub top: Vec<(String, u64)>,
+}
+
+/// How [`Unmatched::top`] names a value that is null, or blank once trimmed.
+pub const UNMATCHED_BLANK: &str = "(blank)";
+
+/// How many values [`Unmatched::top`] holds at most.
+const UNMATCHED_TOP: usize = 5;
+
+/// Read one cell of an Arrow array as its native [`SpecValue`] variant —
+/// the typed bridge for [`Session::distinct_values`]. `None` for an Arrow
+/// type with no `SpecValue` mapping (the caller surfaces an honest error
+/// rather than silently stringifying).
+fn spec_value_at(array: &dyn duckdb::arrow::array::Array, row: usize) -> Option<SpecValue> {
+    use duckdb::arrow::array::{
+        BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array,
+        LargeStringArray, StringArray, UInt16Array, UInt32Array, UInt8Array,
+    };
+    use duckdb::arrow::datatypes::DataType;
+    let any = array.as_any();
+    match array.data_type() {
+        DataType::Utf8 => any
+            .downcast_ref::<StringArray>()
+            .map(|a| SpecValue::String(a.value(row).to_string())),
+        DataType::LargeUtf8 => any
+            .downcast_ref::<LargeStringArray>()
+            .map(|a| SpecValue::String(a.value(row).to_string())),
+        DataType::Boolean => any
+            .downcast_ref::<BooleanArray>()
+            .map(|a| SpecValue::Bool(a.value(row))),
+        DataType::Int8 => any
+            .downcast_ref::<Int8Array>()
+            .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::Int16 => any
+            .downcast_ref::<Int16Array>()
+            .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::Int32 => any
+            .downcast_ref::<Int32Array>()
+            .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::Int64 => any
+            .downcast_ref::<Int64Array>()
+            .map(|a| SpecValue::Integer(a.value(row))),
+        DataType::UInt8 => any
+            .downcast_ref::<UInt8Array>()
+            .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::UInt16 => any
+            .downcast_ref::<UInt16Array>()
+            .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::UInt32 => any
+            .downcast_ref::<UInt32Array>()
+            .map(|a| SpecValue::Integer(i64::from(a.value(row)))),
+        DataType::Float32 => any
+            .downcast_ref::<Float32Array>()
+            .map(|a| SpecValue::Float(f64::from(a.value(row)))),
+        DataType::Float64 => any
+            .downcast_ref::<Float64Array>()
+            .map(|a| SpecValue::Float(a.value(row))),
+        _ => None,
+    }
+}
+
+/// Turn what the nearest-row query returned into a [`nearest::NearestRead`].
+///
+/// The query casts each projected column to `VARCHAR`, so the whole batch is
+/// one array type and there is no per-type dispatch here. A cell that is SQL
+/// NULL is dropped rather than rendered — see [`nearest::NearestRead::cells`].
+///
+/// `rows` is summed across batches rather than read off the first, because a
+/// read that lost its bound is exactly the case this number exists to report
+/// and DuckDB chunks a large result. `cells` comes from the first row of the
+/// first non-empty batch, which is the nearest one: the query orders by
+/// distance.
+fn read_nearest(batches: &[RecordBatch], probe: &nearest::NearestProbe) -> nearest::NearestRead {
+    use duckdb::arrow::array::{Array, StringArray};
+
+    let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    let mut cells = Vec::new();
+    if let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) {
+        for column in &probe.read {
+            let Some(array) = batch
+                .column_by_name(column)
+                .and_then(|a| a.as_any().downcast_ref::<StringArray>())
+            else {
+                continue;
+            };
+            if array.is_null(0) {
+                continue;
+            }
+            cells.push(nearest::NearestCell {
+                column: column.clone(),
+                value: array.value(0).to_string(),
+            });
+        }
+    }
+    nearest::NearestRead { rows, cells }
+}
+
+/// Turn what [`nearest::bin_at_sql`] returned into a [`nearest::BinRead`].
+fn read_bin(
+    batches: &[RecordBatch],
+    source_column: String,
+    group_column: Option<String>,
+) -> Option<nearest::BinRead> {
+    use duckdb::arrow::array::{Array, Float64Array, Int64Array, StringArray};
+
+    let batch = batches.iter().find(|b| b.num_rows() > 0)?;
+    let lows = batch
+        .column_by_name(nearest::BIN_HOVER_LO_COL)?
+        .as_any()
+        .downcast_ref::<Float64Array>()?;
+    let highs = batch
+        .column_by_name(nearest::BIN_HOVER_HI_COL)?
+        .as_any()
+        .downcast_ref::<Float64Array>()?;
+    let counts = batch
+        .column_by_name(nearest::BIN_HOVER_COUNT_COL)?
+        .as_any()
+        .downcast_ref::<Int64Array>()?;
+    if lows.is_null(0) || highs.is_null(0) || counts.is_null(0) {
+        return None;
+    }
+    let low = lows.value(0);
+    let high = highs.value(0);
+    if !low.is_finite() || !high.is_finite() {
+        return None;
+    }
+    let count = u64::try_from(counts.value(0)).ok()?;
+    let group = group_column.and_then(|col| {
+        let values = batch
+            .column_by_name(nearest::BIN_HOVER_GROUP_COL)?
+            .as_any()
+            .downcast_ref::<StringArray>()?;
+        if values.is_null(0) {
+            return None;
+        }
+        Some((col, values.value(0).to_string()))
+    });
+    Some(nearest::BinRead {
+        low,
+        high,
+        step: high - low,
+        count,
+        source_column,
+        group,
+    })
+}
+
+/// The binned-rect metadata `Session::bin_at` needs for a mark: which axis
+/// carries the bin, the bin's operand, and the optional `fill:` grouping
+/// column. Mirrors `RectLowerer`'s own `positional_bin` and `grouping_fill`.
+fn binned_rect_spec(
+    mark: &brightfield_spec::ast::Mark,
+) -> Option<(
+    nearest::BinAxis,
+    brightfield_spec::ast::BinOperand,
+    Option<String>,
+)> {
+    if !matches!(
+        mark.kind,
+        MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
+    ) {
+        return None;
+    }
+    let (axis, operand) = [("x", nearest::BinAxis::X), ("y", nearest::BinAxis::Y)]
+        .into_iter()
+        .find_map(|(key, axis)| match mark.options.get(key) {
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin {
+                operand, ..
+            })) => Some((axis, operand.clone())),
+            _ => None,
+        })?;
+    let group = match mark.options.get("fill") {
+        Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::String(s)))
+            if !brightfield_spec::vocab::is_colour_literal(s) =>
+        {
+            Some(s.clone())
+        }
+        _ => None,
+    };
+    Some((axis, operand, group))
+}
+
+/// A read-only view of a session's database on its own connection, `Send` so a
+/// worker thread can run a query while the UI thread keeps drawing.
+///
+/// It reads what the database holds: the tables and views the session made.
+/// DuckDB TEMP tables belong to the connection that made them, so a cube the
+/// session built is invisible here. A source copied in with
+/// [`Session::materialise_source`] is a plain table and is visible.
+pub struct RegionReader {
+    conn: Connection,
+    interrupt: std::sync::Arc<duckdb::InterruptHandle>,
+}
+
+impl RegionReader {
+    /// Run `sql` and return its Arrow batches. Touches neither of the
+    /// session's caches.
+    ///
+    /// # Errors
+    ///
+    /// DuckDB's, including the error an [`Self::interrupt`] causes.
+    pub fn query(&self, sql: &str) -> Result<Vec<RecordBatch>, duckdb::Error> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let arrow = stmt.query_arrow(duckdb::params![])?;
+        Ok(arrow.collect())
+    }
+
+    /// Stop the query this reader is running, from any thread. The running
+    /// [`Self::query`] returns an error. An interrupt issued before a query
+    /// starts is lost, because DuckDB clears it at statement start.
+    pub fn interrupt(&self) {
+        self.interrupt.interrupt();
+    }
+
+    /// The handle [`Self::interrupt`] uses, to hand to a thread other than the
+    /// one that owns the reader: the connection is `Send` but not `Sync`, so
+    /// the thread running a query holds the reader and cannot share it.
+    #[must_use]
+    pub fn interrupt_handle(&self) -> std::sync::Arc<duckdb::InterruptHandle> {
+        std::sync::Arc::clone(&self.interrupt)
+    }
+}
+
+/// A view of a step's rows: a condition that narrows them and an order that
+/// sorts them, each SQL text used as written under the one-statement rule. A
+/// view is an argument to a read, not session state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RowsView {
+    /// A SQL condition the rows must meet.
+    pub condition: Option<String>,
+    /// A SQL `ORDER BY` list the rows are sorted by.
+    pub order: Option<String>,
+}
+
+/// One cell, as a literal a condition can compare a column to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CellLiteral {
+    /// The cell is NULL, which no `=` matches.
+    Null,
+    /// SQL literal text equal to the cell.
+    Value(String),
+}
+
+impl Session {
+    /// Execute the ROW-LEVEL query for a mark's step — every column of the
+    /// step's materialisation, under the current `param_state` and
+    /// `selection_state`. This is the tabular ("grid") surface's read path.
+    ///
+    /// It shares the mark's live selection predicate with [`Self::execute_mark`]
+    /// bit-for-bit **at [`RowsAudience::Plot`]**: both go through
+    /// `brightfield_sql`'s one selection-compile path (`emit_rows_query` reuses
+    /// the same `compile_selection` as `emit_query`), so a grid and a chart at
+    /// the same step issue two queries over the SAME source view with the SAME
+    /// `WHERE`. At [`RowsAudience::Reader`] the `WHERE` is deliberately the
+    /// selection's value instead — see the enum. Neither filters a materialised
+    /// batch client-side; the predicate is in the SQL.
+    ///
+    /// Errors as [`Self::execute_mark`]: a mark without a `from`-source (inline
+    /// data) has no materialisation to tabulate and returns
+    /// [`EngineError::EmitFailed`].
+    pub fn execute_step_rows(
+        &mut self,
+        index: usize,
+        audience: RowsAudience,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
+        let params = if self.param_state.is_empty() {
+            None
+        } else {
+            Some(&self.param_state)
+        };
+        let selections = self.selection_predicates_for_emit();
+        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
+            None
+        } else {
+            Some(selections.as_slice())
+        };
+        let emitted = emit_rows_query(&self.spec, index, params, selections_ref, audience)
+            .map_err(|e| EngineError::EmitFailed { cause: e })?;
+
+        let mark_kind = self.mark_kind_at(index);
+        self.execute_emitted(index, &mark_kind, &emitted)
+    }
+
+    /// The emitted rows SQL for a mark's step under the CURRENT
+    /// `param_state` / `selection_state` — the single string both
+    /// [`Self::execute_step_rows`] and the windowed reads below wrap. One
+    /// emission path (`emit_rows_query`, the same `compile_selection` the
+    /// chart's `emit_query` uses), so every step-rows surface — full read,
+    /// count, window — queries the identical filtered row set by construction.
+    fn step_rows_sql(&self, index: usize, audience: RowsAudience) -> Result<String, EngineError> {
+        let params = if self.param_state.is_empty() {
+            None
+        } else {
+            Some(&self.param_state)
+        };
+        let selections = self.selection_predicates_for_emit();
+        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
+            None
+        } else {
+            Some(selections.as_slice())
+        };
+        emit_rows_query(&self.spec, index, params, selections_ref, audience)
+            .map(|emitted| emitted.sql)
+            .map_err(|e| EngineError::EmitFailed { cause: e })
+    }
+
+    /// A mark's rows as the plot draws them, with the spec's parameters and
+    /// **no selection at all**: what a region of dense points describes is the
+    /// plot's own view, so a brush on another plot must not redraw it.
+    ///
+    /// The same emitter as `step_rows_sql`, called with no selections
+    /// where that one passes the held ones.
+    ///
+    /// # Errors
+    ///
+    /// Emit failure for an inline or data-less mark.
+    pub fn region_rows_sql(&self, index: usize) -> Result<String, EngineError> {
+        let params = if self.param_state.is_empty() {
+            None
+        } else {
+            Some(&self.param_state)
+        };
+        emit_rows_query(&self.spec, index, params, None, RowsAudience::Plot)
+            .map(|emitted| emitted.sql)
+            .map_err(|e| EngineError::EmitFailed { cause: e })
+    }
+
+    /// A reader on a second connection to this session's database, for a
+    /// worker thread: the regions' reads, and the grid's read ahead of a
+    /// scroll. Tables and views the session made are visible to it;
+    /// connection-local TEMP tables are not (see [`RegionReader`]).
+    /// [`Session::materialise_source`] narrows global memory settings while it
+    /// copies, so a region read should not run during an open's materialise.
+    ///
+    /// # Errors
+    ///
+    /// DuckDB would not open the second connection.
+    pub fn region_reader(&self) -> Result<RegionReader, EngineError> {
+        let conn = self
+            .conn
+            .try_clone()
+            .map_err(|cause| EngineError::ConnectionFailed { cause })?;
+        Ok(RegionReader {
+            interrupt: conn.interrupt_handle(),
+            conn,
+        })
+    }
+
+    /// The row COUNT of a mark's step materialisation under the current
+    /// interaction state — `count(*)` over the exact SQL
+    /// [`Self::execute_step_rows`] runs, evaluated inside DuckDB.
+    ///
+    /// This is one half of the tabular surface's *windowed* read path (the
+    /// other is [`Self::execute_step_rows_window`]): a virtualised grid sizes
+    /// its scroll range from this count and then queries only the visible
+    /// window, so a step larger than memory is never materialised client-side.
+    /// Unlike the window read, this wrap imposes no `ORDER BY`: `count(*)` is
+    /// order-independent, so ordering it would buy nothing and cost a sort.
+    ///
+    /// `&self`, deliberately: it rides the raw query path (as
+    /// [`Self::distinct_values`] does) rather than `execute_emitted`, so it
+    /// touches neither the plan cache nor the SQL→batches LRU — a scroll
+    /// position change can never evict a chart's cached result.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_step_rows`]: emit failure for an inline/data-less
+    /// mark, or [`EngineError::QueryFailed`] if DuckDB rejects the query.
+    pub fn step_rows_count(
+        &self,
+        index: usize,
+        audience: RowsAudience,
+    ) -> Result<u64, EngineError> {
+        let rows_sql = self.step_rows_sql(index, audience)?;
+        self.count_rows(index, &rows_sql)
+    }
+
+    /// [`Self::step_rows_count`] narrowed to the rows `condition` keeps — the
+    /// count a grid sizes its scroll range from while it shows a view of the
+    /// step.
+    ///
+    /// **A view is an argument to the read, not state.** Nothing about the
+    /// session changes: no selection is published, no parameter moves, and
+    /// the next read without a condition, or a chart drawn from the same step,
+    /// sees every row it saw before.
+    ///
+    /// `condition` is any SQL condition, used as written, under the rule `arc`
+    /// records a condition by: DuckDB must parse `SELECT 1 WHERE <condition>`
+    /// as exactly one statement, or the condition is refused before anything
+    /// holding it reaches the connection.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::ConditionRefused`] for a condition that fails that rule;
+    /// otherwise as [`Self::step_rows_count`], including DuckDB's own
+    /// [`EngineError::QueryFailed`] for a condition that is one statement but
+    /// does not bind to the step's columns.
+    pub fn step_rows_count_where(
+        &self,
+        index: usize,
+        audience: RowsAudience,
+        condition: &str,
+    ) -> Result<u64, EngineError> {
+        let view = RowsView {
+            condition: Some(condition.to_string()),
+            order: None,
+        };
+        self.step_rows_count_view(index, audience, &view)
+    }
+
+    /// [`Self::step_rows_count`] under `view`: the rows its condition keeps.
+    /// The order does not change a count, but it is still held to its rule and
+    /// bound against the step's columns, so a view refuses the same way
+    /// whichever read it is handed to: an order the window read would refuse —
+    /// a column the step does not have, or `ALL` — is DuckDB's error here
+    /// too (`an_order_naming_a_missing_column_is_refused_by_the_count` in
+    /// `crates/brightfield-engine/tests/rows_under_view.rs`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::step_rows_count_where`], plus [`EngineError::OrderRefused`],
+    /// and DuckDB's own [`EngineError::QueryFailed`] for an order that does not
+    /// bind.
+    pub fn step_rows_count_view(
+        &self,
+        index: usize,
+        audience: RowsAudience,
+        view: &RowsView,
+    ) -> Result<u64, EngineError> {
+        if let Some(order) = &view.order {
+            gate_order(order)?;
+        }
+        let rows_sql = self.step_rows_sql_view(index, audience, view)?;
+        if view.order.is_some() {
+            // The read the grid pages with, at no rows: bound and planned
+            // exactly as a window is, so an order the window read refuses
+            // (`ALL`, which DuckDB takes alone but not before the tie-break
+            // positions) is refused here too, and the check and the read
+            // cannot disagree.
+            let probe = self.window_view_sql(index, 0, 0, audience, view)?;
+            self.query_arrow_raw(&probe).map_err(|e| {
+                self.classify_query_failure(index, &self.mark_kind_at(index), probe.clone(), e)
+            })?;
+        }
+        self.count_rows(index, &rows_sql)
+    }
+
+    /// The emitted rows SQL for a mark's step, narrowed to the rows
+    /// `condition` keeps.
+    ///
+    /// # The rule a condition is held to
+    ///
+    /// The duckdb crate's `prepare` runs every statement in its text before
+    /// the last, so a condition carrying `; CREATE TABLE …` would run that
+    /// statement on this session's connection. [`crate::condition_statement_count`]
+    /// counts `SELECT 1 WHERE <condition>` with DuckDB's own parser — the probe
+    /// `arc` counts before it records a condition — and a count of one is
+    /// composed while any other is refused, as
+    /// `a_condition_carrying_a_second_statement_is_refused_and_runs_nothing` in
+    /// `crates/brightfield-engine/tests/rows_under_condition.rs` reads. The
+    /// grid's read and `arc`'s record therefore refuse by one rule.
+    ///
+    /// The probe, not the composed query, is what is counted, because the
+    /// probe is the text `arc` counts: the composed query's count depends on
+    /// this function's own text around the condition, and a rule stated over
+    /// it would be a second rule for Save and the grid to disagree by. The
+    /// probe's parentheses also matter: `SELECT 1 WHERE` opens none, so a
+    /// condition that closes the ones composed around it below — to end the
+    /// read's statement and balance a statement of its own after it — does not
+    /// parse as a probe and is refused.
+    ///
+    /// # Why the condition sits on a line of its own, in parentheses
+    ///
+    /// A condition may end in a `--` comment, `house_age > 40 -- note`. Written
+    /// inline, the comment would run to the end of the query and swallow what
+    /// the caller wraps after it — the `LIMIT` and `OFFSET` of a window — so
+    /// the first 1,000-row page would hold the 3,402 rows that condition keeps,
+    /// as `a_trailing_comment_swallows_neither_the_limit_nor_the_offset` in
+    /// `crates/brightfield-engine/tests/rows_under_condition.rs` measures when
+    /// the condition is written inline. The newline after the
+    /// condition ends the comment. The parentheses keep it a condition: text
+    /// that continues a query instead, `true UNION ALL SELECT …`, is a syntax
+    /// error inside them rather than rows from somewhere else.
+    fn step_rows_sql_where(
+        &self,
+        index: usize,
+        audience: RowsAudience,
+        condition: &str,
+    ) -> Result<String, EngineError> {
+        gate_condition(condition)?;
+        let rows_sql = self.step_rows_sql(index, audience)?;
+        Ok(format!(
+            "SELECT * FROM ({rows_sql}) AS bf_step_rows_where WHERE (\n{condition}\n)"
+        ))
+    }
+
+    /// The emitted rows SQL narrowed by `view`'s condition, if it has one.
+    fn step_rows_sql_view(
+        &self,
+        index: usize,
+        audience: RowsAudience,
+        view: &RowsView,
+    ) -> Result<String, EngineError> {
+        match &view.condition {
+            Some(condition) => self.step_rows_sql_where(index, audience, condition),
+            None => self.step_rows_sql(index, audience),
+        }
+    }
+
+    /// `count(*)` over `rows_sql`, for the mark at `index` — the body both
+    /// [`Self::step_rows_count`] and [`Self::step_rows_count_where`] run.
+    fn count_rows(&self, index: usize, rows_sql: &str) -> Result<u64, EngineError> {
+        let sql = format!("SELECT count(*) AS n FROM ({rows_sql}) AS bf_step_rows");
+        let batches = self.query_arrow_raw(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })?;
+        let count = batches
+            .first()
+            .filter(|b| b.num_rows() > 0)
+            .and_then(|b| {
+                b.column(0)
+                    .as_any()
+                    .downcast_ref::<duckdb::arrow::array::Int64Array>()
+                    .map(|a| a.value(0))
+            })
+            .unwrap_or(0);
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// A WINDOW of a mark's step rows — `ORDER BY ALL LIMIT limit OFFSET
+    /// offset` wrapped around the identical emitted rows SQL
+    /// [`Self::execute_step_rows`] executes, under the same live
+    /// `param_state` / `selection_state`.
+    ///
+    /// This is the visible-window read a virtualised grid scrolls with: the
+    /// window bound goes into the SQL, DuckDB materialises only the window,
+    /// and the client never holds more than `limit` rows — the client-side
+    /// alternative (materialise the result set, scroll it in memory) is the
+    /// architecture this seam exists to reject. Because the inner SQL comes
+    /// from the one emission path, a windowed read can never see a row set the
+    /// chart's query would not.
+    ///
+    /// # Why this read orders (`ORDER BY ALL`)
+    ///
+    /// `LIMIT`/`OFFSET` windows are only coherent over a total order, and the
+    /// step's own materialisation order is not one: DuckDB preserves insertion
+    /// order per execution, but a view body containing order-unstable
+    /// operators (`GROUP BY`, hash joins, `DISTINCT`) may hand back a
+    /// different permutation on every execution. Unordered windows over such
+    /// a step tear — adjacent pages duplicate and lose rows, and re-reading
+    /// the same window returns different rows. So the windowed read — alone;
+    /// [`Self::step_rows_count`] needs no order — wraps the emitted rows
+    /// query in `ORDER BY ALL`: every emitted column, left to right, a
+    /// deterministic total order over the step's own schema. Rows that are
+    /// full duplicates across every column stay mutually interchangeable
+    /// under that order, which is harmless here: any permutation of
+    /// identical rows yields byte-identical windows.
+    ///
+    /// The order makes a deep offset cost an ordered scan of the prefix on
+    /// every read. That cost is carried on the same terms as this read being
+    /// synchronous at all (the posture the [`crate::coordinator`] module note
+    /// records): a known item for the later materialisation layer, not this
+    /// wrap's to fix.
+    ///
+    /// `&self` for the reason [`Self::step_rows_count`] is: the raw query
+    /// path, no cache traffic.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::step_rows_count`].
+    pub fn execute_step_rows_window(
+        &self,
+        index: usize,
+        offset: u64,
+        limit: u64,
+        audience: RowsAudience,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
+        let rows_sql = self.step_rows_sql(index, audience)?;
+        self.window_rows(index, &rows_sql, offset, limit)
+    }
+
+    /// [`Self::execute_step_rows_window`] narrowed to the rows `condition`
+    /// keeps — the page a grid shows while it shows a view of the step. The
+    /// view changes no state; see [`Self::step_rows_count_where`], whose rule
+    /// for `condition` this read shares.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::step_rows_count_where`].
+    pub fn execute_step_rows_window_where(
+        &self,
+        index: usize,
+        offset: u64,
+        limit: u64,
+        audience: RowsAudience,
+        condition: &str,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
+        let view = RowsView {
+            condition: Some(condition.to_string()),
+            order: None,
+        };
+        self.execute_step_rows_window_view(index, offset, limit, audience, &view)
+    }
+
+    /// [`Self::execute_step_rows_window`] under `view`: its condition narrows
+    /// the rows and its order, when set, leads the sort, with the step's columns
+    /// after it so that ties between equal keys still fall in one fixed order
+    /// and adjacent pages neither repeat nor lose a row.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::step_rows_count_view`].
+    pub fn execute_step_rows_window_view(
+        &self,
+        index: usize,
+        offset: u64,
+        limit: u64,
+        audience: RowsAudience,
+        view: &RowsView,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
+        let sql = self.window_view_sql(index, offset, limit, audience, view)?;
+        self.query_arrow_raw(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })
+    }
+
+    /// The SQL [`Self::execute_step_rows_window_view`] runs for the same
+    /// arguments, for a reader on another connection
+    /// ([`Self::region_reader`]) to run off the UI thread: the grid reads the
+    /// window ahead of a scroll this way, so the frame does not wait on it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_step_rows_window_view`], short of running the page.
+    pub fn step_rows_window_view_sql(
+        &self,
+        index: usize,
+        offset: u64,
+        limit: u64,
+        audience: RowsAudience,
+        view: &RowsView,
+    ) -> Result<String, EngineError> {
+        self.window_view_sql(index, offset, limit, audience, view)
+    }
+
+    /// The SQL of the window `view` reads: the page, ordered.
+    fn window_view_sql(
+        &self,
+        index: usize,
+        offset: u64,
+        limit: u64,
+        audience: RowsAudience,
+        view: &RowsView,
+    ) -> Result<String, EngineError> {
+        if let Some(order) = &view.order {
+            gate_order(order)?;
+        }
+        let rows_sql = self.step_rows_sql_view(index, audience, view)?;
+        let Some(order) = &view.order else {
+            return Ok(unordered_window_sql(&rows_sql, offset, limit));
+        };
+        // DuckDB rejects `ALL` after an order list, so the tie-break lists
+        // the step's columns by position instead, giving the same total order
+        // `ORDER BY ALL` does. The order sits on lines of its own so a
+        // trailing `--` comment ends before what follows it, and has no
+        // parentheses because a direction (`DESC`) is not an expression.
+        let described = format!("SELECT count(*) FROM (DESCRIBE SELECT * FROM ({rows_sql}))");
+        let width: i64 = self
+            .conn
+            .query_row(&described, [], |r| r.get(0))
+            .map_err(|e| {
+                self.classify_query_failure(index, &self.mark_kind_at(index), described.clone(), e)
+            })?;
+        Ok(ordered_window_sql(&rows_sql, order, width, offset, limit))
+    }
+
+    /// The distinct columns `condition` names, in order of first appearance,
+    /// as DuckDB's own parser reads them (`json_serialize_sql` over
+    /// `SELECT 1 FROM t WHERE <condition>`).
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::ConditionRefused`] as the reads refuse it.
+    ///
+    /// Columns referenced inside a subquery are reported too.
+    pub fn condition_columns(&self, condition: &str) -> Result<Vec<String>, EngineError> {
+        gate_condition(condition)?;
+        self.parsed_columns(&format!("SELECT 1 FROM t WHERE {condition}"))
+            .map_err(|message| EngineError::ConditionRefused {
+                condition: condition.to_string(),
+                refusal: error::ConditionRefusal::Unparseable { message },
+            })
+    }
+
+    /// [`Self::condition_columns`] for an order
+    /// (`SELECT 1 FROM t ORDER BY <order>`).
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::OrderRefused`] as the reads refuse it.
+    ///
+    /// Columns referenced inside a subquery are reported too.
+    pub fn order_columns(&self, order: &str) -> Result<Vec<String>, EngineError> {
+        gate_order(order)?;
+        self.parsed_columns(&format!("SELECT 1 FROM t ORDER BY {order}"))
+            .map_err(|message| EngineError::OrderRefused {
+                order: order.to_string(),
+                refusal: error::ConditionRefusal::Unparseable { message },
+            })
+    }
+
+    /// The column names `sql`'s parse tree references, distinct, in order of
+    /// first appearance. `sql` must already have passed the one-statement gate.
+    fn parsed_columns(&self, sql: &str) -> Result<Vec<String>, String> {
+        let tree = serialized_sql(&self.conn, sql)?;
+        let mut out = Vec::new();
+        collect_column_refs(&tree, &mut out);
+        Ok(out)
+    }
+
+    /// The value of `column` in row `row` (counting from 0) of the step under
+    /// `view`, as the text of a SQL literal that equals it.
+    ///
+    /// The row is the one a window under the same view shows at that position:
+    /// the read is `OFFSET row LIMIT 1` through the same ordered SQL.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_step_rows_window_view`]; a `column` the step does
+    /// not have is DuckDB's own [`EngineError::QueryFailed`]. A `row` past the
+    /// end of the view is [`EngineError::NoSuchRow`], so it is not read as a
+    /// NULL cell, as `a_row_past_the_end_is_not_a_null_cell` in
+    /// `crates/brightfield-engine/tests/rows_under_view.rs` reads.
+    pub fn cell_literal(
+        &self,
+        index: usize,
+        audience: RowsAudience,
+        view: &RowsView,
+        row: u64,
+        column: &str,
+    ) -> Result<CellLiteral, EngineError> {
+        use duckdb::arrow::array::{
+            Array, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+            Int8Array, StringArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+        };
+        use duckdb::arrow::datatypes::{DataType, TimeUnit};
+        let window = self.window_view_sql(index, row, 1, audience, view)?;
+        let quoted = column.replace('"', "\"\"");
+        let sql = format!(
+            "SELECT \"{quoted}\", CAST(\"{quoted}\" AS VARCHAR) AS bf_cell_text \
+             FROM ({window}) AS bf_cell"
+        );
+        let batches = self.query_arrow_raw(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })?;
+        let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) else {
+            return Err(EngineError::NoSuchRow { row });
+        };
+        let value = batch.column(0);
+        if value.is_null(0) {
+            return Ok(CellLiteral::Null);
+        }
+        let text = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map(|a| a.value(0).to_string())
+            .unwrap_or_default();
+        let quote = |t: &str| format!("'{}'", t.replace('\'', "''"));
+        macro_rules! shown {
+            ($t:ty) => {
+                value
+                    .as_any()
+                    .downcast_ref::<$t>()
+                    .map(|a| a.value(0).to_string())
+            };
+        }
+        let literal = match value.data_type() {
+            DataType::Int8 => shown!(Int8Array),
+            DataType::Int16 => shown!(Int16Array),
+            DataType::Int32 => shown!(Int32Array),
+            DataType::Int64 => shown!(Int64Array),
+            DataType::UInt8 => shown!(UInt8Array),
+            DataType::UInt16 => shown!(UInt16Array),
+            DataType::UInt32 => shown!(UInt32Array),
+            DataType::UInt64 => shown!(UInt64Array),
+            DataType::Boolean => shown!(BooleanArray),
+            DataType::Float32 | DataType::Float64 => {
+                let f = match value.data_type() {
+                    DataType::Float32 => value
+                        .as_any()
+                        .downcast_ref::<Float32Array>()
+                        .map(|a| f64::from(a.value(0))),
+                    _ => value
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .map(|a| a.value(0)),
+                };
+                f.map(|f| {
+                    if f.is_finite() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+                        // A whole number below 2^53 as its digits: DuckDB
+                        // reads them as an integer that compares equal to
+                        // the double exactly, and `house_age = 28` reads as
+                        // the analyst would write it where `2.8e1` would not.
+                        #[allow(clippy::cast_possible_truncation)]
+                        let whole = f as i64;
+                        whole.to_string()
+                    } else if f.is_finite() {
+                        // Exponent form: DuckDB reads a literal with an
+                        // exponent as a DOUBLE, where plain digits with a
+                        // point read as a DECIMAL that rounds a tiny or huge
+                        // value. The text is Rust's shortest one that parses
+                        // back to the same float; for an f32 widened to f64
+                        // that is the widened value the column holds.
+                        format!("{f:e}")
+                    } else {
+                        format!("{}::DOUBLE", quote(&text))
+                    }
+                })
+            }
+            DataType::Utf8 => Some(quote(&text)),
+            DataType::Date32 | DataType::Date64 => Some(format!("DATE {}", quote(&text))),
+            DataType::Timestamp(TimeUnit::Nanosecond, None) => {
+                Some(format!("{}::TIMESTAMP_NS", quote(&text)))
+            }
+            DataType::Timestamp(_, None) => Some(format!("TIMESTAMP {}", quote(&text))),
+            DataType::Timestamp(_, Some(_)) => Some(format!("TIMESTAMPTZ {}", quote(&text))),
+            _ => None,
+        };
+        // A type with no literal form of its own is compared by its text.
+        Ok(CellLiteral::Value(literal.unwrap_or_else(|| quote(&text))))
+    }
+
+    /// `ORDER BY ALL LIMIT limit OFFSET offset` over `rows_sql`, for the mark
+    /// at `index` — the read of a window with no order of its own. A window
+    /// under a [`RowsView`] with an order builds its SQL in
+    /// [`Self::window_view_sql`], which shares [`unordered_window_sql`] for the
+    /// case without one.
+    fn window_rows(
+        &self,
+        index: usize,
+        rows_sql: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Vec<RecordBatch>, EngineError> {
+        let sql = unordered_window_sql(rows_sql, offset, limit);
+        self.query_arrow_raw(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })
+    }
+
+    /// **The nearest drawn row to a point on a mark**, as at most one row of
+    /// the columns `probe` asked for.
+    ///
+    /// Wrapped around the same emitted rows SQL [`Self::execute_step_rows`]
+    /// runs at [`RowsAudience::Plot`], so the row this hands back is one the
+    /// mark is *currently drawing*: the static `data.filter` and the live
+    /// selection predicate are both already inside `rows_sql`, and a brush
+    /// that has narrowed the mark has narrowed what can be found here. See
+    /// [`crate::nearest`] for the wrap's shape and for why the distance is
+    /// measured in pixels.
+    ///
+    /// # Why [`RowsAudience::Plot`] and not [`RowsAudience::Reader`]
+    ///
+    /// A hover names the dot under the pointer, so it has to search the row
+    /// set the mark DREW, and `Plot` is the audience whose `WHERE` is
+    /// byte-identical to the one `emit_query` compiled for that mark. Under
+    /// `select: crossfilter` a plot is not filtered by the clause it published
+    /// itself, so brushing a plot and then hovering it leaves the dots outside
+    /// the brush on screen; a read asking as `Reader` would apply that clause
+    /// and come back empty over a dot the user can see, or name a farther row
+    /// that survived it. The grid pane and the status band ask as
+    /// `Reader` because they draw no mark and publish no clause — see the
+    /// enum. Held by
+    /// `a_hover_reads_what_its_own_brushed_plot_still_draws`.
+    ///
+    /// # Why this is not [`Self::execute_step_rows`] with a filter
+    ///
+    /// Two reasons, and the second is the load-bearing one. The row set is
+    /// bounded in DuckDB rather than in the caller, so the client never holds
+    /// more than the one row — a hover over a ten-million-row step reads one
+    /// row, not ten million. And this read is **uncached** ([`Self::execute_uncached`]):
+    /// a pointer resting at a new pixel is a new query string each time, so
+    /// caching them would evict the chart's own results to store answers
+    /// nobody asks twice.
+    ///
+    /// The read raises [`Self::duckdb_execute_count`] even so, because it *is*
+    /// a DuckDB execute and a counter that skipped it would report a hover as
+    /// free — `a_hover_read_raises_the_execute_count_without_touching_the_cache`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_step_rows`]: emit failure for an inline or
+    /// data-less mark, or [`EngineError::QueryFailed`] if DuckDB rejects the
+    /// query. A probe that cannot be expressed — a degenerate axis, an empty
+    /// column list; see [`nearest::nearest_row_sql`] — is not an error and
+    /// comes back as a read that found no row.
+    pub fn nearest_row(
+        &mut self,
+        index: usize,
+        probe: &nearest::NearestProbe,
+    ) -> Result<nearest::NearestRead, EngineError> {
+        let rows_sql = self.step_rows_sql(index, RowsAudience::Plot)?;
+        let Some(sql) = nearest::nearest_row_sql(&rows_sql, probe) else {
+            return Ok(nearest::NearestRead::default());
+        };
+        let batches = self.execute_uncached(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })?;
+        Ok(read_nearest(&batches, probe))
+    }
+
+    /// **The histogram bin under a point on a binned rect mark**: its low and
+    /// high edges, step, count, source column, and (for a stacked histogram)
+    /// its group category.
+    ///
+    /// Wraps the mark's own emitted aggregation SQL,
+    /// so the static `data.filter`, live crossfilter selection, parameters and
+    /// navigation extents match the bars drawn on screen. Runs uncached through
+    /// [`Self::execute_uncached`], raising [`Self::duckdb_execute_count`]
+    /// without touching `sql_cache`, for the same reason [`Self::nearest_row`]
+    /// does.
+    ///
+    /// Returns `Ok(None)` when the mark at `index` is not a binned rect, when
+    /// the probe is not expressible (non-finite or negative count coordinate),
+    /// or when no drawn bar covers the pointer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::EmitFailed`] if the mark's query cannot be
+    /// emitted, or [`EngineError::QueryFailed`] if DuckDB rejects the query.
+    pub fn bin_at(
+        &mut self,
+        index: usize,
+        probe: &nearest::BinProbe,
+    ) -> Result<Option<nearest::BinRead>, EngineError> {
+        let Some((axis, operand, group)) = collect_marks(&self.spec)
+            .get(index)
+            .and_then(|mark| binned_rect_spec(mark))
+        else {
+            return Ok(None);
+        };
+        let bins_sql = self.emitted_sql_for_mark(index)?;
+        let Some(sql) =
+            nearest::bin_at_sql(&bins_sql, axis, operand.name(), group.as_deref(), probe)
+        else {
+            return Ok(None);
+        };
+        let batches = self.execute_uncached(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })?;
+        Ok(read_bin(
+            &batches,
+            nearest::bin_source_column(&operand),
+            group,
+        ))
+    }
+
+    /// **The rows of `table` that matched no shape**: those whose `key` is
+    /// null, counted over the whole table, with up to five of the values of
+    /// `source_column`, the analyst's own column, that they hold. See
+    /// [`Unmatched`] for the order.
+    ///
+    /// No selection, filter or sample applies: this says how much of the
+    /// table its join covers, not what the page has picked
+    /// (`the_note_ignores_a_brush`). Read from DuckDB directly and uncached,
+    /// as [`Self::distinct_values`] is.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::UnmatchedFailed`] when DuckDB refuses the read, such as
+    /// for a table or column that is not there. The session stays usable.
+    pub fn unmatched(
+        &self,
+        table: &str,
+        key: &str,
+        source_column: &str,
+    ) -> Result<Unmatched, EngineError> {
+        use duckdb::arrow::array::{Array, Int64Array, StringArray};
+        use duckdb::arrow::compute::cast;
+        use duckdb::arrow::datatypes::DataType;
+        let fail = |reason: String| EngineError::UnmatchedFailed {
+            table: table.to_string(),
+            reason,
+        };
+        let col = format!("CAST(\"{}\" AS VARCHAR)", escape_ident(source_column));
+        let sql = format!(
+            "SELECT value, n, CAST(sum(n) OVER () AS BIGINT) AS total FROM ( \
+             SELECT CASE WHEN trim({col}) = '' THEN NULL ELSE {col} END AS value, \
+             count(*) AS n FROM \"{table}\" WHERE \"{key}\" IS NULL GROUP BY 1 \
+             ) ORDER BY n DESC, value NULLS LAST LIMIT {UNMATCHED_TOP}",
+            table = escape_ident(table),
+            key = escape_ident(key),
+        );
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut out = Unmatched::default();
+        for batch in &batches {
+            let column = |i: usize, to: &DataType| {
+                cast(batch.column(i), to).map_err(|e| fail(e.to_string()))
+            };
+            let values = column(0, &DataType::Utf8)?;
+            let counts = column(1, &DataType::Int64)?;
+            let totals = column(2, &DataType::Int64)?;
+            let (Some(values), Some(counts), Some(totals)) = (
+                values.as_any().downcast_ref::<StringArray>(),
+                counts.as_any().downcast_ref::<Int64Array>(),
+                totals.as_any().downcast_ref::<Int64Array>(),
+            ) else {
+                return Err(fail("the counts did not read as numbers".to_string()));
+            };
+            for row in 0..batch.num_rows() {
+                let value = if values.is_null(row) {
+                    UNMATCHED_BLANK.to_string()
+                } else {
+                    values.value(row).to_string()
+                };
+                let n = u64::try_from(counts.value(row)).unwrap_or(0);
+                out.rows = u64::try_from(totals.value(row)).unwrap_or(0);
+                out.top.push((value, n));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The ordered distinct values of `column` in `source_name`, for a
+    /// data-derived input widget's options. Modeled on
+    /// [`Self::profile_sources`]: read-only and non-`&mut`, bypassing every
+    /// mark cache, so it is safe on the launch session before the window
+    /// opens and on the watcher's throwaway off-thread session — and NEVER
+    /// needed on the coordinator's live session (options are launch-fixed).
+    ///
+    /// NULL rows are excluded and the values arrive in `ORDER BY value`
+    /// order, each in its native [`SpecValue`] variant (a VARCHAR column
+    /// yields `String`s, an integer column `Integer`s — the variant identity
+    /// is load-bearing downstream at SQL emit). A column holding more than
+    /// `cap` distinct values is truncated to the first `cap` with
+    /// `truncated: true` so the caller can warn.
+    ///
+    /// Errors are per-call and never poison the session: a bad column, a
+    /// vanished source, or a column type with no `SpecValue` mapping returns
+    /// [`EngineError::DistinctFailed`] and the connection stays usable.
+    pub fn distinct_values(
+        &self,
+        source_name: &str,
+        column: &str,
+        cap: usize,
+    ) -> Result<DistinctValues, EngineError> {
+        let fail = |reason: String| EngineError::DistinctFailed {
+            source_name: source_name.to_string(),
+            column: column.to_string(),
+            reason,
+        };
+        let src = escape_ident(source_name);
+        let col = escape_ident(column);
+        // LIMIT cap+1: one row of headroom is exactly the truncation signal.
+        let sql = format!(
+            "SELECT DISTINCT \"{col}\" AS value FROM \"{src}\" \
+             WHERE \"{col}\" IS NOT NULL ORDER BY value LIMIT {}",
+            cap.saturating_add(1)
+        );
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut values: Vec<SpecValue> = Vec::new();
+        for batch in &batches {
+            let array = batch.column(0);
+            for row in 0..batch.num_rows() {
+                match spec_value_at(array.as_ref(), row) {
+                    Some(v) => values.push(v),
+                    None => {
+                        return Err(fail(format!(
+                            "unsupported column type {:?} for input-widget options",
+                            array.data_type()
+                        )))
+                    }
+                }
+            }
+        }
+        let truncated = values.len() > cap;
+        if truncated {
+            values.truncate(cap);
+        }
+        Ok(DistinctValues { values, truncated })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::parse_and_analyse;
+    use crate::Engine;
+
+    // --- the hover read's batch does not outlive the read ---
+
+    /// **The hover's own query keeps no batch alive once it has been read.**
+    ///
+    /// The row-count assertions elsewhere say the read hands back one row.
+    /// They say nothing about *lifetime*: a session that filed the batch away
+    /// on the way past would return the same one row and go on holding every
+    /// row DuckDB materialised, which is the client-side copy this seam exists
+    /// to reject.
+    ///
+    /// So this holds a weak reference to the first column of the batch the
+    /// read produced, drops the read's own handle, and asks whether some other
+    /// owner remains. An Arrow `ArrayRef` is an `Arc`, so the answer is exact
+    /// rather than inferred: a live upgrade means a second owner exists,
+    /// wherever it is.
+    ///
+    /// The SQL is the string `Session::nearest_row` itself builds —
+    /// `Session::step_rows_sql` wrapped by `nearest::nearest_row_sql` —
+    /// executed through `Session::execute_uncached`, which is where
+    /// `nearest_row` obtains its batch. What it hands on from there is a
+    /// `nearest::NearestRead`, whose width
+    /// `the_reads_result_type_is_exactly_its_two_declared_fields_wide` pins, so
+    /// between the two there is no route by which a batch reaches a caller.
+    #[test]
+    fn the_hover_query_keeps_no_batch_alive_once_it_has_been_read() {
+        use std::sync::Arc;
+
+        let yaml = r"
+data:
+  t:
+    - { x: 1, y: 10 }
+    - { x: 2, y: 20 }
+    - { x: 3, y: 30 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+";
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .expect("the fixture loads")
+            .session;
+
+        let probe = nearest::NearestProbe {
+            x: nearest::NearestAxis {
+                column: "x".to_string(),
+                at: 1.0,
+                per_pixel: 0.1,
+            },
+            y: nearest::NearestAxis {
+                column: "y".to_string(),
+                at: 10.0,
+                per_pixel: 1.0,
+            },
+            read: vec!["x".to_string(), "y".to_string()],
+            radius: 40.0,
+        };
+
+        // The read runs and finds something, so the batch below is a batch a
+        // real hover produced rather than an empty result nothing could retain.
+        let read = session.nearest_row(0, &probe).expect("the read runs");
+        assert_eq!(read.rows, 1, "the read found {} rows", read.rows);
+
+        // The same audience `nearest_row` reads at, so this is the string the
+        // read runs rather than a neighbouring one.
+        let rows_sql = session
+            .step_rows_sql(0, RowsAudience::Plot)
+            .expect("the step emits rows");
+        let sql = nearest::nearest_row_sql(&rows_sql, &probe).expect("the probe is expressible");
+        let witness = {
+            let batches = session.execute_uncached(&sql).expect("the query runs");
+            let batch = batches
+                .iter()
+                .find(|b| b.num_rows() > 0)
+                .expect("the query returned a row");
+            assert!(batch.num_columns() > 0, "the query projected no columns");
+            Arc::downgrade(batch.column(0))
+        };
+
+        assert!(
+            witness.upgrade().is_none(),
+            "the batch the hover's query produced is still owned by something \
+             after the read returned — a stream of pointer positions is \
+             accumulating row data inside the session"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Session::distinct_values — the read-only options
+    // seam for data-derived input widgets.
+    // -----------------------------------------------------------------------
+
+    /// A live session over a source with duplicated categories, a NULL row,
+    /// and an integer column — the distinct_values fixture.
+    fn distinct_fixture_session() -> Session {
+        let yaml = r#"
+data:
+  t:
+    - { region: west, n: 3 }
+    - { region: east, n: 1 }
+    - { region: west, n: 3 }
+    - { region: ~, n: 2 }
+    - { region: north, n: 1 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: n
+    y: n
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session
+    }
+
+    /// values arrive ordered (ORDER BY value), de-duplicated, NULL
+    /// rows excluded, in the column's native SpecValue variant.
+    #[test]
+    fn distinct_values_ordered_deduped_null_excluded() {
+        let session = distinct_fixture_session();
+        let dv = session
+            .distinct_values("t", "region", 50)
+            .expect("resolves");
+        assert_eq!(
+            dv.values,
+            vec![
+                SpecValue::String("east".to_string()),
+                SpecValue::String("north".to_string()),
+                SpecValue::String("west".to_string()),
+            ],
+            "ordered, de-duplicated, NULL excluded, native String variant"
+        );
+        assert!(!dv.truncated, "3 distinct values under a cap of 50");
+    }
+
+    /// an integer column surfaces native Integer variants — the
+    /// variant identity is load-bearing for strict-variant default
+    /// reconciliation and SQL emit downstream.
+    #[test]
+    fn distinct_values_native_integer_variant() {
+        let session = distinct_fixture_session();
+        let dv = session.distinct_values("t", "n", 50).expect("resolves");
+        assert_eq!(
+            dv.values,
+            vec![
+                SpecValue::Integer(1),
+                SpecValue::Integer(2),
+                SpecValue::Integer(3)
+            ],
+            "an integer column yields Integer, never a stringified value"
+        );
+    }
+
+    /// a column exceeding the cap truncates to exactly `cap`
+    /// values and sets the flag; a column at exactly the cap does not.
+    #[test]
+    fn distinct_values_cap_truncation_at_cap_plus_one() {
+        let session = distinct_fixture_session();
+        // 3 distinct regions, cap 2 → truncated to the first 2 in order.
+        let dv = session.distinct_values("t", "region", 2).expect("resolves");
+        assert!(dv.truncated, "cap+1 available → truncated flag set");
+        assert_eq!(
+            dv.values,
+            vec![
+                SpecValue::String("east".to_string()),
+                SpecValue::String("north".to_string()),
+            ],
+            "exactly cap values, in order"
+        );
+        // Cap exactly equal to the distinct count → complete, not truncated.
+        let dv = session.distinct_values("t", "region", 3).expect("resolves");
+        assert!(!dv.truncated, "exactly-cap columns are complete");
+        assert_eq!(dv.values.len(), 3);
+    }
+
+    /// a nonexistent column errors without poisoning the session —
+    /// a subsequent query on the same session succeeds.
+    #[test]
+    fn distinct_values_bad_column_isolated() {
+        let session = distinct_fixture_session();
+        let err = session
+            .distinct_values("t", "no_such_column", 50)
+            .expect_err("a bad column errors");
+        match err {
+            EngineError::DistinctFailed {
+                source_name,
+                column,
+                ..
+            } => {
+                assert_eq!(source_name, "t");
+                assert_eq!(column, "no_such_column");
+            }
+            other => panic!("expected DistinctFailed, got {other:?}"),
+        }
+        // The session is not poisoned: the next call succeeds.
+        let dv = session
+            .distinct_values("t", "region", 50)
+            .expect("session still usable");
+        assert_eq!(dv.values.len(), 3);
+    }
+}
