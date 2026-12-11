@@ -37,7 +37,7 @@ use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_sql::ir::ScalarValue;
-use brightfield_workbench::registry::ChartKindId;
+use brightfield_workbench::registry::{ChartKindId, FieldType};
 
 /// A directory of this test's own, removed when the test ends.
 ///
@@ -975,9 +975,12 @@ fn a_click_on_a_tile_of_a_column_the_file_named_with_a_space_keeps_its_sibling()
 ///
 /// **Written over the kinds a lone column can fill**, which is the set a
 /// per-column dashboard can choose from and therefore the only set this route
-/// can reach. A kind needing two columns — `count-grid` today, a scatter later —
-/// is reachable by no fixture here and the partition below says so rather than
-/// letting the absence read as an oversight.
+/// can reach. A kind needing two columns (`count-grid`, `scatter`, `point-map`,
+/// `line-over-time`), or a required [`FieldType::Place`] slot that a profile
+/// does not produce (`choropleth`, offered through its own country check and
+/// boundary join, see `not_offered_without_a_country_column`), is reachable by
+/// no fixture here and the partition below says so rather than letting the
+/// absence read as an oversight.
 #[test]
 fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
     let dir = TempDir::new("open-draws-a-picture");
@@ -1046,9 +1049,12 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
         );
     }
 
-    // The partition, stated: a kind whose required slots one column cannot fill
-    // is drawn by nothing on this route, because a per-column dashboard can
-    // never choose it. `count-grid` is that kind today.
+    // The partition, stated: a kind whose required slots one profiled column
+    // cannot fill (two or more required slots, or a single required slot whose
+    // accepted type list is `[FieldType::Place]`, which a profile does not
+    // produce and `choropleth` offers through its own country check) is drawn
+    // by nothing on this route, because a per-column dashboard does not choose
+    // it.
     let tileable: Vec<ChartKindId> = dashboard::single_column_kinds()
         .iter()
         .map(|k| k.id)
@@ -1057,15 +1063,18 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
         if tileable.contains(&kind.id) {
             continue;
         }
+        let required: Vec<_> = kind.slots.iter().filter(|s| s.required).collect();
+        let needs_place =
+            matches!(required.as_slice(), [slot] if slot.accepts == [FieldType::Place]);
         assert!(
-            kind.slots.iter().filter(|s| s.required).count() != 1,
+            required.len() != 1 || needs_place,
             "{}: one column fills this kind's required slot, so it belongs in \
              the tileable set and a fixture above should reach it",
             kind.id
         );
         assert!(
             !through_a_module.contains(&kind.id),
-            "{}: this route drew a kind no single column can fill",
+            "{}: this route drew a kind outside the single-column tileable set",
             kind.id
         );
     }
