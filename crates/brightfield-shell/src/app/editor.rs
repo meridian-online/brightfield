@@ -1,0 +1,673 @@
+//! Operation drafts, typed SQL steps, step removals, editor state, and grid-view recording.
+
+use brightfield_engine::coordinator::Interaction;
+use brightfield_spec::analysis::ComponentPath;
+
+use super::interact::conjunctive_selection_names;
+use super::{ChartDoc, GRID_CONTRIBUTOR};
+
+/// **An operation being made**: which operation, its draft as it stands, and
+/// where it was started from. It lives on the document from the start to the
+/// keep or the Esc, so the grid, the inspector and the window read one state.
+#[derive(Clone, Debug)]
+pub struct Making {
+    /// The operation.
+    pub spec: &'static crate::operation_ui::OperationUi,
+    /// Its draft as it stands.
+    pub draft: crate::operation_ui::Draft,
+    /// Where it was started from.
+    pub start: crate::operation_ui::Start,
+    /// The column it was started on, when it was started on one.
+    pub column: Option<String>,
+    /// The kept step it corrects, when it was started over the grid of a kept
+    /// step of the same operation: keeping it replaces that step in place.
+    pub corrects: Option<String>,
+    /// What the draft was begun from, for its suggestions and its form.
+    pub with: crate::operation_ui::BegunWith,
+    /// What its in-place field offers for the value being typed.
+    pub suggestions: Vec<String>,
+    /// The suggestion the arrow keys are on.
+    pub suggestion: Option<usize>,
+    /// Whether the value its in-place field edits is selected whole, as it is
+    /// when the field opens on a value or Tab moves to one: the first text
+    /// typed replaces it, and Backspace empties it.
+    pub whole: bool,
+    /// The answer to the draft as it stands, once it has come, for its form.
+    pub answer: Option<crate::operation_ui::DraftAnswer>,
+    /// What its form asked for on the last frame it was drawn.
+    pub form_event: crate::operation_ui::FormEvent,
+}
+
+impl Making {
+    /// **The form the operation asks with now**, when it has one: always for an
+    /// operation kept on Enter, and for one kept at once only while it corrects its
+    /// kept step. The first draft of an operation kept at once asks for nothing, so
+    /// an edit made in a form while it is read would be kept without Enter
+    /// (`dedupe_rows_shows_no_form_before_its_step_is_kept`).
+    #[must_use]
+    pub fn form(
+        &self,
+    ) -> Option<
+        fn(
+            &mut crate::operation_ui::Draft,
+            &mut egui::Ui,
+            &crate::operation_ui::FormCx<'_>,
+        ) -> crate::operation_ui::FormEvent,
+    > {
+        let asks =
+            self.spec.keeps == crate::operation_ui::Keeps::OnEnter || self.corrects.is_some();
+        self.spec.form.filter(|_| asks)
+    }
+}
+
+/// What the Editor drew on a frame: its title, its text, and whether the text
+/// could be edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorDrawn {
+    /// The pane's title: a file's name, or a step's.
+    pub title: String,
+    /// The text on the surface.
+    pub text: String,
+    /// Whether the surface was read-only.
+    pub read_only: bool,
+}
+
+/// One piece of work a Save records through arc
+/// ([`ChartDoc::pending_in_order`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingWork {
+    /// The applied grid view: its condition, then its order.
+    View,
+    /// The kept statement of this name.
+    Typed(String),
+    /// The removal of the recorded step of this name.
+    Remove(String),
+}
+
+/// How a step kept and not yet saved is named to a reader, in the close
+/// question and on the version a close without saving keeps: `SQL step ·
+/// <name>` for a statement, and `<long name> · <name>` for a step an operation
+/// made.
+pub(super) fn kept_words(step: &crate::typed_sql::TypedStep) -> String {
+    match &step.operation {
+        Some(request) => format!("{} \u{b7} {}", request.long_name, step.name),
+        None => format!("SQL step \u{b7} {}", step.name),
+    }
+}
+
+/// How a step removed and not yet saved is named to a reader: in the close
+/// question, and on the version a close without saving keeps.
+pub(super) fn removal_words(step: &str) -> String {
+    format!("Removed step \u{b7} {step}")
+}
+
+impl ChartDoc {
+    /// The SQL of the step in front, as its name and its text, when the
+    /// canvas holds the grid of a step whose SQL the Editor shows.
+    #[must_use]
+    pub fn step_sql(&self) -> Option<&(String, String)> {
+        self.step_sql.as_ref()
+    }
+
+    /// Set the SQL of the step in front, or that there is no such step. Answers
+    /// whether it changed.
+    pub(crate) fn set_step_sql(&mut self, sql: Option<(String, String)>) -> bool {
+        let changed = self.step_sql != sql;
+        self.step_sql = sql;
+        changed
+    }
+
+    /// The operation being made, while one is.
+    #[must_use]
+    pub fn making(&self) -> Option<&Making> {
+        self.making.as_ref()
+    }
+
+    /// The operation being made, to edit its draft.
+    pub fn making_mut(&mut self) -> Option<&mut Making> {
+        self.making.as_mut()
+    }
+
+    /// Begin making `making`, in place of an operation already being made.
+    pub(crate) fn set_making(&mut self, making: Making) {
+        self.making = Some(making);
+    }
+
+    /// Stop making the operation, and answer what it was.
+    pub(crate) fn take_making(&mut self) -> Option<Making> {
+        self.making.take()
+    }
+
+    /// What the Editor drew on the last frame it drew text: `None` before it
+    /// has. It is left as it was while another tab is in front of the Editor.
+    #[must_use]
+    pub fn editor_drawn(&self) -> Option<&EditorDrawn> {
+        self.editor_drawn.as_ref()
+    }
+
+    /// Record what the Editor drew this frame: the editor's to say.
+    pub(crate) fn set_editor_drawn(&mut self, drawn: Option<EditorDrawn>) {
+        if self.editor_drawn != drawn {
+            self.editor_drawn = drawn;
+        }
+    }
+
+    /// Record that the editor just wrote its buffer so the status band starts a
+    /// fresh transient lifetime for `"editor-saved"`.
+    pub(crate) fn note_editor_saved(&mut self) {
+        self.editor_saved_notice = true;
+    }
+
+    /// Consume the pending editor-saved notice flag.
+    pub(crate) fn take_editor_saved(&mut self) -> bool {
+        std::mem::take(&mut self.editor_saved_notice)
+    }
+
+    /// Record the YAML editor's unsaved buffer, or that it has none: the
+    /// editor's to say, whenever its buffer changes.
+    pub(crate) fn set_editor_buffer(&mut self, buffer: Option<(std::path::PathBuf, String)>) {
+        self.editor_buffer = buffer;
+    }
+
+    /// Mark the next save the editor performs as the window's, made away from
+    /// the editor ([`crate::editor`]'s `save-spec`), and clear any report left.
+    pub(crate) fn ask_editor_save(&mut self) {
+        self.editor_save_ask = true;
+        self.editor_save_report = None;
+    }
+
+    /// Whether the save the editor is performing was asked for by the window,
+    /// clearing the ask.
+    pub(crate) fn take_editor_save_ask(&mut self) -> bool {
+        std::mem::take(&mut self.editor_save_ask)
+    }
+
+    /// Leave what a save the window asked for did, for the window to read.
+    pub(crate) fn set_editor_save_report(&mut self, report: crate::editor::SaveReport) {
+        self.editor_save_report = Some(report);
+    }
+
+    /// Take what the save the window asked the editor for did, if it ran.
+    pub(crate) fn take_editor_save_report(&mut self) -> Option<crate::editor::SaveReport> {
+        self.editor_save_ask = false;
+        self.editor_save_report.take()
+    }
+
+    /// The YAML editor's buffer while it holds edits its file does not: the
+    /// file it edits and its text.
+    #[must_use]
+    pub fn editor_buffer(&self) -> Option<&(std::path::PathBuf, String)> {
+        self.editor_buffer.as_ref()
+    }
+
+    /// The statements kept from the palette and not yet saved, in the order
+    /// the Protocol lays them out.
+    #[must_use]
+    pub fn typed_steps(&self) -> &[crate::typed_sql::TypedStep] {
+        &self.typed
+    }
+
+    /// The order stamp the kept statement `name` was made with, against
+    /// [`Self::grid_view_stamp`]: the lower was made first.
+    #[must_use]
+    pub fn typed_stamp(&self, name: &str) -> Option<u64> {
+        let at = self.typed.iter().position(|s| s.name == name)?;
+        self.typed_stamps.get(at).copied()
+    }
+
+    /// The order stamp the grid view was last applied with, against
+    /// [`Self::typed_stamp`].
+    #[must_use]
+    pub const fn grid_view_stamp(&self) -> u64 {
+        self.grid_view_stamp
+    }
+
+    fn take_stamp(&mut self) -> u64 {
+        self.next_stamp += 1;
+        self.next_stamp
+    }
+
+    /// **The work a Save records, in the order it was made**: the applied grid
+    /// view, while some part of it is unrecorded, each kept statement and each
+    /// step removed, by the order stamps they were made with.
+    #[must_use]
+    pub fn pending_in_order(&self) -> Vec<PendingWork> {
+        let mut stamped: Vec<(u64, PendingWork)> = self
+            .typed
+            .iter()
+            .zip(&self.typed_stamps)
+            .map(|(step, stamp)| (*stamp, PendingWork::Typed(step.name.clone())))
+            .chain(
+                self.removing
+                    .iter()
+                    .map(|(step, stamp)| (*stamp, PendingWork::Remove(step.clone()))),
+            )
+            .collect();
+        if self.grid_view_unrecorded() {
+            stamped.push((self.grid_view_stamp, PendingWork::View));
+        }
+        stamped.sort_by_key(|(stamp, _)| *stamp);
+        stamped.into_iter().map(|(_, work)| work).collect()
+    }
+
+    /// The kept statement `name` has been recorded as a step of the folder:
+    /// it leaves the kept statements, and the window takes on the Protocol the
+    /// folder holds now ([`Self::take_pending_settled`]).
+    pub(crate) fn mark_typed_recorded(&mut self, name: &str) {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return;
+        };
+        self.typed.remove(at);
+        self.typed_stamps.remove(at);
+        self.pending_settled = true;
+    }
+
+    /// **The recorded steps removed from the spine and not yet saved**, in the
+    /// order they were removed.
+    #[must_use]
+    pub fn removing_steps(&self) -> Vec<String> {
+        self.removing.iter().map(|(step, _)| step.clone()).collect()
+    }
+
+    /// Whether the recorded step `name` is removed from the spine and not yet
+    /// saved.
+    #[must_use]
+    pub fn is_removing(&self, name: &str) -> bool {
+        self.removing.iter().any(|(step, _)| step == name)
+    }
+
+    /// **Remove the recorded step `name`, or take its removal back**: a step
+    /// not yet removed is removed, as a draft a Save applies, and one already
+    /// removed is put back. Answers whether the step is removed now.
+    pub(crate) fn toggle_removal(&mut self, name: &str) -> bool {
+        if let Some(at) = self.removing.iter().position(|(step, _)| step == name) {
+            self.removing.remove(at);
+            return false;
+        }
+        let stamp = self.take_stamp();
+        self.removing.push((name.to_string(), stamp));
+        true
+    }
+
+    /// The removal of the step `name` has been applied to the folder, or the
+    /// step was gone from it already: it leaves the drafts, and the window
+    /// takes on the Protocol the folder holds now
+    /// ([`Self::take_pending_settled`]).
+    pub(crate) fn mark_removal_recorded(&mut self, name: &str) {
+        let Some(at) = self.removing.iter().position(|(step, _)| step == name) else {
+            return;
+        };
+        self.removing.remove(at);
+        self.pending_settled = true;
+    }
+
+    /// The steps removed and not yet saved, in words for the close question:
+    /// `Removed step · name`.
+    #[must_use]
+    pub fn removal_lines(&self) -> Vec<String> {
+        self.removing
+            .iter()
+            .map(|(step, _)| removal_words(step))
+            .collect()
+    }
+
+    /// Keep `step` after the statements already kept.
+    pub(crate) fn keep_typed(&mut self, step: crate::typed_sql::TypedStep) {
+        let stamp = self.take_stamp();
+        self.typed.push(step);
+        self.typed_stamps.push(stamp);
+    }
+
+    /// Correct the kept statement `name`: it keeps its name and its place,
+    /// and takes `statement`, reading `reads`. Its count, and the count of
+    /// each statement kept after it, which may read it, are dropped to be
+    /// taken again.
+    pub(crate) fn replace_typed(&mut self, name: &str, statement: String, reads: Vec<String>) {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return;
+        };
+        let step = &mut self.typed[at];
+        step.statement = statement;
+        step.reads = reads;
+        // A statement typed over it is a statement, whatever made the step.
+        step.operation = None;
+        for step in &mut self.typed[at..] {
+            step.rows = None;
+        }
+    }
+
+    /// Correct the kept step `name` to the operation `request`, whose model
+    /// arc writes as `model`: it keeps its name and its place. Its count, and
+    /// the count of each step kept after it, which may read it, are dropped to
+    /// be taken again.
+    pub(crate) fn replace_draft(
+        &mut self,
+        name: &str,
+        request: crate::operation::StepRequest,
+        model: String,
+    ) {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return;
+        };
+        let step = &mut self.typed[at];
+        step.statement = model;
+        step.reads = crate::typed_sql::tables_read(&request);
+        step.operation = Some(request);
+        for step in &mut self.typed[at..] {
+            step.rows = None;
+        }
+    }
+
+    /// **Take the kept step `name` back**: it leaves the kept steps, and no
+    /// file is touched, since the step is in no file. A step no longer kept is left
+    /// alone.
+    ///
+    /// # Errors
+    ///
+    /// The steps kept after it that read its table, each named, while there
+    /// are such steps: they would read a table no step makes. Both stay kept
+    /// (`a_kept_draft_another_reads_is_not_taken_back` in
+    /// `tests/operation_keep.rs`).
+    pub(crate) fn discard_kept(&mut self, name: &str) -> Result<(), Vec<String>> {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return Ok(());
+        };
+        let readers: Vec<String> = self.typed[at + 1..]
+            .iter()
+            .filter(|later| later.reads.iter().any(|t| t.eq_ignore_ascii_case(name)))
+            .map(|later| later.name.clone())
+            .collect();
+        if !readers.is_empty() {
+            return Err(readers);
+        }
+        self.typed.remove(at);
+        self.typed_stamps.remove(at);
+        Ok(())
+    }
+
+    /// Note that the table the kept statement `name` makes holds `rows` rows.
+    pub(crate) fn set_typed_rows(&mut self, name: &str, rows: u64) {
+        if let Some(step) = self.typed.iter_mut().find(|s| s.name == name) {
+            step.rows = Some(rows);
+        }
+    }
+
+    /// Each kept step in words for the close question: `SQL step · <name>`
+    /// for a statement, and `<long name> · <name>` for a step an operation
+    /// made.
+    #[must_use]
+    pub fn typed_lines(&self) -> Vec<String> {
+        self.typed.iter().map(kept_words).collect()
+    }
+
+    /// The unrecorded part of the grid view in words for the close question,
+    /// or nothing when no part is unrecorded: `Grid view · where house_age = 28 · order by x`.
+    #[must_use]
+    pub fn grid_view_line(&self) -> Option<String> {
+        if !self.grid_view_unrecorded() {
+            return None;
+        }
+        let mut line = "Grid view".to_string();
+        if let Some(c) = self.grid_condition_unrecorded() {
+            line.push_str(&format!(" \u{b7} where {c}"));
+        }
+        if let Some(o) = &self.grid_view.order {
+            line.push_str(&format!(" \u{b7} order by {o}"));
+        }
+        Some(line)
+    }
+
+    /// Apply `view` to the data grid. The grid's next draw reads through it;
+    /// the cache is keyed on it, so no page read through the previous view is
+    /// shown. An empty view shows the whole table and leaves nothing unrecorded.
+    ///
+    /// While a recorded condition is held ([`Self::grid_condition_held`]) the
+    /// condition is not the caller's to change: `view`'s order is taken and
+    /// the held condition kept. An empty order then leaves nothing unrecorded,
+    /// so the view leaves the row and the window takes on the Protocol.
+    pub fn apply_grid_view(&mut self, mut view: brightfield_engine::RowsView) {
+        if self.grid_condition_held.is_some() {
+            if view.order.is_none() {
+                self.settle_grid_view();
+                return;
+            }
+            view.condition.clone_from(&self.grid_view.condition);
+        }
+        self.grid_view = view;
+        self.grid_view_stamp = self.take_stamp();
+        self.publish_grid_condition();
+    }
+
+    /// Hand the applied grid condition to the charts: for each conjunctive
+    /// selection the document declares (`select: crossfilter` or `select:
+    /// intersect`), publish it as a clause under [`GRID_CONTRIBUTOR`], or
+    /// retract it when the grid has no condition. A document that declares no
+    /// such selection keeps the grid's view to the grid alone.
+    ///
+    /// The grid is not a plot, so no chart's own-clause exclusion matches its
+    /// path: its clause narrows every chart, and only the grid retracts it.
+    pub(super) fn publish_grid_condition(&mut self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let names = conjunctive_selection_names(live.spec());
+        let condition = self.grid_condition();
+        for name in names {
+            let contributor = ComponentPath(GRID_CONTRIBUTOR.to_string());
+            // What the session holds is the record of what was published, so
+            // a rebuilt session (which holds nothing) is brought up to date
+            // and an unchanged condition costs no re-composite.
+            let held = self
+                .live
+                .as_ref()
+                .and_then(|l| l.held_clause(&name, &contributor));
+            let wanted = condition
+                .as_ref()
+                .map(|c| brightfield_engine::SqlPredicate::Expr(c.clone()));
+            if held == wanted.as_ref() {
+                continue;
+            }
+            let interaction = match &condition {
+                Some(c) => Interaction::Select {
+                    name,
+                    contributor,
+                    predicate: brightfield_engine::SqlPredicate::Expr(c.clone()),
+                },
+                None => Interaction::ClearSelect { name, contributor },
+            };
+            self.apply_interaction(interaction);
+        }
+    }
+
+    /// The condition the grid shows, trimmed; nothing when it is blank.
+    pub(super) fn grid_condition(&self) -> Option<String> {
+        self.grid_view
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Whether some part of the applied grid view is in no file: the grid
+    /// shows rows no file says it should.
+    #[must_use]
+    pub fn grid_view_unrecorded(&self) -> bool {
+        self.views_are_steps
+            && (self.grid_condition_unrecorded().is_some() || self.grid_view.order.is_some())
+    }
+
+    /// Say that a view applied to this document's grid is not a step: the
+    /// rows are no table a manifest step makes, so a view only shows them,
+    /// marks nothing unsaved and is recorded by no Save.
+    pub fn set_views_are_steps(&mut self, are: bool) {
+        self.views_are_steps = are;
+    }
+
+    /// Say that this document was opened past the chart file `chart`, which would not parse or
+    /// load, and shows the generated dashboard in its place: a Save to `chart` replaces it with
+    /// the generated text and its edits, keeping its own text as a version, and a close without
+    /// saving keeps the edits made from the generated text.
+    pub fn set_unread_chart(&mut self, chart: std::path::PathBuf) {
+        self.unread_chart = Some(std::path::absolute(&chart).unwrap_or(chart));
+    }
+
+    /// Whether `target` is the chart file this document was opened past without adopting it.
+    pub(super) fn unread(&self, target: &std::path::Path) -> bool {
+        self.unread_chart.as_deref().is_some_and(|unread| {
+            std::path::absolute(target).is_ok_and(|target| target.as_path() == unread)
+        })
+    }
+
+    /// Whether a view or a kept statement on this document's grid is a step
+    /// of the Protocol: false over rows no manifest step makes, such as a
+    /// model's join ([`Self::set_views_are_steps`]).
+    #[must_use]
+    pub const fn views_are_steps(&self) -> bool {
+        self.views_are_steps
+    }
+
+    /// The applied condition, when no file holds it.
+    #[must_use]
+    pub fn grid_condition_unrecorded(&self) -> Option<&str> {
+        if !self.views_are_steps {
+            return None;
+        }
+        self.grid_condition_held
+            .is_none()
+            .then_some(self.grid_view.condition.as_deref())
+            .flatten()
+    }
+
+    /// The step a Save recorded the applied condition as, while the order it
+    /// was applied with is not recorded yet: the table the order goes on, and
+    /// the reason the `where` field is read-only.
+    #[must_use]
+    pub fn grid_condition_held(&self) -> Option<&str> {
+        self.grid_condition_held.as_deref()
+    }
+
+    /// The applied condition has been recorded as the step `step`. With no
+    /// order applied the whole view is recorded and leaves the row. With one,
+    /// the grid goes on showing both: the condition reads as recorded and is
+    /// held, and the order is recorded on `step`'s table next.
+    pub fn mark_grid_condition_recorded(&mut self, step: String) {
+        if self.grid_view.order.is_none() {
+            self.settle_grid_view();
+        } else {
+            self.grid_condition_held = Some(step);
+        }
+    }
+
+    /// The applied order has been recorded, and with it the rest of the view,
+    /// which leaves the row.
+    pub fn mark_grid_order_recorded(&mut self) {
+        self.settle_grid_view();
+    }
+
+    fn settle_grid_view(&mut self) {
+        self.grid_view = brightfield_engine::RowsView::default();
+        self.grid_condition_held = None;
+        self.pending_settled = true;
+        // The charts follow what the grid's where field shows, which is
+        // nothing now.
+        self.publish_grid_condition();
+    }
+
+    /// Whether the applied view became fully recorded, or a kept statement
+    /// was recorded, since this was last asked: what tells the window to take
+    /// on the Protocol the folder holds now. Asking clears it.
+    pub fn take_pending_settled(&mut self) -> bool {
+        std::mem::take(&mut self.pending_settled)
+    }
+
+    /// What the grid laid out on this frame, if it drew — the read half of
+    /// [`Self::table_drawn`].
+    ///
+    /// `None` for a frame that drew no table, which is the answer a caller
+    /// wants: a rect left standing from a frame that did draw one would aim a
+    /// readout at a table the reader is no longer looking at.
+    #[must_use]
+    pub fn grid_drawn(&self) -> Option<&crate::data_grid::TableDrawn> {
+        self.table_drawn.as_ref()
+    }
+
+    /// How many tables the grid filed this frame — see [`Self::tables_filed`].
+    #[must_use]
+    pub const fn tables_filed(&self) -> usize {
+        self.tables_filed
+    }
+
+    /// Forget the last frame's table record before this frame's grid draws.
+    ///
+    /// Called by the window once per frame, ahead of the canvas, so what the
+    /// record holds afterwards is what this frame drew and nothing older.
+    pub fn begin_grid_frame(&mut self) {
+        self.table_drawn = None;
+        self.tables_filed = 0;
+        self.column_rows_drawn.clear();
+        self.column_list_drawn = None;
+        self.rehomed_plots.clear();
+    }
+
+    /// Where the inspector's Column section drew the selected column's
+    /// distribution bar on the last frame, while it drew one.
+    #[must_use]
+    pub fn column_bar_rect(&self) -> Option<egui::Rect> {
+        self.column_bar
+    }
+
+    /// Forget the controls the last frame drew on this document — the chart
+    /// pane's list and the grid pane's two switches — before this frame draws
+    /// any.
+    ///
+    /// Called by the window at the top of each frame, the front door's
+    /// included, because the door and a canvas holding the graph draw neither
+    /// pane, and a record left standing would name a control that is not on
+    /// the screen: without it
+    /// `with_the_graph_on_the_canvas_every_control_still_carries_a_name`
+    /// finds a stale layout-switch state. These three records are read into
+    /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls),
+    /// so what they hold is this frame's.
+    pub fn begin_controls_frame(&mut self) {
+        self.controls.clear();
+        self.column_bar = None;
+        self.grid_layout_switch = None;
+        self.grid_scale_switch = None;
+        self.column_heading_strip = None;
+        // A band the last frame did not draw holds no keys this frame, however
+        // it held them when it was last drawn.
+        if self.grid_foot.drawn.take().is_none() {
+            self.grid_foot.release_keys();
+        }
+    }
+
+    /// Move the grid's cursor one cell along `step`, and say whether it moved.
+    ///
+    /// Bounded by the table the grid last drew: a move past its last row or
+    /// last column, or before its first, leaves the cursor where it was. A move
+    /// asks the grid's next draw to scroll the cursor's cell into view. With
+    /// no cursor, or no table drawn, nothing moves.
+    ///
+    /// Called before this frame's grid draws, so [`Self::grid_drawn`] is the
+    /// last frame's table — the one the reader pressed the key over.
+    pub fn move_grid_cursor(&mut self, step: crate::data_grid::CursorStep) -> bool {
+        let (Some(at), Some(table)) = (self.grid_cursor, self.table_drawn.as_ref()) else {
+            return false;
+        };
+        let Some(to) = at.moved(step, table.rows, table.columns) else {
+            return false;
+        };
+        self.grid_cursor = Some(to);
+        self.grid_cursor_reveal = true;
+        true
+    }
+
+    /// File what the grid's table laid out this frame, and count the filing.
+    pub fn file_table_drawn(&mut self, drawn: Option<crate::data_grid::TableDrawn>) {
+        if drawn.is_some() {
+            self.tables_filed += 1;
+        }
+        self.table_drawn = drawn;
+    }
+}

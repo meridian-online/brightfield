@@ -1,0 +1,362 @@
+//! Continuous plot pan/zoom navigation, axis lock, dense-region polling, and parameter updates.
+
+use brightfield_engine::coordinator::Interaction;
+use brightfield_engine::{AxisExtent, NavigationExtent};
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::SpecValue;
+
+use super::{ChartDoc, ChartFault};
+use crate::navigation::NavOutcome;
+
+/// The headline over a settled navigation whose re-query drew nothing.
+///
+/// A separate sentence from [`super::ENGINE_REFUSED`] because it is a separate event.
+/// The engine did not refuse anything here: it ran the query the frame asked
+/// for and the frame asked about empty space. Filed under the engine's own
+/// wording it would read as a fault in the spec, which is the one thing it is
+/// not.
+const FRAME_OFF_THE_DATA: &str = "The frame moved off the data";
+
+impl ChartDoc {
+    // -----------------------------------------------------------------------
+    // Navigation — the frame moves continuously, the data re-queries once.
+    // -----------------------------------------------------------------------
+
+    /// Which plot the keyboard navigation verbs address.
+    #[must_use]
+    pub fn nav_plot(&self) -> usize {
+        self.nav_plot
+    }
+
+    /// What the last navigation gesture refused to do, if it refused anything.
+    #[must_use]
+    pub fn nav_notice(&self) -> Option<&str> {
+        self.nav_notice.as_deref()
+    }
+
+    /// Whether any plot is currently held at a navigation extent — what the
+    /// reset affordance keys its enabled state on.
+    ///
+    /// Read off the RENDER store, which is where the axes are: a settled
+    /// gesture whose re-query drew nothing rolls the query store back and
+    /// leaves the axes moved (see [`LiveDashboard::apply`](crate::pipeline::LiveDashboard::apply)), and in that state
+    /// there is still a frame to reset.
+    #[must_use]
+    pub fn navigated(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| !live.view_extents().is_empty())
+    }
+
+    /// **What the frame does not scope.** The marks on navigated plots whose
+    /// query the extent could not be pushed into, named by kind — the sentence
+    /// the chart pane rails for as long as such a plot is held at an extent.
+    ///
+    /// This is the honesty channel for a bail that is otherwise invisible.
+    /// `examples/regression.yaml` is the case: a `dot` scatter and a
+    /// `regressionY` fit share one plot and one pair of columns, the scatter
+    /// narrows to the frame, and the fit — a scalar aggregate with no grouping
+    /// key to filter beneath — returns the byte-identical row it returned at
+    /// full extent. The reader is then shown an ordinary-least-squares line
+    /// computed from points that are not on screen, spanning an x range wider
+    /// than the frame. Nothing about the drawing says so, so the pane does.
+    ///
+    /// Derived, never stored: it is a fact about the extent in force, and it
+    /// has to stop being said the moment a reset widens the frame back out.
+    /// `None` at full extent, on a still document, and when every mark
+    /// rescoped.
+    #[must_use]
+    pub fn nav_scope_notice(&self) -> Option<String> {
+        let live = self.live.as_ref()?;
+        if live.view_extents().is_empty() {
+            return None;
+        }
+        let mut kinds: Vec<String> = Vec::new();
+        for plot in &self.composed.plots {
+            for declined in live.declined_navigation(&plot.path) {
+                let name = declined.kind.to_string();
+                if !kinds.contains(&name) {
+                    kinds.push(name);
+                }
+            }
+        }
+        if kinds.is_empty() {
+            return None;
+        }
+        // Plural agreement done rather than dodged: this line is read by
+        // someone deciding whether to trust a number on the screen, and
+        // "the regressionY, heatmap mark still summarises" reads as a bug.
+        let (subject, verb, them) = if kinds.len() == 1 {
+            (format!("the {} mark", kinds[0]), "summarises", "it")
+        } else {
+            (
+                format!("the {} marks", kinds.join(", ")),
+                "summarise",
+                "them",
+            )
+        };
+        Some(format!(
+            "{subject} still {verb} data outside the frame — navigation cannot rescope {them}"
+        ))
+    }
+
+    /// Cycle the axis lock and say so.
+    pub fn cycle_axis_lock(&mut self) {
+        self.axis_lock = self.axis_lock.cycle();
+        self.nav_notice = Some(format!("navigation moves {}", self.axis_lock.label()));
+    }
+
+    /// Record one step of a navigation gesture on `plot`: the axes move NOW,
+    /// and nothing is queried.
+    ///
+    /// Returns whether the frame actually moved. A gesture every axis refused
+    /// leaves the extent alone and files the reason, so the pane can say why
+    /// rather than look broken.
+    pub fn note_navigation(&mut self, plot: usize, outcome: &NavOutcome) -> bool {
+        self.nav_plot = plot;
+        self.nav_notice = outcome.refused.first().map(|(axis, why)| why.message(axis));
+        if outcome.extent.x.is_none() && outcome.extent.y.is_none() {
+            return false;
+        }
+        let Some(path) = self.composed.plots.get(plot).map(|p| p.path.clone()) else {
+            return false;
+        };
+        self.nav.moved(plot, outcome.extent.clone());
+        let Some(live) = self.live.as_mut() else {
+            return true;
+        };
+        live.set_view_extent(&path, outcome.extent.clone());
+        // Re-composite at the new extent WITHOUT re-querying. Every mark's SQL
+        // is unchanged — the session's extent moves only on settle — so this
+        // is served from the batches already materialised, and a sampled
+        // plot's unsampled facts from the measurement keyed to that same
+        // unchanged SQL. The axes track the hand while the data waits for the
+        // gesture to stop. A failed re-composite (a frame moved onto empty
+        // space) keeps the previous picture, the same posture an interaction
+        // takes.
+        match live.present() {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+            }
+            Err(e) => eprintln!("warning: navigation re-composite failed: {e}"),
+        }
+        true
+    }
+
+    /// The gesture on the plot has ended — the extent it stopped at is now owed
+    /// exactly one query.
+    pub fn settle_navigation(&mut self) {
+        self.nav.settle();
+    }
+
+    /// Issue the settled gesture's re-query, if one is owed. Returns whether a
+    /// query was issued — **at most one per settled gesture, ever**.
+    ///
+    /// The extent is translated to the engine's own form here, against the
+    /// plot's channel columns: an axis whose plot names no column for it is
+    /// dropped, because a bound with no column to bind to is not a filter.
+    pub fn pump_navigation(&mut self) -> bool {
+        let Some((plot, extent)) = self.nav.take_settled() else {
+            return false;
+        };
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let (path, x_col, y_col) = (
+            handle.path.clone(),
+            handle.x_column.clone(),
+            handle.y_column.clone(),
+        );
+        let engine_extent = NavigationExtent {
+            x: extent
+                .x
+                .zip(x_col)
+                .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+            y: extent
+                .y
+                .zip(y_col)
+                .map(|((lo, hi), col)| AxisExtent::new(col, lo, hi)),
+        };
+        let applied = self.apply_interaction(Interaction::Navigate {
+            plot: ComponentPath(path),
+            extent: engine_extent,
+        });
+        // The extent has settled, so the regions are found again over it.
+        self.request_regions();
+        if !applied {
+            // The settled frame composed nothing — a gesture that landed off
+            // the data. The dashboard has rolled its query store back, so the
+            // rows on screen are honest; what would still be missing is anyone
+            // saying why the picture stopped changing.
+            //
+            // It is said ONCE, on the banner, and deliberately not also on the
+            // rail. The two surfaces are not two audiences, they are two
+            // lifetimes: the rail carries what is true of the extent currently
+            // in force — `nav_scope_notice`'s declining mark, which stands
+            // until a reset — and the banner carries what one gesture just did,
+            // which the reader can dismiss because it is over. A dead end is
+            // the second kind. Saying it in both places would put a permanent
+            // rail entry under a dismissable banner about the same instant, and
+            // the reader would have to work out that they are one event.
+            //
+            // `apply_interaction` has already filed the engine's own account of
+            // it — `no marks rendered successfully`, which names the mechanism
+            // and leaves the reader to guess the cause. This replaces it,
+            // because this is the frame that knows the gesture was a pan.
+            self.interaction_fault = Some(ChartFault {
+                title: FRAME_OFF_THE_DATA.to_string(),
+                detail: "Nothing to draw in this range. The rows on screen are the \
+                         ones from before the gesture; the axes are where the gesture \
+                         left them. Reset the frame to bring the two back together."
+                    .to_string(),
+            });
+        }
+        applied
+    }
+
+    /// Start a region run for each plot not yet answered at the extent it is
+    /// drawn at, unless a gesture is still moving the frame or an input
+    /// widget is being dragged: a run per pointer step would be work thrown
+    /// away. The first frame after the gesture ends asks once, for where it
+    /// left the plot.
+    fn request_regions(&mut self) {
+        if self.nav.is_moving() || self.input_dragging {
+            return;
+        }
+        if let Some(live) = self.live.as_mut() {
+            live.request_regions(&self.composed.plots);
+        }
+    }
+
+    /// The frame's turn for the regions: start the runs the page is owed and
+    /// take the answers that have landed, redrawing the page when one has.
+    /// True when the page changed. `wake`, when given, is asked for a frame
+    /// whenever a run finishes.
+    pub fn tend_regions(&mut self, wake: Option<&egui::Context>) -> bool {
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if let Some(ctx) = wake.filter(|_| !live.regions().has_wake()) {
+            let ctx = ctx.clone();
+            live.regions_mut().set_wake(move || ctx.request_repaint());
+        }
+        // A drag ends with the pointer's button up, whether or not the pane
+        // whose slider it was is still drawn to say so.
+        if wake.is_some_and(|ctx| !ctx.input(|i| i.pointer.any_down())) {
+            self.input_dragging = false;
+        }
+        self.request_regions();
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if !live.regions_mut().poll() {
+            return false;
+        }
+        // Only the overlay is new, so it is drawn over the page already held
+        // rather than the page being composed again on this thread.
+        if live.reink(&mut self.composed) {
+            self.canvas.invalidate();
+            return true;
+        }
+        match live.present() {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: the regions' re-composite failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// Whether a region run is under way.
+    #[must_use]
+    pub fn regions_pending(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.regions().pending())
+    }
+
+    /// The region job for the plot at `plot` at the extent it is drawn at, for
+    /// a caller that runs it itself.
+    #[must_use]
+    pub fn region_job(&self, plot: usize) -> Option<crate::regions::RegionJob> {
+        let live = self.live.as_ref()?;
+        live.region_job(self.composed.plots.get(plot)?)
+    }
+
+    /// Return every plot to full extent — the **explicit reset**, and the only
+    /// thing that clears a navigation extent.
+    ///
+    /// Deliberately not folded into `clear-selection`: a brush and a frame are
+    /// different state, and one key that silently undid both would make a zoom
+    /// impossible to keep while working a cross-filter.
+    pub fn reset_navigation(&mut self) -> bool {
+        let paths: Vec<String> = self
+            .live
+            .as_ref()
+            .map(|live| live.view_extents().keys().cloned().collect())
+            .unwrap_or_default();
+        self.nav.clear();
+        self.nav_notice = None;
+        if paths.is_empty() {
+            return false;
+        }
+        let mut applied = false;
+        for path in paths {
+            if let Some(live) = self.live.as_mut() {
+                live.set_view_extent(&path, brightfield_render::scale::ViewExtent::default());
+            }
+            applied |= self.apply_interaction(Interaction::Navigate {
+                plot: ComponentPath(path),
+                extent: NavigationExtent::default(),
+            });
+        }
+        applied
+    }
+
+    /// A keyboard pan of the addressed plot, by a fraction of the frame's
+    /// width/height — one discrete gesture, so it settles the moment it happens.
+    pub fn pan_view(&mut self, fx: f64, fy: f64) -> bool {
+        let plot = self.nav_plot;
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let (dx, dy) = (handle.rect.width * fx, handle.rect.height * fy);
+        let outcome = crate::navigation::pan(&handle.scales, self.axis_lock, dx, dy);
+        self.discrete_navigation(plot, &outcome)
+    }
+
+    /// A keyboard zoom of the addressed plot about its centre — one discrete
+    /// gesture. `factor` above 1 zooms in.
+    pub fn zoom_view(&mut self, factor: f64) -> bool {
+        let plot = self.nav_plot;
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let outcome = crate::navigation::zoom(&handle.scales, self.axis_lock, None, factor);
+        self.discrete_navigation(plot, &outcome)
+    }
+
+    /// A gesture that begins and ends in the same instant (a keystroke): step,
+    /// settle, query — one of each.
+    fn discrete_navigation(&mut self, plot: usize, outcome: &NavOutcome) -> bool {
+        if !self.note_navigation(plot, outcome) {
+            return false;
+        }
+        self.settle_navigation();
+        self.pump_navigation()
+    }
+
+    /// Drive one spec-declared scalar parameter — the controls rail's slider,
+    /// bound to the seam instead of to a field nothing reads.
+    pub fn set_param(&mut self, name: &str, value: f64) -> bool {
+        self.apply_interaction(Interaction::SetParam {
+            name: name.to_string(),
+            value: SpecValue::Float(value),
+        })
+    }
+}
