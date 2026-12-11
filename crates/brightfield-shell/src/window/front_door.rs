@@ -603,6 +603,15 @@ pub(super) fn reopenable(id: &str) -> bool {
     crate::starts::find(id).is_some() || std::path::Path::new(id).is_file()
 }
 
+/// The column the door's sections are drawn in.
+#[derive(Clone, Copy)]
+struct DoorColumn<'a> {
+    /// The column's width, in logical points.
+    width: f32,
+    /// The colours of the window's theme.
+    sem: &'a semantic::Semantic,
+}
+
 impl MeridianApp {
     /// Whether the next frame this window draws is the front door: nothing
     /// open in either document, so the window's answer is an invitation rather
@@ -1062,9 +1071,23 @@ impl MeridianApp {
                         // door follows.
                         if recents.is_empty() && tree.is_empty() {
                             self.datasets_section(ui, width, sem, requests);
-                            self.protocols_section(ui, width, sem, &recents, &tree, now, requests);
+                            self.protocols_section(
+                                ui,
+                                DoorColumn { width, sem },
+                                &recents,
+                                &tree,
+                                now,
+                                requests,
+                            );
                         } else {
-                            self.protocols_section(ui, width, sem, &recents, &tree, now, requests);
+                            self.protocols_section(
+                                ui,
+                                DoorColumn { width, sem },
+                                &recents,
+                                &tree,
+                                now,
+                                requests,
+                            );
                             self.datasets_section(ui, width, sem, requests);
                         }
                         ui.add_space(spacing::SECTION_GAP);
@@ -1119,17 +1142,16 @@ impl MeridianApp {
     /// Recents first, and then the tree of the Protocols folder, its groups nested and its
     /// Protocols as leaves. Each half is headed only when both are drawn, so a door with only
     /// recents reads as it did before the tree was there.
-    #[allow(clippy::too_many_arguments)]
     fn protocols_section(
         &mut self,
         ui: &mut egui::Ui,
-        width: f32,
-        sem: &semantic::Semantic,
+        column: DoorColumn<'_>,
         recents: &[Recent],
         tree: &[TreeLine],
         now: u64,
         requests: &mut Vec<Request>,
     ) {
+        let DoorColumn { width, sem } = column;
         let note = if recents.is_empty() && tree.is_empty() {
             PROTOCOLS_NOTE_EMPTY
         } else {
@@ -1145,7 +1167,7 @@ impl MeridianApp {
             door_part_heading(ui, RECENTS_HEADING, sem);
         }
         for recent in recents {
-            self.door_row(ui, width, recent, now, None, sem, requests);
+            self.door_row(ui, column, recent, now, None, requests);
         }
         if headed {
             ui.add_space(spacing::SPACE_4);
@@ -1166,7 +1188,7 @@ impl MeridianApp {
                         grid_scale: Default::default(),
                         opened_at: 0,
                     };
-                    self.door_row(ui, width, &recent, now, Some(*depth), sem, requests);
+                    self.door_row(ui, column, &recent, now, Some(*depth), requests);
                 }
             }
         }
@@ -1222,17 +1244,16 @@ impl MeridianApp {
     /// `depth` is `None` for a row of Recents, and for a row of the tree how many groups deep its
     /// Protocol is: the row is indented that far, and draws no time, since the tree says where a
     /// Protocol is rather than when it was opened.
-    #[allow(clippy::too_many_arguments)]
     fn door_row(
         &mut self,
         ui: &mut egui::Ui,
-        width: f32,
+        column: DoorColumn<'_>,
         recent: &Recent,
         now: u64,
         depth: Option<usize>,
-        sem: &semantic::Semantic,
         requests: &mut Vec<Request>,
     ) {
+        let DoorColumn { width, sem } = column;
         let in_tree = depth.is_some();
         let indent = depth.map_or(0.0, tree_indent);
         let (rect, response) =

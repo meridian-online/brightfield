@@ -1368,7 +1368,6 @@ impl MeridianApp {
     /// [`Boot::opened_id`] — the id, if the route that built the boot knew
     /// one, `layout` is consulted under to seed the grid pane's opening
     /// state; see that field's own docs for who sets it and why.
-    #[allow(clippy::too_many_arguments)]
     fn assemble(
         focus: Option<String>,
         opened_id: Option<String>,
