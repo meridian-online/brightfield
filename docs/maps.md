@@ -89,7 +89,7 @@ Performance is pinned by `crates/brightfield-engine/tests/geo_key_timing.rs`: ov
 
 ### Crossfiltering and tips
 
-- **`select: toggle` on `geo` layers:** `vocab.rs` keeps `InteractorKind::Toggle` unimplemented in general, while `crates/brightfield-spec/src/parse.rs` (`in_geo_plot`), `crates/brightfield-spec/src/analysis.rs` (`BrushKind::Shape`) and `crates/brightfield-conformance/src/support.rs` allow it on `geo` plots (other marks keep their existing warning). Clicking a country hit-tests `GeoRenderer`'s projected paths (`geo_feature_at`) and, through `chart_item.rs` and `pipeline.rs` (`ShapeLayer`, `LiveDashboard::shape_clause`), publishes `"<source_column>" IN (...)` containing every distinct value in the table whose matched key equals that country's code. Two spellings of one country (such as `UK` and `United Kingdom`) both select together, and sibling plots reading the original unjoined table filter without moving onto `<table>_countries`. Clicking the selected country again or pressing Escape clears the clause.
+- **`select: toggle` on `geo` layers:** `vocab.rs` keeps `InteractorKind::Toggle` unimplemented in general, while `crates/brightfield-spec/src/parse/walk.rs` (`in_geo_plot`), `crates/brightfield-spec/src/analysis.rs` (`BrushKind::Shape`) and `crates/brightfield-conformance/src/support.rs` allow it on `geo` plots (other marks keep their existing warning). Clicking a country hit-tests `GeoRenderer`'s projected paths (`geo_feature_at`) and, through `chart_item.rs` and `pipeline.rs` (`ShapeLayer`, `LiveDashboard::shape_clause`), publishes `"<source_column>" IN (...)` containing every distinct value in the table whose matched key equals that country's code. Two spellings of one country (such as `UK` and `United Kingdom`) both select together, and sibling plots reading the original unjoined table filter without moving onto `<table>_countries`. Clicking the selected country again or pressing Escape clears the clause.
 - **Following other plots:** the `geo` layer's `filterBy:` re-queries under clauses from other plots on the page (such as a ranked country bar's `toggleY` or a time brush), with crossfilter self-exclusion.
 - **Hover tip:** shows the country's `name` and aggregate value, or `name` alone when the layer has a non-aggregate colour fill.
 
@@ -105,7 +105,7 @@ The band is as wide as the legend it holds (`legend::right_band_width_of`). A li
 
 ## `log` and `quantile` colour scales
 
-`log` and `quantile` are drawn colour scales in `crates/brightfield-spec/src/layout.rs` (`DRAWN_COLOUR_SCALES`) with their own render scales and legends (`crates/brightfield-render/src/{scale,legend}.rs`):
+`log` and `quantile` are drawn colour scales in `crates/brightfield-spec/src/layout/colour.rs` (`DRAWN_COLOUR_SCALES`) with their own render scales and legends (`crates/brightfield-render/src/{scale,legend}.rs`):
 
 - **`colorScale: log`** (`Scale::LogSequential`): maps `ln(v)` linearly across the positive domain; values `<= 0` map to the low end of the ramp rather than producing NaN or missing fill.
 - **`colorScale: quantile`** (`Scale::Quantile`): cuts values into `colorN` equal-count steps (default 9), weighting thinned layers and keeping cuts pinned under a fixed domain, with a stepped legend showing each cut's edges. `examples/geo-quantile.yaml` and `crates/brightfield-shell/tests/geo_quantile_baseline.rs` hold the rendered baseline.
