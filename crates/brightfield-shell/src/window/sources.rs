@@ -1,0 +1,627 @@
+//! The open Protocol's sources: the sources browser, New Protocol and the
+//! empty Protocol it makes, adding dropped or chosen files and folders as
+//! sources, and selecting a source on the spine.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
+
+use super::protocol_folder::{Move, NOT_FOLLOWED_BANNER, OPEN_WRITING};
+use super::{
+    consume_token, display_name, Boot, BrowserOverlay, MeridianApp, NewProtocolPlace,
+    NewProtocolSheet, OneSourceOpenKind, Overlay, ProtocolsFolderThen, NEW_PROTOCOL,
+    NEW_PROTOCOL_ROOT,
+};
+
+/// The banner that says sources were not added to the Protocol open, because Brightfield did not
+/// make it.
+pub const ADD_SOURCE_REFUSED_BANNER: &str = "add-source-refused";
+
+/// What that banner says.
+pub const ADD_SOURCE_REFUSED: &str = "Sources are added to Protocols Brightfield made, and this \
+     one was not. Open the file on its own to make a Protocol of it.";
+
+/// The banner that says a Protocol New Protocol made kept its Untitled name, as its first
+/// sources could not rename it after themselves.
+pub const NOT_NAMED_BANNER: &str = "add-source-not-named";
+
+/// The banner that says New Protocol could not make the Protocol, and why.
+pub const NEW_PROTOCOL_BANNER: &str = "new-protocol";
+
+/// The banner that says the files dropped onto an open Protocol beside a Protocol were not added.
+/// It is raised with the drop, before any close question is answered, so it says nothing of the
+/// dropped Protocol having opened.
+pub const DROP_REST_NOT_ADDED_BANNER: &str = "drop-rest-not-added";
+
+/// What it says.
+pub const DROP_REST_NOT_ADDED_TITLE: &str = "The rest of the drop was not added";
+
+impl MeridianApp {
+    /// The Protocol New Protocol made, while it has no source.
+    #[must_use]
+    pub fn empty_protocol(&self) -> Option<&crate::own_files::OwnProtocol> {
+        self.empty_protocol.as_ref()
+    }
+
+    /// Whether the open Protocol asks for the sources browser, as one New Protocol has just made
+    /// does: the browser opens over its empty canvas, which says how to add a source once the
+    /// browser is closed ([`Self::empty_canvas_said`]).
+    #[must_use]
+    pub fn browser_requested(&self) -> bool {
+        self.browser_requested
+    }
+
+    /// The sources browser, while it is open: a test hook.
+    #[must_use]
+    pub fn sources_browser(&self) -> Option<&crate::sources_browser_view::Sheet> {
+        match &self.overlay {
+            Some(Overlay::SourcesBrowser(open)) => Some(&open.sheet),
+            _ => None,
+        }
+    }
+
+    /// This window reading the sources browser's previews with `read` and `propose`, so a test
+    /// can hold a read or name the joins a folder is proposed.
+    #[must_use]
+    pub fn previewing_sources_with(
+        mut self,
+        read: crate::sources_browser_view::ReadPage,
+        propose: crate::sources_browser_view::ProposeJoins,
+    ) -> Self {
+        self.browser_previews = Some((read, propose));
+        self
+    }
+
+    /// The reads the sources browser's previews take: the test's when one named them, else a
+    /// file's first page read with DuckDB and a folder's joins proposed by dovetail, run by this
+    /// window's runner.
+    fn browser_previews(&self) -> crate::sources_browser_view::Previews {
+        use crate::sources_browser_view::{propose_joins, read_first_page, Previews};
+        if let Some((read, propose)) = &self.browser_previews {
+            return Previews::new(std::sync::Arc::clone(read), std::sync::Arc::clone(propose));
+        }
+        let runner = self.runner.clone().or_else(crate::run::Runner::this_binary);
+        Previews::new(
+            std::sync::Arc::new(read_first_page),
+            std::sync::Arc::new(move |folder: &std::path::Path| match &runner {
+                Some(runner) => propose_joins(folder, runner),
+                None => Err("there is no runner to load its tables with".to_string()),
+            }),
+        )
+    }
+
+    /// The Protocol the window holds that sources can be added to: one Brightfield made, with no
+    /// sources yet, one source, or a model of several.
+    pub(super) fn protocol_taking_sources(&self) -> Option<&crate::own_files::OwnProtocol> {
+        self.empty_protocol
+            .as_ref()
+            .or(self.own_protocol.as_ref())
+            .or_else(|| self.model.as_ref().map(|m| &m.doc.protocol))
+    }
+
+    /// **Open the sources browser over the Protocol the window holds**, on its first source in
+    /// that source's folder, or on the home folder for a Protocol with no sources yet, as `A`, the
+    /// palette and the empty canvas's Add source… do. Over a Protocol Brightfield did not make, a
+    /// banner says sources are added only to its own, and the browser stays closed.
+    pub fn open_sources_browser(&mut self, ctx: &egui::Context) {
+        if self.front_door_is_live() {
+            return;
+        }
+        let Some(protocol) = self.protocol_taking_sources() else {
+            self.say_sources_refused(ctx);
+            return;
+        };
+        let first = protocol.sources.tables.first().map(|t| t.file.clone());
+        self.show_sources_browser(ctx, first.as_deref(), None);
+    }
+
+    /// Put the sources browser over the window, on `at` in its folder with it under the cursor,
+    /// or on the home folder. With `joins_of`, `at` is a folder the open Protocol was just made of
+    /// or given, and its canvas shows those joins from the Protocol's model, each as proposed,
+    /// and holds the keys.
+    fn show_sources_browser(
+        &mut self,
+        ctx: &egui::Context,
+        at: Option<&std::path::Path>,
+        joins_of: Option<Vec<crate::sources_browser::ProposedJoin>>,
+    ) {
+        use crate::sources_browser::{Browser, Disk, Pane};
+        let browser = Browser::open_at(at, &Disk);
+        let mut sheet = crate::sources_browser_view::Sheet::new(browser, self.browser_previews());
+        let mut made_of = None;
+        if let (Some(folder), Some(joins)) = (at, joins_of) {
+            let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+            sheet.previews_mut().know_joins(&folder, joins.clone());
+            let b = &mut sheet.browser;
+            b.set_joins(&folder, joins);
+            if !b.canvas_joins().is_empty() {
+                b.focus = Pane::Canvas;
+            }
+            made_of = Some(folder);
+        }
+        self.overlay = Some(Overlay::SourcesBrowser(Box::new(BrowserOverlay {
+            sheet,
+            made_of,
+        })));
+        ctx.request_repaint();
+    }
+
+    /// **Open the browser on `folder`'s canvas when dovetail proposes joins between its tables**,
+    /// once `folder` is among the open Protocol's sources: by every way in, a folder with a
+    /// proposed join is shown so its joins are accepted before the analyst works on the model
+    /// (`a_folder_with_a_proposed_join_opens_the_browser_on_it_before_adding`). The joins shown
+    /// are the model's between two tables read from the folder that are still dovetail's, not yet
+    /// decided by the analyst. A folder of one table, or whose tables dovetail proposes no join
+    /// between, leaves the browser closed: a join from one of its tables to a table the Protocol
+    /// had before stays a proposal on the model, as a file's join does
+    /// (`a_folder_of_one_table_dropped_on_an_open_protocol_is_added_at_once`).
+    pub(super) fn offer_folder_joins(&mut self, ctx: &egui::Context, folder: &std::path::Path) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let tables: BTreeSet<&str> = model
+            .doc
+            .protocol
+            .sources
+            .tables
+            .iter()
+            .filter(|t| t.file.starts_with(&folder))
+            .map(|t| t.name.as_str())
+            .collect();
+        let joins: Vec<crate::sources_browser::ProposedJoin> = model
+            .doc
+            .model
+            .relationships
+            .iter()
+            .filter(|r| r.meta.decided_by != brightfield_ossie::DecidedBy::Analyst)
+            .filter(|r| tables.contains(r.from.as_str()) && tables.contains(r.to.as_str()))
+            .filter_map(
+                |r| match (r.from_columns.as_slice(), r.to_columns.as_slice()) {
+                    ([from], [to]) => Some(crate::sources_browser::ProposedJoin::new(
+                        (&r.from, from),
+                        (&r.to, to),
+                    )),
+                    _ => None,
+                },
+            )
+            .collect();
+        if joins.is_empty() {
+            return;
+        }
+        self.show_sources_browser(ctx, Some(&folder), Some(joins));
+    }
+
+    /// **What the browser's add asks of the window.** A folder the Protocol was just made of or
+    /// given is among its sources already, so its joins ticked on the canvas are kept in the
+    /// model, as the model pane's Keep keeps one, and those left unticked stay dovetail's
+    /// proposals, as the canvas showed them. Everything else is added to the Protocol with the
+    /// joins accepted, through the open queue, so a draft is asked about first as before any add.
+    pub(super) fn browser_adds(
+        &mut self,
+        ctx: &egui::Context,
+        mut paths: Vec<PathBuf>,
+        mut joins: Vec<crate::own_files::AcceptedJoin>,
+        made_of: Option<PathBuf>,
+    ) {
+        if let Some(folder) = made_of.filter(|f| paths.contains(f)) {
+            paths.retain(|p| *p != folder);
+            for join in std::mem::take(&mut joins) {
+                let name = self.model.as_ref().and_then(|m| {
+                    m.doc
+                        .model
+                        .relationships
+                        .iter()
+                        .find(|r| {
+                            let one = |c: &String| vec![c.clone()];
+                            (r.from == join.left.0
+                                && r.to == join.right.0
+                                && r.from_columns == one(&join.left.1)
+                                && r.to_columns == one(&join.right.1))
+                                || (r.from == join.right.0
+                                    && r.to == join.left.0
+                                    && r.from_columns == one(&join.right.1)
+                                    && r.to_columns == one(&join.left.1))
+                        })
+                        .filter(|r| r.meta.decided_by != brightfield_ossie::DecidedBy::Analyst)
+                        .map(|r| r.name.clone())
+                });
+                if let Some(name) = name {
+                    self.perform_model_action(ctx, crate::model_inspector::ModelAction::Keep(name));
+                }
+            }
+        }
+        if !paths.is_empty() {
+            self.open_queue
+                .push(crate::open_queue::OpenRequest::AddJoined(paths, joins));
+        }
+        ctx.request_repaint();
+    }
+
+    /// `A` over a Protocol with no sources, whose canvas has no spine to answer it, while no
+    /// overlay or text field holds the keys: the browser opens again as Add source… opens it.
+    pub(super) fn browser_key(&mut self, ctx: &egui::Context) {
+        if self.empty_protocol.is_none()
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+        {
+            return;
+        }
+        if self.browser_binding.is_some_and(|t| consume_token(ctx, t)) {
+            self.answered(crate::protocol::OPEN_SOURCES_BROWSER);
+            self.open_sources_browser(ctx);
+        }
+    }
+
+    /// The places the New Protocol sheet offers, in order, while it is open.
+    #[must_use]
+    pub fn new_protocol_places(&self) -> Option<Vec<String>> {
+        match &self.overlay {
+            Some(Overlay::NewProtocol(sheet)) => {
+                Some(sheet.places.iter().map(|p| p.label().to_string()).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Which of the New Protocol sheet's places is chosen, while it is open.
+    #[must_use]
+    pub fn new_protocol_selected(&self) -> Option<usize> {
+        match &self.overlay {
+            Some(Overlay::NewProtocol(sheet)) => Some(sheet.selected),
+            _ => None,
+        }
+    }
+
+    /// Where the New Protocol sheet drew its place `at` on the last frame.
+    #[must_use]
+    pub fn new_protocol_place_rect(&self, at: usize) -> Option<egui::Rect> {
+        match &self.overlay {
+            Some(Overlay::NewProtocol(sheet)) => sheet.rows.get(at).copied(),
+            _ => None,
+        }
+    }
+
+    /// **New Protocol**: ask where to make it, in a sheet listing the Protocols folder, chosen to
+    /// begin with, the groups in it, and Other… for any folder.
+    ///
+    /// In the managed edition before a Protocols folder is granted, the panel asks for it first,
+    /// after the frame, and the sheet opens once it is granted.
+    pub fn ask_new_protocol(&mut self) {
+        let Some(root) = crate::protocols_dir::granted_root() else {
+            if self.can_ask_protocols_folder() {
+                // An ask that stands already asks for the folder, and New Protocol is tried again
+                // once it is answered.
+                if self.protocols_folder_ask.is_some() {
+                    self.raise_protocols_folder_waiting();
+                } else {
+                    self.protocols_folder_ask = Some(ProtocolsFolderThen::NewProtocol);
+                }
+            }
+            return;
+        };
+        let mut places = vec![NewProtocolPlace::Folder {
+            name: NEW_PROTOCOL_ROOT.to_string(),
+            dir: root.clone(),
+        }];
+        for node in crate::door_tree::read(&root) {
+            if let crate::door_tree::Node::Group { name, .. } = node {
+                let dir = root.join(&name);
+                places.push(NewProtocolPlace::Folder { name, dir });
+            }
+        }
+        places.push(NewProtocolPlace::Other);
+        self.overlay = Some(Overlay::NewProtocol(NewProtocolSheet {
+            places,
+            selected: 0,
+            rows: Vec::new(),
+        }));
+    }
+
+    /// Make an empty Protocol in `parent` and open it, as New Protocol does once it is told where:
+    /// it is named `Untitled`, or `Untitled-2` and so on, and is kept at once. A folder the system
+    /// refuses, or one that cannot be written, is said in a banner and nothing opens.
+    pub fn make_new_protocol_in(&mut self, ctx: &egui::Context, parent: &std::path::Path) {
+        match crate::own_files::create_empty(parent) {
+            Ok(protocol) => {
+                let said = format!(
+                    "Made {} in {}",
+                    display_name(&protocol.dir),
+                    parent.display()
+                );
+                self.adopt_empty_protocol(ctx, protocol, said);
+            }
+            Err(e) => {
+                eprintln!("could not make a Protocol in {}: {e}", parent.display());
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new(NEW_PROTOCOL_BANNER),
+                        Severity::Error,
+                        "Could not make the Protocol",
+                    )
+                    .body(e),
+                );
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Take the Protocol `protocol`, which has no sources, into the window in place of what it
+    /// held, and say `said` in a toast. Its canvas says how to add a source, and the window asks
+    /// for the sources browser.
+    pub(super) fn adopt_empty_protocol(
+        &mut self,
+        ctx: &egui::Context,
+        protocol: crate::own_files::OwnProtocol,
+        said: String,
+    ) {
+        self.notifications
+            .dismiss(NotificationId::new("open-data-file"));
+        self.notifications
+            .dismiss(NotificationId::new(NEW_PROTOCOL_BANNER));
+        self.adopt_boot(Boot::empty());
+        let dir = protocol.dir.clone();
+        self.empty_protocol = Some(protocol);
+        self.browser_requested = true;
+        self.remember_own_protocol(&dir, false);
+        // The door lists the Protocol from the moment it is made.
+        self.forget_door_listing();
+        self.toasts.push(Toast::new(Severity::Success, said));
+        self.retitle(ctx);
+        // An empty Protocol shows the sources browser over its empty canvas.
+        self.show_sources_browser(ctx, None, None);
+        ctx.request_repaint();
+    }
+
+    /// Say that sources are added only to Protocols Brightfield made, as an add to any other is
+    /// answered.
+    fn say_sources_refused(&mut self, ctx: &egui::Context) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(ADD_SOURCE_REFUSED_BANNER),
+                Severity::Warning,
+                "Sources were not added",
+            )
+            .body(ADD_SOURCE_REFUSED.to_string()),
+        );
+        ctx.request_repaint();
+    }
+
+    /// **What a drop onto an open Protocol's window asks for.** Data files and folders are added
+    /// to the Protocol as sources, the files of one drop together, through the open queue and
+    /// [`Self::add_sources`], so a lone folder whose tables dovetail proposes joins between opens
+    /// the browser on it. Over a Protocol Brightfield did not make, which takes no sources, the
+    /// drop is refused at once, so a draft is not asked about for an add that cannot happen
+    /// (`a_file_dropped_on_a_protocol_brightfield_did_not_make_is_refused_without_asking`).
+    ///
+    /// A Protocol among them, by its folder, its manifest or an archive of it
+    /// ([`crate::open_queue::protocol_named`]), opens instead, as an open from the picker does,
+    /// with the close question first over a draft. A Protocol is not a source of another, so the
+    /// rest of that drop is not added, and a banner says so.
+    pub(super) fn take_drop_on_protocol(&mut self, ctx: &egui::Context, dropped: Vec<PathBuf>) {
+        use crate::open_queue::OpenRequest;
+        let Some(protocol) = dropped
+            .iter()
+            .find_map(|p| crate::open_queue::protocol_named(p))
+        else {
+            if self.protocol_taking_sources().is_none() {
+                self.say_sources_refused(ctx);
+            } else if let Some(request) = OpenRequest::of_sources(dropped) {
+                self.open_queue
+                    .push_with_how(request, crate::telemetry::events::OpenHow::Drop);
+            }
+            return;
+        };
+        let banner = NotificationId::new(DROP_REST_NOT_ADDED_BANNER);
+        self.notifications.dismiss(banner);
+        let others = dropped.len() - 1;
+        if others > 0 {
+            let (were, them, themselves) = if others == 1 {
+                ("was", "it", "itself")
+            } else {
+                ("were", "them", "themselves")
+            };
+            self.notifications.raise(
+                Notification::new(banner, Severity::Warning, DROP_REST_NOT_ADDED_TITLE).body(
+                    format!(
+                        "{} is a Protocol, which opens on its own rather than as a source. The \
+                         other {others} {were} not added; drop {them} by {themselves} to add \
+                         {them}.",
+                        display_name(&protocol)
+                    ),
+                ),
+            );
+        }
+        self.open_queue.push_with_how(
+            OpenRequest::Path(protocol),
+            crate::telemetry::events::OpenHow::Drop,
+        );
+    }
+
+    /// **Add what `paths` hold to the open Protocol as sources**, together, kept at once. Asked
+    /// for through [`Self::take_or_ask`], which asks the close question first over a draft, since
+    /// the canvas is replaced. The first sources name a Protocol New Protocol made, unless the
+    /// analyst has named it, and its folder is renamed; one source shows its grid and dashboard,
+    /// and a second shows the model.
+    ///
+    /// With the door showing, `paths` open as a new Protocol, as an open of them would. Sources
+    /// are added only to Protocols Brightfield made; over any other, a banner says so and nothing
+    /// is added. A Protocol whose folder has gone says so, as every write into it does.
+    ///
+    /// `joins` are those the analyst accepted in the sources browser, written into the model as
+    /// the analyst's. An add that did not come from the browser (`None`), of one folder whose
+    /// tables dovetail proposes joins between, opens the browser on that folder's canvas once the
+    /// folder is added, so the analyst can accept them before working on the model
+    /// ([`Self::offer_folder_joins`]).
+    pub(super) fn add_sources(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &[PathBuf],
+        joins: Option<&[crate::own_files::AcceptedJoin]>,
+        how: crate::telemetry::events::OpenHow,
+    ) {
+        let Some(first) = paths.first() else {
+            return;
+        };
+        // On the door nothing is open to add to: going Home lets go of the Protocol that was open.
+        if self.front_door_is_live() {
+            let installed = self
+                .installed_extensions
+                .clone()
+                .unwrap_or_else(crate::data_file::installed_extensions);
+            self.open_paths_knowing_how(ctx, paths.to_vec(), &installed, how);
+            return;
+        }
+        let held = self
+            .empty_protocol
+            .clone()
+            .or_else(|| self.own_protocol.clone())
+            .or_else(|| self.model.as_ref().map(|m| m.doc.protocol.clone()));
+        let chosen = first.to_string_lossy().into_owned();
+        let Some(mut protocol) = held else {
+            self.say_sources_refused(ctx);
+            return;
+        };
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return;
+        }
+        if self.run_outstanding() {
+            self.say_open_failed(
+                ctx,
+                &chosen,
+                "A run is writing into the Protocol's folder. Add the source once it finishes."
+                    .to_string(),
+            );
+            return;
+        }
+        if self.open_writing() {
+            self.say_open_failed(ctx, &chosen, OPEN_WRITING.to_string());
+            return;
+        }
+        let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
+            self.say_open_failed(
+                ctx,
+                &chosen,
+                "no runner to run its Protocol with".to_string(),
+            );
+            return;
+        };
+        let was = protocol.dir.clone();
+        let canonical = was.canonicalize().ok();
+        let discoverer = crate::discovery::Dovetail::new(&runner);
+        let added = crate::own_files::add_sources_with(
+            &mut protocol,
+            paths,
+            joins.unwrap_or_default(),
+            &runner,
+            &discoverer,
+        );
+        let added = match added {
+            Ok(added) => added,
+            Err(e) => {
+                self.say_open_failed(ctx, &chosen, e);
+                return;
+            }
+        };
+        self.notifications
+            .dismiss(NotificationId::new(ADD_SOURCE_REFUSED_BANNER));
+        // The first sources renamed the folder: what remembers the Protocol follows it.
+        if protocol.dir != was {
+            let layout = self.layout.live_mut();
+            layout.repoint(&was, &protocol.dir);
+            if let Some(canonical) = canonical.filter(|c| *c != was) {
+                layout.repoint(&canonical, &protocol.dir);
+            }
+            self.forget_door_listing();
+        }
+        // The window holds the Protocol as it now is before opening its canvas, so an open that
+        // fails leaves it holding the Protocol on disk, not the one from before the add.
+        if self.empty_protocol.is_some() {
+            self.empty_protocol = Some(protocol.clone());
+        } else if self.own_protocol.is_some() {
+            self.own_protocol = Some(protocol.clone());
+        }
+        self.notifications
+            .dismiss(NotificationId::new(NOT_FOLLOWED_BANNER));
+        self.say_not_followed(&Move::Rename(display_name(&protocol.dir)), &added.warnings);
+        let name = display_name(&protocol.dir);
+        if let Some(why) = &added.not_named {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(NOT_NAMED_BANNER),
+                    Severity::Warning,
+                    format!("{name} kept its name"),
+                )
+                .body(format!(
+                    "The sources were added, but {name} could not be renamed after them: {why}. \
+                     Rename it when you like."
+                )),
+            );
+        }
+        if protocol.sources.tables.len() > 1 {
+            self.open_model_pane_with(ctx, protocol, runner, true, false);
+        } else {
+            match crate::data_file::open_one_table(&protocol) {
+                Ok(opened) => {
+                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
+                }
+                Err(e) => {
+                    self.say_open_failed(ctx, &chosen, e);
+                    return;
+                }
+            }
+        }
+        for path in paths {
+            self.telemetry_open_how = how;
+            self.record_telemetry_file_opened(path);
+        }
+        let what = if paths.len() > 1 {
+            format!("{} and {} more", display_name(first), paths.len() - 1)
+        } else {
+            display_name(first)
+        };
+        self.toasts.push(Toast::new(
+            Severity::Success,
+            format!("Added {what} to {name}"),
+        ));
+        self.retitle(ctx);
+        if let ([folder], None) = (paths, joins) {
+            if folder.is_dir() {
+                self.offer_folder_joins(ctx, folder);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// **Select the source `table` on the spine**: the canvas shows that table's grid and
+    /// dashboard. Over the model, its rows open in the grid with the model kept behind them; a
+    /// Protocol of one source shows its table's already. Answers whether the table is shown.
+    pub fn select_source(&mut self, ctx: &egui::Context, table: &str) -> bool {
+        if self.model.is_some() {
+            return self.open_model_in_grid(
+                ctx,
+                &brightfield_render::model_scene::Selection::Dataset(table.to_string()),
+            );
+        }
+        self.own_protocol
+            .as_ref()
+            .is_some_and(|p| p.sources.tables.iter().any(|t| t.name == table))
+    }
+
+    /// Cmd+N: New Protocol's question, where to make it, from anywhere in the window. No overlay
+    /// may own the keyboard.
+    pub(super) fn new_protocol_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self
+            .new_protocol_binding
+            .is_some_and(|t| consume_token(ctx, t))
+        {
+            self.answered(NEW_PROTOCOL);
+            self.ask_new_protocol();
+            ctx.request_repaint();
+        }
+    }
+}
