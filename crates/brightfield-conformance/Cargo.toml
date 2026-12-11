@@ -14,7 +14,6 @@ serde = { workspace = true }
 serde_yaml = { workspace = true }
 thiserror = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
-sqlparser = { workspace = true }
 
 # No miette — library boundary discipline inherited from brightfield-spec.
 

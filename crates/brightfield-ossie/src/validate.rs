@@ -37,7 +37,7 @@ pub fn validate(yaml: &str) -> Vec<SchemaIssue> {
     validator()
         .iter_errors(&instance)
         .map(|e| SchemaIssue {
-            path: e.instance_path.to_string(),
+            path: e.instance_path().to_string(),
             message: e.to_string(),
         })
         .collect()

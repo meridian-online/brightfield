@@ -273,10 +273,13 @@ impl Window {
     }
 
     /// Drive frames until a run the last click started has landed, then
-    /// settle. A start that needs no run returns at once.
+    /// settle. A start that needs no run returns at once. A shipped start's
+    /// panel tables reload on a worker after its run, and the start is
+    /// recorded as landed only once that reload finishes, so the wait covers
+    /// the reload too.
     fn land_the_run(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while self.app.run_outstanding() {
+        while self.app.run_outstanding() || self.app.panel_tiles_reloading() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the start's run never landed"

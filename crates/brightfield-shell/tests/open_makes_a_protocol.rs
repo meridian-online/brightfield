@@ -1068,6 +1068,51 @@ fn reloading_the_data_rereads_the_analysts_file() {
     assert!(win.app.own_protocol().is_some());
 }
 
+/// A reload whose load step's SQL file the system refuses says the one refusal sentence, not the
+/// OS's `Permission denied (os error 13)` text.
+#[cfg(unix)]
+#[test]
+fn reloading_with_a_refused_load_step_file_says_the_refusal_sentence() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = input("reload-refused");
+    let csv = folder.join("reload_refused.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+    let mut win = Window::new();
+    win.open(&csv);
+    assert_eq!(rows_shown(&win), 240, "{}", win.said());
+
+    let protocol = win.app.own_protocol().expect("a Protocol").dir.clone();
+    let load = std::fs::read_dir(protocol.join("models"))
+        .expect("the models folder")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("01_load") && n.ends_with(".sql"))
+        })
+        .expect("a load step's SQL file");
+    let original = std::fs::metadata(&load).expect("metadata").permissions();
+    std::fs::set_permissions(&load, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(&load).is_ok() {
+        std::fs::set_permissions(&load, original).expect("restore");
+        eprintln!("this process ignores file permissions; the read cannot be refused");
+        return;
+    }
+
+    let ctx = win.ctx.clone();
+    win.app.reload_data_file(&ctx);
+    win.frame();
+    std::fs::set_permissions(&load, original).expect("restore");
+
+    let said = win.said();
+    assert!(
+        said.contains("The system refused") && said.contains("01_load_reload_refused.sql"),
+        "the refusal is one sentence naming the file: {said}"
+    );
+    assert!(!said.contains("os error"), "no raw OS text: {said}");
+}
+
 #[test]
 fn reloading_over_a_draft_asks_the_close_question_first() {
     use brightfield_shell::overlays::RELOAD_QUESTION_TITLE;

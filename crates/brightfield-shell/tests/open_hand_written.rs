@@ -1163,6 +1163,32 @@ fn grid_rows(win: &Window) -> Option<u64> {
     win.app.chart_doc().grid_drawn().map(|drawn| drawn.rows)
 }
 
+/// **A held table of a hand-written Protocol offers no column format**: its rows are a temporary
+/// copy, whose record would be deleted with it, so a format chosen there could not be kept.
+#[test]
+fn a_held_table_offers_no_column_format() {
+    let (_held, _root) = isolate("a_held_table_offers_no_column_format");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    win.app.chart_doc_mut().select_column("amount");
+    win.settle();
+    assert!(
+        win.app
+            .chart_doc()
+            .selected_column()
+            .is_some_and(|c| c.column == "amount"),
+        "amount is selected"
+    );
+    assert_eq!(win.app.inspector_format().get(), None);
+}
+
 #[test]
 fn a_run_from_the_window_reads_the_held_table_again() {
     let (_held, _root) = isolate("a_run_reads_the_held_table_again");

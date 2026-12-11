@@ -127,6 +127,7 @@ pub mod chart_item;
 pub mod chart_kinds;
 pub mod chart_picture;
 pub mod chart_rename;
+pub mod column_format;
 pub mod column_header;
 pub mod column_list;
 pub mod column_order;

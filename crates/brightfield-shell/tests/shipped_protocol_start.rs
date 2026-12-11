@@ -781,7 +781,10 @@ fn a_running_start_says_what_it_fetches_and_offers_no_run() {
     let tiles_run: Vec<_> = win
         .placed
         .iter()
-        .filter(|(at, t)| (t == "Run" || t.starts_with("Run ")) && !title_run.contains_rect(*at))
+        // The console's own "Run log" tab label is not a tile control.
+        .filter(|(at, t)| {
+            (t == "Run" || t.starts_with("Run ")) && t != "Run log" && !title_run.contains_rect(*at)
+        })
         .collect();
     assert!(
         tiles_run.is_empty(),

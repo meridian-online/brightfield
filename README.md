@@ -484,7 +484,7 @@ the caller's argv, so it is switched off). `brightfield-protocol` and `brightfie
 both inherit that one entry; the shell adds the `cli` feature to run a Protocol as a child
 process. Treat every bump as potentially breaking and move deliberately.
 
-**The sqlparser fork.** arc parses SQL with its own fork of sqlparser 0.55, which arcform publishes as `arcform-sqlparser`. arcform declares it as a path dependency inside its own repo, so Cargo.lock resolves it from the arc git rev and this workspace carries no `[patch.crates-io]` for it. The workspace's own newer `sqlparser` keeps coming from crates.io too. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
+**One sqlparser.** arc parses SQL with crates.io `sqlparser`, and the workspace's own `sqlparser` entry is held on the same version, so Cargo.lock resolves one sqlparser for both. When an arc bump moves its sqlparser, move the workspace entry with it in the same change. The upstream package is named `arcform`; the root entry says `package = "arcform"` so the crate stays `arc` in this workspace's source.
 
 **To bump the pin**, move two things in lockstep, in one commit:
 

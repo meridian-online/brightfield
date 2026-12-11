@@ -190,6 +190,11 @@ fn relationship<'a>(m: &'a Model, name: &str) -> Option<&'a brightfield_ossie::R
 #[test]
 fn o_opens_the_sheet_with_the_models_joins() {
     let mut win = Window::over_retail();
+    // Over several sources the command is available.
+    assert_eq!(
+        win.app.availability_of("organise-joins"),
+        Some(brightfield_keys::Availability::Available)
+    );
     win.o();
     assert_eq!(win.app.open_overlay(), Some("organise-joins"));
     let rows = win.rows();
@@ -313,15 +318,6 @@ fn several_changes_land_together_with_one_save() {
     );
 }
 
-#[test]
-fn o_over_one_table_opens_nothing_and_says_why() {
-    let mut win = Window::over_one_table();
-    let toasts = win.app.toasts().len();
-    win.o();
-    assert_eq!(win.app.open_overlay(), None);
-    assert!(win.app.toasts().len() > toasts, "nothing said why");
-}
-
 /// Over one source the command is missing the two sources it declares it
 /// needs, and says so in that sentence; `o` there toasts and leaves the card shut.
 /// The toast layer does not give its text back, so that the toast's words are
@@ -338,12 +334,6 @@ fn organising_one_source_says_the_declared_sentence() {
     win.o();
     assert_eq!(win.app.open_overlay(), None);
     assert_eq!(win.app.toasts().len(), toasts + 1, "one toast says why");
-    // Over several sources it is available.
-    let retail = Window::over_retail();
-    assert_eq!(
-        retail.app.availability_of("organise-joins"),
-        Some(brightfield_keys::Availability::Available)
-    );
 }
 
 #[test]

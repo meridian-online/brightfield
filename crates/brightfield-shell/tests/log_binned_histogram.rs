@@ -298,8 +298,15 @@ width: 640
 height: 400
 "#;
 
-fn symlog_37_observations() -> PathBuf {
-    let path = scratch().join("rect-bin-count-symlog.yaml");
+/// Write [`SYMLOG_37`] to a fixture file of the caller's own, named by `name`.
+///
+/// Each test passes a different name. Under `cargo test` the tests in this
+/// file run as threads of one process, in [`scratch`]'s one folder, so one
+/// fixed file name would let a test truncate and rewrite the document while
+/// another test's `compose_spec` is reading it, and that read then finds no
+/// marks to draw.
+fn symlog_37_observations(name: &str) -> PathBuf {
+    let path = scratch().join(format!("rect-bin-count-symlog-{name}.yaml"));
     std::fs::write(&path, SYMLOG_37).expect("write fixture");
     path
 }
@@ -348,7 +355,7 @@ fn symlog_37_bin_edge_pixel(scale: &Scale, k: usize) -> f64 {
 
 #[test]
 fn a_symlog_axis_bins_the_column_in_symlog_space() {
-    let (symlog, png) = compose_and_capture(&symlog_37_observations(), "symlog.png");
+    let (symlog, png) = compose_and_capture(&symlog_37_observations("bins"), "symlog.png");
 
     let symlog_x = x_scale(&symlog);
     assert!(
@@ -417,7 +424,7 @@ fn a_symlog_axis_bins_the_column_in_symlog_space() {
 /// decade it is.
 #[test]
 fn a_symlog_axis_is_ticked_at_the_signed_decades() {
-    let (symlog, _) = compose_and_capture(&symlog_37_observations(), "symlog-ticks.png");
+    let (symlog, _) = compose_and_capture(&symlog_37_observations("ticks"), "symlog-ticks.png");
     let scale = x_scale(&symlog);
     assert!(
         matches!(scale, Scale::Symlog { .. }),

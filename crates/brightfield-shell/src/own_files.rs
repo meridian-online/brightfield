@@ -135,7 +135,7 @@ fn write_of(parent: &Path, named: &Path, sources: SourceSet) -> Result<OwnProtoc
             let step = load_step(&table.name);
             let file = format!("models/01_{step}.sql");
             let sql = format!("{}\n", sources::load_sql(table, &dir));
-            std::fs::write(dir.join(&file), sql).map_err(|e| format!("{file}: {e}"))?;
+            std::fs::write(dir.join(&file), sql).map_err(|e| step_file_error(&dir, &file, &e))?;
             let _ = writeln!(manifest, "  - name: {step}\n    sql: {file}");
             let _ = writeln!(manifest, "    produces:\n      - raw_{}", table.name);
         }
@@ -413,7 +413,7 @@ pub fn add_sources_with(
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            std::fs::write(&to, sql).map_err(|e| format!("{file}: {e}"))?;
+            std::fs::write(&to, sql).map_err(|e| step_file_error(&next.dir, &file, &e))?;
             steps.insert(
                 at,
                 serde_yaml::from_str(&format!(
@@ -958,7 +958,7 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
             ),
         ] {
             std::fs::write(p.dir.join(&file), format!("{sql};\n"))
-                .map_err(|e| format!("{file}: {e}"))?;
+                .map_err(|e| step_file_error(&p.dir, &file, &e))?;
             written.insert(file.clone());
             steps.insert(
                 at,
@@ -1720,7 +1720,8 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::copy(dir.join(file), &to).map_err(|e| format!("{file}: {e}"))?;
+        let from = dir.join(file);
+        std::fs::copy(&from, &to).map_err(|e| step_file_error(dir, file, &e))?;
     }
     let loads_only = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?;
     let at = scratch.path().join("arcform.yaml");
@@ -1736,6 +1737,14 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
     forget_after_loads(&p)?;
     profile(&mut p)?;
     Ok(p)
+}
+
+/// A failed read or write of the step file `file` (relative to the Protocol folder `dir`), named by
+/// its absolute path so a refusal in the text is read as one by [`crate::refusal::refusal_in_engine_text`].
+fn step_file_error(dir: &Path, file: &str, e: &std::io::Error) -> String {
+    let at = dir.join(file);
+    let at = std::path::absolute(&at).unwrap_or(at);
+    format!("{}: {e}", at.display())
 }
 
 /// Forget arc's record of each step other than a load succeeding, so the next run runs them over

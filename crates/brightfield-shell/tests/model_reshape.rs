@@ -598,7 +598,10 @@ fn count_tables(dir: &Path, names: &[&str]) -> Vec<bool> {
 
 #[test]
 fn a_combination_gets_one_silver_table_and_its_parts_none() {
-    let (protocol, _) = combined("combination", false);
+    let (protocol, model) = combined("combination", false);
+    // A part is not materialised; the combination is.
+    assert!(!model_inspector::materialised(&model, "a"));
+    assert!(model_inspector::materialised(&model, "ab"));
     assert_eq!(
         count_tables(&protocol.dir, &["ab", "ab__failed", "a", "b"]),
         [true, true, false, false]
@@ -643,13 +646,6 @@ fn a_combination_that_leaves_the_model_loses_its_table() {
         count_tables(&protocol.dir, &["ab", "ab__failed"]),
         [false, false]
     );
-}
-
-#[test]
-fn a_part_is_not_materialised() {
-    let (_, model) = combined("combination-parts", false);
-    assert!(!model_inspector::materialised(&model, "a"));
-    assert!(model_inspector::materialised(&model, "ab"));
 }
 
 #[test]

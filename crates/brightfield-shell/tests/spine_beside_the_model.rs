@@ -137,9 +137,19 @@ const LISTED_TABLES: [&str; 2] = ["loyalty_visits", "customers"];
 const PROPOSED_JOIN: &str = "customer_segments_customers";
 const PROPOSED_TABLE: &str = "customer_segments";
 
+/// The checks that only read the window the retail fixture opens to, run over one window, since
+/// each open runs the fixture's written model: the spine model first, drawn beside the pane, its
+/// rows named controls, and the pane an open place above it.
 #[test]
-fn the_model_pane_holds_its_protocols_spine_model_first() {
+fn the_model_pane_draws_its_spine_beside_it() {
     let win = Window::over_fixture();
+    the_model_pane_holds_its_protocols_spine_model_first(&win);
+    a_protocol_of_several_sources_draws_its_spine_beside_the_model(&win);
+    the_spine_rows_beside_the_model_are_named_controls(&win);
+    the_model_pane_is_an_open_place_above_its_spine(&win);
+}
+
+fn the_model_pane_holds_its_protocols_spine_model_first(win: &Window) {
     let rows = win.rows();
     let model = rows
         .iter()
@@ -273,9 +283,7 @@ impl Window {
     }
 }
 
-#[test]
-fn a_protocol_of_several_sources_draws_its_spine_beside_the_model() {
-    let win = Window::over_fixture();
+fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) {
     let drawn = win.app.spine_rows();
     let at = |label: &str| {
         drawn
@@ -331,18 +339,6 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model() {
     assert!(expected > 0);
 }
 
-#[test]
-fn a_click_on_a_tables_row_opens_its_grid_and_keeps_the_spine() {
-    let mut win = Window::over_fixture();
-    let row = win.drawn_row("customers");
-    assert!(row.control, "the table's row is not a control");
-    win.click(row.rect.center());
-    assert!(win.app.chart_doc().grid_drawn().is_some(), "no grid opened");
-    assert!(win.app.model_pane().is_some(), "the model pane was let go");
-    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
-    assert_eq!(win.app.model_grid_table(), Some("customers"));
-}
-
 /// The labels of the spine's rows as drawn, the head row first, without the column outline the
 /// grid's table adds below them.
 fn spine_labels(win: &Window, count: usize) -> Vec<String> {
@@ -355,12 +351,17 @@ fn spine_labels(win: &Window, count: usize) -> Vec<String> {
 }
 
 #[test]
-fn the_spine_stays_the_protocols_while_a_table_is_in_the_grid() {
+fn a_click_on_a_tables_row_opens_its_grid_and_keeps_the_spine() {
     let mut win = Window::over_fixture();
     let before = win.app.spine_rows().to_vec();
     let row = win.drawn_row("customers");
+    assert!(row.control, "the table's row is not a control");
     win.click(row.rect.center());
-    assert!(win.app.is_model_behind_grid());
+    assert!(win.app.chart_doc().grid_drawn().is_some(), "no grid opened");
+    assert!(win.app.model_pane().is_some(), "the model pane was let go");
+    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
+    assert_eq!(win.app.model_grid_table(), Some("customers"));
+    // The spine stays the Protocol's while the table is in the grid.
     let after = spine_labels(&win, before.len());
     let was: Vec<String> = before.iter().map(|r| r.label.clone()).collect();
     assert_eq!(after, was, "the rows changed when the grid opened");
@@ -500,9 +501,7 @@ fn a_collapsed_navigator_beside_the_model_records_no_rows() {
     assert!(!win.app.spine_rows().is_empty(), "the rows did not return");
 }
 
-#[test]
-fn the_spine_rows_beside_the_model_are_named_controls() {
-    let win = Window::over_fixture();
+fn the_spine_rows_beside_the_model_are_named_controls(win: &Window) {
     for table in LISTED_TABLES {
         let row = win.drawn_row(table);
         assert!(
@@ -1182,10 +1181,8 @@ fn close_key(win: &mut Window) {
     win.frame(Vec::new());
 }
 
-#[test]
-fn the_model_pane_is_an_open_place_above_its_spine() {
-    let win = Window::over_fixture();
-    assert_eq!(place_labels(&win), ["Protocol \u{b7} Model"]);
+fn the_model_pane_is_an_open_place_above_its_spine(win: &Window) {
+    assert_eq!(place_labels(win), ["Protocol \u{b7} Model"]);
     assert_eq!(
         win.app.open_model_places().map(|p| p.places().to_vec()),
         Some(vec![brightfield_shell::spine::ModelPlace::Model])
