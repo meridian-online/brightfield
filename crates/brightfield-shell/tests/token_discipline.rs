@@ -102,6 +102,29 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// A source file's path as the scan and the allowlists name it: from the
+/// crate's folder, with `/` between its parts.
+fn rel_of(manifest: &str, file: &Path) -> String {
+    file.strip_prefix(manifest)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `src/window.rs` and each file under `src/window/`, as [`rel_of`] names
+/// them: the files the window's code is in.
+fn window_family() -> Vec<String> {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let mut files = vec![Path::new(manifest).join("src/window.rs")];
+    rs_files(&Path::new(manifest).join("src/window"), &mut files);
+    let family: Vec<String> = files.iter().map(|file| rel_of(manifest, file)).collect();
+    assert!(
+        family.len() > 1 && family.iter().any(|rel| rel == "src/window.rs"),
+        "found no window modules under {manifest}/src/window: {family:?}"
+    );
+    family
+}
+
 fn is_hex(b: u8) -> bool {
     b.is_ascii_hexdigit()
 }
@@ -238,10 +261,12 @@ fn a_second_hand_rolled_overlay_in_the_shelf_is_still_a_violation() {
              than the one call it was written for"
         );
     }
-    assert!(
-        !allowed(OVERLAY_ALLOW, "src/window.rs", sanctioned),
-        "the allowlist admits the card's line in another file"
-    );
+    for rel in window_family() {
+        assert!(
+            !allowed(OVERLAY_ALLOW, &rel, sanctioned),
+            "the allowlist admits the card's line in another file, {rel}"
+        );
+    }
 }
 
 /// **The statement form is sanctioned by its id, as the shelf's card is.**
@@ -264,29 +289,42 @@ fn a_second_hand_rolled_overlay_beside_the_statement_form_is_still_a_violation()
              is wider than the one call it was written for"
         );
     }
-    assert!(
-        !allowed(OVERLAY_ALLOW, "src/window.rs", sanctioned),
-        "the allowlist admits the form's line in another file"
-    );
+    for rel in window_family() {
+        assert!(
+            !allowed(OVERLAY_ALLOW, &rel, sanctioned),
+            "the allowlist admits the form's line in another file, {rel}"
+        );
+    }
 }
 
-/// **`window.rs` has no sanctioned hand-rolled overlays.** The sources browser sheet moved onto
-/// `meridian-egui`'s `ModalLayer` (`ModalWidth::Sheet`), and the restricted-Protocol trust band
-/// and missing-pack band moved inline into the canvas (with the folder list in `Popover::show`),
-/// so neither their retired constructions nor any new hand-rolled overlay in `window.rs` is
-/// admitted by `OVERLAY_ALLOW`.
+/// **The window's files have no sanctioned hand-rolled overlay.** The sources browser sheet moved
+/// onto `meridian-egui`'s `ModalLayer` (`ModalWidth::Sheet`), and the restricted-Protocol trust
+/// band and missing-pack band moved inline into the canvas (with the folder list in
+/// `Popover::show`). This asks two things of `src/window.rs` and of the files under
+/// `src/window/`, since the window's code is in those files: that `OVERLAY_ALLOW` has no entry
+/// whose path suffix is one of them, and that it admits neither the retired sheet and band nor
+/// two constructions like them there.
 #[test]
-fn window_rs_allows_no_hand_rolled_overlays() {
-    for line in [
-        r#"                let shown = egui::Modal::new(egui::Id::new("bf-overlay-sources-browser"))"#,
-        r#"    egui::Area::new(egui::Id::new("bf-restricted-band"))"#,
-        r#"                let shown = egui::Modal::new(egui::Id::new("bf-overlay-other-sheet"))"#,
-        r#"    egui::Window::new("bf-restricted-band")"#,
-    ] {
-        assert!(
-            !allowed(OVERLAY_ALLOW, "src/window.rs", line),
-            "the allowlist still admits `{line}` in window.rs after migration onto meridian-egui"
-        );
+fn the_window_files_allow_no_hand_rolled_overlays() {
+    for rel in window_family() {
+        for (suffix, needle, _why) in OVERLAY_ALLOW {
+            assert!(
+                !rel.ends_with(suffix),
+                "the allowlist has an entry for {rel} (`{needle}`), and the window's files \
+                 have no sanctioned hand-rolled overlay"
+            );
+        }
+        for line in [
+            r#"                let shown = egui::Modal::new(egui::Id::new("bf-overlay-sources-browser"))"#,
+            r#"    egui::Area::new(egui::Id::new("bf-restricted-band"))"#,
+            r#"                let shown = egui::Modal::new(egui::Id::new("bf-overlay-other-sheet"))"#,
+            r#"    egui::Window::new("bf-restricted-band")"#,
+        ] {
+            assert!(
+                !allowed(OVERLAY_ALLOW, &rel, line),
+                "the allowlist still admits `{line}` in {rel} after migration onto meridian-egui"
+            );
+        }
     }
 }
 
@@ -303,11 +341,7 @@ fn the_shell_spells_no_colour_or_box_model_as_a_raw_literal() {
 
     let mut violations = Vec::new();
     for file in &files {
-        let rel = file
-            .strip_prefix(manifest)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = rel_of(manifest, file);
         let text = fs::read_to_string(file).expect("source file is UTF-8");
         for (n, line) in text.lines().enumerate() {
             // Token discipline governs code, not prose. A comment that *names* a
