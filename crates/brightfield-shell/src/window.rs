@@ -3115,7 +3115,9 @@ pub use grants::{
     GRANT_WAITING_BANNER, NEEDS_GRANT_BANNER, NEEDS_GRANT_TITLE, NO_PROTOCOLS_FOLDER_BANNER,
     PROTOCOLS_FOLDER_OUT_OF_REACH_BANNER,
 };
-use grid_pane::{draw_canvas_grid_pane, read_grid_view};
+use grid_pane::{
+    draw_canvas_grid_pane, read_grid_view, GridChoices, GridContent, GridPaneFrame, GridViewState,
+};
 pub use grid_pane::{
     unheld_grid_headline, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION, UNHELD_NEWER_BRIGHTFIELD,
     UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
@@ -3429,25 +3431,35 @@ mod tests {
         let _ = ctx.run_ui(raw, |ui| {
             let (panes, _, _) = draw_canvas_grid_pane(
                 ui,
-                ui.max_rect(),
+                GridPaneFrame {
+                    rect: ui.max_rect(),
+                    title: "Grid \u{b7} preview_step",
+                    head: None,
+                },
                 &mut app.charts,
-                &table,
-                true,
-                None,
-                &ws,
-                Mode::Light,
-                None,
-                "Grid \u{b7} preview_step",
-                crate::app::GridLayout::Rows,
-                crate::app::GridScale::Auto,
-                crate::app::GridSort::default(),
-                &mut side_scroll,
+                GridContent {
+                    table: &table,
+                    has_preview: true,
+                    preview_source: None,
+                    offer_switches: true,
+                },
+                canvas_panes::PaneContext {
+                    ws: &ws,
+                    mode: Mode::Light,
+                    focused: None,
+                    requests: &mut requests,
+                    affordances: &mut affordances,
+                },
+                GridViewState {
+                    choices: GridChoices {
+                        layout: crate::app::GridLayout::Rows,
+                        scale: crate::app::GridScale::Auto,
+                        sort: crate::app::GridSort::default(),
+                    },
+                    scroll: &mut side_scroll,
+                    open_columns: &mut open_columns,
+                },
                 &mut side_list_drawn,
-                &mut open_columns,
-                true,
-                None,
-                &mut requests,
-                &mut affordances,
             );
             panes_out = Some(panes);
         });

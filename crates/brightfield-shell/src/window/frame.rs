@@ -26,17 +26,18 @@ use crate::protocol::{
 use super::canvas_panes::{
     advance_pane_scroll, canvas_head, drag_canvas_split, draw_canvas_chart_pane,
     draw_canvas_pane_group, draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas,
-    draw_protocol_pane, empty_canvas_words, pane_header_of, with_canvas_banner, CanvasHeader,
-    PaneChromeContext, PaneContext,
+    draw_protocol_pane, empty_canvas_words, pane_header_of, with_canvas_banner, CanvasGroup,
+    CanvasHeader, PaneChromeContext, PaneContext,
 };
 use super::columns_pane::{
     build_charts_placements, columns_pane_profiles, draw_charts_columns_pane,
     draw_list_columns_pane, draw_preview_columns_pane, draw_transposed_pane_group,
-    list_rehomed_and_placements, transposed_row_count, wide_hero_placements_for, PreparedList,
+    list_rehomed_and_placements, transposed_row_count, wide_hero_placements_for, ColumnsPlace,
+    PreparedList, TransposedRows,
 };
 use super::grid_pane::{
     draw_grid_header_switches, draw_sample_band, draw_unheld_pane, grid_pane_body,
-    grid_trailing_reserve, grid_trailing_room, UnheldGrid,
+    grid_trailing_reserve, grid_trailing_room, UnheldGrid, UnheldNode,
 };
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
@@ -44,9 +45,9 @@ use super::{
     is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id, preview_run,
     rail_collapse, rail_collapsed, rail_default, rail_min, region_panes, request_paths,
     ribbon_row_ui, steps_tab_is_active, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes,
-    InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move, Overlay,
-    ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity, TopBar, HERO_PLOT, NAVIGATOR_DOOR_NAME,
-    PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
+    GridChoices, GridContent, GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs,
+    Leaving, MeridianApp, Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity,
+    TopBar, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -1739,9 +1740,11 @@ impl MeridianApp {
                                 let (panes, asked) = draw_unheld_pane(
                                     ui,
                                     ui.max_rect(),
-                                    label,
-                                    *activity,
-                                    says,
+                                    UnheldNode {
+                                        label,
+                                        activity: *activity,
+                                        says,
+                                    },
                                     &mut head,
                                     &mut requests,
                                     mode,
@@ -1882,29 +1885,36 @@ impl MeridianApp {
                                         }
                                         draw_list_columns_pane(
                                             ui,
-                                            egui::Rect::NOTHING,
-                                            grid_body.min,
-                                            grid_body,
-                                            rows_body,
-                                            from_x,
-                                            hero_w,
+                                            ColumnsPlace {
+                                                first_body: egui::Rect::NOTHING,
+                                                laid_min: grid_body.min,
+                                                laid_clip: grid_body,
+                                                pane_area: rows_body,
+                                                from_x,
+                                                hero_w,
+                                                scroll: canvas_scroll,
+                                            },
                                             charts,
-                                            ws,
+                                            PaneContext {
+                                                ws,
+                                                mode,
+                                                focused,
+                                                requests: &mut requests,
+                                                affordances,
+                                            },
                                             CHART,
-                                            mode,
-                                            focused,
-                                            canvas_scroll,
-                                            grid_scale,
-                                            grid_sort,
+                                            GridChoices {
+                                                layout: drawn_layout,
+                                                scale: grid_scale,
+                                                sort: grid_sort,
+                                            },
                                             PreparedList {
                                                 columns: &columns,
                                                 plan: &plan,
                                                 rehomed,
+                                                open_columns,
+                                                brush_enabled: true,
                                             },
-                                            open_columns,
-                                            true,
-                                            &mut requests,
-                                            affordances,
                                         )
                                     } else {
                                         let tiled_count =
@@ -1960,23 +1970,30 @@ impl MeridianApp {
                                         }
                                         draw_charts_columns_pane(
                                             ui,
-                                            egui::Rect::NOTHING,
-                                            grid_body.min,
-                                            grid_body,
-                                            rows_body,
-                                            from_x,
-                                            hero_w,
+                                            ColumnsPlace {
+                                                first_body: egui::Rect::NOTHING,
+                                                laid_min: grid_body.min,
+                                                laid_clip: grid_body,
+                                                pane_area: rows_body,
+                                                from_x,
+                                                hero_w,
+                                                scroll: canvas_scroll,
+                                            },
                                             charts,
-                                            ws,
+                                            PaneContext {
+                                                ws,
+                                                mode,
+                                                focused,
+                                                requests: &mut requests,
+                                                affordances,
+                                            },
                                             CHART,
-                                            mode,
-                                            focused,
-                                            canvas_scroll,
-                                            grid_scale,
-                                            grid_sort,
+                                            GridChoices {
+                                                layout: drawn_layout,
+                                                scale: grid_scale,
+                                                sort: grid_sort,
+                                            },
                                             &columns,
-                                            &mut requests,
-                                            affordances,
                                         )
                                     };
                                     if let Some(next) =
@@ -2028,17 +2045,23 @@ impl MeridianApp {
                                     let (panes, picked, picked_scale, picked_sort) =
                                         draw_preview_columns_pane(
                                             ui,
-                                            body,
+                                            GridPaneFrame {
+                                                rect: body,
+                                                title: &grid_title,
+                                                head: (!grid_typed).then_some(&mut head),
+                                            },
                                             charts,
                                             mode,
-                                            &grid_title,
-                                            drawn_layout,
-                                            grid_scale,
-                                            grid_sort,
-                                            &mut canvas_scroll,
-                                            open_columns,
+                                            GridViewState {
+                                                choices: GridChoices {
+                                                    layout: drawn_layout,
+                                                    scale: grid_scale,
+                                                    sort: grid_sort,
+                                                },
+                                                scroll: &mut canvas_scroll,
+                                                open_columns,
+                                            },
                                             preview_source.as_ref(),
-                                            (!grid_typed).then_some(&mut head),
                                             &mut requests,
                                         );
                                     canvas_panes = panes;
@@ -2076,25 +2099,35 @@ impl MeridianApp {
                                         node_grid_open_columns.entry(node_key).or_default();
                                     let (panes, picked, picked_sort) = draw_canvas_grid_pane(
                                         ui,
-                                        body,
+                                        GridPaneFrame {
+                                            rect: body,
+                                            title: &grid_title,
+                                            head: (!grid_typed).then_some(&mut head),
+                                        },
                                         charts,
-                                        &held_table,
-                                        has_preview,
-                                        preview_source.as_ref(),
-                                        ws,
-                                        mode,
-                                        focused,
-                                        &grid_title,
-                                        drawn_layout,
-                                        grid_scale,
-                                        grid_sort,
-                                        &mut side_list_scroll,
+                                        GridContent {
+                                            table: &held_table,
+                                            has_preview,
+                                            preview_source: preview_source.as_ref(),
+                                            offer_switches,
+                                        },
+                                        PaneContext {
+                                            ws,
+                                            mode,
+                                            focused,
+                                            requests: &mut requests,
+                                            affordances,
+                                        },
+                                        GridViewState {
+                                            choices: GridChoices {
+                                                layout: drawn_layout,
+                                                scale: grid_scale,
+                                                sort: grid_sort,
+                                            },
+                                            scroll: &mut side_list_scroll,
+                                            open_columns,
+                                        },
                                         &mut side_list_drawn,
-                                        open_columns,
-                                        offer_switches,
-                                        (!grid_typed).then_some(&mut head),
-                                        &mut requests,
-                                        affordances,
                                     );
                                     canvas_panes = panes;
                                     if let Some(next) = picked.filter(|next| *next != grid_layout) {
@@ -2309,48 +2342,64 @@ impl MeridianApp {
                                         if transposed {
                                             draw_transposed_pane_group(
                                                 ui,
-                                                body,
+                                                CanvasGroup {
+                                                    body,
+                                                    table,
+                                                    item,
+                                                    split,
+                                                    head: hero_head,
+                                                    grid_head,
+                                                },
                                                 charts,
-                                                table,
-                                                ws,
-                                                item,
-                                                mode,
-                                                focused,
-                                                canvas_scroll,
-                                                split,
-                                                drawn_layout,
-                                                grid_scale,
-                                                grid_sort,
-                                                prepared_list,
-                                                &mut dashboard_open_columns,
-                                                hero_head,
-                                                grid_head,
-                                                &mut requests,
-                                                affordances,
+                                                PaneContext {
+                                                    ws,
+                                                    mode,
+                                                    focused,
+                                                    requests: &mut requests,
+                                                    affordances,
+                                                },
+                                                GridChoices {
+                                                    layout: drawn_layout,
+                                                    scale: grid_scale,
+                                                    sort: grid_sort,
+                                                },
+                                                TransposedRows {
+                                                    scroll: canvas_scroll,
+                                                    prepared_list,
+                                                    open_columns: &mut dashboard_open_columns,
+                                                },
                                             )
                                         } else {
                                             let (panes, picked, picked_sort) =
                                                 draw_canvas_pane_group(
                                                     ui,
-                                                    body,
+                                                    CanvasGroup {
+                                                        body,
+                                                        table,
+                                                        item,
+                                                        split,
+                                                        head: hero_head,
+                                                        grid_head,
+                                                    },
                                                     charts,
-                                                    table,
-                                                    ws,
-                                                    item,
-                                                    mode,
-                                                    focused,
-                                                    split,
-                                                    drawn_layout,
-                                                    grid_scale,
-                                                    grid_sort,
-                                                    &mut side_list_scroll,
+                                                    PaneContext {
+                                                        ws,
+                                                        mode,
+                                                        focused,
+                                                        requests: &mut requests,
+                                                        affordances,
+                                                    },
+                                                    GridViewState {
+                                                        choices: GridChoices {
+                                                            layout: drawn_layout,
+                                                            scale: grid_scale,
+                                                            sort: grid_sort,
+                                                        },
+                                                        scroll: &mut side_list_scroll,
+                                                        open_columns: &mut dashboard_open_columns,
+                                                    },
                                                     &mut side_list_drawn,
-                                                    &mut dashboard_open_columns,
                                                     grid_here,
-                                                    hero_head,
-                                                    grid_head,
-                                                    &mut requests,
-                                                    affordances,
                                                 );
                                             (panes, picked, None, picked_sort)
                                         };

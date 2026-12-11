@@ -3,7 +3,7 @@
 //! and scale the reader chose, the preview the grid shows, and a selection kept as its filter.
 
 use brightfield_protocol::graph::AssetId;
-use brightfield_workbench::{chrome, PaneKey, Request, Subject, Workspace};
+use brightfield_workbench::{chrome, Request, Subject};
 use meridian_design::{semantic, spacing};
 use meridian_egui::{Severity, Toast};
 
@@ -220,6 +220,53 @@ fn band_less_switch(band: egui::Rect, switch: Option<egui::Rect>) -> egui::Rect 
     }
 }
 
+/// The layout, x scale and sort order a grid is drawn in.
+#[derive(Clone, Copy)]
+pub(super) struct GridChoices {
+    /// Which of rows, list and charts the grid is drawn as.
+    pub(super) layout: crate::app::GridLayout,
+    /// The x scale its column histograms are drawn on.
+    pub(super) scale: crate::app::GridScale,
+    /// The order its columns are listed in.
+    pub(super) sort: crate::app::GridSort,
+}
+
+/// A grid's choices, with what its column list keeps from frame to frame.
+pub(super) struct GridViewState<'a> {
+    /// The layout, scale and sort the grid is drawn in.
+    pub(super) choices: GridChoices,
+    /// How far the column list or the chart rows have scrolled, in points.
+    pub(super) scroll: &'a mut f32,
+    /// The names of the columns whose lines are open in the list.
+    pub(super) open_columns: &'a mut std::collections::BTreeSet<String>,
+}
+
+/// The grid pane's frame: where the pane goes, the title on its header band,
+/// and the node header it carries when it has one.
+pub(super) struct GridPaneFrame<'a, 'h> {
+    /// The rect the pane fills, frame included.
+    pub(super) rect: egui::Rect,
+    /// The title the header band reads.
+    pub(super) title: &'a str,
+    /// The node header folded into the band, when the grid is a node's.
+    pub(super) head: Option<&'a mut CanvasHeader<'h>>,
+}
+
+/// What the grid pane shows: the held table, the preview it may show in the
+/// table's place, and whether it has other layouts to offer.
+pub(super) struct GridContent<'a> {
+    /// The held table's column profiles.
+    pub(super) table: &'a [brightfield_engine::ColumnProfile],
+    /// Whether the grid shows a step's preview.
+    pub(super) has_preview: bool,
+    /// The key and source the preview's column profiles are read by, when
+    /// there is one.
+    pub(super) preview_source: Option<&'a (ProfileKey, crate::typed_sql::TypedSource)>,
+    /// Whether the header band offers the layout switch, and a wide pane the
+    /// column list beside its rows.
+    pub(super) offer_switches: bool,
+}
+
 /// Draw the canvas as **one pane holding the table's grid**: the view a reader
 /// reaches by clicking `grid` under a node in the navigator rail.
 ///
@@ -253,33 +300,39 @@ fn band_less_switch(band: egui::Rect, switch: Option<egui::Rect>) -> egui::Rect 
 /// and [`grid_trailing_room`] keep the switches clear of breadcrumbs, state
 /// notes and `size_note`, while [`band_less_switch`] bounds `rows_note` to the
 /// space remaining left of the layout switch.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_canvas_grid_pane(
     ui: &mut egui::Ui,
-    rect: egui::Rect,
+    frame: GridPaneFrame<'_, '_>,
     charts: &mut ChartView,
-    table: &[brightfield_engine::ColumnProfile],
-    has_preview: bool,
-    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
-    ws: &Workspace,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    title: &str,
-    layout: crate::app::GridLayout,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    side_scroll: &mut f32,
+    content: GridContent<'_>,
+    context: PaneContext<'_>,
+    view: GridViewState<'_>,
     side_list_drawn: &mut bool,
-    open_columns: &mut std::collections::BTreeSet<String>,
-    offer_switches: bool,
-    head: Option<&mut CanvasHeader<'_>>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> (
     CanvasPanes,
     Option<crate::app::GridLayout>,
     Option<crate::app::GridSort>,
 ) {
+    let GridPaneFrame { rect, title, head } = frame;
+    let GridContent {
+        table,
+        has_preview,
+        preview_source,
+        offer_switches,
+    } = content;
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
+    let GridViewState {
+        choices,
+        scroll: side_scroll,
+        open_columns,
+    } = view;
+    let GridChoices { layout, .. } = choices;
     let mut subject = Subject::new(
         title.to_string(),
         brightfield_workbench::subject::Icon("table"),
@@ -311,10 +364,11 @@ pub(super) fn draw_canvas_grid_pane(
                     source,
                     charts,
                     mode,
-                    side_scroll,
-                    scale,
-                    sort,
-                    open_columns,
+                    GridViewState {
+                        choices,
+                        scroll: side_scroll,
+                        open_columns,
+                    },
                 )
             }
             // Preview grids without `preview_source` stay off the live side list (`preview_grid_pane_without_preview_source_does_not_draw_live_side_list`).
@@ -347,16 +401,19 @@ pub(super) fn draw_canvas_grid_pane(
                         table,
                     },
                     charts,
-                    ws,
+                    PaneContext {
+                        ws,
+                        mode,
+                        focused,
+                        requests,
+                        affordances,
+                    },
                     CHART,
-                    mode,
-                    focused,
-                    side_scroll,
-                    scale,
-                    sort,
-                    open_columns,
-                    requests,
-                    affordances,
+                    GridViewState {
+                        choices,
+                        scroll: side_scroll,
+                        open_columns,
+                    },
                 )
             }
         };
@@ -446,6 +503,16 @@ pub(super) fn draw_canvas_grid_pane(
     )
 }
 
+/// A node the engine does not hold, as the canvas shows it.
+pub(super) struct UnheldNode<'a> {
+    /// The node's label, as the pane's title and empty state name it.
+    pub(super) label: &'a str,
+    /// Whether the pane stands for the node's chart or its grid.
+    pub(super) activity: crate::node_activity::NodeActivity,
+    /// What the empty state says of the node.
+    pub(super) says: &'a UnheldGrid,
+}
+
 /// **The grid or chart of a node the engine does not hold**, as the canvas:
 /// the pane's frame, titled for that node and `activity`, around an empty
 /// state that says what `says` does: that no run has made the node, that a
@@ -457,17 +524,19 @@ pub(super) fn draw_canvas_grid_pane(
 /// to list yet, rather than the session table's rows under another name. The
 /// session reads the one table the file opened as; materialising any other
 /// node is a run's, and this says so rather than doing it.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_unheld_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    label: &str,
-    activity: crate::node_activity::NodeActivity,
-    says: &UnheldGrid,
+    node: UnheldNode<'_>,
     head: &mut CanvasHeader<'_>,
     requests: &mut Vec<Request>,
     mode: Mode,
 ) -> (CanvasPanes, bool) {
+    let UnheldNode {
+        label,
+        activity,
+        says,
+    } = node;
     let (noun, name) = match activity {
         crate::node_activity::NodeActivity::Chart => ("Chart", "chart"),
         _ => ("Grid", "grid"),
@@ -831,7 +900,6 @@ fn word_switch_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
 
 type WordSwitch<T> = (egui::Rect, Vec<(T, egui::Rect)>, Option<T>);
 
-#[allow(clippy::too_many_arguments)]
 fn draw_word_switch<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     band: egui::Rect,

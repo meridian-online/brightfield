@@ -2,7 +2,7 @@
 //! pane, the same views over a step's preview and what they say of a step not run, and what a
 //! header band drew for a column.
 
-use brightfield_workbench::{chrome, ItemId, PaneKey, Request, Subject, Workspace};
+use brightfield_workbench::{chrome, ItemId, Request, Subject};
 use meridian_design::{semantic, spacing};
 
 use crate::app::ChartDoc;
@@ -12,11 +12,11 @@ use crate::protocol::ui_font;
 
 use super::canvas_panes::{
     advance_pane_scroll, clear_live_chart_surface, draw_chart_body, pane_body_drawn,
-    pane_header_of, subject_icon, CanvasHeader, PaneContext,
+    pane_header_of, subject_icon, CanvasGroup, PaneContext,
 };
 use super::grid_pane::{
     draw_grid_header_switches, grid_pane_body, grid_pane_title, grid_trailing_reserve,
-    grid_trailing_room,
+    grid_trailing_room, GridChoices, GridPaneFrame, GridViewState,
 };
 use super::shelf_host::carve_shelf_band;
 use super::{canvas_pane_rects, hero_pane_title, CanvasPane, CanvasPanes, ChartView};
@@ -143,22 +143,27 @@ pub(super) struct SideListConfig<'a> {
 }
 
 /// Draw the brushable column list along the trailing edge of a wide `Rows` grid pane.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_side_list_in_rows_pane(
     ui: &mut egui::Ui,
     config: SideListConfig<'_>,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    side_scroll: &mut f32,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    open_columns: &mut std::collections::BTreeSet<String>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+    view: GridViewState<'_>,
 ) -> Option<crate::app::GridSort> {
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
+    let GridViewState {
+        choices,
+        scroll: side_scroll,
+        open_columns,
+    } = view;
+    let GridChoices { scale, sort, .. } = choices;
     let tile_w = crate::column_rows::tile_width_for_width(config.side_rect.width());
     let toolbar_h = if config.carve_toolbar {
         crate::chart_item::ChartItem::header_height(&charts.doc, ui, config.from_x + tile_w, mode)
@@ -203,29 +208,32 @@ pub(super) fn draw_side_list_in_rows_pane(
     }
     draw_list_columns_pane(
         ui,
-        config.first_body,
-        config.laid_min,
-        config.laid_clip,
-        list_area,
-        config.from_x,
-        config.hero_w,
+        ColumnsPlace {
+            first_body: config.first_body,
+            laid_min: config.laid_min,
+            laid_clip: config.laid_clip,
+            pane_area: list_area,
+            from_x: config.from_x,
+            hero_w: config.hero_w,
+            scroll: *side_scroll,
+        },
         charts,
-        ws,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
         item,
-        mode,
-        focused,
-        *side_scroll,
-        scale,
-        sort,
+        choices,
         PreparedList {
             columns: &columns,
             plan: &plan,
             rehomed,
+            open_columns,
+            brush_enabled: true,
         },
-        open_columns,
-        true,
-        requests,
-        affordances,
     )
 }
 
@@ -260,10 +268,17 @@ pub(super) struct PaneColumns {
     source_indices: Vec<usize>,
 }
 
+/// A column list ready to draw: its columns, where its lines go, and what the
+/// reader has done to it.
 pub(super) struct PreparedList<'a> {
     pub(super) columns: &'a PaneColumns,
     pub(super) plan: &'a crate::column_list::ListPlan,
     pub(super) rehomed: Vec<Option<egui::Rect>>,
+    /// The names of the columns whose lines are open.
+    pub(super) open_columns: &'a mut std::collections::BTreeSet<String>,
+    /// Whether a closed line's tile is the page's live one, which a brush
+    /// can reach, or a still picture of it.
+    pub(super) brush_enabled: bool,
 }
 
 pub(super) fn wide_hero_placements_for(
@@ -514,35 +529,59 @@ pub(super) fn build_charts_placements(
     Some(placements)
 }
 
+/// Where a columns view lays the page out and draws its columns.
+pub(super) struct ColumnsPlace {
+    /// The pane the page's first view fills, or an empty rect when the page
+    /// has no first view on screen.
+    pub(super) first_body: egui::Rect,
+    /// Where the box the page is laid out in starts.
+    pub(super) laid_min: egui::Pos2,
+    /// What the page may paint inside.
+    pub(super) laid_clip: egui::Rect,
+    /// The area the columns are drawn in.
+    pub(super) pane_area: egui::Rect,
+    /// The page-local x the column tiles start at.
+    pub(super) from_x: f32,
+    /// The width the page's hero is declared at.
+    pub(super) hero_w: f32,
+    /// How far the columns have scrolled, in points.
+    pub(super) scroll: f32,
+}
+
 /// Shared columns-view list painter for both the split dashboard's grid pane and
 /// the navigator spine's grid view.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_list_columns_pane(
     ui: &mut egui::Ui,
-    first_body: egui::Rect,
-    laid_min: egui::Pos2,
-    laid_clip: egui::Rect,
-    pane_area: egui::Rect,
-    from_x: f32,
-    hero_w: f32,
+    place: ColumnsPlace,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    scroll: f32,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
+    choices: GridChoices,
     prepared_list: PreparedList<'_>,
-    open_columns: &mut std::collections::BTreeSet<String>,
-    brush_enabled: bool,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> Option<crate::app::GridSort> {
+    let ColumnsPlace {
+        first_body,
+        laid_min,
+        laid_clip,
+        pane_area,
+        from_x,
+        hero_w,
+        scroll,
+    } = place;
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
+    let GridChoices { scale, sort, .. } = choices;
     let PreparedList {
         columns,
         plan,
         rehomed,
+        open_columns,
+        brush_enabled,
     } = prepared_list;
     let profiles = &columns.profiles;
     let tile_indices = &columns.tile_indices;
@@ -633,33 +672,57 @@ pub(super) fn draw_list_columns_pane(
     record_column_list_draw(
         ui,
         &mut charts.doc,
-        profiles,
-        tile_indices,
-        &glyphs,
-        plan.list_area,
-        sort,
-        open_columns,
-        &open_before,
-        list_draw,
+        ColumnListPainted {
+            profiles,
+            tile_indices,
+            glyphs: &glyphs,
+            list_area: plan.list_area,
+            sort,
+            open_columns,
+            open_before: &open_before,
+            list_draw,
+        },
         mode,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A column list as it was painted this frame, for [`record_column_list_draw`].
+struct ColumnListPainted<'a> {
+    /// The profiles of the columns listed.
+    profiles: &'a [brightfield_engine::ColumnProfile],
+    /// The plot each column's tile is, where it has one.
+    tile_indices: &'a [Option<usize>],
+    /// Each column's type glyph.
+    glyphs: &'a [crate::type_glyph::Glyph],
+    /// The area the list was drawn in.
+    list_area: egui::Rect,
+    /// The order the list was drawn in.
+    sort: crate::app::GridSort,
+    /// The columns open once the list had drawn.
+    open_columns: &'a std::collections::BTreeSet<String>,
+    /// The columns open before it drew.
+    open_before: &'a std::collections::BTreeSet<String>,
+    /// What the list drew, and what was clicked in it.
+    list_draw: crate::column_list::ListDraw,
+}
+
 /// Record painted list geometry, heading strip, open rows, and bands on `doc`.
 fn record_column_list_draw(
     ui: &egui::Ui,
     doc: &mut ChartDoc,
-    profiles: &[brightfield_engine::ColumnProfile],
-    tile_indices: &[Option<usize>],
-    glyphs: &[crate::type_glyph::Glyph],
-    list_area: egui::Rect,
-    sort: crate::app::GridSort,
-    open_columns: &std::collections::BTreeSet<String>,
-    open_before: &std::collections::BTreeSet<String>,
-    list_draw: crate::column_list::ListDraw,
+    painted: ColumnListPainted<'_>,
     mode: Mode,
 ) -> Option<crate::app::GridSort> {
+    let ColumnListPainted {
+        profiles,
+        tile_indices,
+        glyphs,
+        list_area,
+        sort,
+        open_columns,
+        open_before,
+        list_draw,
+    } = painted;
     if *open_columns != *open_before {
         ui.ctx().request_repaint();
     }
@@ -692,7 +755,6 @@ fn record_column_list_draw(
         .map(|field| crate::column_order::clicked(sort, field))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Paint a non-brushing column list backed by static preview bars from `table`.
 fn draw_preview_column_list(
     ui: &mut egui::Ui,
@@ -700,12 +762,15 @@ fn draw_preview_column_list(
     list_rect: egui::Rect,
     table: &PreviewTableProfile,
     doc: &mut ChartDoc,
-    scroll: &mut f32,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    open_columns: &mut std::collections::BTreeSet<String>,
+    view: GridViewState<'_>,
     mode: Mode,
 ) -> Option<crate::app::GridSort> {
+    let GridViewState {
+        choices,
+        scroll,
+        open_columns,
+    } = view;
+    let GridChoices { scale, sort, .. } = choices;
     let profiles = &table.profiles;
     let meta = &table.meta;
     let order = crate::column_order::ordered(profiles, sort);
@@ -752,14 +817,16 @@ fn draw_preview_column_list(
     record_column_list_draw(
         ui,
         doc,
-        profiles,
-        &tile_indices,
-        &glyphs,
-        plan.list_area,
-        sort,
-        open_columns,
-        &open_before,
-        list_draw,
+        ColumnListPainted {
+            profiles,
+            tile_indices: &tile_indices,
+            glyphs: &glyphs,
+            list_area: plan.list_area,
+            sort,
+            open_columns,
+            open_before: &open_before,
+            list_draw,
+        },
         mode,
     )
 }
@@ -816,14 +883,22 @@ struct ChartRowSpec<'a> {
     static_bars: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Which chart rows [`paint_chart_rows_list`] paints, and where.
+struct ChartRowsPlan<'a> {
+    /// The area the rows are drawn and clipped in.
+    rows_area: egui::Rect,
+    /// The columns in the order their rows are drawn.
+    order: &'a [usize],
+    /// The rect of each row, in that order.
+    row_rects: &'a [egui::Rect],
+    /// Whether a row outside the area is left unpainted.
+    cull_offscreen: bool,
+}
+
 /// Paint visible chart rows in `order` and return `(transposed_rows, column_rows_drawn)`.
 fn paint_chart_rows_list<'a>(
     ui: &mut egui::Ui,
-    rows_area: egui::Rect,
-    order: &[usize],
-    row_rects: &[egui::Rect],
-    cull_offscreen: bool,
+    rows: ChartRowsPlan<'_>,
     scale: crate::app::GridScale,
     mode: Mode,
     spec_of: impl Fn(usize) -> ChartRowSpec<'a>,
@@ -831,6 +906,12 @@ fn paint_chart_rows_list<'a>(
     Vec<crate::column_header::ColumnBandDrawn>,
     Vec<crate::column_rows::ChartRowDrawn>,
 ) {
+    let ChartRowsPlan {
+        rows_area,
+        order,
+        row_rects,
+        cull_offscreen,
+    } = rows;
     let frame =
         crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
     let mut drawn_bands = Vec::with_capacity(order.len());
@@ -875,10 +956,12 @@ fn paint_chart_rows_list<'a>(
             mode,
         );
         drawn_bands.push(band_drawn_of_receipt(
-            spec.column_band_index,
-            &spec.profile.name,
-            spec.profile,
-            spec.glyph,
+            ReceiptColumn {
+                column_index: spec.column_band_index,
+                name: &spec.profile.name,
+                profile: spec.profile,
+                glyph: spec.glyph,
+            },
             row_drawn.receipt_rect,
             row_clip,
             &frame,
@@ -891,27 +974,32 @@ fn paint_chart_rows_list<'a>(
 
 /// Shared columns-view chart-row painter for both the split dashboard's grid
 /// pane and the navigator spine's grid view.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_charts_columns_pane(
     ui: &mut egui::Ui,
-    first_body: egui::Rect,
-    laid_min: egui::Pos2,
-    laid_clip: egui::Rect,
-    pane_area: egui::Rect,
-    from_x: f32,
-    hero_w: f32,
+    place: ColumnsPlace,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    scroll: f32,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
+    choices: GridChoices,
     columns: &PaneColumns,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> Option<crate::app::GridSort> {
+    let ColumnsPlace {
+        first_body,
+        laid_min,
+        laid_clip,
+        pane_area,
+        from_x,
+        hero_w,
+        scroll,
+    } = place;
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
+    let GridChoices { scale, sort, .. } = choices;
     let (rows_area, picked_sort, effective_sort) =
         prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
 
@@ -992,10 +1080,12 @@ pub(super) fn draw_charts_columns_pane(
         let plots = &charts.doc.composed.plots;
         paint_chart_rows_list(
             ui,
-            rows_area,
-            &order,
-            &row_rects,
-            wide_table,
+            ChartRowsPlan {
+                rows_area,
+                order: &order,
+                row_rects: &row_rects,
+                cull_offscreen: wide_table,
+            },
             scale,
             mode,
             |col_idx| {
@@ -1030,20 +1120,13 @@ pub(super) fn draw_charts_columns_pane(
 
 /// Draw an unrun step's column list or chart rows from its preview profile
 /// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_preview_columns_pane(
     ui: &mut egui::Ui,
-    body: egui::Rect,
+    frame: GridPaneFrame<'_, '_>,
     charts: &mut ChartView,
     mode: Mode,
-    title: &str,
-    layout: crate::app::GridLayout,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    scroll: &mut f32,
-    open_columns: &mut std::collections::BTreeSet<String>,
+    view: GridViewState<'_>,
     preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
-    head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
 ) -> (
     CanvasPanes,
@@ -1051,6 +1134,21 @@ pub(super) fn draw_preview_columns_pane(
     Option<crate::app::GridScale>,
     Option<crate::app::GridSort>,
 ) {
+    let GridPaneFrame {
+        rect: body,
+        title,
+        head,
+    } = frame;
+    let GridViewState {
+        choices,
+        scroll,
+        open_columns,
+    } = view;
+    let GridChoices {
+        layout,
+        scale,
+        sort,
+    } = choices;
     let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), true);
     let subject = Subject::new(
         title.to_string(),
@@ -1112,10 +1210,11 @@ pub(super) fn draw_preview_columns_pane(
                     pane_area,
                     &table,
                     &mut charts.doc,
-                    scroll,
-                    scale,
-                    sort,
-                    open_columns,
+                    GridViewState {
+                        choices,
+                        scroll,
+                        open_columns,
+                    },
                     mode,
                 )
             } else {
@@ -1143,10 +1242,12 @@ pub(super) fn draw_preview_columns_pane(
                 let wide_table = table.profiles.len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
                 let (drawn_bands, drawn_rows) = paint_chart_rows_list(
                     ui,
-                    rows_area,
-                    &order,
-                    &row_rects,
-                    wide_table,
+                    ChartRowsPlan {
+                        rows_area,
+                        order: &order,
+                        row_rects: &row_rects,
+                        cull_offscreen: wide_table,
+                    },
                     scale,
                     mode,
                     |col_idx| {
@@ -1198,7 +1299,6 @@ pub(super) fn draw_preview_columns_pane(
 
 /// Draw the non-brushing preview column list along the trailing edge of a wide
 /// unrun-step `Rows` grid pane.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_preview_side_list_in_rows_pane(
     ui: &mut egui::Ui,
     side_rect: egui::Rect,
@@ -1206,10 +1306,7 @@ pub(super) fn draw_preview_side_list_in_rows_pane(
     source: &crate::typed_sql::TypedSource,
     charts: &mut ChartView,
     mode: Mode,
-    side_scroll: &mut f32,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    open_columns: &mut std::collections::BTreeSet<String>,
+    view: GridViewState<'_>,
 ) -> Option<crate::app::GridSort> {
     let (notice_band, list_area) = split_unrun_notice_band(side_rect);
     draw_unrun_brush_notice(ui, notice_band, mode);
@@ -1239,13 +1336,22 @@ pub(super) fn draw_preview_side_list_in_rows_pane(
             list_area,
             &table,
             &mut charts.doc,
-            side_scroll,
-            scale,
-            sort,
-            open_columns,
+            view,
             mode,
         ),
     }
+}
+
+/// The rows of the transposed grid: how far they have scrolled, the list
+/// made ready for them, and which of its columns are open.
+pub(super) struct TransposedRows<'a> {
+    /// How far the rows have scrolled, in points.
+    pub(super) scroll: f32,
+    /// The list layout's columns and their order, where the caller has
+    /// worked them out for this frame.
+    pub(super) prepared_list: Option<(PaneColumns, Vec<usize>)>,
+    /// The names of the columns whose lines are open in the list.
+    pub(super) open_columns: &'a mut std::collections::BTreeSet<String>,
 }
 
 /// **The canvas with the grid transposed**: the hero pane, and beside it one
@@ -1280,33 +1386,44 @@ pub(super) fn draw_preview_side_list_in_rows_pane(
 /// reaches past the hero pane's right edge by a row's worth of histogram,
 /// which is the part the pane beside it draws. `clip` is the two panes'
 /// union, so nothing is painted outside them however wide the box is.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_transposed_pane_group(
     ui: &mut egui::Ui,
-    body: egui::Rect,
+    group: CanvasGroup<'_, '_>,
     charts: &mut ChartView,
-    table: &[brightfield_engine::ColumnProfile],
-    ws: &Workspace,
-    item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    scroll: f32,
-    split: f32,
-    layout: crate::app::GridLayout,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    prepared_list: Option<(PaneColumns, Vec<usize>)>,
-    open_columns: &mut std::collections::BTreeSet<String>,
-    head: &mut CanvasHeader<'_>,
-    grid_head: Option<&mut CanvasHeader<'_>>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+    context: PaneContext<'_>,
+    choices: GridChoices,
+    rows: TransposedRows<'_>,
 ) -> (
     CanvasPanes,
     Option<crate::app::GridLayout>,
     Option<crate::app::GridScale>,
     Option<crate::app::GridSort>,
 ) {
+    let CanvasGroup {
+        body,
+        table,
+        item,
+        split,
+        head,
+        grid_head,
+    } = group;
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
+    let GridChoices {
+        layout,
+        scale,
+        sort,
+    } = choices;
+    let TransposedRows {
+        scroll,
+        prepared_list,
+        open_columns,
+    } = rows;
     let rects = canvas_pane_rects(body, split);
     let (map_rect, grid_rect) = (rects.hero, rects.grid);
     let hero = charts.doc.tile_columns().first().cloned();
@@ -1357,29 +1474,32 @@ pub(super) fn draw_transposed_pane_group(
         }
         draw_list_columns_pane(
             ui,
-            map_body,
-            map_body.min,
-            map_body.union(grid_body),
-            grid_body,
-            from_x,
-            map_body.width(),
+            ColumnsPlace {
+                first_body: map_body,
+                laid_min: map_body.min,
+                laid_clip: map_body.union(grid_body),
+                pane_area: grid_body,
+                from_x,
+                hero_w: map_body.width(),
+                scroll,
+            },
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             item,
-            mode,
-            focused,
-            scroll,
-            scale,
-            sort,
+            choices,
             PreparedList {
                 columns: &columns,
                 plan: &plan,
                 rehomed,
+                open_columns,
+                brush_enabled: true,
             },
-            open_columns,
-            true,
-            requests,
-            affordances,
         )
     } else {
         let heading_h = crate::column_rows::HEADING_HEIGHT.min(grid_body.height());
@@ -1403,23 +1523,26 @@ pub(super) fn draw_transposed_pane_group(
         }
         draw_charts_columns_pane(
             ui,
-            map_body,
-            map_body.min,
-            map_body.union(grid_body),
-            grid_body,
-            from_x,
-            map_body.width(),
+            ColumnsPlace {
+                first_body: map_body,
+                laid_min: map_body.min,
+                laid_clip: map_body.union(grid_body),
+                pane_area: grid_body,
+                from_x,
+                hero_w: map_body.width(),
+                scroll,
+            },
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             item,
-            mode,
-            focused,
-            scroll,
-            scale,
-            sort,
+            choices,
             &columns,
-            requests,
-            affordances,
         )
     };
 
@@ -1534,17 +1657,31 @@ fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRang
     (range, stats, type_text, is_labelled)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn band_drawn_of_receipt(
+/// The column a receipt was drawn for.
+struct ReceiptColumn<'a> {
+    /// The column's index, as its band records it.
     column_index: usize,
-    name: &str,
-    profile: &brightfield_engine::ColumnProfile,
+    /// The column's name.
+    name: &'a str,
+    /// The column's profile.
+    profile: &'a brightfield_engine::ColumnProfile,
+    /// The column's type glyph.
     glyph: crate::type_glyph::Glyph,
+}
+
+fn band_drawn_of_receipt(
+    column: ReceiptColumn<'_>,
     cell: egui::Rect,
     clip: egui::Rect,
     frame: &crate::column_header::ColumnHeaderFrame,
     drawn: &crate::receipt::ReceiptDrawn,
 ) -> crate::column_header::ColumnBandDrawn {
+    let ReceiptColumn {
+        column_index,
+        name,
+        profile,
+        glyph,
+    } = column;
     let valid_rect = drawn
         .entries
         .iter()
@@ -1647,7 +1784,7 @@ mod tests {
     use super::super::{Boot, MeridianApp};
     use super::{
         band_drawn_of_receipt, column_meta_facts, fallback_profile, histogram_x_scale,
-        prepare_column_meta,
+        prepare_column_meta, ReceiptColumn,
     };
 
     /// A column the header band draws at `0% valid` because its values
@@ -1737,8 +1874,18 @@ mod tests {
         };
 
         let glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::USER);
-        let labelled_band =
-            band_drawn_of_receipt(0, &col.column, &fallback, glyph, cell, cell, &frame, &drawn);
+        let labelled_band = band_drawn_of_receipt(
+            ReceiptColumn {
+                column_index: 0,
+                name: &col.column,
+                profile: &fallback,
+                glyph,
+            },
+            cell,
+            cell,
+            &frame,
+            &drawn,
+        );
         assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
         assert_eq!(labelled_band.storage, None);
         assert_eq!(labelled_band.type_rects, None);
@@ -1750,10 +1897,12 @@ mod tests {
         unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
         let fallback_glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE);
         let unlabelled_band = band_drawn_of_receipt(
-            0,
-            &col.column,
-            &unlabelled,
-            fallback_glyph,
+            ReceiptColumn {
+                column_index: 0,
+                name: &col.column,
+                profile: &unlabelled,
+                glyph: fallback_glyph,
+            },
             cell,
             cell,
             &frame,

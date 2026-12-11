@@ -25,7 +25,7 @@ use super::columns_pane::{
 };
 use super::grid_pane::{
     draw_grid_header_switches, grid_pane_body, grid_pane_title, grid_rows_note,
-    grid_trailing_reserve, grid_trailing_room,
+    grid_trailing_reserve, grid_trailing_room, GridChoices, GridViewState,
 };
 use super::shelf_host::{carve_shelf_band, hero_shelf_channels};
 use super::{
@@ -636,6 +636,23 @@ pub(super) fn clear_live_chart_surface(doc: &mut ChartDoc) {
     doc.rehomed_plots.clear();
 }
 
+/// The canvas's pane group: where its two panes go, what they draw, and the
+/// node header each carries.
+pub(super) struct CanvasGroup<'a, 'h> {
+    /// The rect the two panes share.
+    pub(super) body: egui::Rect,
+    /// The held table's column profiles.
+    pub(super) table: &'a [brightfield_engine::ColumnProfile],
+    /// The item the hero pane draws.
+    pub(super) item: ItemId,
+    /// The hero pane's share of the body, as [`canvas_pane_rects`] reads it.
+    pub(super) split: f32,
+    /// The node header the hero pane carries.
+    pub(super) head: &'a mut CanvasHeader<'h>,
+    /// The node header the grid pane carries, when it has one of its own.
+    pub(super) grid_head: Option<&'a mut CanvasHeader<'h>>,
+}
+
 /// Draw the canvas as a **pane group**: the hero pane, and the grid pane
 /// beside it drawing the table.
 ///
@@ -682,33 +699,40 @@ pub(super) fn clear_live_chart_surface(doc: &mut ChartDoc) {
 /// (`the_grid_pane_lists_the_rows_the_brush_selects`). A pointer over it is
 /// over no page, which is what [`crate::app::page_offset`] answers with
 /// absence.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_canvas_pane_group(
     ui: &mut egui::Ui,
-    body: egui::Rect,
+    group: CanvasGroup<'_, '_>,
     charts: &mut ChartView,
-    table: &[brightfield_engine::ColumnProfile],
-    ws: &Workspace,
-    item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    split: f32,
-    layout: crate::app::GridLayout,
-    scale: crate::app::GridScale,
-    sort: crate::app::GridSort,
-    side_scroll: &mut f32,
+    context: PaneContext<'_>,
+    view: GridViewState<'_>,
     side_list_drawn: &mut bool,
-    open_columns: &mut std::collections::BTreeSet<String>,
     grid_here: bool,
-    head: &mut CanvasHeader<'_>,
-    grid_head: Option<&mut CanvasHeader<'_>>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> (
     CanvasPanes,
     Option<crate::app::GridLayout>,
     Option<crate::app::GridSort>,
 ) {
+    let CanvasGroup {
+        body,
+        table,
+        item,
+        split,
+        head,
+        grid_head,
+    } = group;
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
+    let GridViewState {
+        choices,
+        scroll: side_scroll,
+        open_columns,
+    } = view;
+    let GridChoices { layout, .. } = choices;
     // With the split closed the hero pane is the whole canvas — the grid
     // view's one pane, in reverse.
     let rects = if grid_here {
@@ -805,16 +829,19 @@ pub(super) fn draw_canvas_pane_group(
                 table,
             },
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             item,
-            mode,
-            focused,
-            side_scroll,
-            scale,
-            sort,
-            open_columns,
-            requests,
-            affordances,
+            GridViewState {
+                choices,
+                scroll: side_scroll,
+                open_columns,
+            },
         );
         draw_side_list_divider(ui, grid_body, divider_x, mode);
         draw_chart_body(
