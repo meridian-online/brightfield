@@ -295,9 +295,20 @@ fn the_outline_follows_a_saved_rename_once_it_has_run() {
     win.settle_reads();
     win.key(egui::Key::Enter);
     let step = win.kept()[0].name.clone();
-    // Kept and not saved: the Outline lists the kept step's columns.
+    // Kept and not saved: the Outline lists the kept step's columns, with the
+    // renamed column carrying its type.
     win.wait_for_preview();
     assert_eq!(outline_columns(&win), win.grid_columns());
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_rows()
+            .into_iter()
+            .find(|row| row.label == "age")
+            .and_then(|row| row.note),
+        Some("BIGINT".to_owned()),
+        "the renamed column carries its type in the Outline before a run"
+    );
     win.save()
         .unwrap_or_else(|e| panic!("the Save records: {e}"));
     // Saved and not run: the grid shows the step's preview, and the Outline

@@ -21,7 +21,7 @@ use crate::shelf::{
 
 use super::nav::{chord_letter, put_column_channel, REMOVE_STEP_KEYS};
 use super::run_state::{run_state_recorded, step_status_word};
-use super::spine::{rows_output, seam_kind_word, viewable_nodes, NodeView};
+use super::spine::{rows_output, seam_kind_word, viewable_nodes, NodeView, PreviewedColumn};
 use super::ProtocolModel;
 
 /// **The later steps that read what the step `step` makes in `graph`**, in the
@@ -59,7 +59,7 @@ impl ProtocolModel {
     /// Outline beside a column the step renamed, hid or added would otherwise
     /// list the table before it. The columns are rows under the node's own
     /// row, where a run's profile puts them once the step has run.
-    pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<String>)>) {
+    pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<PreviewedColumn>)>) {
         self.previewed_columns = columns;
     }
 

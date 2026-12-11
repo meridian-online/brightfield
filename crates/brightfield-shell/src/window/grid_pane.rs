@@ -11,7 +11,7 @@ use crate::app::{ChartDoc, CHART};
 use crate::column_profiles::ProfileKey;
 use crate::data_grid::DATA;
 use crate::design::Mode;
-use crate::protocol::{ui_font, NodeView};
+use crate::protocol::{ui_font, NodeView, PreviewedColumn};
 
 use super::canvas_panes::{
     clear_live_chart_surface, draw_chart_body, pane_body_drawn, pane_header_of, CanvasHeader,
@@ -1135,7 +1135,11 @@ impl MeridianApp {
     /// node other than the held table and the preview has been read, with that node: a kept or
     /// recorded step that no run has made. `None` otherwise, a statement being typed included, whose rows
     /// are not a node's.
-    pub(super) fn previewed_step_columns(&self) -> Option<(AssetId, Vec<String>)> {
+    ///
+    /// Each column carries the type the Outline draws beside it: the column's profiled leaf when
+    /// `column_profiles` already holds a profile of that step's table (matching the inspector),
+    /// otherwise the preview batch's own DuckDB-spelled storage type.
+    pub(super) fn previewed_step_columns(&mut self) -> Option<(AssetId, Vec<PreviewedColumn>)> {
         let CanvasHolds::View {
             node,
             view: NodeView::Grid,
@@ -1146,14 +1150,50 @@ impl MeridianApp {
         if self.protocol.doc.model.table() == Some(node) {
             return None;
         }
+        let node = node.clone();
+        let profiled = self
+            .protocol
+            .doc
+            .model
+            .column_table(&node)
+            .and_then(|table| self.peek_column_profile(&table.table));
         let preview = self.charts.doc.grid_preview().filter(|p| !p.is_typed())?;
-        let columns = preview
-            .page()?
-            .columns
-            .iter()
-            .map(|column| column.name.clone())
-            .collect();
-        Some((node.clone(), columns))
+        let page_columns = &preview.page()?.columns;
+        let columns = if page_columns.is_empty() {
+            profiled
+                .as_deref()
+                .map(|facts| {
+                    facts
+                        .iter()
+                        .map(|fact| PreviewedColumn {
+                            name: fact.column.clone(),
+                            leaf: fact.leaf.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            page_columns
+                .iter()
+                .map(|column| {
+                    let leaf = profiled
+                        .as_deref()
+                        .and_then(|facts| {
+                            facts
+                                .iter()
+                                .find(|fact| fact.column == column.name)
+                                .map(|fact| fact.leaf.clone())
+                        })
+                        .or_else(|| column.storage.clone())
+                        .unwrap_or_default();
+                    PreviewedColumn {
+                        name: column.name.clone(),
+                        leaf,
+                    }
+                })
+                .collect()
+        };
+        Some((node, columns))
     }
 
     /// What the grid of a node the window does not hold said under its headline on the last

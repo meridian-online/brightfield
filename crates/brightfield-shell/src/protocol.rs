@@ -100,7 +100,8 @@ pub use run_state::{
 };
 pub(crate) use spine::{caption, model_step_row};
 pub use spine::{
-    ModelJoins, NodeView, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP, UNJOINED_HEADING,
+    ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
+    UNJOINED_HEADING,
 };
 
 use canvas_pane::{hit_test, CanvasHit, CanvasPane};
@@ -284,7 +285,7 @@ pub struct ProtocolModel {
     selected_column: Option<String>,
     /// The columns of a step's preview while the grid shows one in place of
     /// the held table's rows ([`Self::set_previewed_columns`]).
-    previewed_columns: Option<(AssetId, Vec<String>)>,
+    previewed_columns: Option<(AssetId, Vec<PreviewedColumn>)>,
     /// A column row the reader clicked, drained by the window and handed to
     /// the chart document. The outline cannot write the chart document itself
     /// — an item is handed its own document and no other — so the pick is

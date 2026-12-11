@@ -103,6 +103,7 @@ struct Seen {
     card: Option<egui::Rect>,
     unrecorded: bool,
     statement: Option<String>,
+    outline_columns: Vec<(String, Option<String>)>,
 }
 
 /// Capture the window over the housing file after [`script`] in `mode`.
@@ -131,6 +132,12 @@ fn capture(mode: Mode, name: &str, keep: bool) -> (image::RgbaImage, Seen) {
                 card: app.typed_card_rect(),
                 unrecorded: app.spine_rows().iter().any(|r| r.kind == NOT_RECORDED),
                 statement: app.typed_statement().map(str::to_owned),
+                outline_columns: app
+                    .protocol_model()
+                    .column_rows()
+                    .into_iter()
+                    .map(|row| (row.label, row.note))
+                    .collect(),
             };
             settled(app)
         },
@@ -171,6 +178,14 @@ fn spine_surface(mode: Mode, name: &str) {
     assert!(
         seen.unrecorded,
         "{name}: no spine row says it is not recorded"
+    );
+    assert_eq!(
+        seen.outline_columns,
+        vec![
+            ("house_age".to_owned(), Some("DOUBLE".to_owned())),
+            ("n".to_owned(), Some("BIGINT".to_owned())),
+        ],
+        "{name}: the Outline does not list the kept statement's columns with their types"
     );
     egui_kittest::image_snapshot(&image, name);
 }

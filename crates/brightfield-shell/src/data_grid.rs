@@ -189,6 +189,9 @@ pub struct GridColumn {
     /// What the header names after the name (`revenue · £`): the currency symbol or `%` of a
     /// column shown as its label implies. `None` for a column shown as it is stored.
     pub unit: Option<String>,
+    /// The DuckDB-spelled storage type of the batch's column (`BIGINT`, `DOUBLE`, `VARCHAR`, …)
+    /// when read from Arrow batches, or `None` for synthetic row sources or unmapped types.
+    pub storage: Option<String>,
 }
 
 impl GridColumn {
@@ -1347,6 +1350,44 @@ pub fn fetch_page_shown(
     })
 }
 
+/// The DuckDB `DESCRIBE` spelling of an Arrow batch column's storage type,
+/// used by the Outline for a previewed step before or without a full profile.
+fn duckdb_type_name(dt: &DataType) -> Option<String> {
+    match dt {
+        DataType::Boolean => Some("BOOLEAN".to_owned()),
+        DataType::Int8 => Some("TINYINT".to_owned()),
+        DataType::Int16 => Some("SMALLINT".to_owned()),
+        DataType::Int32 => Some("INTEGER".to_owned()),
+        DataType::Int64 => Some("BIGINT".to_owned()),
+        DataType::UInt8 => Some("UTINYINT".to_owned()),
+        DataType::UInt16 => Some("USMALLINT".to_owned()),
+        DataType::UInt32 => Some("UINTEGER".to_owned()),
+        DataType::UInt64 => Some("UBIGINT".to_owned()),
+        DataType::Float16 | DataType::Float32 => Some("FLOAT".to_owned()),
+        DataType::Float64 => Some("DOUBLE".to_owned()),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Some("VARCHAR".to_owned()),
+        DataType::Binary
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::FixedSizeBinary(_) => Some("BLOB".to_owned()),
+        DataType::Date32 | DataType::Date64 => Some("DATE".to_owned()),
+        DataType::Time32(_) | DataType::Time64(_) => Some("TIME".to_owned()),
+        DataType::Timestamp(_, Some(_)) => Some("TIMESTAMP WITH TIME ZONE".to_owned()),
+        DataType::Timestamp(_, None) => Some("TIMESTAMP".to_owned()),
+        DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale) => {
+            Some(format!("DECIMAL({precision},{scale})"))
+        }
+        DataType::Interval(_) | DataType::Duration(_) => Some("INTERVAL".to_owned()),
+        DataType::Dictionary(_, value) => duckdb_type_name(value),
+        DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
+            Some("LIST".to_owned())
+        }
+        DataType::Struct(_) => Some("STRUCT".to_owned()),
+        DataType::Map(_, _) => Some("MAP".to_owned()),
+        _ => None,
+    }
+}
+
 /// Turn Arrow batches into columns + cells. Every column is rendered through
 /// one universal path — an Arrow cast to `Utf8` — so a type this module never
 /// anticipated still displays rather than panicking; a NULL is spelled `NULL`
@@ -1405,6 +1446,7 @@ fn tabulate(
                     Look::Number(rep) => rep.grid_unit(),
                     _ => None,
                 },
+                storage: duckdb_type_name(f.data_type()),
             }
         })
         .collect();
@@ -3182,6 +3224,7 @@ impl SampleRows {
                     name: name.clone(),
                     numeric: false,
                     unit: None,
+                    storage: None,
                 })
                 .collect(),
             rows: rows
@@ -3267,6 +3310,7 @@ impl<'a> StepSheetRows<'a> {
                 name: (*name).to_string(),
                 numeric: i == 0,
                 unit: None,
+                storage: None,
             })
             .collect();
         Self {
@@ -4176,9 +4220,66 @@ mod tests {
             name: "share".to_owned(),
             numeric: true,
             unit: Some("%".to_owned()),
+            storage: None,
         };
         assert_eq!(share.header_text_shown(false), "share · %");
         assert_eq!(share.header_text_shown(true), "share");
+    }
+
+    #[test]
+    fn tabulate_records_duckdb_storage_type_names() {
+        use arrow::array::{
+            BooleanArray, Decimal128Array, Float64Array, Int64Array, StringArray,
+            TimestampMicrosecondArray,
+        };
+        use arrow::datatypes::{Field, Schema, TimeUnit};
+        use std::sync::Arc;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("house_age", DataType::Float64, false),
+            Field::new("name", DataType::Utf8, false),
+            Field::new("ok", DataType::Boolean, false),
+            Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+                false,
+            ),
+            Field::new("amount", DataType::Decimal128(10, 2), false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![1])),
+                Arc::new(Float64Array::from(vec![2.5])),
+                Arc::new(StringArray::from(vec!["a"])),
+                Arc::new(BooleanArray::from(vec![true])),
+                Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC")),
+                Arc::new(
+                    Decimal128Array::from(vec![1234])
+                        .with_precision_and_scale(10, 2)
+                        .expect("valid decimal"),
+                ),
+            ],
+        )
+        .expect("valid batch");
+        let page = page_of(&[batch], &Shown::new());
+        let types: Vec<(&str, Option<&str>)> = page
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.storage.as_deref()))
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                ("n", Some("BIGINT")),
+                ("house_age", Some("DOUBLE")),
+                ("name", Some("VARCHAR")),
+                ("ok", Some("BOOLEAN")),
+                ("ts", Some("TIMESTAMP WITH TIME ZONE")),
+                ("amount", Some("DECIMAL(10,2)")),
+            ]
+        );
     }
 
     fn column(name: &str, storage: &str, rows: u64, nulls: u64) -> crate::one_step::ColumnFacts {
