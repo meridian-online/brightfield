@@ -1002,10 +1002,13 @@ pub static STEPS: &[Step] = &[
             // these tests are compiled only with this feature and run only
             // here, and `cargo test` with a filter that matched nothing, after
             // the file was renamed, would pass.
+            require_nextest(c)?;
             let shell_args = [
                 "nextest",
                 "run",
                 "--locked",
+                "--no-tests",
+                "fail",
                 "-p",
                 "brightfield-shell",
                 "--features",
@@ -1361,20 +1364,9 @@ fn nextest_version_warning(printed: &str) -> Option<String> {
     })
 }
 
-/// Run `cargo nextest run` over `args`, at the run's test threads: those
-/// `RUST_TEST_THREADS` names when it is set, as cargo test reads it. nextest
-/// takes its count from `--test-threads` or `NEXTEST_TEST_THREADS`.
-///
-/// `filter` is a filter expression that narrows the targets `args` names, for
-/// a shard holding part of a suite. `one_at_a_time` runs one test at a time
-/// whatever the run's test threads, for the tests that share the GPU.
-fn cargo_nextest(
-    ctx: &Ctx,
-    engine: &Path,
-    args: &[String],
-    filter: Option<&str>,
-    one_at_a_time: bool,
-) -> Result<(), String> {
+/// Stop with the command that installs cargo-nextest when it is absent, and
+/// warn when another release than the step expects is installed.
+fn require_nextest(ctx: &Ctx) -> Result<(), String> {
     let version = ctx
         .cargo(&["nextest", "--version"])
         .stderr(Stdio::null())
@@ -1390,6 +1382,24 @@ fn cargo_nextest(
     if let Some(warning) = nextest_version_warning(&version) {
         println!("{warning}");
     }
+    Ok(())
+}
+
+/// Run `cargo nextest run` over `args`, at the run's test threads: those
+/// `RUST_TEST_THREADS` names when it is set, as cargo test reads it. nextest
+/// takes its count from `--test-threads` or `NEXTEST_TEST_THREADS`.
+///
+/// `filter` is a filter expression that narrows the targets `args` names, for
+/// a shard holding part of a suite. `one_at_a_time` runs one test at a time
+/// whatever the run's test threads, for the tests that share the GPU.
+fn cargo_nextest(
+    ctx: &Ctx,
+    engine: &Path,
+    args: &[String],
+    filter: Option<&str>,
+    one_at_a_time: bool,
+) -> Result<(), String> {
+    require_nextest(ctx)?;
     let threads = if one_at_a_time {
         Some(("1".to_owned(), 1))
     } else {
@@ -1896,6 +1906,7 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         return Ok(());
     }
     screen_lock::check_unlocked("managed-edition")?;
+    require_nextest(ctx)?;
     // The managed edition's build of the `managed` suite, whose files are the
     // ones the feature changes. cargo-nextest runs it, each test in a process
     // of its own, as each file's tests had when a file was an executable.
