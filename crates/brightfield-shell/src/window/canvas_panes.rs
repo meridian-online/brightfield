@@ -46,25 +46,54 @@ pub(super) fn empty_canvas_words(name: &str) -> String {
 // Drawing a region's occupant
 // ---------------------------------------------------------------------------
 
+/// What a pane's body is drawn with: where its tile is found, the theme and
+/// the focus it draws in, and where what it asks for goes.
+pub(super) struct PaneContext<'a> {
+    /// The workspace the pane's tile is looked up in.
+    pub(super) ws: &'a Workspace,
+    /// The window's light or dark mode.
+    pub(super) mode: Mode,
+    /// The pane that holds the focus, when one does.
+    pub(super) focused: Option<PaneKey>,
+    /// Where the pane queues what it asks of the window.
+    pub(super) requests: &'a mut Vec<Request>,
+    /// Where the pane records the rect of an empty state's next step.
+    pub(super) affordances: &'a mut Vec<(PaneKey, egui::Rect)>,
+}
+
+/// A [`PaneContext`] for a pane drawn with its frame, through [`PaneChrome`].
+pub(super) struct PaneChromeContext<'a> {
+    /// What the pane's body is drawn with.
+    pub(super) pane: PaneContext<'a>,
+    /// The tiles whose panes are drawn under a strip, and so draw no header
+    /// band of their own.
+    pub(super) headed: &'a std::collections::HashSet<egui_tiles::TileId>,
+}
+
 /// Draw one pane of the protocol document into `body`, through the same
 /// [`PaneChrome`] a dock would have used.
 ///
 /// A no-op for a pane this build's tree does not carry: the tile is what
 /// `pane_ui` addresses its focus and its item context by, and a pane with no
 /// tile has no address.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_protocol_pane(
     ui: &mut egui::Ui,
     body: egui::Rect,
     protocol: &mut ProtocolView,
-    ws: &Workspace,
+    context: PaneChromeContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    headed: &std::collections::HashSet<egui_tiles::TileId>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    let PaneChromeContext {
+        pane:
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+        headed,
+    } = context;
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -88,19 +117,24 @@ pub(super) fn draw_protocol_pane(
 }
 
 /// [`draw_protocol_pane`] over the chart document.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_chart_pane(
     ui: &mut egui::Ui,
     body: egui::Rect,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneChromeContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    headed: &std::collections::HashSet<egui_tiles::TileId>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    let PaneChromeContext {
+        pane:
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+        headed,
+    } = context;
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -126,20 +160,25 @@ pub(super) fn draw_chart_pane(
 /// [`draw_chart_pane`] for the canvas's one chart pane, whose header names
 /// the node on the canvas: `head`'s crumbs, activities and size are folded
 /// into the item's own subject, and what the header did is kept in `head`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_canvas_chart_pane(
     ui: &mut egui::Ui,
     body: egui::Rect,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneChromeContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    headed: &std::collections::HashSet<egui_tiles::TileId>,
     head: &mut CanvasHeader<'_>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    let PaneChromeContext {
+        pane:
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+        headed,
+    } = context;
     charts
         .doc
         .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
@@ -506,18 +545,20 @@ fn off_the_pair<'a>(
 }
 
 /// Draw the hero pane's chart or draft four-square inside `map_body`.
-#[allow(clippy::too_many_arguments)]
 fn draw_hero_pane_body(
     ui: &mut egui::Ui,
     map_body: egui::Rect,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
     charts
         .doc
         .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
@@ -550,12 +591,14 @@ fn draw_hero_pane_body(
             laid,
             map_body,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             item,
-            mode,
-            focused,
-            requests,
-            affordances,
         ),
     }
 }
@@ -712,12 +755,14 @@ pub(super) fn draw_canvas_pane_group(
             ui,
             map_body,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             item,
-            mode,
-            focused,
-            requests,
-            affordances,
         );
         let panes = CanvasPanes {
             panes: vec![map_pane],
@@ -777,12 +822,14 @@ pub(super) fn draw_canvas_pane_group(
             rows_rect,
             rows_rect,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             DATA,
-            mode,
-            focused,
-            requests,
-            affordances,
         );
         picked_sort
     } else {
@@ -790,24 +837,28 @@ pub(super) fn draw_canvas_pane_group(
             ui,
             map_body,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             item,
-            mode,
-            focused,
-            requests,
-            affordances,
         );
         draw_chart_body(
             ui,
             grid_body,
             grid_body,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             DATA,
-            mode,
-            focused,
-            requests,
-            affordances,
         );
         None
     };
@@ -854,34 +905,43 @@ pub(super) fn draw_canvas_pane_group(
 /// Draw a live standalone chart split beside its rows: the chart pane in the
 /// leading half through `draw_canvas_chart_pane`, and `DATA` in the trailing
 /// half through `grid_pane_body` and `draw_chart_body`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_canvas_standalone_split(
     ui: &mut egui::Ui,
     body: egui::Rect,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneChromeContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    headed: &std::collections::HashSet<egui_tiles::TileId>,
     split: f32,
     head: &mut CanvasHeader<'_>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> CanvasPanes {
+    let PaneChromeContext {
+        pane:
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+        headed,
+    } = context;
     let rects = canvas_pane_rects(body, split);
     draw_canvas_chart_pane(
         ui,
         rects.hero,
         charts,
-        ws,
+        PaneChromeContext {
+            pane: PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+            headed,
+        },
         item,
-        mode,
-        focused,
-        headed,
         head,
-        requests,
-        affordances,
     );
     let chart_header = egui::Rect::from_min_size(
         rects.hero.min,
@@ -904,12 +964,14 @@ pub(super) fn draw_canvas_standalone_split(
         grid_body,
         grid_body,
         charts,
-        ws,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
         DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
     );
     let grid_header = pane_header_of(rects.grid, grid_body);
     let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
@@ -1008,19 +1070,21 @@ pub(super) fn draw_empty_canvas(ui: &mut egui::Ui, said: &str, mode: Mode) -> bo
 /// inset a third rect over the two panes and the page would no longer land on
 /// their content rects. `laid` is the box the item lays out in — the union,
 /// moved by the scroll — and `clip` is what it may paint inside.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_chart_body(
     ui: &mut egui::Ui,
     laid: egui::Rect,
     clip: egui::Rect,
     charts: &mut ChartView,
-    ws: &Workspace,
+    context: PaneContext<'_>,
     item: ItemId,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    let PaneContext {
+        ws,
+        mode,
+        focused,
+        requests,
+        affordances,
+    } = context;
     let key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;

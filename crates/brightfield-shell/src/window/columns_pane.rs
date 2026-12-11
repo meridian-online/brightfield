@@ -12,7 +12,7 @@ use crate::protocol::ui_font;
 
 use super::canvas_panes::{
     advance_pane_scroll, clear_live_chart_surface, draw_chart_body, pane_body_drawn,
-    pane_header_of, subject_icon, CanvasHeader,
+    pane_header_of, subject_icon, CanvasHeader, PaneContext,
 };
 use super::grid_pane::{
     draw_grid_header_switches, grid_pane_body, grid_pane_title, grid_trailing_reserve,
@@ -569,12 +569,14 @@ pub(super) fn draw_list_columns_pane(
         laid,
         laid_clip,
         charts,
-        ws,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
         item,
-        mode,
-        focused,
-        requests,
-        affordances,
     );
 
     let facts_map = charts.doc.column_facts();
@@ -973,12 +975,14 @@ pub(super) fn draw_charts_columns_pane(
         laid,
         laid_clip,
         charts,
-        ws,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
         item,
-        mode,
-        focused,
-        requests,
-        affordances,
     );
 
     let (drawn_bands, drawn_rows) = {

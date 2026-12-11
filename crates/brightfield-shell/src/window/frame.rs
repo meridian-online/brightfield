@@ -27,6 +27,7 @@ use super::canvas_panes::{
     advance_pane_scroll, canvas_head, drag_canvas_split, draw_canvas_chart_pane,
     draw_canvas_pane_group, draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas,
     draw_protocol_pane, empty_canvas_words, pane_header_of, with_canvas_banner, CanvasHeader,
+    PaneChromeContext, PaneContext,
 };
 use super::columns_pane::{
     build_charts_placements, columns_pane_profiles, draw_charts_columns_pane,
@@ -1474,26 +1475,34 @@ impl MeridianApp {
                             ui,
                             body,
                             protocol,
-                            ws,
+                            PaneChromeContext {
+                                pane: PaneContext {
+                                    ws,
+                                    mode,
+                                    focused,
+                                    requests: &mut requests,
+                                    affordances,
+                                },
+                                headed: &headed,
+                            },
                             item,
-                            mode,
-                            focused,
-                            &headed,
-                            &mut requests,
-                            affordances,
                         );
                     } else {
                         draw_chart_pane(
                             ui,
                             body,
                             charts,
-                            ws,
+                            PaneChromeContext {
+                                pane: PaneContext {
+                                    ws,
+                                    mode,
+                                    focused,
+                                    requests: &mut requests,
+                                    affordances,
+                                },
+                                headed: &headed,
+                            },
                             item,
-                            mode,
-                            focused,
-                            &headed,
-                            &mut requests,
-                            affordances,
                         );
                     }
                 });
@@ -1562,13 +1571,17 @@ impl MeridianApp {
                         ui,
                         body,
                         protocol,
-                        ws,
+                        PaneChromeContext {
+                            pane: PaneContext {
+                                ws,
+                                mode,
+                                focused,
+                                requests: &mut requests,
+                                affordances,
+                            },
+                            headed: &headed,
+                        },
                         navigator_panes[0],
-                        mode,
-                        focused,
-                        &headed,
-                        &mut requests,
-                        affordances,
                     );
                 });
             if let Some(strip) = navigator_strip {
@@ -1634,13 +1647,17 @@ impl MeridianApp {
                         InspectorDocs {
                             protocol: &mut *protocol,
                             charts: &mut *charts,
-                            ws,
                         },
-                        mode,
-                        focused,
-                        &headed,
-                        &mut requests,
-                        affordances,
+                        PaneChromeContext {
+                            pane: PaneContext {
+                                ws,
+                                mode,
+                                focused,
+                                requests: &mut requests,
+                                affordances,
+                            },
+                            headed: &headed,
+                        },
                     );
                 });
             if let Some(strip) = inspector_strip {
@@ -1703,13 +1720,17 @@ impl MeridianApp {
                                     ui,
                                     body,
                                     protocol,
-                                    ws,
+                                    PaneChromeContext {
+                                        pane: PaneContext {
+                                            ws,
+                                            mode,
+                                            focused,
+                                            requests: &mut requests,
+                                            affordances,
+                                        },
+                                        headed: &headed,
+                                    },
                                     graph,
-                                    mode,
-                                    focused,
-                                    &headed,
-                                    &mut requests,
-                                    affordances,
                                 );
                             } else if let Some((label, activity, says)) = &unheld {
                                 charts.doc.grid_density = None;
@@ -2409,15 +2430,19 @@ impl MeridianApp {
                                         ui,
                                         body,
                                         charts,
-                                        ws,
+                                        PaneChromeContext {
+                                            pane: PaneContext {
+                                                ws,
+                                                mode,
+                                                focused,
+                                                requests: &mut requests,
+                                                affordances,
+                                            },
+                                            headed: &headed,
+                                        },
                                         item,
-                                        mode,
-                                        focused,
-                                        &headed,
                                         split,
                                         &mut head,
-                                        &mut requests,
-                                        affordances,
                                     );
                                     canvas_split = drag_canvas_split(ui, body, split);
                                 } else {
@@ -2437,14 +2462,18 @@ impl MeridianApp {
                                         ui,
                                         body,
                                         charts,
-                                        ws,
+                                        PaneChromeContext {
+                                            pane: PaneContext {
+                                                ws,
+                                                mode,
+                                                focused,
+                                                requests: &mut requests,
+                                                affordances,
+                                            },
+                                            headed: &headed,
+                                        },
                                         item,
-                                        mode,
-                                        focused,
-                                        &headed,
                                         &mut head,
-                                        &mut requests,
-                                        affordances,
                                     );
                                 }
                             }

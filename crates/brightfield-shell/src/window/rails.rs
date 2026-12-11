@@ -6,14 +6,14 @@
 use std::path::PathBuf;
 
 use brightfield_workbench::arrangement::{Occupant, Region, RegionId};
-use brightfield_workbench::{arrangement, chrome, ItemId, PaneChrome, PaneKey, Request, Workspace};
+use brightfield_workbench::{arrangement, chrome, ItemId, PaneChrome, PaneKey};
 use egui::containers::Panel;
 use meridian_design::spacing;
 
 use crate::app::CONTROLS;
-use crate::design::Mode;
 use crate::protocol::{INSPECTOR as PROTOCOL_INSPECTOR, OUTLINE};
 
+use super::canvas_panes::{PaneChromeContext, PaneContext};
 use super::{panel_id, ChartView, MeridianApp, ProtocolView, INSPECTOR_TOGGLE, TOGGLE_CONSOLE};
 
 /// Last observed stat of the open Protocol's `arcform.yaml`, used to notice
@@ -196,11 +196,10 @@ pub(super) fn region_panes(region: &Region) -> &'static [ItemId] {
     }
 }
 
-/// The two documents and the workspace the inspector's sections draw from.
+/// The two documents the inspector's sections draw from.
 pub(super) struct InspectorDocs<'a> {
     pub(super) protocol: &'a mut ProtocolView,
     pub(super) charts: &'a mut ChartView,
-    pub(super) ws: &'a Workspace,
 }
 
 /// Draw the one inspector into `body`: each of `sections`, stacked, with the
@@ -213,24 +212,26 @@ pub(super) struct InspectorDocs<'a> {
 /// it draws through [`crate::inspector::SectionHandle`], and Step the operator's facts. Each open
 /// body scrolls within the room the headers below it leave, so those headers
 /// stay in the rail where a click can reach them.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_inspector_sections(
     ui: &mut egui::Ui,
     body: egui::Rect,
     sections: &[(crate::inspector::Section, bool)],
     docs: InspectorDocs<'_>,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    headed: &std::collections::HashSet<egui_tiles::TileId>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+    context: PaneChromeContext<'_>,
 ) -> Option<crate::inspector::Section> {
     use crate::inspector::Section;
-    let InspectorDocs {
-        protocol,
-        charts,
-        ws,
-    } = docs;
+    let InspectorDocs { protocol, charts } = docs;
+    let PaneChromeContext {
+        pane:
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
+        headed,
+    } = context;
     // One pane's frame round the whole stack, with no header band: the rail's
     // strip names it, and the frame is the raised surface every pane stands
     // on, as the spine's does across the window.

@@ -15,6 +15,7 @@ use crate::protocol::{ui_font, NodeView};
 
 use super::canvas_panes::{
     clear_live_chart_surface, draw_chart_body, pane_body_drawn, pane_header_of, CanvasHeader,
+    PaneContext,
 };
 use super::columns_pane::{
     draw_preview_side_list_in_rows_pane, draw_side_list_divider, draw_side_list_in_rows_pane,
@@ -365,12 +366,14 @@ pub(super) fn draw_canvas_grid_pane(
             rows_rect,
             rows_rect,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             DATA,
-            mode,
-            focused,
-            requests,
-            affordances,
         );
         picked_sort
     } else {
@@ -392,12 +395,14 @@ pub(super) fn draw_canvas_grid_pane(
             body,
             body,
             charts,
-            ws,
+            PaneContext {
+                ws,
+                mode,
+                focused,
+                requests,
+                affordances,
+            },
             DATA,
-            mode,
-            focused,
-            requests,
-            affordances,
         );
         None
     };
