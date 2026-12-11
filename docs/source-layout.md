@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -193,24 +193,49 @@ In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resour
 
 In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` groups the identity and display fields passed to `SpineRow::plain`, removing both `too_many_arguments` and `fn_params_excessive_bools` from its signature. In `crates/brightfield-shell/src/share_protocol.rs`, private `AttachTarget` groups the borrowed fields of a parsed `ATTACH` statement passed to `classify_attach`.
 
+## The shell's app, pipeline and shelf modules
+
+`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its seven child modules under `crates/brightfield-shell/src/app/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `controls.rs` | `CHART`, `CONTROLS`, `publish_item_ids`, `CHART_PANE`, `CONTROLS_SHARE`, `chart_registry`, `chart_registry_with`, `ControlsPane`, and `readable_clause`. |
+| `editor.rs` | `Making`, `EditorDrawn`, `PendingWork`, step SQL, editor buffer/save bridges, typed SQL steps, step removal toggles, grid view recording, and grid cursor state. |
+| `interact.rs` | `GRID_CONTRIBUTOR`, `conjunctive_selection_names`, live coordinator access, nearest/bin probing, crossfilter selection clauses, interaction dispatch, and interval drags. |
+| `navigation.rs` | Continuous pan/zoom navigation, axis lock, dense-region polling, and parameter value updates. |
+| `panes.rs` | `MIN_CHART_EXTENT`, `PaneViews`, `PaneSplit`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridLayout`, `GridScale`, `GridSort`, `SortField` re-exports). |
+| `save.rs` | `VERSION_REFUSED`, `NO_STORE`, `ChartSaveError`, `SaveText`, `SteppedBack`, `VersionShown`, `version_spec`, saving, canonical edit paths, and Versions panel cursor/step-back navigation. |
+| `shelf_edit.rs` | `NAMED_CHARTS_REFUSAL`, worker-backed shelf page loading (`ShelfWorker`, `ShelfLoad`), shelf previews, shelf undo (`ShelfUndo`), expression/SQL column scanners, and plot/axis shelf editing. |
+
+`crates/brightfield-shell/src/pipeline.rs` holds the pipeline module doc comment, `mod` declarations and `pub use` re-exports, `COMPOSITION_FILE_READS`, `GestureBinding`, `ParamControl`, `IntervalControl`, `Composed`, `RowCount`, `MarkFault`, one-shot composition entry points (`compose_spec`, `compose_spec_str`, `compose`, `compose_with`, and variants), `spec_data_files`, ghost/subset row-count helpers, control extractors, and cross-module tests. Its four child modules under `crates/brightfield-shell/src/pipeline/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `compose.rs` | Automatic/resolved sampling, unsampled facts, active-mark filtering, `compose_from_results`, `ComposeInputs`, `PlotAxisSettings`, repeated-colour and crossed-format checks, and `inert_axis_instructions`. |
+| `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
+| `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `wide_hero_placements`, `GridAttrTarget`, `ViewExtents`, `PlotPins`, `view_extent_of`, `WIDE_GRID_TILE_LIMIT`, live re-querying, overlay inking, and committed-selection painting. |
+| `reshape.rs` | Spec geometry helpers for tile heights, grid scale overrides, hero bound spacers, and column-stack path rewriting (`canonical_path_for_stacked`, `stacked_path_for_canonical`). |
+
+In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` groups the read-only composition inputs shared by one-shot `compose_with` and `LiveDashboard::present` into `compose_from_results` (keeping `&mut PlotPins` and `&mut Option<Vec<RightBand>>` as explicit mutable parameters), and private `PlotAxisSettings` groups the five resolved per-plot axis instruction values checked by `inert_axis_instructions`.
+
+`crates/brightfield-shell/src/shelf.rs` holds the shelf module doc comment, `mod` declarations and `pub use` re-exports, `Binding`, `ShelfChannels`, `BandDrawn`, `ShelfBand`, cell word painting, Shelf key-table helpers (`cell_key`, `enter_key`, `turn_list_key`, `undoes`, `UNDO`), and `paint_words_tests`. Its four child modules under `crates/brightfield-shell/src/shelf/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `card.rs` | `CARD_WIDTH`, `floating_card_frame`, `CardDrawn`, and `ColumnList::show_card` (the floating card drawn when the navigator rail is shut). |
+| `list.rs` | `ListColumn`, `ColumnListRequest`, `ListReport`, `ListTab`, `RowField`, `End`, `EndFields`, `ColumnList`, and its state, filtering, field-editing, and keyboard-handling methods. |
+| `list_ui.rs` | Drawn list/tab/setting/scheme records, colour ramp strip layout and painting, hint constants, warning/past-ends painters, and `ColumnList`'s egui rendering (`show`, `show_marks`, `show_tabs`, `show_settings_or_set`, `show_foot`, `foot_sentence`). |
+| `settings.rs` | `Ends`, `Number`, `ColourScaleWrite`, `RangeFacts`, `SettingKind`, `SettingValue`, `RowEdit`, `RowStep`, `SettingRow`, `ColourScaleFacts`, `FormatFacts`, `ChannelSettings`, format presets and parsers, and axis/colour row builders. |
+
 ## What is left to split
 
-Three source files are over 5,000 lines:
+No source file under `crates/*/src` is over 5,000 lines.
 
-| File | Lines |
-| --- | --- |
-| `crates/brightfield-shell/src/app.rs` | 7,641 |
-| `crates/brightfield-shell/src/shelf.rs` | 6,451 |
-| `crates/brightfield-shell/src/pipeline.rs` | 6,004 |
-
-Each splits along the concern its items already group by: stage, region, or domain.
-
-19 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files, the protocol view's files, `share_protocol.rs`, `brightfield-render`, `brightfield-engine`, or `brightfield-spec`:
+14 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in `window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `share_protocol.rs`, `brightfield-render`, `brightfield-engine`, or `brightfield-spec`:
 
 | File | Attributes |
 | --- | --- |
 | `crates/brightfield-shell/src/capture.rs` | 7 |
-| `crates/brightfield-shell/src/pipeline.rs` | 5 |
 | `crates/brightfield-shell/src/column_list.rs` | 3 |
 | `crates/brightfield-bench/src/frames.rs` | 1 |
 | `crates/brightfield-shell/src/data_grid.rs` | 1 |
