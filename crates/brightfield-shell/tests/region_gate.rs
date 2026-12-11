@@ -252,9 +252,10 @@ fn shown(text: &str) -> String {
 /// reads the rect the panel actually took. The module docs say why this rule
 /// survived a round that deleted its sibling.
 ///
-/// The scan is over the whole of `src/`, not over the one file that draws the
+/// The scan is over the whole of `src/`, not over the files that draw the
 /// window today: a panel moved into a helper in another module is the same
-/// defect and would walk past a scan pointed at `window.rs`.
+/// defect and would walk past a scan pointed at `window.rs` and the modules
+/// under `window/`.
 #[test]
 fn every_panel_this_shell_draws_is_addressed_by_a_declared_region() {
     let manifest = env!("CARGO_MANIFEST_DIR");

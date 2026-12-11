@@ -193,8 +193,8 @@ fn a_composed_spec_reaches_the_editor_through_the_document() {
 /// One `EditorPane`, one document, its `spec_path` changed between two
 /// drawn frames: the same identity the window hands the pane when a second
 /// data file is opened without restarting, since items are instantiated
-/// once per window (`charts.instantiate()`,
-/// `crates/brightfield-shell/src/window.rs:2346`) rather than once per
+/// once per window (`charts.instantiate()` in `MeridianApp::assemble`,
+/// `crates/brightfield-shell/src/window.rs`) rather than once per
 /// document. The guard this used to fail was `self.file.is_none()` — true
 /// only on the pane's very first file — so this frame is the one that
 /// exercises it.

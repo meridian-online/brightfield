@@ -1554,13 +1554,14 @@ impl MeridianApp {
     ///
     /// Picks each start's thumbnail for `self.mode` — see
     /// [`crate::starts::Start::thumbnail_for`] — rather than the light one
-    /// unconditionally. Safe to do once, here: `mode` is a private field
-    /// [`MeridianApp::assemble`] writes once, from a `Mode` its four public
-    /// constructors all take as a parameter and none reassign afterwards;
-    /// this file declares no submodule but `mod tests`; and the workspace's
-    /// one `.mode = …` assignment outside test code is
+    /// unconditionally. Safe to do once, here: `mode` is a private field of
+    /// [`MeridianApp`], out of reach of code outside `window.rs` and its
+    /// child modules; [`MeridianApp::assemble`] sets it as the window is
+    /// built, from the `Mode` each of the four public constructors takes as a
+    /// parameter; and neither `window.rs` nor a module under `window/` assigns
+    /// it afterwards. The one `.mode = …` assignment under `crates/` is in
     /// [`LiveDashboard::set_mode`](crate::pipeline::LiveDashboard::set_mode),
-    /// on a different struct entirely. So there is no later mode change this
+    /// on a different struct. So there is no later mode change this
     /// cache could go stale against.
     fn ensure_door_thumbs(&mut self, ctx: &egui::Context) {
         if !self.door_thumbs.is_empty() {

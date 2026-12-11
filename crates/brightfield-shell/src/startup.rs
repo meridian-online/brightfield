@@ -28,7 +28,8 @@
 //!
 //! It does not build a [`MeridianApp`](crate::window::MeridianApp), and the
 //! two functions here that reach a **layout** file — [`layout_path`] and
-//! [`boot_layout`] — have no caller in `window.rs`. It does call
+//! [`boot_layout`] — have no caller in `window.rs` or in a module under
+//! `window/`. It does call
 //! [`default_layout`], which builds the window's declared tree and reads
 //! nothing.
 //!
