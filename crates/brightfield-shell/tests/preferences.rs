@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{command, press};
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::default_app;
 use brightfield_shell::design::Mode;
@@ -80,23 +81,6 @@ fn housing_copy(name: &str) -> PathBuf {
     )
     .expect("the housing sample copies");
     csv
-}
-
-fn command() -> egui::Modifiers {
-    egui::Modifiers {
-        command: true,
-        ..Default::default()
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    }
 }
 
 /// Whether the Recents of `app` hold a row for the Protocol in `dir`.

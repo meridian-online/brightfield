@@ -24,12 +24,9 @@
 //! real capture path, which
 //! needs a wgpu adapter, exactly as `surfaces.rs` does.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
-#[path = "support/shipped_protocol.rs"]
-mod shipped_protocol;
+use crate::support::agent_protocol;
+use crate::support::gpu_jitter;
+use crate::support::shipped_protocol;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -391,20 +388,6 @@ fn returning_recents() -> [(&'static str, &'static str, RunState, u64); 3] {
     ]
 }
 
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
-}
-
 /// One frame's worth of the `open-home` keystroke, cmd-shift-h. `command` and
 /// `shift` are what `consume_key`'s logical match reads — mac_cmd/ctrl are
 /// platform detail the pattern ignores — so this fires the same on every
@@ -676,7 +659,10 @@ const JAILED_CHILD_VAR: &str = "BRIGHTFIELD_TEST_JAILED_LOOPBACK_PORT";
 #[cfg(target_os = "macos")]
 #[test]
 fn the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache() {
-    const NAME: &str = "the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache";
+    // The name the child is asked for by `--exact`: this file is a module of
+    // the `gpu` suite's executable, so the test's name carries the module.
+    const NAME: &str =
+        "front_door::the_local_starts_open_with_the_network_denied_and_a_cold_extension_cache";
 
     if let Some(port) = std::env::var_os(JAILED_CHILD_VAR) {
         // ── the jailed child ────────────────────────────────────────────────
@@ -2869,6 +2855,7 @@ fn going_home_returns_to_the_door_but_keeps_the_session() {
 // `UPDATE_SNAPSHOTS=1` workflow. It lives here rather than there because the
 // door and its gallery are this file's subject.
 
+use crate::support::harness::{capture_path as scratch, click_at};
 use brightfield_shell::capture::{capture_png_at, capture_png_at_with_layout, thumbnail};
 
 /// The size the front door is photographed at: the default window geometry,
@@ -2877,14 +2864,6 @@ use brightfield_shell::capture::{capture_png_at, capture_png_at_with_layout, thu
 /// the explicit-size capture entry point exists for (an empty boot's content
 /// self-measures a few tens of points).
 const DOOR_SIZE: (f32, f32) = (1280.0, 820.0);
-
-/// Where a capture's intermediate PNG goes: per-name, under the target dir,
-/// as `surfaces.rs` does it.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
-}
 
 fn read_rgba(path: &PathBuf) -> image::RgbaImage {
     image::open(path)
@@ -3207,7 +3186,7 @@ fn the_housing_fixture_is_the_archive_its_provenance_describes() {
 /// has, this reddens: replace the copy with the new archive, update the
 /// provenance file, and re-shoot the thumbnails with `UPDATE_SNAPSHOTS=1`.
 ///
-/// `cargo +1.95.0 test -p brightfield-shell --test front_door -- --ignored`.
+/// `cargo +1.95.0 test -p brightfield-shell --test gpu front_door:: -- --ignored`.
 /// The nightly network workflow runs it.
 #[test]
 #[ignore = "network: reads California Housing's archive from StatLib over https"]

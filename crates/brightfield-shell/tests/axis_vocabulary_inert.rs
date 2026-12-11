@@ -21,6 +21,7 @@
 //! without the key" is read off the painted scene: the spec that sets the key
 //! paints the same paths as the spec without it.
 
+use crate::support::harness::said;
 use brightfield_shell::pipeline::{compose_spec, Composed, LiveDashboard};
 use brightfield_shell::starts::{self, Opened};
 
@@ -89,11 +90,6 @@ fn stacked(defaults: &str, top: &str, bottom: &str) -> Composed {
             .replace("TOP", top)
             .replace("BOTTOM", bottom),
     )
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 /// The lines that say an instruction changes nothing where it lands.

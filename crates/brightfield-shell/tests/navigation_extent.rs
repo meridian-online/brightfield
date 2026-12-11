@@ -32,6 +32,7 @@
 //! - **A sustained gesture queries per frame.** The frame has to move
 //!   continuously and the data has to re-query once.
 
+use crate::support::harness::{example, screen};
 use brightfield_engine::RecordBatch;
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
@@ -40,17 +41,11 @@ use brightfield_shell::pipeline::{compose_spec, live_spec, IntervalControl, Live
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::Item;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 // ---------------------------------------------------------------------------
 // Fixtures and reads
 // ---------------------------------------------------------------------------
-
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
-}
 
 /// The whole window over `path`, live, with a real DuckDB session behind it.
 fn live_window(path: &Path) -> MeridianApp {
@@ -60,10 +55,6 @@ fn live_window(path: &Path) -> MeridianApp {
     boot.live = Some(live);
     boot.spec_path = Some(path.to_path_buf());
     MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-}
-
-fn screen() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))
 }
 
 fn frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {

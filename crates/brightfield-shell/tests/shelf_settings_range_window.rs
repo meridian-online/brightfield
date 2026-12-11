@@ -6,6 +6,7 @@
 //! a headless window over the housing sample and read the plot the chart holds,
 //! the scale it drew and the words the status band says.
 
+use crate::support::harness::key_down as key_event;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
 use brightfield_protocol::layout::Flow;
@@ -49,16 +50,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

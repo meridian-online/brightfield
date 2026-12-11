@@ -8,8 +8,7 @@
 //! Driven through the window over a data file of orders whose `country` column
 //! names countries, two spellings of one among them and one that matches none.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 

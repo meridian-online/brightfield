@@ -12,6 +12,7 @@
 //! band drew — rather than the field the press or the key wrote, because a
 //! field can say *row 3* over a frame that drew the ring nowhere.
 
+use crate::support::harness::{button, collect_text, housing};
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::data_grid::{
     show_table_sized, CellText, ColumnWidths, CursorDrawn, GridColumn, GridCursor, HeaderStyle,
@@ -23,12 +24,6 @@ use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp, GRID_CURSOR_STATUS_ID};
 use brightfield_workbench::{chrome, PaneKey};
 use meridian_design::semantic;
-
-/// The housing sample every window criterion opens.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 /// The focus ink, in the light mode every window here draws in.
 fn focus_ink() -> egui::Color32 {
@@ -47,28 +42,6 @@ fn press(key: egui::Key) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-/// Every text galley a frame handed the painter, with where it went.
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-    match shape {
-        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text(shape, out);
-            }
-        }
-        _ => {}
     }
 }
 

@@ -18,9 +18,10 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::compose;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{draw_below, draw_right, LegendSpec};
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::Composed;
 
 /// The band's left edge in the headless context, and the raster's top.
 const BAND_LEFT: f32 = 400.0;
@@ -66,11 +67,6 @@ fn below(block: &str) -> String {
         data(),
         mark(block, 6)
     )
-}
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
 }
 
 /// The text `paint` draws for `composed`, in paint order.

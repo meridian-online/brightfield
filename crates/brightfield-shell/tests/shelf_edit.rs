@@ -12,6 +12,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::{button, screen};
 use brightfield_engine::{ColumnProfile, ProfileOutcome, RowsAudience, SqlPredicate};
 use brightfield_protocol::write_chart_edit;
 use brightfield_render::layout::Margins;
@@ -498,10 +499,6 @@ fn the_reload_from_disk_path_still_refuses_the_edit_that_changes_an_axis_title()
 // AC1 — the page: a dot plot of median_income, and a sweep that narrows
 // ---------------------------------------------------------------------------
 
-fn screen() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))
-}
-
 fn frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {
     let raw = egui::RawInput {
         screen_rect: Some(screen()),
@@ -522,15 +519,6 @@ fn at(app: &MeridianApp, plot: usize, fx: f64, fy: f64) -> egui::Pos2 {
     let x = p.rect.x + l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx;
     let y = p.rect.y + l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy;
     egui::pos2(raster.min.x + x as f32, raster.min.y + y as f32)
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// Press at one corner, move to the opposite one, release.

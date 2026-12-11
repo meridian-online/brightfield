@@ -12,7 +12,7 @@
 //! of these plots; nothing orders it before the snapshot targets.
 //!
 //! Regenerate the tables with `UPDATE_REGION_TABLES=1 cargo test -p
-//! brightfield-shell --test region_baseline`, then read every line of the
+//! brightfield-shell --test shell region_baseline::`, then read every line of the
 //! diff: a region that moved should have moved for a reason.
 //!
 //! No FineType bundle sits beside a `cargo test` binary, so every column here

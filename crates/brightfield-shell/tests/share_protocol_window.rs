@@ -7,23 +7,18 @@
 //! analyst bring small outside files in and re-run, and writes a `.zip` archive
 //! that Brightfield's opener unpacks and draws before Trust.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::runner;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol_archive;
 use brightfield_shell::protocol_panels::load_shipped;
-use brightfield_shell::run::Runner;
 use brightfield_shell::share_door::{door_url, Want};
 use brightfield_shell::share_protocol::SEED_LIMIT;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp, SHARE_PROTOCOL};
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A fresh scratch folder inside `scenes::scratch()` for one test.
 fn fixture_dir(stem: &str) -> PathBuf {

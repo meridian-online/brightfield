@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use crate::support::harness::runner;
 use brightfield_ossie::{Edit, Grade, Model};
 use brightfield_render::model_scene::Selection;
 use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::design::Mode;
 use brightfield_shell::model_inspector::{self, Inspected, ModelAction, PREVIEW_ROWS};
 use brightfield_shell::model_pane::{Dispatched, ModelPane, ModelView};
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp};
 
 fn scratch() -> &'static Path {
@@ -42,10 +42,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// The retail extract: eight CSVs, and the model written for them.

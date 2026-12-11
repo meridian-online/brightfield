@@ -18,6 +18,7 @@
 //! the pixels the default way would select the opposite rows, which the paired
 //! unreversed drag shows to be the rows the same pointer picks without the key.
 
+use crate::support::harness::button;
 use brightfield_engine::SqlPredicate;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
@@ -619,15 +620,6 @@ fn window_pos(app: &MeridianApp, local: (f64, f64)) -> egui::Pos2 {
         raster.min.x + (rect.x + local.0) as f32,
         raster.min.y + (rect.y + local.1) as f32,
     )
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// A real drag, pressed at `from` and released at `to` (plot-local pixels).

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button, housing};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::scale::Scale;
 use brightfield_shell::app::{ChartDoc, GridLayout, GridScale, SortField};
@@ -74,10 +75,6 @@ impl Drop for TempDir {
     }
 }
 
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
-
 fn housing_csv() -> PathBuf {
     housing()
 }
@@ -90,15 +87,6 @@ fn housing_tile_order() -> Vec<String> {
         .split(',')
         .map(|col| col.trim().to_owned())
         .collect()
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {

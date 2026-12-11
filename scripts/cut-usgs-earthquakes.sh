@@ -29,7 +29,7 @@
 # what to update with a deliberate re-cut. Then raise the start's Protocol
 # revision in crates/brightfield-shell/src/starts.rs, re-shoot its thumbnails
 # with
-#   UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test front_door every_shipped_start
+#   UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test gpu front_door::every_shipped_start
 # and commit the file and the PNGs together.
 set -euo pipefail
 

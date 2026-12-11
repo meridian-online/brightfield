@@ -2,12 +2,9 @@
 //! the tooltip follow it.** Driven through a real window over a Protocol Brightfield made of the
 //! California sample, as opening the file makes one.
 
-#[path = "support/operations.rs"]
-mod operations;
-
+use crate::support::operations::{self, OpWindow};
 use brightfield_shell::column_format::{FormatChoice, DEFAULT_WORDS};
 use brightfield_workbench::arrangement::INSPECTOR_RAIL;
-use operations::OpWindow;
 
 const SAMPLE: &str = "california_housing_sample.csv";
 /// A number column of the sample that has a tile of its own.

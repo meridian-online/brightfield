@@ -13,6 +13,7 @@
 //! navigator rail claimed its width: 240 declared, 200 reported by the second
 //! frame, which is its floor.
 
+use crate::support::harness::click_at;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::compose_spec;
@@ -222,20 +223,6 @@ impl Live {
             Vec::new(),
         ]);
     }
-}
-
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
 }
 
 /// The extent a region takes on the axis its edge runs across.

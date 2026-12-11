@@ -2,8 +2,7 @@
 //! same eight menus, greyed and keyed from the same rows, and a command chosen
 //! there is applied or refused as one chosen from a native menu is.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::menu_bar;
 use brightfield_shell::menu_bar::{DrawnRow, MenuHost};

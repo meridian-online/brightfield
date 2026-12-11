@@ -7,8 +7,10 @@
 //! ink); the full Vello composite is covered headlessly by `brightfield-shot`
 //! (Tier-2), whose zero-copy native texture can't ride kittest's own renderer.
 //!
-//! Regenerate baselines with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
-//! brightfield-shell --test snapshot`.
+//! Regenerate baselines with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 nextest run -p
+//! brightfield-shell --test gpu --test-threads 1 -E 'test(/^snapshot::/)'`.
+//! The filter is anchored because a bare `snapshot::` also matches
+//! `editor_snapshot::`.
 //!
 //! Thresholds come from `kittest.toml` at the workspace root — read the policy
 //! comment there before reaching for any per-test override.
@@ -21,8 +23,7 @@
 //! If a GPU-less runner is ever added, mark these `#[ignore]` and opt in
 //! explicitly on the runners that can render, so a skip reads as a skip.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_shell::design::{self, Mode};
 use egui_kittest::{Harness, SnapshotOptions};
@@ -191,8 +192,7 @@ fn four_square_dark_snapshot() {
     egui_kittest::image_snapshot(&image, "four_square_dark");
 }
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::SpineRole;

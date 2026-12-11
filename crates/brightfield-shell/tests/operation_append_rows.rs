@@ -6,8 +6,7 @@
 //! Each window is over a copy of the housing sample in a folder of the test's
 //! own, with steps recorded through arc before it opens.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

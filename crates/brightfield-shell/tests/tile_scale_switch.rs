@@ -18,18 +18,12 @@
 //! half — `dashboard_dark` and `dashboard_light` open on the untransposed
 //! grid pane, so neither baseline carries a scale switch.
 
+use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::app::{ChartDoc, GridLayout, GridScale};
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::{PlotAxis, ScaleType};
-
-/// The committed table these windows are opened over — the same fixture
-/// `tests/navigator_spine.rs` and `tests/dashboard_baseline.rs` use.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 /// [`housing`] with its coordinate pair removed and `population` placed first so
 /// the dashboard promotes `population` to its visible hero histogram.

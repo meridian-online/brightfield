@@ -71,6 +71,13 @@ jobs:
       - name: build the managed edition's DuckDB and check it
         run: cargo xtask ci --step duckdb-managed
 
+      # managed-duckdb-test runs the app's link tests under cargo-nextest,
+      # which fails when its filter matches no test. The version is the one
+      # test.yml installs and `cargo xtask ci`'s install message names.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+
       - name: the engine and the app link it, and nothing else of DuckDB
         run: cargo xtask ci --step managed-duckdb-test
 

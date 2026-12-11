@@ -16,6 +16,7 @@
 //! fixture whose default already drew the ends asked for would pass without the
 //! key being read.
 
+use crate::support::harness::said;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
 use brightfield_render::channel::Channel;
@@ -171,11 +172,6 @@ fn stacked(defaults: &str, top: &str, bottom: &str) -> Composed {
             .replace("TOP", top)
             .replace("BOTTOM", bottom),
     )
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 // ---------------------------------------------------------------------------

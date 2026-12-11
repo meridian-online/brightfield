@@ -17,12 +17,12 @@
 //!   the resolver that was handed the value.
 //! - **Pixels**: the open title field with its selection, and a refused count
 //!   with the sentence under the row, in both themes. Regenerate them with
-//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!   shelf_settings_typed`, and read what moved before committing it.
+//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test shell
+//!   shelf_settings_typed::`, and read what moved before committing it.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
+use crate::support::harness::key_down as key_event;
 use brightfield_render::axis::compute_ticks;
 use brightfield_render::channel::Channel;
 use brightfield_render::text::LABEL_SIZE;
@@ -47,16 +47,6 @@ use egui_kittest::{Harness, SnapshotOptions};
 // ---------------------------------------------------------------------------
 // The list alone.
 // ---------------------------------------------------------------------------
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 fn text(typed: &str) -> egui::Event {
     egui::Event::Text(typed.to_string())

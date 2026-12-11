@@ -6,8 +6,7 @@
 //! which becomes `arc` under the runner variable. The bundled countries are
 //! read from the Protocol's own folder, so a run needs no network.
 
-#[path = "support/orders_protocol.rs"]
-mod orders_protocol;
+use crate::support::orders_protocol;
 
 use std::path::{Path, PathBuf};
 

@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button, collect_text, press, runner};
 use brightfield_engine::RowsAudience;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::data_grid::{
@@ -25,7 +26,7 @@ use brightfield_shell::grid_foot::FootField;
 use brightfield_shell::operation::{self, OperationDescription};
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::protocol::SpineRole;
-use brightfield_shell::run::{self, Runner};
+use brightfield_shell::run::{self};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -42,10 +43,6 @@ const HOUSE_AGE: usize = 1;
 
 /// How long a run may take before the test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);
@@ -68,37 +65,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-    match shape {
-        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text(shape, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

@@ -57,7 +57,7 @@
 # WHEN TO RUN IT. When a start's Protocol changes the columns it reads, or a
 # thumbnail should follow the issuer's newer data (Epoch AI's file grows as
 # models are released; the other two are fixed). Then re-shoot the thumbnails
-#   UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test front_door every_shipped_start
+#   UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test gpu front_door::every_shipped_start
 # and commit the copies, their provenance files and the PNGs together.
 set -euo pipefail
 

@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::{housing, runner};
 use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::{route, OpenRequest, Route};
@@ -50,15 +51,6 @@ fn input(name: &str) -> PathBuf {
     let dir = scratch().join("input").join(name);
     std::fs::create_dir_all(&dir).expect("an input folder");
     dir
-}
-
-/// The committed California Housing sample, which the tests copy under a name of their choosing.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// What a folder holds, by name, with each entry's size and modification time, so a file

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_engine::RowsView;
 use brightfield_shell::design::Mode;
 #[cfg(unix)]
@@ -32,10 +33,6 @@ const SORT_STEP: &str = "california_housing_sorted_by_median_income";
 
 /// How long a run may take before the test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

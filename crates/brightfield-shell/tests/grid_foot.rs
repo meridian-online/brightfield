@@ -12,6 +12,7 @@
 //! record, the band's record, the text the frame drew — and the counts it
 //! compares against are the engine's own, asked through the same session.
 
+use crate::support::harness::{button, collect_text};
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{RowsAudience, SqlPredicate};
 use brightfield_shell::app::ChartDoc;
@@ -42,27 +43,6 @@ fn press(key: egui::Key) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-    match shape {
-        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text(shape, out);
-            }
-        }
-        _ => {}
     }
 }
 

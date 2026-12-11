@@ -15,13 +15,14 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::compose;
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
     block_width, blocks, draw_right, legend_name, right_band_width, right_band_width_of,
     right_blocks, LegendSpec,
 };
-use brightfield_shell::pipeline::{compose_spec_str, compose_spec_str_at, Composed, LiveDashboard};
+use brightfield_shell::pipeline::{compose_spec_str_at, Composed, LiveDashboard};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::Rect;
@@ -63,11 +64,6 @@ fn row_plot(fill: &str, name: Option<&str>, extra: &str) -> String {
         "  - plot:\n{}{extra}{name}    width: 300\n    height: 260\n",
         dot(fill, 6)
     )
-}
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
 }
 
 /// What each plot of the page draws, in plot order: `None` for no legend. Read

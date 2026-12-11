@@ -40,6 +40,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::support::harness::housing;
 use brightfield_protocol::chart_history::LocalHistory;
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::design::Mode;
@@ -71,11 +72,6 @@ const SAME_DAY: i64 = DAY + 14 * 3_600 + 5 * 60;
 
 /// The local time the clock is pinned to read for a version of an earlier day.
 const THREE_DAYS_ON: i64 = SAME_DAY + 3 * 86_400;
-
-/// The committed table the window is opened over.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

@@ -26,6 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -102,11 +103,6 @@ const DECOY_CSV: &str = "decoy_left,decoy_right\n\
                          3,4\n\
                          5,6\n\
                          7,8\n";
-
-/// The committed table the fixture copies.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// The file `path` names, with every link and `..` resolved — from the working
 /// directory the caller is standing in when it asks.

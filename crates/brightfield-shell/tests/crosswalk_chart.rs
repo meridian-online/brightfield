@@ -53,7 +53,7 @@
 //! and is still past the ceiling that makes the whole argument necessary. Those
 //! are the `#[ignore]`d tests at the foot of this file — the same shape and the
 //! same reason as `brightfield-engine`'s own httpfs tests. Run them with
-//! `cargo +1.95.0 test -p brightfield-shell --test crosswalk_chart -- --ignored`.
+//! `cargo +1.95.0 test -p brightfield-shell --test shell crosswalk_chart:: -- --ignored`.
 
 use std::path::PathBuf;
 

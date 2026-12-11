@@ -22,6 +22,7 @@
 //! and with the same spec asking for nothing, since a fixture whose default is
 //! the setting asked for would pass without the key being read.
 
+use crate::support::harness::said;
 use brightfield_render::axis::compute_ticks;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
@@ -61,11 +62,6 @@ fn compose(attrs: &str) -> Composed {
         .expect("the spec loads")
         .present()
         .expect("the spec composes")
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 // ---------------------------------------------------------------------------

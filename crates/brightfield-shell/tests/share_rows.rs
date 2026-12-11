@@ -5,22 +5,17 @@
 //! Before a run, both wait for one with the `NodeRun` sentence; above an Excel
 //! sheet's 1,048,575 data rows, Excel is unavailable and points to CSV.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::runner;
 use brightfield_keys::{Availability, Need, Selected};
 use brightfield_shell::design::Mode;
 use brightfield_shell::export::XLSX_MAX_ROWS;
-use brightfield_shell::run::Runner;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL};
 use calamine::{Data, Reader};
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// Whether `ext` can be installed and loaded here; prints the reason when it
 /// cannot.

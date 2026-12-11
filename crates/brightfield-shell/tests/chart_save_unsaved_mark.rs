@@ -15,6 +15,7 @@
 //! Not covered: Save clearing the mark, which `tests/chart_save_writes_chart.rs`
 //! holds.
 
+use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::app::{GridLayout, CHART};
 use brightfield_shell::design::Mode;
@@ -22,13 +23,6 @@ use brightfield_shell::editor::EDITOR;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_workbench::PaneKey;
-
-/// The committed table the window is opened over — the fixture
-/// `tests/tile_scale_switch.rs` uses.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 fn housing_boot() -> Boot {
     let path = housing();

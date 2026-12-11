@@ -2,8 +2,7 @@
 //! name, from whatever holds the canvas, and puts it in focus in the activity
 //! the canvas is showing.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::Availability;
 use brightfield_protocol::graph::AssetId;

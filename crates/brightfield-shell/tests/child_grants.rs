@@ -7,8 +7,8 @@
 //! build, since the hold and the refusal are the same in both:
 //!
 //! ```text
-//! cargo test -p brightfield-shell --features managed-edition --test child_grants
-//! cargo test -p brightfield-shell --test child_grants
+//! cargo test -p brightfield-shell --features managed-edition --test managed child_grants::
+//! cargo test -p brightfield-shell --test managed child_grants::
 //! ```
 
 #![cfg(unix)]

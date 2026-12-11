@@ -5,10 +5,13 @@
 //! disk image, and is the only ignored test here, so `-- --ignored` runs it alone:
 //!
 //! ```text
-//! cargo test -p brightfield-shell --test grants
-//! cargo test -p brightfield-shell --features managed-edition --test grants
-//! cargo test -p brightfield-shell --features managed-edition --test grants -- --ignored
+//! cargo nextest run -p brightfield-shell --test managed -E 'test(/^grants::/)'
+//! cargo nextest run -p brightfield-shell --features managed-edition --test managed -E 'test(/^grants::/)'
+//! cargo nextest run -p brightfield-shell --features managed-edition --test managed -E 'test(/^grants::/)' --run-ignored only
 //! ```
+//!
+//! The filter is anchored because a bare `grants::` also matches
+//! `child_grants::`.
 
 use std::path::{Path, PathBuf};
 

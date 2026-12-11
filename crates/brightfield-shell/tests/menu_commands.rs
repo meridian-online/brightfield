@@ -3,8 +3,7 @@
 //! sentence where it cannot. The rows a menu draws carry each command's title,
 //! key and that sentence.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::{
     registry, Availability, BindingContext, Condition, Need, Selected, Situation,

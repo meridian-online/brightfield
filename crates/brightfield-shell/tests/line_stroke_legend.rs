@@ -4,13 +4,9 @@
 //! fills. The name follows the same order across every mark of the plot, not
 //! the first mark that colours anything.
 
+use crate::support::harness::compose;
 use brightfield_shell::legend::LegendSpec;
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
+use brightfield_shell::pipeline::Composed;
 
 const ROWS: &str = "data:
   t:

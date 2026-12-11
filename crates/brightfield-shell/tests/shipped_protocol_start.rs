@@ -10,16 +10,15 @@
 //! the start that fetches is pointed at a port with nothing listening, the way
 //! `remote_start.rs` points a fetch.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/shipped_protocol.rs"]
-mod shipped_protocol;
+use crate::support::agent_protocol;
+use crate::support::shipped_protocol;
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::run::Runner;
@@ -50,10 +49,6 @@ fn datasets_into_scratch(test: &str) -> MutexGuard<'static, ()> {
     std::fs::create_dir_all(&dir).expect("a scratch config directory");
     std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &dir);
     held
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 #[cfg(unix)]
@@ -1181,7 +1176,7 @@ fn land_fetched_start(id: &str) -> PathBuf {
 /// panel reads, with rows in it. Columns and shape only: the TLC may revise
 /// the month.
 ///
-/// `cargo test -p brightfield-shell --test shipped_protocol_start -- --ignored`.
+/// `cargo test -p brightfield-shell --test shell shipped_protocol_start:: -- --ignored`.
 #[test]
 #[ignore = "network: fetches January 2026's yellow taxi trips from the TLC, about 64 MB"]
 fn the_nyc_yellow_taxi_protocol_fetches_and_produces_the_columns_its_panel_reads() {
@@ -1207,7 +1202,7 @@ fn the_nyc_yellow_taxi_protocol_fetches_and_produces_the_columns_its_panel_reads
 /// workbook inside it, and makes the `retail_orders` table its panel reads.
 /// No table it makes holds the Customer ID.
 ///
-/// `cargo test -p brightfield-shell --test shipped_protocol_start -- --ignored`.
+/// `cargo test -p brightfield-shell --test shell shipped_protocol_start:: -- --ignored`.
 #[test]
 #[ignore = "network: fetches Online Retail II from the UCI Machine Learning Repository, about 45 MB"]
 fn the_online_retail_ii_protocol_fetches_and_produces_the_columns_its_panel_reads() {
@@ -1245,7 +1240,7 @@ fn the_online_retail_ii_protocol_fetches_and_produces_the_columns_its_panel_read
 /// panel reads. No table it makes holds the Authors or Abstract columns.
 /// Columns and shape only: the file grows as models are released.
 ///
-/// `cargo test -p brightfield-shell --test shipped_protocol_start -- --ignored`.
+/// `cargo test -p brightfield-shell --test shell shipped_protocol_start:: -- --ignored`.
 #[test]
 #[ignore = "network: fetches Epoch AI's notable models, about 2 MB"]
 fn the_epoch_ai_models_protocol_fetches_and_produces_the_columns_its_panel_reads() {
@@ -1754,7 +1749,7 @@ fn retail_over_a_cut() -> &'static starts::ShippedProtocol {
 /// shop's two years of orders really leave unmatched, and none is "EIRE",
 /// "RSA" or "USA".
 ///
-/// `cargo test -p brightfield-shell --test shipped_protocol_start -- --ignored`.
+/// `cargo test -p brightfield-shell --test shell shipped_protocol_start:: -- --ignored`.
 #[test]
 #[ignore = "network: fetches Online Retail II from the UCI Machine Learning Repository, about 45 MB"]
 fn the_retail_start_has_a_choropleth_beside_its_country_bar() {

@@ -2,8 +2,7 @@
 //! chart, Model over the model step, each switched to by its key or its menu
 //! command, and each greyed with the sentence its verb says.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::activity::{NEW_CHART, RELATE, SHOW_CHART, SHOW_GRID, SPLIT_CANVAS};
 use brightfield_keys::{Availability, Need};

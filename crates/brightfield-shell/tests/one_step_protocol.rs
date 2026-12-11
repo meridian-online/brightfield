@@ -45,6 +45,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::button as button_at;
 use brightfield_engine::semantic::ValueCheck;
 use brightfield_engine::{ColumnProfile, SemanticType};
 use brightfield_protocol::contract::Outcome;
@@ -447,15 +448,6 @@ fn press_home() -> Vec<egui::Event> {
             modifiers,
         })
         .collect()
-}
-
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// What the generator decided each column's type was, in the file's own order —

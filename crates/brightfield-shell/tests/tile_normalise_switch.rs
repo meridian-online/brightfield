@@ -20,6 +20,7 @@
 //! Not covered here: the heights. `tests/grouped_histogram_shares.rs` is that
 //! half — it reads the stack tops off the raster.
 
+use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
@@ -32,13 +33,6 @@ use brightfield_spec::layout::{StackOffset, STACK_OFFSET_KEY};
 fn grouped_fixture() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/rect-bin-count-grouped-shares.yaml")
-}
-
-/// The committed table the housing window is opened over — the same fixture
-/// `tests/tile_scale_switch.rs` uses.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
 }
 
 fn housing_boot() -> Boot {

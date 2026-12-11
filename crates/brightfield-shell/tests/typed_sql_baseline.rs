@@ -12,8 +12,8 @@
 //! (`capture::capture_png_awaiting`). The statement ends in an `ORDER BY`, so
 //! its first page is the same on every read.
 //!
-//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test
-//! typed_sql_baseline`.
+//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell
+//! typed_sql_baseline::`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,8 +23,8 @@ use brightfield_shell::protocol::NOT_RECORDED;
 use brightfield_shell::starts;
 use brightfield_shell::window::{Boot, MeridianApp};
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
+use crate::support::harness::press;
 
 /// The window's size: the accepted frame's.
 const WINDOW: (f32, f32) = (1440.0, 900.0);
@@ -55,16 +55,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
     }
 }
 

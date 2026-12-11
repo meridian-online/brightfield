@@ -27,15 +27,14 @@
 //!      redden this suite too);
 //!   5. two goldens, light and dark, at the `kittest.toml` floor
 //!      (`tests/snapshots/gallery_*.png`; regenerate with
-//!      `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!      gallery_gate`).
+//!      `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test gpu
+//!      gallery_gate::`).
 //!
 //! The pixel and accessibility layers need a wgpu adapter, like the sibling
 //! snapshot tier — see `snapshot.rs` for why there is deliberately no skip
 //! switch.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_shell::app::{chart_registry_with, ChartDoc};
 use brightfield_shell::capture::capture_component;

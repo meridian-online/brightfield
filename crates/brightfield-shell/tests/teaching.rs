@@ -5,8 +5,7 @@
 //! dispatch context teaches nothing; and a later mouse use replaces the
 //! message.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::time::{Duration, Instant};
 

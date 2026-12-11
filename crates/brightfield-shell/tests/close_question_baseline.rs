@@ -12,8 +12,8 @@
 //! over the unsaved mark reaches (`capture::capture_png_staged`). That a close
 //! request reaches it is `close_question_keeps_unsaved.rs`'s to hold.
 //!
-//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test
-//! close_question_baseline`.
+//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test gpu
+//! close_question_baseline::`.
 
 use std::path::PathBuf;
 

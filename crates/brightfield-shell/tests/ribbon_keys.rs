@@ -2,8 +2,7 @@
 //! menu's and the palette's choice of them does the same, and on the front
 //! door, where no ribbon is drawn, they move nothing.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::ribbon::Stage;
 use brightfield_shell::ribbon::{RibbonPick, RibbonState};

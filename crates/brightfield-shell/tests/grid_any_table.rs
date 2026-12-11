@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button, collect_text, runner};
 use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
 use brightfield_engine::{RowsAudience, RowsView, SemanticType, ValueCheck};
 use brightfield_protocol::layout::Flow;
@@ -20,7 +21,6 @@ use brightfield_shell::data_file::OpenOptions;
 use brightfield_shell::data_grid::{PREVIEW_COUNT, PREVIEW_LABEL, PREVIEW_ROWS};
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{NodeView, SpineRole};
-use brightfield_shell::run::Runner;
 use brightfield_shell::spine::SpineState;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
@@ -79,10 +79,6 @@ fn hermetic_home() {
     });
 }
 
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -119,18 +115,6 @@ fn cold_cache() -> PathBuf {
     dir
 }
 
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-    match shape {
-        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text(shape, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn collect_filled_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
     match shape {
         egui::Shape::Rect(rect) if rect.fill.a() > 0 => out.push(rect.rect),
@@ -140,15 +124,6 @@ fn collect_filled_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
             }
         }
         _ => {}
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

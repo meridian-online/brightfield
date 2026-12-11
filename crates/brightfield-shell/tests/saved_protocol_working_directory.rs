@@ -25,6 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::support::harness::{button as button_at, housing};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
@@ -318,20 +319,6 @@ impl Window {
         );
         self.settle();
     }
-}
-
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
-}
-
-/// The housing fixture `tests/dashboard_baseline.rs` photographs.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
 }
 
 const HOUSING_FILE: &str = "california_housing_sample.csv";

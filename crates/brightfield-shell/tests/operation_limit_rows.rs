@@ -7,8 +7,7 @@
 //! Each window is over a copy of a fixture in a folder of the test's own, and
 //! arc is the `brightfield-shell` binary cargo built for the suite.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use operations::OpWindow;
 

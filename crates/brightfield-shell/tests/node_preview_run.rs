@@ -8,10 +8,8 @@
 //! The fetched sources are served by the loopback stub in
 //! `support/http_stub.rs`, so nothing here leaves the machine.
 
-#[path = "support/http_stub.rs"]
-mod http_stub;
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::http_stub;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

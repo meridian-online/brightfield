@@ -6,14 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::runner;
 use brightfield_shell::data_file;
 use brightfield_shell::operation::{self, DescriptionState, Descriptions};
 use brightfield_shell::run::Runner;
 use brightfield_shell::starts;
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_shell::asset_confirm::AssetConfirmAction;
 use brightfield_shell::design::Mode;
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -32,10 +32,6 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// Serialises the tests here: each points the `arc` children at its own catalogue, store and
 /// threshold through the process environment.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// The configuration folder the trust store reads, set once for the process before any window
 /// is built.

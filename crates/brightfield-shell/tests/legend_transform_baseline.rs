@@ -9,10 +9,9 @@
 //! The specs carry their data inline, so the run needs no file beside it.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test legend_transform_baseline`.
+//! --test shell legend_transform_baseline::`.
 
-use std::path::PathBuf;
-
+use crate::support::harness::capture_path as scratch;
 use brightfield_shell::capture::capture_png;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{legend_name, right_blocks};
@@ -33,12 +32,6 @@ fn page(block: &str) -> String {
     format!(
         "data:\n  t:\n{rows}plot:\n  - mark: {block}\n    data: {{ from: t }}\n    x: x\n    y: y\n  - legend: color\ncolorScheme: blues\nwidth: 420\nheight: 300\n"
     )
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// The chart as a booted page, photographed: the name the legend carries first.

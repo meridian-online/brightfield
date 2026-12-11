@@ -11,6 +11,7 @@
 //! paints — but both are handed the same rects either way, and each records the
 //! box it was given before it looks for a texture.
 
+use crate::support::harness::click_at;
 use brightfield_protocol::layout::{Flow, LayoutConfig};
 use brightfield_shell::app::chart_registry_with;
 use brightfield_shell::design::Mode;
@@ -113,20 +114,6 @@ fn collect_text(shape: &egui::epaint::Shape, into: &mut Vec<String>) {
         }
         _ => {}
     }
-}
-
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
 }
 
 /// One frame's worth of a key press and release.

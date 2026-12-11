@@ -14,12 +14,13 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::compose;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
     below_blocks, below_overhang, blocks, draw_below, ramp_strip_colours, LegendSpec,
     BELOW_RAMP_HEIGHT, BELOW_RAMP_MAX_WIDTH,
 };
-use brightfield_shell::pipeline::{compose_spec_str, Composed, LiveDashboard};
+use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{chart_window_size, Boot, MeridianApp};
 use brightfield_spec::layout::{Rect, BELOW_LEGEND_HEIGHT};
@@ -70,11 +71,6 @@ fn below(fill: &str) -> String {
 /// The same plot with no legend at all, as the page's one plot.
 fn alone(fill: &str) -> String {
     format!("{}plot:\n{}width: 420\nheight: 300\n", data(), dot(fill, 2))
-}
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
 }
 
 /// `source` settled in [`WINDOW`] over a live document, so the pane re-lays the

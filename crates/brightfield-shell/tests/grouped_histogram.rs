@@ -27,15 +27,10 @@
 //! become a group, and `a_constant_fill_stays_one_bar_per_bin` holds that from
 //! the other side: no category ink anywhere in its raster.
 
+use crate::support::harness::example;
 use brightfield_shell::capture::capture_vello_only;
 use brightfield_shell::pipeline::compose_spec;
 use std::path::{Path, PathBuf};
-
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
-}
 
 /// The three categorical swatches the grouped fixture's `site` column takes,
 /// in the order the colour scale hands them out — read from the token layer, so

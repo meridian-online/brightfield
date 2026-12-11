@@ -5,10 +5,8 @@
 //! exercises) with process-wide config and Protocols directories isolated under
 //! a scratch root behind a mutex.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/hand_written.rs"]
-mod hand_written;
+use crate::support::agent_protocol;
+use crate::support::hand_written;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

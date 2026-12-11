@@ -12,13 +12,13 @@
 //! root, one test at a time, so nothing is written under the home directory and no test sees
 //! another's Protocols.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{command, press};
 use brightfield_shell::design::Mode;
 use brightfield_shell::door_tree::{self, Node};
 use brightfield_shell::open_queue::OpenRequest;
@@ -161,23 +161,6 @@ fn outline(nodes: &[Node]) -> Vec<String> {
     let mut out = Vec::new();
     walk(nodes, 0, &mut out);
     out
-}
-
-fn command() -> egui::Modifiers {
-    egui::Modifiers {
-        command: true,
-        ..Default::default()
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    }
 }
 
 /// One headless window.

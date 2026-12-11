@@ -5,9 +5,10 @@
 //! These run the whole composition over inline data and read the diagnostics the
 //! page is handed.
 
+use crate::support::harness::compose;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::Composed;
 
 /// A line over `series` categories, one stroke colour each; `attrs` is the
 /// plot's attributes.
@@ -24,11 +25,6 @@ fn with_mark(series: usize, mark: &str, channel: &str, attrs: &str) -> String {
     format!(
         "data:\n  t:\n{rows}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: x\n    y: y\n    {channel}: s\nwidth: 420\nheight: 300\n{attrs}"
     )
-}
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
 }
 
 fn palette_size(composed: &Composed) -> usize {

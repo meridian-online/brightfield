@@ -13,6 +13,7 @@
 //! frame put on the screen, the window title — or, for Save, the chart file on
 //! disk.
 
+use crate::support::harness::button;
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
@@ -72,15 +73,6 @@ fn key_down(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::{button as button_at, runner};
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::overlays::{CloseAnswer, ADD_SOURCE_QUESTION_TITLE, MAKE_QUESTION_TITLE};
@@ -66,10 +67,6 @@ const CUSTOMERS: &str = "id,name\n1,Ada\n2,Bo\n3,Cy\n";
 // `amount` gives `orders` a measure beside its sequential keys: `id` (10, 11, 12)
 // and `customer_id` (1, 2, 3) both number the rows and get no tile on their own.
 const ORDERS: &str = "id,customer_id,amount\n10,1,42\n11,2,18\n12,3,65\n";
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 fn press(key: egui::Key) -> egui::Event {
     press_with(key, egui::Modifiers::NONE)
@@ -143,15 +140,6 @@ fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     found
-}
-
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// The `name:` an `arcform.yaml` gives its Protocol.

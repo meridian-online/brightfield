@@ -9,8 +9,7 @@
 //! is given a FineType label by a record nominating it, written before the
 //! window opens, as an analyst's choice of label is kept.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use brightfield_shell::operation_ui::header::Gesture;
 use brightfield_shell::operation_ui::HeaderPart;

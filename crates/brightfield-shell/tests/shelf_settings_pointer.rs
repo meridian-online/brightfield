@@ -12,6 +12,7 @@
 //! does what it did before, so a pointer the harness never delivered cannot read
 //! as one the list ignored.
 
+use crate::support::harness::key_down as key_event;
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
     Binding, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListDrawn, ListReport,
@@ -24,16 +25,6 @@ use brightfield_workbench::channel::ShelfChannel;
 
 const WIDTH: f32 = 240.0;
 const ORIGIN: egui::Pos2 = egui::pos2(12.0, 9.0);
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 fn channels() -> ShelfChannels {
     ShelfChannels {

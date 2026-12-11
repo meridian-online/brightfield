@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::runner;
 use brightfield_engine::{ProfileOutcome, SemanticType};
-use brightfield_shell::run::Runner;
 use brightfield_shell::{column_record, own_files};
 
 /// The scratch root every test in this file shares, with the environment pointed into it.
@@ -33,10 +33,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// A folder of two CSVs, named `name` so no two tests number the same Protocol.

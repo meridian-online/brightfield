@@ -29,6 +29,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::SpineRole;
@@ -81,13 +82,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-/// The runner this suite hands a window: the `brightfield-shell` binary cargo
-/// built beside this test, whose `main` becomes `arc` under
-/// [`run::RUNNER_ENV`].
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// A window under test, with one `egui::Context` for its whole life.

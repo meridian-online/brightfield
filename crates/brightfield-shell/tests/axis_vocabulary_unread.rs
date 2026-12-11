@@ -11,6 +11,7 @@
 //! unread key paints the same points as the spec without it, so the key is
 //! neither drawn through nor allowed to stop the draw.
 
+use crate::support::harness::said;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 
 /// Three points on a 0 to 100 domain. `ATTRS` marks where the plot attributes
@@ -73,11 +74,6 @@ fn stacked(defaults: &str, top: &str, bottom: &str) -> Composed {
             .replace("TOP", top)
             .replace("BOTTOM", bottom),
     )
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 /// Every coordinate pair the scene's path stream holds, in draw order.

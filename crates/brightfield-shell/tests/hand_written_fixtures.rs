@@ -1,8 +1,7 @@
 //! Checks that every hand-written test Protocol fixture copies cleanly into a
 //! fresh folder and behaves as expected under the pinned arc.
 
-#[path = "support/hand_written.rs"]
-mod hand_written;
+use crate::support::hand_written;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

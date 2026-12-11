@@ -38,7 +38,7 @@
 //! would fail on text antialiasing and be switched off inside a week.
 //!
 //! Regenerate the baseline with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
-//! brightfield-shell --test dashboard_baseline`.
+//! brightfield-shell --test gpu dashboard_baseline::`.
 //!
 //! Thresholds come from `kittest.toml` at the workspace root — read the policy
 //! comment there before reaching for a per-test override. This baseline was
@@ -60,11 +60,9 @@
 //! and `tests/surfaces.rs`, and there is deliberately no skip switch here
 //! either — an env-var opt-out would render "no GPU here" as a passing test.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
-
 use std::path::PathBuf;
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_render::channel::Channel;
 use brightfield_shell::capture::{capture_png, capture_vello_only};
 use brightfield_shell::dashboard::{self, ChosenBy, Dashboard, Omission};
@@ -298,14 +296,6 @@ fn assert_site_readings(dash: &Dashboard) {
         "a column was left out of this dashboard: {:?}",
         dash.omitted()
     );
-}
-
-/// Where the capture's intermediate PNG goes. Under the target dir, already
-/// git-ignored, so a concurrent test cannot race this one on a path.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// **The tile choice, as a table**: which kind each column of the fixture was

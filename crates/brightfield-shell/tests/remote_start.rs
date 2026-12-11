@@ -40,12 +40,8 @@
 //! with the server standing there and never connect to it, and a landed remote
 //! document does not go back to it.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/http_stub.rs"]
-mod http_stub;
-#[path = "support/shipped_protocol.rs"]
-mod shipped_protocol;
+use crate::support::http_stub;
+use crate::support::shipped_protocol;
 
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::spec_data_files;

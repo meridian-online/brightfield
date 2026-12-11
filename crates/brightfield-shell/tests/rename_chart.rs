@@ -6,8 +6,7 @@
 //! refused name says why and leaves everything as it was. Over the table's own
 //! generated dashboard, Rename chart is greyed and says why.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::Availability;
 use brightfield_shell::protocol::SpineRole;

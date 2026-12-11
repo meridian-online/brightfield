@@ -20,7 +20,7 @@
 //!   cell open and previewing a column. They are drawn through `egui_kittest`'s
 //!   wgpu renderer and compared under `kittest.toml`'s thresholds. Regenerate
 //!   them with `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//!   --test shelf_band`, and read what moved before committing it.
+//!   --test gpu shelf_band::`, and read what moved before committing it.
 //!
 //! The channels the fixture's generated map takes are pinned once, in
 //! `the_band_reads_the_generated_map_as_a_dot_of_longitude_by_latitude_with_no_colour`,
@@ -28,11 +28,9 @@
 //! change to what the generator writes reddens one named test and not all of
 //! them.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
-use std::path::PathBuf;
-
+use crate::support::harness::{housing, near};
 use brightfield_engine::{ColumnProfile, ProfileOutcome};
 use brightfield_keys::registry::{registry, BindingContext};
 use brightfield_render::channel::Channel;
@@ -89,10 +87,6 @@ const SLOTS: [(ShelfChannel, usize); 4] = [
 // ---------------------------------------------------------------------------
 // The fixture: the generated map, as a data file opens it.
 // ---------------------------------------------------------------------------
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 struct Opened {
     file: OpenedFile,
@@ -310,10 +304,6 @@ fn key_event(key: egui::Key) -> egui::Event {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 0.01
 }
 
 /// A design-system token as the colour the band paints it in.

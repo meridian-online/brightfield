@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::support::harness::housing;
 use brightfield_protocol::chart_history::{HistoryKind, LocalHistory};
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::app::NO_STORE;
@@ -67,10 +68,6 @@ const X_PUT: [&str; 2] = [
     "Map \u{b7} projection type: equirectangular removed",
     "Map \u{b7} x axis: longitude \u{2192} median_income",
 ];
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

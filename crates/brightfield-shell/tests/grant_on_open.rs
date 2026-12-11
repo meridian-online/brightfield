@@ -7,8 +7,8 @@
 //! the full edition nothing is asked and every open goes ahead as before.
 //!
 //! ```text
-//! cargo test -p brightfield-shell --features managed-edition --test grant_on_open
-//! cargo test -p brightfield-shell --test grant_on_open
+//! cargo test -p brightfield-shell --features managed-edition --test managed grant_on_open::
+//! cargo test -p brightfield-shell --test managed grant_on_open::
 //! ```
 
 use std::path::{Path, PathBuf};

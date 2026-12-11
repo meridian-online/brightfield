@@ -3,8 +3,7 @@
 //! draws at two places as `0.93`; with stored values showing it draws `0.9302`.
 //! It is a view: the key writes nothing, and the next press goes back.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_shell::data_grid;
 

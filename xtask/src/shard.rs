@@ -23,6 +23,12 @@
 //! nightly runs them on `main`. A name another crate's target shares stays,
 //! since `--test <name>` runs every target of that name and would otherwise
 //! drop the other crate's too.
+//!
+//! `brightfield-shell`'s test targets are suites: each is one executable
+//! whose root file lists its test files as modules. A suite's items here are
+//! `<suite>::<file>`, one per `mod` line of its root, so that a shard can
+//! take part of one. A part holding every file of a suite runs the whole
+//! target; a part holding some passes cargo-nextest a filter that names them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -51,30 +57,130 @@ pub struct Shard {
     pub one_thread: usize,
 }
 
+/// A test target whose root file lists its test files as modules, so that
+/// they build as one executable.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suite {
+    /// The target's name, as `--test` takes it.
+    pub target: String,
+    /// The root's `mod` lines, in the root's order, `support` aside.
+    pub files: Vec<String>,
+}
+
+/// The files a suite's root names: each line that is `mod <name>;` and
+/// nothing else, but for `mod support;`, which is the helpers every suite
+/// shares and holds no test.
+pub fn suite_files(root_text: &str) -> Vec<String> {
+    root_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
+        .filter(|name| *name != "support")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The suite and file of an item named `<suite>::<file>`.
+fn suite_item(item: &str) -> Option<(&str, &str)> {
+    item.split_once("::")
+}
+
 /// One group's items for this run, and the packing it came from.
 #[derive(Debug, PartialEq)]
 pub struct Part {
     pub items: Vec<String>,
     /// The lines that say how the group was split, for the step's log.
     pub report: Vec<String>,
+    /// How many files each suite has, by target name: a part holding fewer of
+    /// one runs that suite through a filter.
+    pub suites: BTreeMap<String, usize>,
 }
 
 impl Part {
-    /// The `cargo test` target flags for this part's items, `--doc` aside.
+    /// The `cargo test` target flags for this part's items, `--doc` aside. A
+    /// suite is named once, however many of its files the part holds.
     pub fn cargo_args(&self) -> Vec<String> {
         let mut args = Vec::new();
+        let mut named = BTreeSet::new();
         for item in &self.items {
             match item.as_str() {
                 "@lib" => args.push("--lib".to_owned()),
                 "@bins" => args.push("--bins".to_owned()),
                 "@doc" => {}
                 name => {
-                    args.push("--test".to_owned());
-                    args.push(name.to_owned());
+                    let target = suite_item(name).map_or(name, |(suite, _)| suite);
+                    if named.insert(target) {
+                        args.push("--test".to_owned());
+                        args.push(target.to_owned());
+                    }
                 }
             }
         }
         args
+    }
+
+    /// This part's items of one kind: a suite's files when `of_suites`, and
+    /// the items that are no suite's file when not.
+    pub fn only(&self, of_suites: bool) -> Part {
+        Part {
+            items: self
+                .items
+                .iter()
+                .filter(|item| suite_item(item).is_some() == of_suites)
+                .cloned()
+                .collect(),
+            report: Vec::new(),
+            suites: self.suites.clone(),
+        }
+    }
+
+    /// The files of `suite` this part holds, in the part's order.
+    fn files_of(&self, suite: &str) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|item| suite_item(item))
+            .filter(|(target, _)| *target == suite)
+            .map(|(_, file)| file)
+            .collect()
+    }
+
+    /// The cargo-nextest filter that keeps a run to this part's items, or
+    /// `None` when the target flags alone do, which is when it holds no
+    /// suite in part. A file's tests are named
+    /// `<file>::<test>`, so a file is matched at the start of the name, and
+    /// `grants` does not also take `child_grants`.
+    pub fn filter(&self) -> Option<String> {
+        let partial = self
+            .suites
+            .iter()
+            .any(|(suite, &count)| (1..count).contains(&self.files_of(suite).len()));
+        if !partial {
+            return None;
+        }
+        let mut terms = Vec::new();
+        let mut named = BTreeSet::new();
+        for item in &self.items {
+            match item.as_str() {
+                "@lib" => terms.push("kind(lib)".to_owned()),
+                "@bins" => terms.push("kind(bin)".to_owned()),
+                "@doc" => {}
+                name => match suite_item(name) {
+                    None => terms.push(format!("binary(={name})")),
+                    Some((suite, _)) if named.insert(suite) => {
+                        let files = self.files_of(suite);
+                        if Some(&files.len()) == self.suites.get(suite) {
+                            terms.push(format!("binary(={suite})"));
+                        } else {
+                            terms.push(format!(
+                                "(binary(={suite}) & test(/^({})::/))",
+                                files.join("|")
+                            ));
+                        }
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+        Some(terms.join(" | "))
     }
 
     /// True when this part holds the doctests.
@@ -173,18 +279,49 @@ pub fn targets_only_in(metadata_json: &str, package: &str) -> Result<BTreeSet<St
     Ok(mine.difference(&others).cloned().collect())
 }
 
+/// The root file of each test target `package` carries, by target name, as
+/// `cargo metadata` gives its `src_path`.
+pub fn test_roots(metadata_json: &str, package: &str) -> Result<BTreeMap<String, String>, String> {
+    let metadata: serde_json::Value = serde_json::from_str(metadata_json)
+        .map_err(|e| format!("cargo metadata did not print JSON: {e}"))?;
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("cargo metadata printed no packages array")?;
+    let mut roots = BTreeMap::new();
+    for each in packages.iter().filter(|each| each["name"] == package) {
+        for target in each["targets"].as_array().into_iter().flatten() {
+            let is_test = target["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|k| k == "test"));
+            if let (true, Some(name), Some(path)) = (
+                is_test,
+                target["name"].as_str(),
+                target["src_path"].as_str(),
+            ) {
+                roots.insert(name.to_owned(), path.to_owned());
+            }
+        }
+    }
+    Ok(roots)
+}
+
 impl Selection {
     /// This selection without the targets named in `names`, each part's
     /// report saying how many it left out and `why`.
     pub fn without(self, names: &BTreeSet<String>, why: &str) -> Self {
         let trim = |part: Option<Part>| {
             part.map(|mut part| {
-                let before = part.items.len();
-                part.items.retain(|item| !names.contains(item));
-                part.report.push(format!(
-                    "leaves out {} target(s): {why}",
-                    before - part.items.len()
-                ));
+                let target =
+                    |item: &str| suite_item(item).map_or(item, |(suite, _)| suite).to_owned();
+                let left_out: BTreeSet<String> = part
+                    .items
+                    .iter()
+                    .map(|item| target(item))
+                    .filter(|name| names.contains(name))
+                    .collect();
+                part.items.retain(|item| !names.contains(&target(item)));
+                part.report
+                    .push(format!("leaves out {} target(s): {why}", left_out.len()));
                 part
             })
         };
@@ -275,10 +412,12 @@ pub fn pack(
 }
 
 /// This run's selection: both whole groups locally, a shard's share in CI.
+/// Each target in `suites` is entered as its files.
 pub fn select(
     serial: &[String],
     seconds: &HashMap<String, f64>,
     targets: &BTreeMap<String, usize>,
+    suites: &[Suite],
     shard: Option<&Shard>,
 ) -> Result<Selection, String> {
     for name in serial {
@@ -289,16 +428,44 @@ pub fn select(
             ));
         }
     }
+    for suite in suites {
+        if !targets.contains_key(&suite.target) {
+            return Err(format!(
+                "'{}' is a suite and cargo metadata lists no test target of that name",
+                suite.target
+            ));
+        }
+        if suite.files.is_empty() {
+            return Err(format!(
+                "the root file of the '{}' suite has no `mod <file>;` line, so the suite would run no test",
+                suite.target
+            ));
+        }
+    }
+    let sizes: BTreeMap<String, usize> = suites
+        .iter()
+        .map(|suite| (suite.target.clone(), suite.files.len()))
+        .collect();
+    let items_of = |name: &String| -> Vec<String> {
+        match suites.iter().find(|suite| &suite.target == name) {
+            Some(suite) => suite
+                .files
+                .iter()
+                .map(|file| format!("{name}::{file}"))
+                .collect(),
+            None => vec![name.clone()],
+        }
+    };
     let mut one_thread_items: Vec<String> = targets
         .keys()
         .filter(|name| serial.contains(name))
-        .cloned()
+        .flat_map(items_of)
         .collect();
     one_thread_items.push("@lib".to_owned());
     let mut default_items: Vec<String> = targets
         .keys()
         .filter(|name| !serial.contains(name))
-        .cloned()
+        .flat_map(items_of)
         .collect();
     default_items.extend(["@bins".to_owned(), "@doc".to_owned()]);
     let protocols_seconds = seconds.get("@protocols").copied().unwrap_or(2.0);
@@ -311,6 +478,7 @@ pub fn select(
                 items.len()
             )],
             items,
+            suites: sizes.clone(),
         };
         return Ok(Selection {
             one_thread: Some(whole(Role::OneThread, one_thread_items)),
@@ -385,6 +553,7 @@ pub fn select(
     let chosen = Some(Part {
         items: mine,
         report,
+        suites: sizes,
     });
     Ok(match role {
         Role::OneThread => Selection {
@@ -469,7 +638,7 @@ mod tests {
         let (serial, seconds) = read_lists(YML).unwrap();
         let found = targets(&["gpu_a", "gpu_b", "gpu_c", "plain_a", "plain_b"]);
         let names: BTreeSet<String> = ["gpu_b", "plain_a"].map(str::to_owned).into();
-        let sel = select(&serial, &seconds, &found, None)
+        let sel = select(&serial, &seconds, &found, &[], None)
             .unwrap()
             .without(&names, "the nightly runs them");
         let one = sel.one_thread.as_ref().unwrap();
@@ -528,7 +697,7 @@ mod tests {
     fn a_local_run_selects_both_whole_groups_and_the_protocol_steps() {
         let (serial, seconds) = read_lists(YML).unwrap();
         let found = targets(&["gpu_a", "gpu_b", "gpu_c", "plain_a", "plain_b"]);
-        let sel = select(&serial, &seconds, &found, None).unwrap();
+        let sel = select(&serial, &seconds, &found, &[], None).unwrap();
         let one = sel.one_thread.unwrap();
         assert_eq!(one.items, strings(&["gpu_a", "gpu_b", "gpu_c", "@lib"]));
         assert_eq!(
@@ -558,7 +727,7 @@ mod tests {
         let mut seen: Vec<String> = Vec::new();
         let mut protocols = Vec::new();
         for (index, name) in names.iter().enumerate() {
-            let sel = select(&serial, &seconds, &found, Some(&shard(name, index))).unwrap();
+            let sel = select(&serial, &seconds, &found, &[], Some(&shard(name, index))).unwrap();
             assert!(
                 sel.one_thread.is_some() != sel.default.is_some(),
                 "a shard runs one group"
@@ -587,16 +756,196 @@ mod tests {
     fn a_serial_name_that_is_not_one_target_and_a_misnamed_shard_are_refused() {
         let (serial, seconds) = read_lists(YML).unwrap();
         let missing = targets(&["gpu_a", "gpu_b"]);
-        assert!(select(&serial, &seconds, &missing, None)
+        assert!(select(&serial, &seconds, &missing, &[], None)
             .unwrap_err()
             .contains("'gpu_c'"));
         let mut twice = targets(&["gpu_a", "gpu_b", "gpu_c"]);
         twice.insert("gpu_b".to_owned(), 2);
-        assert!(select(&serial, &seconds, &twice, None)
+        assert!(select(&serial, &seconds, &twice, &[], None)
             .unwrap_err()
             .contains("matches 2"));
         let found = targets(&["gpu_a", "gpu_b", "gpu_c"]);
-        let wrong = select(&serial, &seconds, &found, Some(&shard("default-1", 0)));
+        let wrong = select(&serial, &seconds, &found, &[], Some(&shard("default-1", 0)));
         assert!(wrong.unwrap_err().contains("runs the one-thread group"));
+    }
+
+    fn suites() -> Vec<Suite> {
+        vec![
+            Suite {
+                target: "gpu_a".to_owned(),
+                files: strings(&["ink", "grid", "child_grid"]),
+            },
+            Suite {
+                target: "plain_a".to_owned(),
+                files: strings(&["console", "door"]),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_packages_test_roots_are_read_by_target_name() {
+        let json = r#"{"packages":[
+            {"name":"shell","targets":[{"kind":["lib"],"name":"shell","src_path":"/c/src/lib.rs"},{"kind":["test"],"name":"gpu","src_path":"/c/tests/gpu.rs"}]},
+            {"name":"render","targets":[{"kind":["test"],"name":"pixels","src_path":"/r/tests/pixels.rs"}]}]}"#;
+        let roots = test_roots(json, "shell").unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots["gpu"], "/c/tests/gpu.rs");
+    }
+
+    #[test]
+    fn a_roots_mod_lines_are_its_files_and_support_is_not_one() {
+        let root = "//! A suite.\n\nmod support;\n\n// Why this one is here.\nmod ink;\nmod grid;\n    mod indented;\nmod inline { }\npub mod shared;\n";
+        assert_eq!(suite_files(root), ["ink", "grid"]);
+    }
+
+    #[test]
+    fn a_local_run_holds_every_file_of_a_suite_and_names_its_target_once_with_no_filter() {
+        let (serial, seconds) = read_lists(YML).unwrap();
+        let found = targets(&["gpu_a", "gpu_b", "gpu_c", "plain_a", "plain_b"]);
+        let sel = select(&serial, &seconds, &found, &suites(), None).unwrap();
+        let one = sel.one_thread.unwrap();
+        assert_eq!(
+            one.items,
+            strings(&[
+                "gpu_a::ink",
+                "gpu_a::grid",
+                "gpu_a::child_grid",
+                "gpu_b",
+                "gpu_c",
+                "@lib"
+            ])
+        );
+        assert_eq!(
+            one.cargo_args(),
+            strings(&["--test", "gpu_a", "--test", "gpu_b", "--test", "gpu_c", "--lib"])
+        );
+        assert_eq!(one.filter(), None);
+        assert_eq!(one.only(true).cargo_args(), strings(&["--test", "gpu_a"]));
+        assert_eq!(one.only(true).filter(), None);
+        assert_eq!(
+            one.only(false).cargo_args(),
+            strings(&["--test", "gpu_b", "--test", "gpu_c", "--lib"])
+        );
+        let other = sel.default.unwrap();
+        assert_eq!(
+            other.cargo_args(),
+            strings(&["--test", "plain_a", "--test", "plain_b", "--bins"])
+        );
+        assert_eq!(other.filter(), None);
+    }
+
+    #[test]
+    fn a_part_holding_some_of_a_suite_filters_to_its_files_from_the_start_of_the_name() {
+        let part = Part {
+            items: strings(&[
+                "gpu_a::grid",
+                "plain_b",
+                "plain_a::console",
+                "plain_a::door",
+                "@bins",
+            ]),
+            report: Vec::new(),
+            suites: [("gpu_a".to_owned(), 3), ("plain_a".to_owned(), 2)].into(),
+        };
+        assert_eq!(
+            part.cargo_args(),
+            strings(&["--test", "gpu_a", "--test", "plain_b", "--test", "plain_a", "--bins"])
+        );
+        // `grid` is anchored, so `child_grid`, on another shard, is not run here.
+        assert_eq!(
+            part.filter().unwrap(),
+            "(binary(=gpu_a) & test(/^(grid)::/)) | binary(=plain_b) | binary(=plain_a) | kind(bin)"
+        );
+        assert_eq!(
+            part.only(true).filter().unwrap(),
+            "(binary(=gpu_a) & test(/^(grid)::/)) | binary(=plain_a)"
+        );
+    }
+
+    #[test]
+    fn every_file_of_a_suite_runs_on_exactly_one_shard() {
+        let (serial, seconds) = read_lists(YML).unwrap();
+        let found = targets(&["gpu_a", "gpu_b", "gpu_c", "plain_a", "plain_b"]);
+        let names = [
+            "one-thread-1",
+            "one-thread-2",
+            "default-1",
+            "default-2",
+            "default-3",
+        ];
+        let mut seen: Vec<String> = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            let sel = select(
+                &serial,
+                &seconds,
+                &found,
+                &suites(),
+                Some(&shard(name, index)),
+            )
+            .unwrap();
+            seen.extend(
+                sel.one_thread
+                    .into_iter()
+                    .chain(sel.default)
+                    .flat_map(|p| p.items),
+            );
+        }
+        seen.sort();
+        let mut expected = strings(&[
+            "gpu_a::ink",
+            "gpu_a::grid",
+            "gpu_a::child_grid",
+            "gpu_b",
+            "gpu_c",
+            "@lib",
+            "plain_a::console",
+            "plain_a::door",
+            "plain_b",
+            "@bins",
+            "@doc",
+        ]);
+        expected.sort();
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn leaving_out_a_suite_leaves_out_each_of_its_files_and_counts_one_target() {
+        let (serial, seconds) = read_lists(YML).unwrap();
+        let found = targets(&["gpu_a", "gpu_b", "gpu_c", "plain_a", "plain_b"]);
+        let names: BTreeSet<String> = ["gpu_a", "plain_a"].map(str::to_owned).into();
+        let sel = select(&serial, &seconds, &found, &suites(), None)
+            .unwrap()
+            .without(&names, "the nightly runs them");
+        let one = sel.one_thread.unwrap();
+        assert_eq!(one.items, strings(&["gpu_b", "gpu_c", "@lib"]));
+        assert_eq!(
+            one.report.last().unwrap(),
+            "leaves out 1 target(s): the nightly runs them"
+        );
+        assert_eq!(one.filter(), None);
+        assert_eq!(
+            sel.default.unwrap().items,
+            strings(&["plain_b", "@bins", "@doc"])
+        );
+    }
+
+    #[test]
+    fn a_suite_that_is_no_target_or_has_no_file_is_refused() {
+        let (serial, seconds) = read_lists(YML).unwrap();
+        let found = targets(&["gpu_a", "gpu_b", "gpu_c"]);
+        let absent = [Suite {
+            target: "gone".to_owned(),
+            files: strings(&["a"]),
+        }];
+        assert!(select(&serial, &seconds, &found, &absent, None)
+            .unwrap_err()
+            .contains("'gone' is a suite"));
+        let empty = [Suite {
+            target: "gpu_a".to_owned(),
+            files: Vec::new(),
+        }];
+        assert!(select(&serial, &seconds, &found, &empty, None)
+            .unwrap_err()
+            .contains("no `mod <file>;` line"));
     }
 }
