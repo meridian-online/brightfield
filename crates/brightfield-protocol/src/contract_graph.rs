@@ -23,10 +23,11 @@
 //!   (from `sql.statements`) and no other step consumes it; a `parquet_export`
 //!   dest that reaches no other export becomes the terminal **Dataset**;
 //!   `finetype_validate` is a shield on its guarded edge, never a node.
-//! - **Status.** An asset whose `produced_by` step was skipped/failed is not
-//!   materialised — flagged, and not re-kinded to the Dataset sink. One whose
-//!   step was skipped as current is in place instead: an earlier run made it
-//!   and it is still there, so it is not flagged. Its
+//! - **Status.** An asset whose `produced_by` step failed, or was skipped
+//!   without a freshness proof, is not materialised: flagged, and not
+//!   re-kinded to the Dataset sink. One whose step was skipped as current is in
+//!   place instead: an earlier run made it and it is still there, so it is not
+//!   flagged and keeps the Dataset sink kind. Its
 //!   `row_count` is whatever the record carries: arc measures the table a
 //!   step skipped as current left in place, so a skipped step's table has a
 //!   count, while one a failed step did not make is left uncounted. The `.json` is the authoritative complete step set; the
@@ -448,9 +449,10 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
             kind = AssetKind::Internal;
         }
         // Producer status: materialised only when the producing step succeeded
-        // (or there is no producer — an external input). A skipped/failed
-        // producer leaves the asset unmaterialised and out of the Dataset
-        // re-kind below, and flagged unless the skip left it in place.
+        // (or there is no producer, an external input). A failed producer, or a
+        // skip whose reason proves nothing, leaves the asset unmaterialised,
+        // flagged, and out of the Dataset re-kind below; a skip as current
+        // leaves it in place instead.
         let producer = asset
             .produced_by
             .as_deref()
@@ -602,7 +604,8 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
 
     // Dataset sink: a parquet_export dest that reaches no OTHER export dest
     // through the lineage (a describe/validate sidecar produces no export, so
-    // it leaves the terminal the sink) and whose producer succeeded — the same
+    // it leaves the terminal the sink) and whose producer either succeeded or
+    // skipped as current (leaving the dataset in place). This is the same
     // transitive rule the manifest path applies.
     let export_steps: BTreeSet<&str> = contract
         .steps
@@ -649,11 +652,16 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         if !export_steps.contains(producer) {
             continue;
         }
-        // note (a): a skipped/failed export is not a materialised sink.
-        if step_by_name.get(producer).map(|s| s.status.state) != Some(StepState::Success) {
+        let id = id_of[asset.id.as_str()].clone();
+        // A failed export, or a skip whose reason proves nothing, is not a
+        // materialised sink; an export skipped as current left the dataset in
+        // place from an earlier run.
+        let producer_succeeded =
+            step_by_name.get(producer).map(|s| s.status.state) == Some(StepState::Success);
+        let in_place = assets.get(&id).is_some_and(|meta| meta.in_place);
+        if !producer_succeeded && !in_place {
             continue;
         }
-        let id = id_of[asset.id.as_str()].clone();
         if !reaches_other_export(&id) {
             if let Some(node) = nodes.get_mut(&id) {
                 node.kind = AssetKind::Dataset;
