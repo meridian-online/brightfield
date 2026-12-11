@@ -665,14 +665,42 @@ fn paint_words(
 
     // The channel's word, in a text ink and not in the channel's hue, and the
     // scale's name after it where the scale is not linear.
-    let room = (label_right - text_left).max(0.0);
+    // The trailing mark, the dot of a value set or the triangle of a row that
+    // warns, is what the cell exists to show, and the row beside it can say the
+    // word again: so the word is cut to leave the mark its room, wherever the
+    // cell has the room for the mark beside the keycap and chevron at all.
+    let mark_room = if words.warns {
+        spacing::SPACE_3 + WARNING_BOX
+    } else if words.set {
+        spacing::SPACE_3 + 2.0 * MARKER_RADIUS
+    } else {
+        0.0
+    };
+    let available = (label_right - text_left).max(0.0);
+    let reserved = if available >= mark_room {
+        mark_room
+    } else {
+        0.0
+    };
+    let room = available - reserved;
     let said = match &words.scale {
         Some(scale) => format!("{} \u{b7} {scale}", words.word),
         None => words.word.to_owned(),
     };
-    let word = text_ink::fit(painter, &said, label_font.clone(), room, muted);
-    let word_width = word.size().x;
-    painter.galley(egui::pos2(text_left, block_top), word, muted);
+    // A word with no room for even its ellipsis is left out, so the mark is not
+    // drawn over it.
+    let ellipsis = painter
+        .layout_no_wrap("\u{2026}".to_owned(), label_font.clone(), muted)
+        .size()
+        .x;
+    let word_width = if reserved > 0.0 && room < ellipsis {
+        0.0
+    } else {
+        let word = text_ink::fit(painter, &said, label_font.clone(), room, muted);
+        let width = word.size().x;
+        painter.galley(egui::pos2(text_left, block_top), word, muted);
+        width
+    };
 
     // The dot of a value set, or the warning triangle of a row that warns, where
     // the word leaves the room for it.
@@ -6344,5 +6372,80 @@ impl ColumnList {
             list.reports.push(ListReport::BackedOut);
         }
         CardDrawn { rect, cell, list }
+    }
+}
+
+#[cfg(test)]
+mod paint_words_tests {
+    use super::*;
+
+    /// Whether the cell's trailing mark is drawn for a cell `width` wide: the
+    /// dot among the shapes of a set channel, or the triangle `paint_words`
+    /// answers for one that warns.
+    fn mark_drawn(width: f32, set: bool, warns: bool, scale: Option<&str>) -> bool {
+        let ctx = egui::Context::default();
+        let mut triangle = None;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let cell = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 40.0));
+            let words = CellWords {
+                word: "colour",
+                value: "a long column name".to_owned(),
+                previewed: false,
+                empty: false,
+                set,
+                warns,
+                scale: scale.map(str::to_owned),
+            };
+            triangle = paint_words(ui, &painter, cell, ShelfChannel::Colour, &words, Mode::Dark);
+        });
+        if warns {
+            return triangle.is_some();
+        }
+        out.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Circle(c) if (c.radius - MARKER_RADIUS).abs() < 1e-3)
+        })
+    }
+
+    /// The narrowest whole width, from 40 up, at which the mark is drawn.
+    fn narrowest(set: bool, warns: bool, scale: Option<&str>) -> f32 {
+        (40..400)
+            .map(|w| w as f32)
+            .find(|w| mark_drawn(*w, set, warns, scale))
+            .expect("the mark is drawn at some width")
+    }
+
+    #[test]
+    fn a_set_channel_keeps_its_dot_wherever_the_cell_has_room_for_it() {
+        let narrowest = narrowest(true, false, None);
+        // Wherever the dot fits at all it is drawn, however the word is cut.
+        for width in (narrowest as i32..300).map(|w| w as f32) {
+            assert!(
+                mark_drawn(width, true, false, None),
+                "dot missing at {width}"
+            );
+        }
+        // The word and the dot together need more than 88, so a cell the word
+        // used to crowd the dot out of is covered.
+        assert!(narrowest < 88.0, "narrowest {narrowest}");
+        assert!(
+            !mark_drawn(200.0, false, false, None),
+            "an unset channel draws no dot"
+        );
+    }
+
+    #[test]
+    fn a_warning_triangle_and_a_scaled_word_keep_their_marks_too() {
+        for scale in [None, Some("sqrt")] {
+            let narrowest = narrowest(false, true, scale);
+            // The word and the triangle together need more than 88.
+            assert!(narrowest < 88.0, "narrowest {narrowest} for {scale:?}");
+            for width in (narrowest as i32..300).map(|w| w as f32) {
+                assert!(
+                    mark_drawn(width, false, true, scale),
+                    "triangle missing at {width}"
+                );
+            }
+        }
     }
 }
