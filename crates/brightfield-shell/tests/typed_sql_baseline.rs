@@ -119,13 +119,15 @@ fn capture(mode: Mode, name: &str, keep: bool) -> (image::RgbaImage, Seen) {
     std::fs::create_dir_all(out.parent().expect("a parent")).expect("the capture's folder");
     let mut seen = Seen::default();
     let (w, h) = brightfield_shell::capture::capture_png_awaiting(
-        boot,
-        brightfield_shell::startup::default_layout(),
-        mode,
-        1.0,
-        WINDOW,
-        &out,
-        script(keep),
+        brightfield_shell::capture::WindowCapture {
+            boot,
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: WINDOW,
+            out: &out,
+            script: script(keep),
+        },
         |app| app.set_typed_pause(Duration::ZERO),
         |app| {
             seen = Seen {

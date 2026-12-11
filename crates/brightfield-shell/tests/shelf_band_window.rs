@@ -55,15 +55,15 @@ impl Window {
         let path = housing();
         let chosen = path.to_str().expect("utf-8 path");
         let mut layout = default_layout();
-        layout.remember(
-            chosen,
-            "Housing",
-            RunState::NeverRun,
-            brightfield_workbench::GridLayout::Charts,
-            Default::default(),
-            Default::default(),
-            1_000,
-        );
+        layout.remember(brightfield_workbench::Recent {
+            id: chosen.to_string(),
+            name: "Housing".to_string(),
+            run: RunState::NeverRun,
+            grid_layout: brightfield_workbench::GridLayout::Charts,
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
+            opened_at: 1_000,
+        });
         let boot =
             Boot::open_sampled(chosen, Flow::Vertical, None, None).expect("the sample opens");
         Self::settled_in(boot, layout, band, height)

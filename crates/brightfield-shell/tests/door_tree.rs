@@ -988,13 +988,15 @@ fn door_tree_with_recents_surface(mode: Mode, name: &str) {
     }
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
     let (w, h) = brightfield_shell::capture::capture_png_at_with_layout(
-        Boot::empty(),
-        layout,
-        mode,
-        1.0,
-        (1280.0, 820.0),
-        &out,
-        Vec::new(),
+        brightfield_shell::capture::WindowCapture {
+            boot: Boot::empty(),
+            layout,
+            mode,
+            scale: 1.0,
+            size: (1280.0, 820.0),
+            out: &out,
+            script: Vec::new(),
+        },
     )
     .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     assert!(w > 0 && h > 0, "{name}: empty capture");

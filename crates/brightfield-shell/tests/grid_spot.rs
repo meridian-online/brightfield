@@ -312,15 +312,15 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
     let path = housing();
     let spelled = path.to_str().expect("utf-8 fixture path").to_string();
     let mut saved = default_layout();
-    saved.remember(
-        &spelled,
-        "Housing",
-        RunState::NeverRun,
-        GridLayout::Rows,
-        Default::default(),
-        Default::default(),
-        1_000,
-    );
+    saved.remember(brightfield_workbench::Recent {
+        id: spelled.clone(),
+        name: "Housing".to_string(),
+        run: RunState::NeverRun,
+        grid_layout: GridLayout::Rows,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 1_000,
+    });
     let mut value: serde_json::Value =
         serde_json::from_str(&saved.to_json().expect("the layout serialises")).expect("json");
     value["recents"][0]["grid_spot"] = serde_json::Value::from("ledger");

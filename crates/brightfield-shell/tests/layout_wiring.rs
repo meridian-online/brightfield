@@ -631,15 +631,15 @@ fn the_recents_list_is_capped_and_most_recent_first() {
     own_home();
     let mut layout = default_layout();
     for i in 0..(RECENTS_KEPT + 3) {
-        layout.remember(
-            &format!("start-{i}"),
-            &format!("protocol {i}"),
-            RunState::NeverRun,
-            GridLayout::Rows,
-            Default::default(),
-            Default::default(),
-            1_000 + i as u64,
-        );
+        layout.remember(brightfield_workbench::Recent {
+            id: format!("start-{i}"),
+            name: format!("protocol {i}"),
+            run: RunState::NeverRun,
+            grid_layout: GridLayout::Rows,
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
+            opened_at: 1_000 + i as u64,
+        });
     }
     assert_eq!(
         layout.recents.len(),
@@ -674,15 +674,15 @@ fn the_recents_list_is_capped_and_most_recent_first() {
          is the only position this assertion can see a missing de-duplication \
          from"
     );
-    layout.remember(
-        &middle,
-        "renamed",
-        RunState::Fresh,
-        GridLayout::Charts,
-        Default::default(),
-        Default::default(),
-        9_000,
-    );
+    layout.remember(brightfield_workbench::Recent {
+        id: middle.clone(),
+        name: "renamed".to_string(),
+        run: RunState::Fresh,
+        grid_layout: GridLayout::Charts,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 9_000,
+    });
     assert_eq!(
         layout.recents.iter().filter(|r| r.id == middle).count(),
         1,
@@ -1063,24 +1063,24 @@ fn a_restored_session_is_titled_for_the_surface_it_draws() {
 fn a_renamed_protocols_row_and_restore_follow_it() {
     own_home();
     let mut layout = default_layout();
-    layout.remember(
-        "/p/other/arcform.yaml",
-        "other",
-        RunState::NeverRun,
-        GridLayout::Rows,
-        Default::default(),
-        Default::default(),
-        1_000,
-    );
-    layout.remember(
-        "/p/sales/arcform.yaml",
-        "sales",
-        RunState::Fresh,
-        GridLayout::Charts,
-        Default::default(),
-        Default::default(),
-        2_000,
-    );
+    layout.remember(brightfield_workbench::Recent {
+        id: "/p/other/arcform.yaml".to_string(),
+        name: "other".to_string(),
+        run: RunState::NeverRun,
+        grid_layout: GridLayout::Rows,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 1_000,
+    });
+    layout.remember(brightfield_workbench::Recent {
+        id: "/p/sales/arcform.yaml".to_string(),
+        name: "sales".to_string(),
+        run: RunState::Fresh,
+        grid_layout: GridLayout::Charts,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 2_000,
+    });
     layout.opened = Some("/p/sales/arcform.yaml".to_string());
 
     let count = layout.repoint(

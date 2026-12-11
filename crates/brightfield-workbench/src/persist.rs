@@ -586,8 +586,7 @@ impl SavedLayout {
         self.reopen_protocol = None;
     }
 
-    /// Record that `id` was opened at `opened_at`, at the head of
-    /// [`Self::recents`].
+    /// Record `recent` at the head of [`Self::recents`].
     ///
     /// Reopening something already in the list **moves** it rather than
     /// adding a second row: two rows for one Protocol is a list of events,
@@ -595,39 +594,19 @@ impl SavedLayout {
     /// the grid layout are overwritten with what was just seen, because the
     /// older three are by construction the more stale.
     ///
-    /// `grid_layout`, `grid_sort` and `grid_scale` are **parameters** rather than
-    /// something this reads off the existing row, and that is deliberate: the row
-    /// is rebuilt, so a caller that did not pass them would silently reset the
-    /// document to defaults on the next save. The compiler asks for them instead.
+    /// [`Recent`]'s `grid_layout`, `grid_sort` and `grid_scale` fields are
+    /// supplied by the caller rather than read off the existing row, and that
+    /// is deliberate: the row is replaced whole, and [`Recent`] has no
+    /// `Default`, so a caller that omitted them would fail to compile rather
+    /// than silently resetting the document to defaults on the next save.
     ///
     /// Trimmed to [`RECENTS_KEPT`] from the tail, so the entry dropped is the
     /// least recently opened one —
     /// `the_recents_list_is_capped_and_most_recent_first` holds the length and
     /// which entry went.
-    #[allow(clippy::too_many_arguments)]
-    pub fn remember(
-        &mut self,
-        id: &str,
-        name: &str,
-        run: RunState,
-        grid_layout: GridLayout,
-        grid_sort: GridSort,
-        grid_scale: GridScale,
-        opened_at: u64,
-    ) {
-        self.recents.retain(|r| r.id != id);
-        self.recents.insert(
-            0,
-            Recent {
-                id: id.to_string(),
-                name: name.to_string(),
-                run,
-                grid_layout,
-                grid_sort,
-                grid_scale,
-                opened_at,
-            },
-        );
+    pub fn remember(&mut self, recent: Recent) {
+        self.recents.retain(|r| r.id != recent.id);
+        self.recents.insert(0, recent);
         self.recents.truncate(RECENTS_KEPT);
     }
 

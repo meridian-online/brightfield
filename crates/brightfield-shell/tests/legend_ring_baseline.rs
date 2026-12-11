@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 use crate::support::harness::capture_path as scratch;
 use brightfield_shell::app::{GridLayout, CHART};
-use brightfield_shell::capture::capture_png_staged;
+use brightfield_shell::capture::{capture_png_staged, WindowCapture};
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::RING_GAP;
 use brightfield_shell::startup::default_layout;
@@ -157,13 +157,15 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
         script.extend((0..3).map(|_| Vec::new()));
     }
     capture_png_staged(
-        boot,
-        default_layout(),
-        mode,
-        SCALE,
-        size,
-        &out,
-        script,
+        WindowCapture {
+            boot,
+            layout: default_layout(),
+            mode,
+            scale: SCALE,
+            size,
+            out: &out,
+            script,
+        },
         |app| {
             app.set_shelf_band_drawn(true);
             if let Placement::Right(layout) = placement {

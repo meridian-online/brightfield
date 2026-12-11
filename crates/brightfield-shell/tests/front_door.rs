@@ -2856,7 +2856,9 @@ fn going_home_returns_to_the_door_but_keeps_the_session() {
 // door and its gallery are this file's subject.
 
 use crate::support::harness::{capture_path as scratch, click_at};
-use brightfield_shell::capture::{capture_png_at, capture_png_at_with_layout, thumbnail};
+use brightfield_shell::capture::{
+    capture_png_at, capture_png_at_with_layout, thumbnail, WindowCapture,
+};
 
 /// The size the front door is photographed at: the default window geometry,
 /// because an empty boot is the one boot with no content to derive a size
@@ -2915,15 +2917,15 @@ fn returning_door_surface(mode: Mode, name: &str) {
     // into this golden.
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let out = scratch(name);
-    let (w, h) = capture_png_at_with_layout(
-        Boot::empty(),
-        layout_remembering(&returning_recents()),
+    let (w, h) = capture_png_at_with_layout(WindowCapture {
+        boot: Boot::empty(),
+        layout: layout_remembering(&returning_recents()),
         mode,
-        1.0,
-        DOOR_SIZE,
-        &out,
-        Vec::new(),
-    )
+        scale: 1.0,
+        size: DOOR_SIZE,
+        out: &out,
+        script: Vec::new(),
+    })
     .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     assert!(w > 0 && h > 0, "{name}: empty capture");
     egui_kittest::image_snapshot(&read_rgba(&out), name);
@@ -3270,13 +3272,15 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
             chrono::DateTime::parse_from_rfc3339(THUMBNAIL_CLOCK).expect("the thumbnails' clock");
         let out = scratch(&format!("thumb-{}-{mode:?}", start.id));
         let (w, h) = brightfield_shell::capture::capture_png_prepared(
-            boot,
-            brightfield_shell::startup::default_layout(),
-            mode,
-            1.0,
-            size,
-            &out,
-            Vec::new(),
+            WindowCapture {
+                boot,
+                layout: brightfield_shell::startup::default_layout(),
+                mode,
+                scale: 1.0,
+                size,
+                out: &out,
+                script: Vec::new(),
+            },
             |app| app.set_run_clock(run_clock),
         )
         .unwrap_or_else(|e| panic!("{} no longer renders: {e}", start.id));

@@ -665,15 +665,15 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
         ("a chart spec", "chart.yaml"),
     ] {
         let mut layout = default_layout();
-        layout.remember(
-            &base.join("data").join(file).to_string_lossy(),
-            "remembered",
-            RunState::NeverRun,
-            GridLayout::Charts,
-            Default::default(),
-            Default::default(),
-            1_000,
-        );
+        layout.remember(brightfield_workbench::Recent {
+            id: base.join("data").join(file).to_string_lossy().into_owned(),
+            name: "remembered".to_string(),
+            run: RunState::NeverRun,
+            grid_layout: GridLayout::Charts,
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
+            opened_at: 1_000,
+        });
         cwd.enter(&launch);
         let spec = format!("../data/{file}");
         let boot = Boot::open_sampled(&spec, Flow::Vertical, None, None)

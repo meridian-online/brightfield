@@ -47,23 +47,40 @@ pub fn frames_steady(
     Stats::from_durations(&times[warmup..]).ok_or_else(|| "no frames measured".to_string())
 }
 
-/// Boot `spec_path` live and time frames that each carry one `drag` step over
-/// `brush_column` within `brush_domain`.
+/// Drag gesture and target binding applied once per frame by
+/// [`frames_interaction`].
+pub struct InteractionDrag<'a> {
+    /// Gesture shape (rectangular brush or range slider).
+    pub drag: Drag,
+    /// Column name brushed by the gesture.
+    pub brush_column: &'a str,
+    /// Data domain `(min, max)` over which drag steps sweep.
+    pub brush_domain: (f64, f64),
+    /// Named selection updated by each step.
+    pub selection: &'a str,
+    /// Plot component contributing the selection clause.
+    pub contributor: &'a ComponentPath,
+}
+
+/// Boot `spec_path` live and time frames that each carry one drag step over
+/// `gesture.brush_column` within `gesture.brush_domain`.
 ///
 /// Fails rather than reports if the boot has no live session — an interaction
 /// frame against a still document would time nothing but the draw.
-#[allow(clippy::too_many_arguments)]
 pub fn frames_interaction(
     spec_path: &Path,
-    drag: Drag,
-    brush_column: &str,
-    brush_domain: (f64, f64),
-    selection: &str,
-    contributor: &ComponentPath,
+    gesture: InteractionDrag<'_>,
     scale: f32,
     warmup: usize,
     measured: usize,
 ) -> Result<Stats, String> {
+    let InteractionDrag {
+        drag,
+        brush_column,
+        brush_domain,
+        selection,
+        contributor,
+    } = gesture;
     let boot = Boot::open(
         spec_path.to_str().ok_or("spec path is not UTF-8")?,
         Flow::default(),

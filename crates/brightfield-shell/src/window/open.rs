@@ -1668,15 +1668,17 @@ impl MeridianApp {
         self.restore_grid_view(&id);
         // A Protocol opens split; a standalone chart opens as one pane.
         self.split_open = !self.is_standalone_chart();
-        self.layout.live_mut().remember(
-            &id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(brightfield_workbench::Recent {
+                id,
+                name,
+                run,
+                grid_layout: self.grid_layout,
+                grid_sort: self.grid_sort,
+                grid_scale: self.grid_scale,
+                opened_at: now_secs(),
+            });
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),

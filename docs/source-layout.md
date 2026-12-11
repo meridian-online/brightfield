@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which parameter structs replace long argument lists. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -227,20 +227,18 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 | `list_ui.rs` | Drawn list/tab/setting/scheme records, colour ramp strip layout and painting, hint constants, warning/past-ends painters, and `ColumnList`'s egui rendering (`show`, `show_marks`, `show_tabs`, `show_settings_or_set`, `show_foot`, `foot_sentence`). |
 | `settings.rs` | `Ends`, `Number`, `ColourScaleWrite`, `RangeFacts`, `SettingKind`, `SettingValue`, `RowEdit`, `RowStep`, `SettingRow`, `ColourScaleFacts`, `FormatFacts`, `ChannelSettings`, format presets and parsers, and axis/colour row builders. |
 
+## Other parameter structs
+
+- In `crates/brightfield-shell/src/capture.rs`, `WindowCapture` groups the boot payload, saved layout, theme mode, scale, logical size, destination path, and scripted events shared by `capture_png_at_with_layout`, `capture_png_prepared`, `capture_png_staged`, `capture_png_awaiting`, and private `capture_window`; private `CaptureHost` groups the borrowed egui/wgpu context, renderer, device, queue, screen size, and scale shared by `run_ui_frames` and `finish_capture`.
+- In `crates/brightfield-shell/src/column_list.rs`, `ColumnListView` groups the borrowed column profiles, tile index, sort, scale, brushing flag, and theme mode shared by `draw_column_list`, `draw_column_list_at`, and `draw_column_list_planned`.
+- In `crates/brightfield-shell/src/data_grid.rs`, `TableOptions` groups the column-width policy, header style, reader-dragged widths, and cell cursor passed to `show_table_sized`.
+- In `crates/brightfield-workbench/src/persist.rs`, `SavedLayout::remember` takes `Recent` directly in place of seven positional fields.
+- In `crates/brightfield-sql/src/lower.rs`, private `HexbinInputs` groups the borrowed table, axis columns, bin width, plot dimensions, aggregate, and filter passed to `build_hexbin_plan`.
+- In `crates/brightfield-bench/src/frames.rs`, `InteractionDrag` groups the drag gesture, brushed column, domain, selection, and contributor passed to `frames_interaction`.
+
 ## What is left to split
 
-No source file under `crates/*/src` is over 5,000 lines.
-
-14 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in `window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `share_protocol.rs`, `brightfield-render`, `brightfield-engine`, or `brightfield-spec`:
-
-| File | Attributes |
-| --- | --- |
-| `crates/brightfield-shell/src/capture.rs` | 7 |
-| `crates/brightfield-shell/src/column_list.rs` | 3 |
-| `crates/brightfield-bench/src/frames.rs` | 1 |
-| `crates/brightfield-shell/src/data_grid.rs` | 1 |
-| `crates/brightfield-sql/src/lower.rs` | 1 |
-| `crates/brightfield-workbench/src/persist.rs` | 1 |
+No source file under `crates/*/src` is over 5,000 lines, and no `#[allow(clippy::too_many_arguments)]` attribute remains under `crates/*/src`.
 
 ## Not done in a split
 
