@@ -66,19 +66,18 @@ fn unique(stem: &str) -> String {
 
 /// Whether [`Window::open`] pre-populates arc's operation descriptions from
 /// [`cached_descriptions`]. Turned on by [`scene_for`] so a sweep that opens
-/// dozens of windows fetches every built operation's description once per
-/// process instead of spawning `arc describe` children on every window's first
-/// frame, while single-window tests that never invoke an operation do not wait
-/// on it.
+/// many windows fetches built operations' descriptions once per process instead
+/// of spawning `arc describe` children on each window's first frame, while
+/// single-window tests that never invoke an operation do not wait on it.
 static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
 
 fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
-/// arc's operation descriptions for every built operation, fetched once per
-/// test process from the pinned runner so opening many windows does not spawn
-/// `arc describe` children per operation on every window's first frame.
+/// arc's operation descriptions for built operations, fetched once per test
+/// process from the pinned runner so opening many windows does not spawn
+/// `arc describe` children per operation on each window's first frame.
 fn cached_descriptions() -> brightfield_shell::operation::Descriptions {
     static CACHE: OnceLock<BTreeMap<String, brightfield_shell::operation::OperationDescription>> =
         OnceLock::new();
