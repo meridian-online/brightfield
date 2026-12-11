@@ -1,0 +1,943 @@
+//! Leaving the Protocol the window holds: where the window is going, the
+//! close question and its answers, keeping unsaved work on the way out, and
+//! the close that waits for the window's runs to land.
+
+use std::path::PathBuf;
+
+use brightfield_protocol::graph::AssetId;
+use meridian_egui::{Notification, NotificationId, Severity};
+
+use crate::overlays::{CloseAnswer, CloseQuestion};
+
+use super::{
+    display_name, draft_chart, LandedOpen, MeridianApp, Move, OpenRead, Overlay,
+    NO_PROTOCOL_TO_KEEP_BESIDE,
+};
+
+/// **Where the window is going when it leaves the Protocol it holds**: what the
+/// close question's answer leads to, once it is answered.
+///
+/// Each way out of a Protocol with a draft pending comes through
+/// [`MeridianApp::leave`], which asks first: the window's close, going Home,
+/// opening another Protocol and quitting. A way out with nothing pending goes
+/// at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leaving {
+    /// The window's close button, or a close request the system raised: the
+    /// front door, as Home is. Only a quit ends the app, and a close on the
+    /// door, which has nowhere else to go.
+    Close,
+    /// Home, by its button, its key or the palette: the front door.
+    Home,
+    /// Something asked to open in this window's place.
+    Open(crate::open_queue::OpenRequest),
+    /// Quitting the app: Cmd+Q, its menu item, or the Dock's Quit.
+    Quit,
+    /// Renaming the Protocol or moving its folder, after which the window opens it again at its
+    /// new path: the folder cannot move under edits the window holds and no file does.
+    Move(Move),
+    /// Making an empty Protocol in this folder, as New Protocol does, and opening it.
+    Make(PathBuf),
+    /// Moving the Protocols in the old Protocols folder `from` into the new one, `to`, the open
+    /// Protocol among them, as Preferences offers once the folder changes. Keeping editing
+    /// leaves the open one where it is and moves the rest.
+    MoveAll { from: PathBuf, to: PathBuf },
+    /// Reading the open Protocol's data again from its file, which opens it afresh and so
+    /// replaces the chart, the grid view and the statements the window holds.
+    Reload,
+    /// Moving the window to another node of the Protocol's graph, which
+    /// replaces the chart document with that node's, and showing it in
+    /// `then`: see [`MeridianApp::move_to_node`]. Over work no file holds the
+    /// close question asks first, and Keep editing puts the canvas back.
+    Focus {
+        /// The node moved to.
+        node: AssetId,
+        /// The activity it is shown in.
+        then: crate::node_activity::NodeActivity,
+    },
+    /// Opening another chart of the Protocol's graph over `table`, which
+    /// replaces the chart document, a draft's included.
+    OpenChart {
+        /// The chart opened.
+        chart: AssetId,
+        /// The table it is opened over.
+        table: AssetId,
+    },
+    /// Closing the place of a draft that holds edits, which drops the draft.
+    CloseDraft,
+    /// Taking a Protocol a worker finished opening over unsaved work made while it read: the
+    /// document it read lands as it would have had no work been made, the open's own telemetry
+    /// and extras with it.
+    Landed,
+}
+
+/// The banner that says the window closes once the runs it started land.
+const CLOSING_AFTER_RUN_BANNER: &str = "closing-after-run";
+
+/// What that banner says: what the window waits for, and how to close it now.
+pub const WAITING_FOR_RUN_TITLE: &str = "Waiting for the run to finish before closing";
+
+/// The banner's body.
+pub const WAITING_FOR_RUN_BODY: &str =
+    "Quit or close again to close now; the run's record may be lost.";
+
+/// The banner that says the app menu's Quit could not be routed to the window.
+pub const MENU_QUIT_UNROUTED_BANNER: &str = "menu-quit-unrouted";
+
+/// What it says.
+pub const MENU_QUIT_UNROUTED_TITLE: &str = "Quitting will not ask about unsaved work";
+
+/// The banner that says an open asked for while the window waits to close was not done.
+const NOT_OPENED_WHILE_CLOSING_BANNER: &str = "not-opened-while-closing";
+
+/// The banner that says what a close made while the window waited for a run did with the edits
+/// made during the wait.
+pub const KEPT_WHILE_CLOSING_BANNER: &str = "kept-while-closing";
+
+/// What it says when the unsaved work was kept as a version.
+pub const KEPT_WHILE_CLOSING_TITLE: &str = "The unsaved work was kept as a version";
+
+impl MeridianApp {
+    /// **Read a close request and answer it with the front door**, asking the
+    /// close question first over a window that carries the unsaved mark.
+    ///
+    /// The request is `ViewportInfo::close_requested` in this frame's input:
+    /// the window's close button, and `ViewportCommand::Close` sent by anyone,
+    /// this window included. eframe closes the root viewport, which ends the
+    /// app, unless the frame sends `ViewportCommand::CancelClose`. So a close
+    /// over a Protocol is cancelled and goes through [`Self::leave`] as
+    /// [`Leaving::Close`]: over a draft the question opens in the window's one
+    /// modal slot, and its answer goes to the door; with nothing pending the
+    /// door shows at once. A request while the question is up is cancelled
+    /// and leaves the question as it is, with what it says and where it goes.
+    /// The window stays, as a Mac app's does when its last document closes,
+    /// and only a quit ends the app.
+    ///
+    /// A close on the door has nowhere else to go, and one whose close was
+    /// already decided ([`Self::allow_close`]: a quit, the screenshot
+    /// countdown) is the app ending: both go through uncancelled, which is how
+    /// eframe closes the window. A close on the door while a run the window
+    /// started is outstanding is a quit instead, and waits for the run as one
+    /// does (`a_close_on_the_door_waits_for_a_run_as_a_quit_does`).
+    pub(super) fn observe_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        // A quit already answered, waiting for a run to land: a close is the analyst ending the
+        // app now, whatever the run, so it goes through uncancelled once the unsaved work is kept
+        // as a version. Work that cannot be kept cancels the close and asks again, saying why.
+        if self.close_after_runs {
+            if self.keep_what_changed_while_waiting(true) {
+                self.allow_close();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if self.closing {
+            return;
+        }
+        // On the door the close is the app ending, which waits for a run the window started, as a
+        // quit does, so the run keeps its record.
+        if self.front_door_is_live() {
+            if self.work_outstanding() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.leave(ctx, Leaving::Quit);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // A close while the question is up leaves it as it is, asking for what it was asked
+        // for: the system raises a close of its own around a quit, and the quit is the one
+        // the analyst chose.
+        if self.close_question().is_none() {
+            self.leave(ctx, Leaving::Close);
+        }
+        ctx.request_repaint();
+    }
+
+    /// **Open the close question, as a close request over the unsaved mark
+    /// does**, and answer whether the window is asking: `false` for a window
+    /// without the mark and for one whose close was already decided
+    /// ([`Self::allow_close`]), which a close request lets through.
+    ///
+    /// The question replaces whatever overlay was open; one already up is left
+    /// as it is, with what it says. Public because a close request is raised
+    /// in the viewport's input and not as an event, so a capture that
+    /// photographs the question opens it here, the entry the request reaches
+    /// ([`crate::capture::capture_png_staged`]).
+    pub fn ask_before_closing(&mut self) -> bool {
+        if self.closing || !self.carries_unsaved_mark() {
+            return false;
+        }
+        self.ask(Leaving::Close);
+        true
+    }
+
+    /// **Leave the Protocol this window holds for `to`, asking first when a
+    /// draft is pending**: the one door every way out goes through.
+    ///
+    /// Over a window that carries the unsaved mark the close question opens,
+    /// and `to` waits for its answer ([`Self::answer_close_question`]): *Save*
+    /// saves and then goes, *Close without saving* keeps the drafts as a
+    /// version and then goes, and *Keep editing* stays and drops `to`. A way
+    /// out asked for while the question is up takes the place of the one it
+    /// was asked for, so the latest choice is the one that goes; an open from
+    /// the queue is held behind the question instead, and taken after it. Without
+    /// the mark, `to` goes at once.
+    ///
+    /// Going is `Self::open_home` for Home and for the window's close, the
+    /// open itself for an open, and the app's end for a quit, which waits for
+    /// any run the window started so no run's record is lost
+    /// (`Self::close_when_runs_land`).
+    pub fn leave(&mut self, ctx: &egui::Context, to: Leaving) {
+        // A quit already answered and waiting for a run (by Cmd+Q, or a close on the door while a
+        // run is out): a close or quit closes now, so a run that never finishes cannot keep the
+        // app open, and any other way out is refused with the banner that says what the window is
+        // waiting for.
+        if self.close_after_runs {
+            match to {
+                Leaving::Close | Leaving::Quit => {
+                    if self.keep_what_changed_while_waiting(true) {
+                        self.close_window(ctx);
+                    } else {
+                        ctx.request_repaint();
+                    }
+                }
+                Leaving::Home
+                | Leaving::Move(_)
+                | Leaving::Make(_)
+                | Leaving::MoveAll { .. }
+                | Leaving::Reload => {
+                    self.say_waiting_for_runs(ctx);
+                }
+                // The canvas goes back to what the window holds, so the move is
+                // not asked for again on every frame while the window waits.
+                Leaving::Focus { node, .. } => {
+                    self.put_the_canvas_back(&node);
+                    self.say_waiting_for_runs(ctx);
+                }
+                Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                    self.say_waiting_for_runs(ctx);
+                }
+                Leaving::Open(request) => {
+                    self.say_not_opened(
+                        &request,
+                        "The window is closing once the run finishes. Open it again after.",
+                    );
+                    self.say_waiting_for_runs(ctx);
+                }
+                Leaving::Landed => {
+                    if let Some(landed) = self.landed.take() {
+                        self.forget_rest_of_open(&landed.path);
+                        // Named as the open was asked for: a Protocol by its folder, the files
+                        // a new one was being made of by the first and how many more.
+                        let asked = match (
+                            landed.opened,
+                            crate::open_queue::route(std::path::Path::new(&landed.path)),
+                        ) {
+                            (OpenRead::Made(paths, ..), _) if paths.len() > 1 => {
+                                crate::open_queue::OpenRequest::Paths(paths)
+                            }
+                            (_, crate::open_queue::Route::Existing(dir)) => {
+                                crate::open_queue::OpenRequest::Path(dir)
+                            }
+                            _ => crate::open_queue::OpenRequest::Path(PathBuf::from(landed.path)),
+                        };
+                        self.say_not_opened(
+                            &asked,
+                            "The window is closing once the run finishes. Open it again after.",
+                        );
+                    }
+                    self.say_waiting_for_runs(ctx);
+                }
+            }
+            return;
+        }
+        if matches!(to, Leaving::Home) && self.front_door_is_live() {
+            return;
+        }
+        if self.carries_unsaved_mark() {
+            self.ask(to);
+            ctx.request_repaint();
+        } else {
+            self.go(ctx, to);
+        }
+    }
+
+    /// Open the close question for `to`, in place of whatever overlay was
+    /// open; one already up is left as it is, with what it says, and asks for
+    /// `to` from now on.
+    fn ask(&mut self, to: Leaving) {
+        if !matches!(self.overlay, Some(Overlay::CloseQuestion(_))) {
+            self.overlay = Some(Overlay::CloseQuestion(self.close_question_for_now()));
+            self.unkept_accepted = false;
+        }
+        // An open this way out replaces says nothing of the files handed over with it.
+        self.forget_rest_not_opened_for_leaving();
+        // Worded for what it is asked before now, the latest way out.
+        if let Some(Overlay::CloseQuestion(question)) = self.overlay.as_mut() {
+            question.before = match &to {
+                Leaving::Move(Move::Rename(_)) => crate::overlays::AskedBefore::Renaming,
+                Leaving::Move(Move::Relocate(_)) => crate::overlays::AskedBefore::Moving,
+                Leaving::Open(
+                    crate::open_queue::OpenRequest::AddSource(_)
+                    | crate::open_queue::OpenRequest::AddSources(_)
+                    | crate::open_queue::OpenRequest::AddJoined(..),
+                ) => crate::overlays::AskedBefore::AddingSource,
+                Leaving::Make(_) => crate::overlays::AskedBefore::Making,
+                Leaving::MoveAll { .. } => crate::overlays::AskedBefore::MovingToNewFolder,
+                Leaving::Reload => crate::overlays::AskedBefore::Reloading,
+                Leaving::Focus { .. } | Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                    crate::overlays::AskedBefore::MovingNode
+                }
+                _ => crate::overlays::AskedBefore::Leaving,
+            };
+        }
+        if !matches!(to, Leaving::Open(_)) {
+            self.leaving_open_how = None;
+        }
+        self.leaving = Some(to);
+    }
+
+    /// Leave for an open request carrying its telemetry arrival method so the tag
+    /// survives a close-question pause without colliding with sibling opens.
+    pub(super) fn leave_open(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
+        self.leaving_open_how = Some(how);
+        self.leave(ctx, Leaving::Open(request));
+    }
+
+    /// Drop what an archive's open would say of the files handed over with it, when the way out
+    /// the close question was asked for is that open.
+    fn forget_rest_not_opened_for_leaving(&mut self) {
+        if let Some(to) = self.leaving.take() {
+            self.forget_rest_not_opened_for(&to);
+            self.leaving = Some(to);
+        }
+    }
+
+    /// Drop what an archive's open would say of the files handed over with it, when `to` is that
+    /// open and it is not going ahead.
+    fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
+        match to {
+            Leaving::Open(crate::open_queue::OpenRequest::Path(asked)) => {
+                self.rest_not_opened.retain(|(dir, ..)| dir != asked);
+            }
+            // The document a worker read goes with the open, and what it would have said too.
+            Leaving::Landed => self.drop_landed(),
+            _ => {}
+        }
+    }
+
+    /// Go where `to` says, with nothing left to ask.
+    pub(super) fn go(&mut self, ctx: &egui::Context, to: Leaving) {
+        // A loss chosen for a quit is not carried into any other way out.
+        if !matches!(to, Leaving::Quit) {
+            self.unkept_accepted = false;
+        }
+        // A map drafted over countries it added, and not saved, goes with what
+        // it added before a way out that moves, reopens or leaves the Protocol
+        // reads its folder. The draft goes too, so a way out that is then
+        // refused leaves no map over steps that are gone. While a run writes
+        // into the folder, what it added waits for the run to land; a quit
+        // takes it back in `close_window`.
+        if self
+            .charts
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.wrote.is_some())
+            && matches!(
+                to,
+                Leaving::Close
+                    | Leaving::Home
+                    | Leaving::Open(_)
+                    | Leaving::Move(_)
+                    | Leaving::MoveAll { .. }
+                    | Leaving::Make(_)
+                    | Leaving::Reload
+                    | Leaving::Landed
+            )
+        {
+            self.drop_the_draft();
+        }
+        match to {
+            // The window's close shows the door and leaves the app running, so a run the window
+            // started goes on and lands as it does after Home.
+            Leaving::Close | Leaving::Home => self.open_home(ctx),
+            Leaving::Quit => self.close_once_runs_land(ctx),
+            Leaving::Open(request) => {
+                let how = self
+                    .leaving_open_how
+                    .take()
+                    .unwrap_or(crate::telemetry::events::OpenHow::Finder);
+                self.take_open_request_how(ctx, request, how);
+            }
+            Leaving::Move(to) => self.move_open_protocol(ctx, &to),
+            Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
+            Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
+            Leaving::Reload => self.reload_now(ctx),
+            // A draft not saved is dropped as the window leaves it; the close
+            // question kept it as a version first.
+            Leaving::Focus { node, then } => {
+                self.drop_the_draft();
+                self.focus_now(ctx, &node, then);
+            }
+            Leaving::OpenChart { chart, table } => {
+                self.drop_the_draft();
+                self.open_chart_now(ctx, &chart, &table);
+            }
+            Leaving::CloseDraft => {
+                self.drop_the_draft();
+                self.close_the_draft_place(ctx);
+            }
+            Leaving::Landed => {
+                if let Some(LandedOpen {
+                    path,
+                    telemetry,
+                    then,
+                    opened,
+                }) = self.landed.take()
+                {
+                    self.land_opened(ctx, &path, telemetry, opened, then);
+                }
+            }
+        }
+    }
+
+    /// **Close this window, once every run it started has landed.**
+    ///
+    /// A run is `arc` in a child process writing its record into the
+    /// Protocol's folder, and its output comes back on a pipe to this one: a
+    /// window that closed under it would end the process the run reports to,
+    /// and could cost the run its record. So a close with a run outstanding
+    /// waits, with a banner saying so, and closes when the run lands
+    /// ([`Self::close_when_runs_land`]), keeping the unsaved work it then
+    /// holds as a version, so work made while it waits is not closed over
+    /// unkept (`a_quit_whose_run_lands_keeps_yaml_typed_while_waiting`). A
+    /// second close or quit while it waits closes at once ([`Self::leave`]),
+    /// so a run that does not finish cannot hold the app open
+    /// (`a_second_quit_while_waiting_for_a_run_closes_now`), and keeps the
+    /// work made during the wait as a version first.
+    fn close_once_runs_land(&mut self, ctx: &egui::Context) {
+        if !self.work_outstanding() {
+            self.close_window(ctx);
+            return;
+        }
+        self.close_after_runs = true;
+        self.say_waiting_for_runs(ctx);
+    }
+
+    /// Raise the banner that says the window waits for a run before it closes, and how to
+    /// close now.
+    fn say_waiting_for_runs(&mut self, ctx: &egui::Context) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(CLOSING_AFTER_RUN_BANNER),
+                Severity::Info,
+                WAITING_FOR_RUN_TITLE,
+            )
+            .body(WAITING_FOR_RUN_BODY),
+        );
+        ctx.request_repaint();
+    }
+
+    /// Say that `request` was not opened, because the window is closing, and `why` in the
+    /// banner's body: an open refused while it closes is not kept, and is not dropped unsaid.
+    pub(super) fn say_not_opened(&mut self, request: &crate::open_queue::OpenRequest, why: &str) {
+        use crate::open_queue::OpenRequest;
+        let what = match request {
+            OpenRequest::Path(path) => display_name(path),
+            OpenRequest::Paths(paths) => paths.first().map_or_else(String::new, |p| {
+                if paths.len() > 1 {
+                    format!("{} and {} more", display_name(p), paths.len() - 1)
+                } else {
+                    display_name(p)
+                }
+            }),
+            OpenRequest::Link(link) => link.clone(),
+            OpenRequest::AddSource(path) => display_name(path),
+            OpenRequest::AddSources(paths) | OpenRequest::AddJoined(paths, _) => {
+                paths.first().map_or_else(String::new, |p| {
+                    if paths.len() > 1 {
+                        format!("{} and {} more", display_name(p), paths.len() - 1)
+                    } else {
+                        display_name(p)
+                    }
+                })
+            }
+        };
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(NOT_OPENED_WHILE_CLOSING_BANNER),
+                Severity::Warning,
+                format!("{what} was not opened"),
+            )
+            .body(why),
+        );
+    }
+
+    /// **Stop waiting for runs, for a close or quit made during the wait**, keeping as a version
+    /// whatever unsaved work the window holds: the analyst asked to leave now, so the work is
+    /// kept rather than asked about, and a banner says so
+    /// (`a_second_quit_keeps_the_edits_made_while_waiting`). It is kept whether or not it changed
+    /// since the quit was answered, since the question's lines for the YAML editor and the model
+    /// file name the edit and not its text, so typing more in either would read as no change
+    /// (`a_second_quit_keeps_yaml_typed_while_waiting`). Work the answer already kept is kept
+    /// again, as a second version.
+    ///
+    /// Answers whether the window may close. Work that cannot be kept is not closed over: the
+    /// close question opens again for the quit, saying why, as Close without saving says it, and
+    /// the window stays (`a_second_quit_that_cannot_keep_the_work_asks_again`). Once the analyst
+    /// has answered that question Close without saving, a later close or quit the analyst makes
+    /// (`asked`) that cannot keep the work either closes, since the loss was chosen; a run
+    /// landing asks again (`a_run_landing_over_work_that_cannot_be_kept_asks_again`).
+    fn keep_what_changed_while_waiting(&mut self, asked: bool) -> bool {
+        self.stop_waiting_for_runs();
+        if !self.has_unsaved_work() {
+            return true;
+        }
+        match self.keep_unsaved() {
+            Ok(()) => {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new(KEPT_WHILE_CLOSING_BANNER),
+                        Severity::Info,
+                        KEPT_WHILE_CLOSING_TITLE,
+                    )
+                    .body("The Versions panel lists them as closed unsaved."),
+                );
+                true
+            }
+            Err(why) => {
+                eprintln!("the unsaved work could not be kept before closing: {why}");
+                if asked && self.unkept_accepted {
+                    return true;
+                }
+                self.ask(Leaving::Quit);
+                if let Some(Overlay::CloseQuestion(question)) = self.overlay.as_mut() {
+                    question.not_kept = Some(why);
+                }
+                false
+            }
+        }
+    }
+
+    /// Stop waiting for runs to land before closing, and take the banner that said so down.
+    fn stop_waiting_for_runs(&mut self) {
+        self.close_after_runs = false;
+        self.notifications
+            .dismiss(NotificationId::new(CLOSING_AFTER_RUN_BANNER));
+    }
+
+    /// The close that waited for this window's runs, once they have landed:
+    /// the unsaved work the window holds is kept as a version and the window
+    /// closes, or, when it cannot be kept, the close question asks again,
+    /// saying why ([`Self::keep_what_changed_while_waiting`],
+    /// `a_quit_whose_run_lands_keeps_yaml_typed_while_waiting`).
+    pub(super) fn close_when_runs_land(&mut self, ctx: &egui::Context) {
+        if !self.close_after_runs {
+            return;
+        }
+        if self.work_outstanding() {
+            // An open's worker wakes the window before its thread reads as finished, so the frame
+            // it wakes can still find it running: the window looks again until it has finished.
+            if self.open_writers.iter().any(|w| !w.is_finished()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            return;
+        }
+        // The run landing is not the analyst asking to close over work that cannot be kept, so
+        // a loss chosen before the wait does not cover it.
+        if self.keep_what_changed_while_waiting(false) {
+            self.close_window(ctx);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    /// **What the close question says about this window now**: the chart
+    /// file, named relative to the Protocol's folder, and each unsaved edit in
+    /// the shelf's words, as the Versions panel words the change not yet saved
+    /// ([`crate::versions::change_lines`]). A window with no Protocol names the
+    /// file its chart was read from.
+    fn close_question_for_now(&self) -> CloseQuestion {
+        let protocol = self.protocol.doc.model.source();
+        // A picked draft's edits are about the file its Save would write, and a
+        // saved chart's about its own file.
+        let picked = self.charts.draft.as_ref().filter(|d| d.picked);
+        let target = match protocol {
+            Some(p) => Some(
+                self.draft_target()
+                    .or_else(|| self.saved_chart_file())
+                    .unwrap_or_else(|| p.chart_file()),
+            ),
+            None => self.charts.doc.spec_path.clone(),
+        };
+        let file = match (&target, protocol) {
+            (Some(file), Some(p)) => file
+                .strip_prefix(&p.dir)
+                .unwrap_or(file)
+                .display()
+                .to_string(),
+            (Some(file), None) => file.file_name().map_or_else(
+                || file.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            (None, _) => "This chart".to_string(),
+        };
+        let tiles = self.charts.doc.tile_names();
+        let tile_of = |plot: &str| {
+            tiles
+                .iter()
+                .find(|(path, _)| path == plot)
+                .map_or_else(|| plot.to_string(), |(_, name)| name.clone())
+        };
+        let changes = target
+            .as_deref()
+            .map_or_else(Vec::new, |file| self.charts.doc.unsaved_changes(file));
+        // The chart's edits first, the shelf's and the YAML editor's on the chart's spec, then
+        // the Protocol's, so the question can count each kind and call each by its name.
+        // A new chart is one edit, whatever was put on it: no file holds any
+        // of it.
+        let mut edits = match picked {
+            Some(draft) => vec![format!("{} \u{b7} new, not saved yet", draft.name)],
+            None => crate::versions::change_lines(&changes, &tile_of),
+        };
+        edits.extend(
+            self.editor_unsaved_name()
+                .map(|name| format!("YAML editor \u{b7} {name} edited")),
+        );
+        let chart_edits = edits.len();
+        edits.extend(self.charts.doc.grid_view_line());
+        edits.extend(self.charts.doc.typed_lines());
+        edits.extend(self.charts.doc.removal_lines());
+        let mut file = file;
+        if let Some(model) = self.model.as_ref() {
+            if model.doc.file_edit_unsaved() {
+                edits.push(format!(
+                    "Model \u{b7} {} edited in the file view",
+                    crate::discovery::MODEL_FILE
+                ));
+            } else if model.doc.run_waiting() {
+                edits.push("Model \u{b7} not yet run since its last edit".to_string());
+            }
+            if target.is_none() && self.model_draft_unsaved() {
+                file = crate::discovery::MODEL_FILE.to_string();
+            }
+        }
+        let protocol = self.open_protocol_dir().map_or_else(
+            || match self.protocol.doc.model.protocol.as_str() {
+                "" => "The Protocol".to_string(),
+                name => name.to_string(),
+            },
+            |dir| display_name(&dir),
+        );
+        CloseQuestion {
+            file,
+            edits,
+            chart_edits,
+            protocol,
+            not_kept: None,
+            focused: None,
+            before: crate::overlays::AskedBefore::Leaving,
+        }
+    }
+
+    /// The close question while it is up, with what it says: a test hook, read
+    /// beside the text the card paints.
+    #[must_use]
+    pub fn close_question(&self) -> Option<&CloseQuestion> {
+        match &self.overlay {
+            Some(Overlay::CloseQuestion(question)) => Some(question),
+            _ => None,
+        }
+    }
+
+    /// Let the next close request through without a question — for a close the
+    /// window's host makes on its own account, as the screenshot countdown's
+    /// is, and for the two answers of the question that close the window.
+    pub fn allow_close(&mut self) {
+        self.closing = true;
+    }
+
+    /// Whether the window has decided to close and lets the next close request through, as
+    /// [`Self::allow_close`] decides it — a test hook.
+    #[must_use]
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// **What each answer of the close question does** — the entry point the
+    /// question's buttons and keys reach through, and one a test may drive.
+    /// Each answer that goes, goes where the question was asked for
+    /// ([`Self::leave`]): the window's close, Home, an open or a quit.
+    ///
+    /// - [`CloseAnswer::SaveAndClose`] saves the YAML editor's buffer when it
+    ///   is edited, then writes as the Save verb does ([`Self::save_protocol`]:
+    ///   `arcform.yaml`, its model and the chart beside them), and goes once
+    ///   the unsaved mark is gone (`enter_saves_and_leaves`). A write that failed stays, with the banner
+    ///   the write raised saying why; the question is closed so the banner can
+    ///   be read, and the way out is dropped, so the next one asks again.
+    /// - [`CloseAnswer::CloseWithoutSaving`] keeps the chart as a Save would
+    ///   write it as a version of the chart file, which the Versions panel
+    ///   lists as `closed unsaved` ([`crate::app::ChartDoc::keep_unsaved_at`]), with the
+    ///   grid view and typed statements no file holds carried on it, and the
+    ///   YAML editor's buffer as a version of its own file; then it goes.
+    ///   Neither the chart file nor `arcform.yaml` is written. When the chart
+    ///   cannot be kept the window stays and the question says why, and the
+    ///   same answer given again goes with nothing kept.
+    /// - [`CloseAnswer::KeepEditing`] leaves the window as it was, and drops
+    ///   the way out: the edit stays drawn, the mark stays in the title. Before
+    ///   the move into a new Protocols folder it is that question's own button,
+    ///   which leaves the open Protocol where it is and moves the rest; Esc and
+    ///   a click outside cancel that move instead ([`Self::dismiss_close_question`]).
+    ///   A Save that fails there moves nothing, and a banner says so.
+    pub fn answer_close_question(&mut self, ctx: &egui::Context, answer: CloseAnswer) {
+        match answer {
+            CloseAnswer::KeepEditing => {
+                // An archive's Protocol whose open this cancels says nothing of the files handed
+                // over with it.
+                self.forget_rest_not_opened_for_leaving();
+                self.put_the_question_down();
+                // Keeping editing before the move into a new Protocols folder leaves the open
+                // Protocol where it is, and the rest still move. Before a move to another node or
+                // another chart, the canvas goes back to what the window holds.
+                match self.leaving.take() {
+                    Some(Leaving::MoveAll { from, to }) => {
+                        self.move_all_protocols(ctx, &from, &to, true);
+                    }
+                    Some(Leaving::Focus { node, .. }) => self.put_the_canvas_back(&node),
+                    Some(Leaving::OpenChart { chart, .. }) => self.put_the_canvas_back(&chart),
+                    _ => {}
+                }
+            }
+            CloseAnswer::CloseWithoutSaving => {
+                let told = self.close_question().is_some_and(|q| q.not_kept.is_some());
+                // The loss is chosen for the quit it answers, and for nothing else.
+                self.unkept_accepted = told && matches!(self.leaving, Some(Leaving::Quit));
+                let kept = if told { Ok(()) } else { self.keep_unsaved() };
+                match kept {
+                    Ok(()) => {
+                        self.put_the_question_down();
+                        let to = self.leaving.take().unwrap_or(Leaving::Close);
+                        // Going somewhere else in this window: the buffer kept as a version is
+                        // not carried into what opens next.
+                        if !matches!(to, Leaving::Quit) {
+                            self.drop_editor_buffer();
+                        }
+                        self.go(ctx, to);
+                    }
+                    Err(why) => {
+                        eprintln!("the unsaved chart could not be kept: {why}");
+                        let mut question = match self.overlay.take() {
+                            Some(Overlay::CloseQuestion(question)) => question,
+                            _ => self.close_question_for_now(),
+                        };
+                        question.not_kept = Some(why);
+                        self.overlay = Some(Overlay::CloseQuestion(question));
+                    }
+                }
+            }
+            CloseAnswer::SaveAndClose => {
+                self.put_the_question_down();
+                let to = self.leaving.take().unwrap_or(Leaving::Close);
+                if self.save_for_close(ctx) {
+                    self.go(ctx, to);
+                } else {
+                    // The save failed, so the way out is dropped, as Keep editing drops it.
+                    self.forget_rest_not_opened_for(&to);
+                    if let Leaving::MoveAll { from, .. } = &to {
+                        self.say_protocols_stayed(
+                            from,
+                            "The Protocol open could not be saved, so no Protocol was moved.",
+                        );
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Esc, or a click outside the card, on the close question: Keep editing, except before the
+    /// move into a new Protocols folder, where it cancels the whole move. Nothing moves there; the
+    /// Protocols folder stays the new one, and a banner says the old one's Protocols stayed. Only
+    /// that question's own Keep editing button moves the rest and leaves the open one.
+    pub fn dismiss_close_question(&mut self, ctx: &egui::Context) {
+        if let Some(Leaving::MoveAll { from, .. }) = &self.leaving {
+            let from = from.clone();
+            self.put_the_question_down();
+            self.leaving = None;
+            self.say_protocols_stayed(&from, "The move was cancelled.");
+            ctx.request_repaint();
+        } else {
+            self.answer_close_question(ctx, CloseAnswer::KeepEditing);
+        }
+    }
+
+    /// Take the close question down, leaving any other overlay as it is.
+    fn put_the_question_down(&mut self) {
+        if matches!(self.overlay, Some(Overlay::CloseQuestion(_))) {
+            self.overlay = None;
+        }
+    }
+
+    /// Keep the chart as a Save would write it as a version of its chart file,
+    /// writing no file: the first half of a close without saving.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be kept: a window with no Protocol to keep the
+    /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
+    pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
+        self.keep_editor_buffer()?;
+        self.keep_model_draft()?;
+        // A column kept while its page loaded is one of the edits kept.
+        self.charts.doc.settle_shelf_keep();
+        if !self.charts.doc.has_unsaved_work() {
+            return Ok(());
+        }
+        // A Protocol's panel open from its tile is kept as a version of its
+        // own file, the file its Save records versions against.
+        if let Some(file) = self.open_tile_path() {
+            let kept = self
+                .charts
+                .doc
+                .keep_unsaved_at(&file, self.history.as_ref());
+            self.charts.doc.versions_mut().invalidate();
+            return kept;
+        }
+        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
+        if !own_file_alone {
+            if let Some(why) = self.moved_save_refusal() {
+                return Err(why);
+            }
+        }
+        let Some(source) = self.protocol.doc.model.source() else {
+            return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
+        };
+        // A draft is kept as a version of the file its Save would write, and a
+        // saved chart as one of its own file.
+        let file = self
+            .draft_target()
+            .or_else(|| self.saved_chart_file())
+            .unwrap_or_else(|| source.chart_file());
+        let kept = self
+            .charts
+            .doc
+            .keep_unsaved_at(&file, self.history.as_ref());
+        // A version may have been recorded; the panel reads the store again.
+        self.charts.doc.versions_mut().invalidate();
+        kept
+    }
+
+    /// Keep the YAML editor's unsaved buffer as a version of the file it
+    /// edits, in arcform's unsaved kind, writing no file: the editor's half of
+    /// a close without saving. Nothing to keep when the buffer is its file's.
+    ///
+    /// # Errors
+    ///
+    /// A window given no store, and a store that does not take the version.
+    fn keep_editor_buffer(&mut self) -> Result<(), String> {
+        if !self.editor_unsaved() {
+            return Ok(());
+        }
+        let Some((file, text)) = self.charts.doc.editor_buffer().cloned() else {
+            return Ok(());
+        };
+        let store = self
+            .history
+            .as_ref()
+            .ok_or_else(|| crate::app::NO_STORE.to_string())?;
+        brightfield_protocol::record_unsaved(store, &file, &text, &[])
+            .map_err(|e| e.reason().to_string())?;
+        self.charts.doc.versions_mut().invalidate();
+        Ok(())
+    }
+
+    /// Close this window: let the request through and raise it.
+    fn close_window(&mut self, ctx: &egui::Context) {
+        // A map drafted over countries it added goes unsaved with the window,
+        // as it goes with any other way out of its draft. The window is gone
+        // before a toast would draw, so a failure is logged.
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            eprintln!("{}", draft_chart::choropleth_kept_sentence(&e));
+        }
+        if !self.choropleth_take_backs.is_empty() {
+            eprintln!(
+                "{}",
+                draft_chart::choropleth_kept_sentence(
+                    "a run or an open was still writing into the folder"
+                )
+            );
+        }
+        self.allow_close();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Save for the close question, answering whether the chart is written.
+    ///
+    /// [`Self::save_protocol`] raises its own banner for a Protocol or a chart
+    /// it could not write, so those two say why already. It answers `None` for
+    /// a window with no Protocol behind it — a chart spec, a shipped start —
+    /// where the Save verb writes no file and this cannot write one either;
+    /// that window says so in the chart banner rather than closing over an
+    /// edit it did not keep.
+    fn save_for_close(&mut self, ctx: &egui::Context) -> bool {
+        // The YAML editor's buffer first, as Cmd+S saves it; a window whose
+        // only unsaved work was the buffer has nothing left to write. The model pane's draft is
+        // settled with it.
+        if !self.save_editor_buffer() || !self.save_model_draft(ctx) {
+            return false;
+        }
+        if !self.has_unsaved_work() {
+            return true;
+        }
+        match self.save_protocol(ctx) {
+            Some(Ok(_)) => !self.has_unsaved_work(),
+            Some(Err(_)) => false,
+            None => {
+                self.notifications.raise(
+                    Notification::new(
+                        NotificationId::new("save-chart"),
+                        Severity::Error,
+                        "Could not save this chart",
+                    )
+                    .body("This window has no Protocol to save the chart beside."),
+                );
+                false
+            }
+        }
+    }
+
+    /// Say, while `unrouted`, that the app menu's Quit could not be routed to this window, so
+    /// Cmd+Q from the menu ends the app without the close question; take the banner down once
+    /// it is routed. The host calls it, since the menu is the host's
+    /// (`the_menu_quit_banner_says_quit_will_not_ask`).
+    pub fn say_menu_quit_unrouted(&mut self, unrouted: bool) {
+        let id = NotificationId::new(MENU_QUIT_UNROUTED_BANNER);
+        if unrouted {
+            self.notifications.raise(
+                Notification::new(id, Severity::Warning, MENU_QUIT_UNROUTED_TITLE).body(
+                    "Quit from the menu, or Cmd+Q, may close Brightfield without asking about \
+                     unsaved work. Save with Cmd+S before you quit.",
+                ),
+            );
+        } else {
+            self.notifications.dismiss(id);
+        }
+    }
+
+    /// Where the window goes once the close question is answered, while the question is up — a
+    /// test hook.
+    #[must_use]
+    pub fn leaving(&self) -> Option<&Leaving> {
+        self.leaving.as_ref()
+    }
+}
