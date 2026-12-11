@@ -355,7 +355,17 @@ fn the_interpolated_draw_paints_the_same_ramp_as_the_still_one() {
     let scales = scales_of(&batch, &cm);
 
     let mut scene = Scene::new();
-    DotRenderer::default().render_interpolated(&mut scene, &batch, &cm, &scales, &[], 1.0, None);
+    DotRenderer::default().render_interpolated(
+        &mut scene,
+        &batch,
+        &cm,
+        &scales,
+        brightfield_render::Interpolation {
+            prev_positions: &[],
+            t: 1.0,
+        },
+        None,
+    );
     let interpolated: Vec<u32> = scene.encoding().draw_data.to_vec();
 
     let still = drawn(&batch, &cm, &scales);

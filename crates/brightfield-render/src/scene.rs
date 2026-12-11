@@ -523,6 +523,37 @@ fn restored_band_categories(
     Some(measured.to_vec())
 }
 
+/// Resolved options for composing a multi-mark plot scene: legend placement,
+/// titles, held domains, axis ticks, gridlines, ends, reversal, colour
+/// overrides, and theme ink.
+#[derive(Clone, Debug)]
+pub struct PlotOptions<'a> {
+    /// Whether the colour legend is drawn inline inside the plot.
+    pub draw_inline_legend: bool,
+    /// Resolved x, y, and plot titles.
+    pub titles: &'a ResolvedTitles,
+    /// Unsampled domains restored from a full-table pass.
+    pub domains: &'a UnsampledDomains,
+    /// Fixed positional and colour domains held across filter gestures.
+    pub pins: &'a PinnedDomains,
+    /// Target tick counts for x and y axes.
+    pub tick_counts: TickCounts,
+    /// Tick label formats for x and y axes.
+    pub tick_formats: &'a TickFormats,
+    /// Gridline switches for x and y axes.
+    pub grid: GridLines,
+    /// Axis zero and round-end requests.
+    pub axis_ends: AxisEnds,
+    /// Axis direction reversal flags.
+    pub axis_reverse: AxisReverse,
+    /// Explicit `colorDomain` / `colorRange` override.
+    pub colour_override: &'a ColourOverride,
+    /// Whether to reverse the colour scale.
+    pub colour_reverse: bool,
+    /// Theme ink palette.
+    pub ink: ChartInk,
+}
+
 /// [`build_multi_mark_scene`] with the positional domains a sampled plot must
 /// keep — see [`UnsampledDomains`]. Applied AFTER inference and before any ink
 /// is laid down, so ticks, gridlines, mark positions and the pixel↔data
@@ -534,21 +565,24 @@ pub fn build_multi_mark_scene_with_domains(
     domains: &UnsampledDomains,
     ink: ChartInk,
 ) -> (Scene, ScaleSet) {
-    build_multi_mark_scene_pinned(
-        entries,
+    let pins = PinnedDomains::default();
+    let tick_formats = TickFormats::default();
+    let colour_override = ColourOverride::default();
+    let opts = PlotOptions {
         draw_inline_legend,
         titles,
         domains,
-        &PinnedDomains::default(),
-        TickCounts::default(),
-        TickFormats::default(),
-        GridLines::default(),
-        AxisEnds::default(),
-        AxisReverse::default(),
-        &ColourOverride::default(),
-        false,
+        pins: &pins,
+        tick_counts: TickCounts::default(),
+        tick_formats: &tick_formats,
+        grid: GridLines::default(),
+        axis_ends: AxisEnds::default(),
+        axis_reverse: AxisReverse::default(),
+        colour_override: &colour_override,
+        colour_reverse: false,
         ink,
-    )
+    };
+    build_multi_mark_scene_pinned(entries, &opts)
 }
 
 /// [`build_multi_mark_scene_with_domains`] with the positional domains this
@@ -596,45 +630,11 @@ pub fn build_multi_mark_scene_with_domains(
 /// parameter existed — see [`brightfield_spec::layout::DEFAULT_TICK_COUNT`] —
 /// a default `tick_formats` draws the text they drew, and a default `grid`
 /// draws the gridlines on both axes, as they drew.
-// Twelve, because the static composition takes twelve independent inputs: the
-// entries, whether the legend is drawn inline, the resolved titles, the two
-// ways a domain is held still (unsampled and pinned), the tick count and tick
-// format the axes asked for, whether each axis draws gridlines, where each axis
-// starts and ends, which way each axis runs, whether the colour runs the other
-// way, and the ink.
-// Each is resolved elsewhere and read here once, so a struct would be a name
-// for the argument list rather than for a thing.
-#[allow(clippy::too_many_arguments)]
 pub fn build_multi_mark_scene_pinned(
     entries: &[&ChartData<'_>],
-    draw_inline_legend: bool,
-    titles: &ResolvedTitles,
-    domains: &UnsampledDomains,
-    pins: &PinnedDomains,
-    tick_counts: TickCounts,
-    tick_formats: TickFormats,
-    grid: GridLines,
-    axis_ends: AxisEnds,
-    axis_reverse: AxisReverse,
-    colour_override: &ColourOverride,
-    colour_reverse: bool,
-    ink: ChartInk,
+    opts: &PlotOptions<'_>,
 ) -> (Scene, ScaleSet) {
-    let drawn = draw_plot(
-        entries,
-        draw_inline_legend,
-        titles,
-        domains,
-        pins,
-        tick_counts,
-        tick_formats,
-        grid,
-        axis_ends,
-        axis_reverse,
-        colour_override,
-        colour_reverse,
-        ink,
-    );
+    let drawn = draw_plot(entries, opts);
     (drawn.scene, drawn.scales)
 }
 
@@ -670,78 +670,19 @@ pub enum PlotAppearance {
 ///
 /// A layer's ink is counted as the draw commands it added to the scene, so
 /// asking costs nothing beyond the drawing itself.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_plot(
-    entries: &[&ChartData<'_>],
-    draw_inline_legend: bool,
-    titles: &ResolvedTitles,
-    domains: &UnsampledDomains,
-    pins: &PinnedDomains,
-    tick_counts: TickCounts,
-    tick_formats: TickFormats,
-    grid: GridLines,
-    axis_ends: AxisEnds,
-    axis_reverse: AxisReverse,
-    colour_override: &ColourOverride,
-    colour_reverse: bool,
-    ink: ChartInk,
-) -> DrawnPlot {
-    draw_plot_with_appearance(
-        entries,
-        draw_inline_legend,
-        titles,
-        domains,
-        pins,
-        tick_counts,
-        tick_formats,
-        grid,
-        axis_ends,
-        axis_reverse,
-        colour_override,
-        colour_reverse,
-        ink,
-        PlotAppearance::Full,
-    )
+pub fn draw_plot(entries: &[&ChartData<'_>], opts: &PlotOptions<'_>) -> DrawnPlot {
+    draw_plot_with_appearance(entries, opts, PlotAppearance::Full)
 }
 
 /// Draw a plot with explicit [`PlotAppearance`], sharing scale inference,
 /// pinned domains, axis ends, and mark drawing identically between full rows
 /// and bare sparklines.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_plot_with_appearance(
     entries: &[&ChartData<'_>],
-    draw_inline_legend: bool,
-    titles: &ResolvedTitles,
-    domains: &UnsampledDomains,
-    pins: &PinnedDomains,
-    tick_counts: TickCounts,
-    tick_formats: TickFormats,
-    grid: GridLines,
-    axis_ends: AxisEnds,
-    axis_reverse: AxisReverse,
-    colour_override: &ColourOverride,
-    colour_reverse: bool,
-    ink: ChartInk,
+    opts: &PlotOptions<'_>,
     appearance: PlotAppearance,
 ) -> DrawnPlot {
-    draw_plot_with_counting(
-        entries,
-        &[],
-        draw_inline_legend,
-        titles,
-        domains,
-        pins,
-        tick_counts,
-        tick_formats,
-        grid,
-        axis_ends,
-        axis_reverse,
-        colour_override,
-        colour_reverse,
-        None,
-        ink,
-        appearance,
-    )
+    draw_plot_with_counting(entries, &[], opts, None, appearance)
 }
 
 /// Infer positional scales, apply unsampled domains and active pins, and count
@@ -793,54 +734,42 @@ fn count_for_scales(
 /// [`draw_plot_with_appearance`] counting out-of-range rows from the single
 /// scale inference pass (or reusing `pre_pinned` when margins did not move), so
 /// axis titles share their row with the counts without inferring scales twice.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_plot_with_counting(
     entries: &[&ChartData<'_>],
     counts_rows: &[bool],
-    draw_inline_legend: bool,
-    titles: &ResolvedTitles,
-    domains: &UnsampledDomains,
-    pins: &PinnedDomains,
-    tick_counts: TickCounts,
-    tick_formats: TickFormats,
-    grid: GridLines,
-    axis_ends: AxisEnds,
-    axis_reverse: AxisReverse,
-    colour_override: &ColourOverride,
-    colour_reverse: bool,
+    opts: &PlotOptions<'_>,
     pre_pinned: Option<(ScaleSet, PastEnds)>,
-    ink: ChartInk,
     appearance: PlotAppearance,
 ) -> DrawnPlot {
     if entries.is_empty() {
         return DrawnPlot {
             scene: Scene::new(),
-            scales: ScaleSet::in_ink(ink),
+            scales: ScaleSet::in_ink(opts.ink),
             blank: Vec::new(),
             rows_past: PastEnds::default(),
         };
     }
-    let active_pins = pins_yielding_to_navigation(pins, entries[0]);
+    let active_pins = pins_yielding_to_navigation(opts.pins, entries[0]);
     let (mut scales, rows_past) = match pre_pinned {
         Some(pair) => pair,
         None => {
-            let mut scales = infer_multi_mark_scales(entries, ink);
+            let mut scales = infer_multi_mark_scales(entries, opts.ink);
             apply_unsampled_domains(
                 &mut scales,
-                &domains_yielding_to_navigation(domains, entries[0]),
+                &domains_yielding_to_navigation(opts.domains, entries[0]),
             );
             apply_pinned_domains(&mut scales, &active_pins);
             let rows_past = if appearance == PlotAppearance::Full {
-                count_for_scales(entries, counts_rows, pins, &scales)
+                count_for_scales(entries, counts_rows, opts.pins, &scales)
             } else {
                 PastEnds::default()
             };
             (scales, rows_past)
         }
     };
-    let axis_ends = ends_left_to_written_pins(axis_ends, &active_pins, &scales);
-    apply_axis_ends(&mut scales, axis_ends, tick_counts, entries[0]);
-    apply_axis_reverse(&mut scales, axis_reverse);
+    let axis_ends = ends_left_to_written_pins(opts.axis_ends, &active_pins, &scales);
+    apply_axis_ends(&mut scales, axis_ends, opts.tick_counts, entries[0]);
+    apply_axis_reverse(&mut scales, opts.axis_reverse);
     // After `apply_unsampled_domains`, which puts a sampled plot's categories
     // back in their own order, so the file's domain and colours win there as they
     // do on a complete plot; and before the reversal, which turns what the file
@@ -850,19 +779,18 @@ pub fn draw_plot_with_counting(
     // domain do not compete, and the steps the override cuts then divide the
     // pinned domain.
     apply_colour_pin(&mut scales, &active_pins);
-    apply_colour_override(&mut scales, colour_override);
-    apply_colour_reverse(&mut scales, colour_reverse);
-    let (scene, blank) = draw_multi_mark_scene_with_appearance(
-        entries,
-        draw_inline_legend,
-        titles,
-        tick_counts,
-        tick_formats,
-        grid,
-        &scales,
+    apply_colour_override(&mut scales, opts.colour_override);
+    apply_colour_reverse(&mut scales, opts.colour_reverse);
+    let frame = FrameOptions {
+        draw_inline_legend: opts.draw_inline_legend,
+        titles: opts.titles,
+        tick_counts: opts.tick_counts,
+        tick_formats: opts.tick_formats,
+        grid: opts.grid,
         rows_past,
         appearance,
-    );
+    };
+    let (scene, blank) = draw_multi_mark_scene_with_appearance(entries, &frame, &scales);
     DrawnPlot {
         scene,
         scales,
@@ -1523,31 +1451,60 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
     scales
 }
 
+/// Frame-drawing options shared across axis layout, gridlines, and multi-mark
+/// scene composition.
+#[derive(Clone, Copy, Debug)]
+struct FrameOptions<'a> {
+    draw_inline_legend: bool,
+    titles: &'a ResolvedTitles,
+    tick_counts: TickCounts,
+    tick_formats: &'a TickFormats,
+    grid: GridLines,
+    rows_past: PastEnds,
+    appearance: PlotAppearance,
+}
+
 /// Draw a plot's two positional axes into `scene` and say where their parts
 /// are: the one routine the drawn scene and [`plot_axis_targets`] both run, so
 /// what a pointer is told is an axis's title, labels and line is what was drawn.
-#[allow(clippy::too_many_arguments)]
 fn draw_axes(
     scene: &mut Scene,
     layout: &ChartLayout,
     scales: &ScaleSet,
-    titles: &ResolvedTitles,
-    tick_counts: TickCounts,
-    tick_formats: &TickFormats,
-    rows_past: PastEnds,
+    frame: &FrameOptions<'_>,
     ink: ChartInk,
 ) -> PlotAxes {
     let x = scales.get(Channel::X).map(|x_scale| {
-        let x_ticks =
-            compute_ticks_formatted(x_scale, tick_counts.x_target(), tick_formats.x.as_ref());
-        let reserves = axis_count_reserves(x_scale, rows_past.x, true);
-        render_x_axis_with_reserves(scene, layout, &x_ticks, titles.x.as_deref(), reserves, ink)
+        let x_ticks = compute_ticks_formatted(
+            x_scale,
+            frame.tick_counts.x_target(),
+            frame.tick_formats.x.as_ref(),
+        );
+        let reserves = axis_count_reserves(x_scale, frame.rows_past.x, true);
+        render_x_axis_with_reserves(
+            scene,
+            layout,
+            &x_ticks,
+            frame.titles.x.as_deref(),
+            reserves,
+            ink,
+        )
     });
     let y = scales.get(Channel::Y).map(|y_scale| {
-        let y_ticks =
-            compute_ticks_formatted(y_scale, tick_counts.y_target(), tick_formats.y.as_ref());
-        let reserves = axis_count_reserves(y_scale, rows_past.y, false);
-        render_y_axis_with_reserves(scene, layout, &y_ticks, titles.y.as_deref(), reserves, ink)
+        let y_ticks = compute_ticks_formatted(
+            y_scale,
+            frame.tick_counts.y_target(),
+            frame.tick_formats.y.as_ref(),
+        );
+        let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
+        render_y_axis_with_reserves(
+            scene,
+            layout,
+            &y_ticks,
+            frame.titles.y.as_deref(),
+            reserves,
+            ink,
+        )
     });
     PlotAxes { x, y }
 }
@@ -1602,14 +1559,20 @@ pub fn plot_axis_targets_with_rows_past(
     {
         return PlotAxes::default();
     }
+    let frame = FrameOptions {
+        draw_inline_legend: false,
+        titles,
+        tick_counts,
+        tick_formats,
+        grid: GridLines::default(),
+        rows_past,
+        appearance: PlotAppearance::Full,
+    };
     draw_axes(
         &mut Scene::new(),
         &first.layout,
         scales,
-        titles,
-        tick_counts,
-        tick_formats,
-        rows_past,
+        &frame,
         scales.ink(),
     )
 }
@@ -1619,48 +1582,26 @@ pub fn plot_axis_targets_with_rows_past(
 /// [`build_multi_mark_scene`] (which infers `scales` first) and
 /// [`build_multi_mark_scene_anchored`] (which folds a fresh inference against a
 /// launch set), so both render byte-identical geometry from the same scale set.
-/// `tick_counts` is the plot's `xTicks`/`yTicks` target for both the grid and
-/// the axis below — one resolved value, so the two cannot disagree about how
-/// many ticks this plot draws. `tick_formats` is the plot's
-/// `xTickFormat`/`yTickFormat`, which sets the axis's tick text and, through the
-/// width of that text, which ticks the axis has room to label. `grid` is the
-/// plot's `grid`/`xGrid`/`yGrid`: it decides whether an axis draws the gridlines
-/// behind the marks, and leaves the axis line, its tick marks and its labels
-/// where they were. Callers guarantee `entries` is non-empty.
-#[allow(clippy::too_many_arguments)]
+/// `frame.tick_counts` is the plot's `xTicks`/`yTicks` target for both the grid
+/// and the axis below — one resolved value, so the two cannot disagree about
+/// how many ticks this plot draws. `frame.tick_formats` is the plot's
+/// `xTickFormat`/`yTickFormat`, which sets the axis's tick text and, through
+/// the width of that text, which ticks the axis has room to label. `frame.grid`
+/// is the plot's `grid`/`xGrid`/`yGrid`: it decides whether an axis draws the
+/// gridlines behind the marks, and leaves the axis line, its tick marks and its
+/// labels where they were. Callers guarantee `entries` is non-empty.
 fn draw_multi_mark_scene(
     entries: &[&ChartData<'_>],
-    draw_inline_legend: bool,
-    titles: &ResolvedTitles,
-    tick_counts: TickCounts,
-    tick_formats: TickFormats,
-    grid: GridLines,
+    frame: &FrameOptions<'_>,
     scales: &ScaleSet,
 ) -> (Scene, Vec<usize>) {
-    draw_multi_mark_scene_with_appearance(
-        entries,
-        draw_inline_legend,
-        titles,
-        tick_counts,
-        tick_formats,
-        grid,
-        scales,
-        PastEnds::default(),
-        PlotAppearance::Full,
-    )
+    draw_multi_mark_scene_with_appearance(entries, frame, scales)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_multi_mark_scene_with_appearance(
     entries: &[&ChartData<'_>],
-    draw_inline_legend: bool,
-    titles: &ResolvedTitles,
-    tick_counts: TickCounts,
-    tick_formats: TickFormats,
-    grid: GridLines,
+    frame: &FrameOptions<'_>,
     scales: &ScaleSet,
-    rows_past: PastEnds,
-    appearance: PlotAppearance,
 ) -> (Scene, Vec<usize>) {
     let layout = &entries[0].layout;
     // One canvas per plot, read off the scale set the marks will draw against —
@@ -1669,7 +1610,7 @@ fn draw_multi_mark_scene_with_appearance(
     let mut scene = Scene::new();
     render_background(&mut scene, layout, ink);
 
-    let full = appearance == PlotAppearance::Full;
+    let full = frame.appearance == PlotAppearance::Full;
     // A frame-suppressing mark (geo — it projects its own coordinate space and
     // reads as a map) drops the grid + axes for the whole plot (geo).
     let suppress_frame = entries
@@ -1678,14 +1619,20 @@ fn draw_multi_mark_scene_with_appearance(
 
     // Grid lines (behind marks), on each axis the plot did not switch off.
     if full && !suppress_frame {
-        if let Some(x_scale) = scales.get(Channel::X).filter(|_| grid.x) {
-            let x_ticks =
-                compute_ticks_formatted(x_scale, tick_counts.x_target(), tick_formats.x.as_ref());
+        if let Some(x_scale) = scales.get(Channel::X).filter(|_| frame.grid.x) {
+            let x_ticks = compute_ticks_formatted(
+                x_scale,
+                frame.tick_counts.x_target(),
+                frame.tick_formats.x.as_ref(),
+            );
             render_x_grid(&mut scene, layout, &x_ticks, ink);
         }
-        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| grid.y) {
-            let y_ticks =
-                compute_ticks_formatted(y_scale, tick_counts.y_target(), tick_formats.y.as_ref());
+        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| frame.grid.y) {
+            let y_ticks = compute_ticks_formatted(
+                y_scale,
+                frame.tick_counts.y_target(),
+                frame.tick_formats.y.as_ref(),
+            );
             render_y_grid(&mut scene, layout, &y_ticks, ink);
         }
     }
@@ -1726,16 +1673,7 @@ fn draw_multi_mark_scene_with_appearance(
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
     if !suppress_frame {
-        draw_axes(
-            &mut scene,
-            layout,
-            scales,
-            titles,
-            tick_counts,
-            &tick_formats,
-            rows_past,
-            ink,
-        );
+        draw_axes(&mut scene, layout, scales, frame, ink);
     }
     if let Some(graticule) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
@@ -1743,12 +1681,12 @@ fn draw_multi_mark_scene_with_appearance(
     }
 
     // Per-plot title, above the frame (the top margin has grown to make room).
-    if let Some(plot_title) = titles.plot.as_deref() {
+    if let Some(plot_title) = frame.titles.plot.as_deref() {
         render_plot_title(&mut scene, layout, plot_title, ink);
     }
 
     // Colour legend — unless a standalone `legend:` node has relocated it.
-    if draw_inline_legend {
+    if frame.draw_inline_legend {
         if let Some(fill_scale) = scales
             .get(Channel::Fill)
             .or_else(|| scales.get(Channel::Stroke))
@@ -1931,15 +1869,17 @@ pub fn build_multi_mark_scene_anchored(
     }
     let fresh = infer_multi_mark_scales(entries, launch.ink());
     let anchored = crate::scale::anchor_scales(launch, fresh);
-    let (scene, _) = draw_multi_mark_scene(
-        entries,
+    let tick_formats = TickFormats::default();
+    let frame = FrameOptions {
         draw_inline_legend,
         titles,
-        TickCounts::default(),
-        TickFormats::default(),
-        GridLines::default(),
-        &anchored,
-    );
+        tick_counts: TickCounts::default(),
+        tick_formats: &tick_formats,
+        grid: GridLines::default(),
+        rows_past: PastEnds::default(),
+        appearance: PlotAppearance::Full,
+    };
+    let (scene, _) = draw_multi_mark_scene(entries, &frame, &anchored);
     (scene, anchored)
 }
 
@@ -3362,18 +3302,20 @@ mod tests {
         let segments = |tick_counts: TickCounts| {
             let (scene, scales) = build_multi_mark_scene_pinned(
                 &[&data],
-                false,
-                &ResolvedTitles::default(),
-                &UnsampledDomains::default(),
-                &PinnedDomains::default(),
-                tick_counts,
-                TickFormats::default(),
-                GridLines::default(),
-                AxisEnds::default(),
-                AxisReverse::default(),
-                &ColourOverride::default(),
-                false,
-                ChartInk::LIGHT,
+                &PlotOptions {
+                    draw_inline_legend: false,
+                    titles: &ResolvedTitles::default(),
+                    domains: &UnsampledDomains::default(),
+                    pins: &PinnedDomains::default(),
+                    tick_counts,
+                    tick_formats: &TickFormats::default(),
+                    grid: GridLines::default(),
+                    axis_ends: AxisEnds::default(),
+                    axis_reverse: AxisReverse::default(),
+                    colour_override: &ColourOverride::default(),
+                    colour_reverse: false,
+                    ink: ChartInk::LIGHT,
+                },
             );
             for channel in [Channel::X, Channel::Y] {
                 let Some(Scale::Linear {
@@ -3479,18 +3421,20 @@ mod tests {
         let build = |grid: GridLines| {
             build_multi_mark_scene_pinned(
                 &[&data],
-                false,
-                &ResolvedTitles::default(),
-                &UnsampledDomains::default(),
-                &PinnedDomains::default(),
-                counts,
-                TickFormats::default(),
-                grid,
-                AxisEnds::default(),
-                AxisReverse::default(),
-                &ColourOverride::default(),
-                false,
-                ChartInk::LIGHT,
+                &PlotOptions {
+                    draw_inline_legend: false,
+                    titles: &ResolvedTitles::default(),
+                    domains: &UnsampledDomains::default(),
+                    pins: &PinnedDomains::default(),
+                    tick_counts: counts,
+                    tick_formats: &TickFormats::default(),
+                    grid,
+                    axis_ends: AxisEnds::default(),
+                    axis_reverse: AxisReverse::default(),
+                    colour_override: &ColourOverride::default(),
+                    colour_reverse: false,
+                    ink: ChartInk::LIGHT,
+                },
             )
         };
         let points = |scene: &Scene| -> Vec<(f64, f64)> {
@@ -3821,18 +3765,20 @@ mod tests {
             });
         build_multi_mark_scene_pinned(
             &[&data],
-            false,
-            &ResolvedTitles::default(),
-            &UnsampledDomains::default(),
-            &pins,
-            TickCounts::default(),
-            TickFormats::default(),
-            GridLines::default(),
-            AxisEnds::default(),
-            AxisReverse::default(),
-            &ColourOverride::default(),
-            false,
-            ChartInk::LIGHT,
+            &PlotOptions {
+                draw_inline_legend: false,
+                titles: &ResolvedTitles::default(),
+                domains: &UnsampledDomains::default(),
+                pins: &pins,
+                tick_counts: TickCounts::default(),
+                tick_formats: &TickFormats::default(),
+                grid: GridLines::default(),
+                axis_ends: AxisEnds::default(),
+                axis_reverse: AxisReverse::default(),
+                colour_override: &ColourOverride::default(),
+                colour_reverse: false,
+                ink: ChartInk::LIGHT,
+            },
         )
         .1
     }
@@ -4161,18 +4107,20 @@ mod tests {
     fn compose(entries: &[&ChartData<'_>], pins: &PinnedDomains, reverse: AxisReverse) -> ScaleSet {
         build_multi_mark_scene_pinned(
             entries,
-            false,
-            &ResolvedTitles::default(),
-            &UnsampledDomains::default(),
-            pins,
-            TickCounts::default(),
-            TickFormats::default(),
-            GridLines { x: true, y: true },
-            AxisEnds::default(),
-            reverse,
-            &ColourOverride::default(),
-            false,
-            ChartInk::LIGHT,
+            &PlotOptions {
+                draw_inline_legend: false,
+                titles: &ResolvedTitles::default(),
+                domains: &UnsampledDomains::default(),
+                pins,
+                tick_counts: TickCounts::default(),
+                tick_formats: &TickFormats::default(),
+                grid: GridLines { x: true, y: true },
+                axis_ends: AxisEnds::default(),
+                axis_reverse: reverse,
+                colour_override: &ColourOverride::default(),
+                colour_reverse: false,
+                ink: ChartInk::LIGHT,
+            },
         )
         .1
     }

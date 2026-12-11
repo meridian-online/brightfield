@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the window's code lives now that `window.rs` is a family of modules, and which files and attributes are still over the line. Read it before splitting a source file, adding a module under `crates/brightfield-shell/src/window/`, moving code between the window's modules, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `mark/`, `scale/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -101,33 +101,64 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 `MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
 
+## The render crate's mark and scale modules
+
+`crates/brightfield-render/src/mark.rs` holds the `MarkRenderer` trait, `Interpolation`, `HighlightStyle` and `HighlightState`, shared column, colour, opacity and dash helpers, the renderer registry (`default_renderers`, `configured_renderer`, `ColourOverrideRenderer`, `find_renderer`), scene counters, `mod` and `pub use` re-exports, and cross-mark tests. Each mark kind lives in its own child module under `crates/brightfield-render/src/mark/`:
+
+| Module | Holds |
+| --- | --- |
+| `area.rs` | `AreaAxis` and `AreaRenderer` (`areaY` and `areaX`). |
+| `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
+| `cell.rs` | `CellRenderer` (`cell` categorical grid). |
+| `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
+| `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
+| `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
+| `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
+| `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
+| `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
+| `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
+| `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
+| `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
+| `raster.rs` | `RasterRenderer` (`raster` binned 2D heatmap) and `bin_step` recovery. |
+| `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |
+| `regression.rs` | `RegressionRenderer` (`regressionY` and `regressionX`) and confidence-band drawing. |
+| `rule.rs` | `RuleAxis` and `RuleRenderer` (`ruleX` and `ruleY`). |
+| `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
+
+`crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its four child modules under `crates/brightfield-render/src/scale/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `anchor.rs` | `anchor_scales` and `anchor_scale` for widen-only crossfilter scale reconciliation. |
+| `colour.rs` | `SequentialScheme`, built-in colour stop tables, `ColourScale`, diverging scale construction, and `OTHER_CATEGORY` overflow folding. |
+| `infer.rs` | Single- and multi-layer scale inference, scale unioning, radial range inference, `AxisClass`, and Arrow `Decimal128` conversion helpers. |
+| `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
+
+In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, `draw_plot_with_appearance`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes`, `draw_multi_mark_scene`, and `draw_multi_mark_scene_with_appearance`.
+
 ## What is left to split
 
-Nine source files are over 5,000 lines:
+Seven source files are over 5,000 lines:
 
 | File | Lines |
 | --- | --- |
-| `crates/brightfield-render/src/mark.rs` | 12,667 |
 | `crates/brightfield-shell/src/protocol.rs` | 11,160 |
 | `crates/brightfield-engine/src/lib.rs` | 11,140 |
 | `crates/brightfield-shell/src/app.rs` | 7,641 |
-| `crates/brightfield-render/src/scale.rs` | 6,834 |
-| `crates/brightfield-shell/src/shelf.rs` | 6,348 |
+| `crates/brightfield-shell/src/shelf.rs` | 6,451 |
 | `crates/brightfield-spec/src/layout.rs` | 6,004 |
-| `crates/brightfield-shell/src/pipeline.rs` | 6,001 |
+| `crates/brightfield-shell/src/pipeline.rs` | 6,004 |
 | `crates/brightfield-spec/src/parse.rs` | 5,859 |
 
-Each splits along the concern its items already group by: `mark.rs` by kind of mark, `scale.rs` by kind of scale, the rest by stage or region.
+Each splits along the concern its items already group by: stage, region, or domain.
 
-34 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's family:
+24 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files or in `brightfield-render`:
 
 | File | Attributes |
 | --- | --- |
-| `crates/brightfield-render/src/scene.rs` | 7 |
 | `crates/brightfield-shell/src/capture.rs` | 7 |
 | `crates/brightfield-shell/src/pipeline.rs` | 5 |
 | `crates/brightfield-engine/src/preview.rs` | 3 |
-| `crates/brightfield-render/src/mark.rs` | 3 |
 | `crates/brightfield-shell/src/column_list.rs` | 3 |
 | `crates/brightfield-bench/src/frames.rs` | 1 |
 | `crates/brightfield-shell/src/data_grid.rs` | 1 |

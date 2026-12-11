@@ -1561,7 +1561,17 @@ fn a_transition_lands_its_dots_at_their_projected_positions() {
     let (x, y) = (set.get(Channel::X).unwrap(), set.get(Channel::Y).unwrap());
     let prev = vec![(0.0, 0.0); FIXTURE.len()];
     let mut scene = Scene::new();
-    DotRenderer::default().render_interpolated(&mut scene, &batch, &cm, &set, &prev, 1.0, None);
+    DotRenderer::default().render_interpolated(
+        &mut scene,
+        &batch,
+        &cm,
+        &set,
+        brightfield_render::Interpolation {
+            prev_positions: &prev,
+            t: 1.0,
+        },
+        None,
+    );
     let points = drawn_points(&scene);
 
     let projected = (

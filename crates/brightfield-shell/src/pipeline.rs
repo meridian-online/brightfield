@@ -63,7 +63,8 @@ use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
     colour_reverse_applies, compose_dashboard, draw_plot_with_counting,
     plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, UnsampledDomains,
+    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions,
+    UnsampledDomains,
 };
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
@@ -4557,19 +4558,21 @@ fn compose_from_results_with_layout(
             } = draw_plot_with_counting(
                 &refs,
                 &counts_rows,
-                false,
-                &titles,
-                &plot_domains,
-                &plot_pins,
-                tick_counts,
-                tick_formats.clone(),
-                grid,
-                axis_ends,
-                axis_reverse,
-                &colour_override,
-                colour_reverse,
+                &PlotOptions {
+                    draw_inline_legend: false,
+                    titles: &titles,
+                    domains: &plot_domains,
+                    pins: &plot_pins,
+                    tick_counts,
+                    tick_formats: &tick_formats,
+                    grid,
+                    axis_ends,
+                    axis_reverse,
+                    colour_override: &colour_override,
+                    colour_reverse,
+                    ink,
+                },
                 pre_pinned,
-                ink,
                 appearance,
             );
             // A layer that had rows and put no ink down leaves a plot with axes
