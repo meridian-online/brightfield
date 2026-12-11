@@ -54,7 +54,7 @@ const OVERLAY_ALLOW: &[Allow] = &[
          layer in meridian-egui.",
     ),
     (
-        "src/shelf.rs",
+        "src/shelf/card.rs",
         r#"egui::Area::new(egui::Id::new("shelf-column-card"))"#,
         "The shelf's column list is a card hung flush from a band cell (0px gap) \
          when the navigator rail is shut. meridian-egui's Popover::show opens with \
@@ -121,6 +121,20 @@ fn window_family() -> Vec<String> {
     assert!(
         family.len() > 1 && family.iter().any(|rel| rel == "src/window.rs"),
         "found no window modules under {manifest}/src/window: {family:?}"
+    );
+    family
+}
+
+/// `src/shelf.rs` and each file under `src/shelf/`, as [`rel_of`] names
+/// them: the files the shelf's code is in.
+fn shelf_family() -> Vec<String> {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let mut files = vec![Path::new(manifest).join("src/shelf.rs")];
+    rs_files(&Path::new(manifest).join("src/shelf"), &mut files);
+    let family: Vec<String> = files.iter().map(|file| rel_of(manifest, file)).collect();
+    assert!(
+        family.len() > 1 && family.iter().any(|rel| rel == "src/shelf.rs"),
+        "found no shelf modules under {manifest}/src/shelf: {family:?}"
     );
     family
 }
@@ -247,7 +261,7 @@ fn a_second_hand_rolled_overlay_in_the_chart_pane_is_still_a_violation() {
 fn a_second_hand_rolled_overlay_in_the_shelf_is_still_a_violation() {
     let sanctioned = r#"        egui::Area::new(egui::Id::new("shelf-column-card"))"#;
     assert!(
-        allowed(OVERLAY_ALLOW, "src/shelf.rs", sanctioned),
+        allowed(OVERLAY_ALLOW, "src/shelf/card.rs", sanctioned),
         "the shelf card's own Area is not matched by the entry that exists for it"
     );
     for other in [
@@ -256,9 +270,18 @@ fn a_second_hand_rolled_overlay_in_the_shelf_is_still_a_violation() {
         r#"        let m = egui::Modal::new(egui::Id::new("shelf-column-card"));"#,
     ] {
         assert!(
-            !allowed(OVERLAY_ALLOW, "src/shelf.rs", other),
-            "the allowlist admits `{other}` in the shelf — the entry is wider \
+            !allowed(OVERLAY_ALLOW, "src/shelf/card.rs", other),
+            "the allowlist admits `{other}` in the shelf card — the entry is wider \
              than the one call it was written for"
+        );
+    }
+    for rel in shelf_family() {
+        if rel == "src/shelf/card.rs" {
+            continue;
+        }
+        assert!(
+            !allowed(OVERLAY_ALLOW, &rel, sanctioned),
+            "the allowlist admits the card's line in another shelf module, {rel}"
         );
     }
     for rel in window_family() {
