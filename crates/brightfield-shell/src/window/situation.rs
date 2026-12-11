@@ -1,0 +1,533 @@
+//! What the window tells the command registry: the situation a command's
+//! declared needs are read against and whether a command can act on it, and
+//! the commands the inspector's Column section lists for a selected column,
+//! retyping it among them.
+
+use std::path::PathBuf;
+
+use brightfield_workbench::arrangement;
+use meridian_egui::{Notification, NotificationId, Severity, Toast};
+
+use crate::inspector::RetypeHandle;
+
+use super::{hero_shelf_channels, CanvasHolds, MeridianApp, NEEDS_NEWER_BRIGHTFIELD};
+
+/// What retype says when it is chosen over rows the model pane opened with no
+/// column selected.
+pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
+
+/// What the inspector's retype row says over a join's rows in the grid, which
+/// are no one table of the model's.
+pub const RETYPE_NEEDS_A_TABLE: &str =
+    "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
+
+impl MeridianApp {
+    /// **Whether this window has a Protocol for Save to write** — one of the
+    /// facts [`Self::situation`] reads what Save and Run can act on from, and
+    /// the same question [`Self::save_protocol`] answers by returning `None`.
+    ///
+    /// The inspector rail does not read it: that rail draws the *editor's*
+    /// Save entry, which is a different write under the same verb name, so it
+    /// offers neither — see [`crate::inspector::dispatchable`].
+    ///
+    /// True for a window a data file opened, false for one over a chart spec,
+    /// a shipped start or the front door. Asked of the live document rather
+    /// than cached, so going Home greys the palette's row with the document
+    /// gone.
+    #[must_use]
+    pub fn has_protocol_to_save(&self) -> bool {
+        self.protocol.doc.model.source().is_some()
+    }
+
+    /// The folder and manifest name of a trusted Protocol opened through arc's
+    /// reading ([`crate::protocol::load_protocol_through_arc`]) when the window
+    /// holds no table, panel tiles or model pane for it.
+    pub(super) fn reading_protocol(&self) -> Option<(PathBuf, String)> {
+        if self.front_door_is_live()
+            || self.tiles.is_some()
+            || self.model.is_some()
+            || self.restricted.is_some()
+        {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        if model.source().is_some() || model.reading().is_none() {
+            return None;
+        }
+        let dir = model
+            .manifest_dir()
+            .filter(|dir| !dir.as_os_str().is_empty())?
+            .to_path_buf();
+        Some((dir, model.protocol.clone()))
+    }
+
+    /// Whether the window holds a Protocol of the kind Run acts on: one a data file or a folder
+    /// made, one whose panels it holds as tiles, the one the model pane is over, or a trusted one
+    /// opened through arc's reading with no table held yet.
+    pub(super) fn holds_protocol_to_run(&self) -> bool {
+        self.has_protocol_to_save()
+            || self.tiles.is_some()
+            || self.model.as_ref().is_some_and(|m| m.shown())
+            || self.reading_protocol().is_some()
+    }
+
+    /// **What the window holds**, as far as a command's declared needs can ask:
+    /// how many sources, what is selected or on the canvas, the column under
+    /// the Outline's cursor, the edition's grants and the conditions that hold.
+    /// The palettes, and the menus after them, read each command's
+    /// availability from this one value ([`Self::availability_of`]).
+    ///
+    /// It holds what an operation asks after too, on the grid cursor's column
+    /// ([`crate::operation_ui::open::hold`]).
+    #[must_use]
+    pub fn situation(&self) -> brightfield_keys::Situation {
+        self.operation_situation(None)
+    }
+
+    /// [`Self::situation`] for an operation started on `column`, as from that
+    /// column's header, or on the grid cursor's column when `column` is
+    /// `None`.
+    #[must_use]
+    pub(crate) fn operation_situation(&self, column: Option<&str>) -> brightfield_keys::Situation {
+        let mut situation = self.window_situation();
+        crate::operation_ui::open::hold(&mut situation, &self.operation_context(), column);
+        // A restricted Protocol holds no table to make a step from. What an
+        // operation lacks there is trust, or, for a Protocol holding a step
+        // this edition cannot run, the full edition: each need a held table
+        // would meet says so, in the words Run says it in.
+        if let Some(restricted) = &self.restricted {
+            use brightfield_keys::{Condition, Grant, Need, Selected};
+            let trust = if restricted
+                .beyond
+                .as_ref()
+                .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
+            {
+                NEEDS_NEWER_BRIGHTFIELD
+            } else if restricted.beyond.is_some() {
+                Need::Grant(Grant::FullEdition).default_sentence()
+            } else {
+                Need::Condition(Condition::Trusted).default_sentence()
+            };
+            for need in [
+                Need::Condition(Condition::ProtocolSource),
+                Need::Condition(Condition::LoadedTable),
+                Need::Selected(Selected::GridCell),
+                Need::Selected(Selected::GridRows),
+                Need::Selected(Selected::GridColumn),
+            ] {
+                situation.instead.push((need, trust.to_string()));
+            }
+        }
+        situation
+    }
+
+    /// What the window holds, as [`Self::situation`] says, short of the facts
+    /// [`crate::operation_ui::open::hold`] adds for an operation: a header's
+    /// menu adds those for each column.
+    #[must_use]
+    pub(crate) fn window_situation(&self) -> brightfield_keys::Situation {
+        use brightfield_keys::{ColumnKind, Condition, Grant, Selected};
+        let door = self.front_door_is_live();
+        let model_pane = self.model.as_ref().filter(|m| m.shown());
+        let protocol = &self.protocol.doc.model;
+
+        let mut selected = Vec::new();
+        let mut hold = |holds: bool, what: Selected| {
+            if holds {
+                selected.push(what);
+            }
+        };
+        hold(!door, Selected::Protocol);
+        hold(!door && self.graph_on_canvas(), Selected::Graph);
+        // A draft is a chart once a cell is picked or a column put on it; the
+        // four-square is no picture to copy or export.
+        let a_chart = match &self.canvas_holds {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => true,
+            CanvasHolds::Draft { .. } => self.charts.draft.as_ref().is_some_and(|d| d.picked),
+            CanvasHolds::Graph | CanvasHolds::View { .. } => false,
+        };
+        hold(
+            !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),
+            Selected::Chart,
+        );
+        // The grid draws a Protocol's table, and a live chart's rows where no
+        // Protocol is behind it; Move grid moves either.
+        hold(
+            protocol.table().is_some() || (!door && self.charts.doc.is_live()),
+            Selected::Rows,
+        );
+        hold(
+            self.drawn_grid_layout() == crate::app::GridLayout::Rows
+                && self.charts.doc.grid_cursor_on_cell(),
+            Selected::GridCell,
+        );
+        hold(
+            protocol.selected().is_some() || self.canvas_holds.node().is_some(),
+            Selected::Asset,
+        );
+        hold(protocol.removable_step().is_some(), Selected::Step);
+        let focus = self.node_in_focus();
+        hold(
+            focus.as_ref().and_then(|f| f.table()).is_some(),
+            Selected::NodeRows,
+        );
+        if let Some(pane) = model_pane {
+            use brightfield_render::model_scene::Selection;
+            selected.push(Selected::Model);
+            match pane.doc.focus.selected {
+                Some(Selection::Dataset(_)) => selected.push(Selected::ModelTable),
+                Some(Selection::Relationship(_)) => selected.push(Selected::ModelJoin),
+                None => {}
+            }
+        }
+
+        let mut conditions = Vec::new();
+        let mut when = |holds: bool, condition: Condition| {
+            if holds {
+                conditions.push(condition);
+            }
+        };
+        when(self.charts.doc.selection_active(), Condition::SelectionHeld);
+        when(
+            self.charts.doc.last_shelf_edit().is_some(),
+            Condition::EditToTakeBack,
+        );
+        when(self.anything_to_save(), Condition::UnsavedWork);
+        // What Run acts on: a Protocol a data file or a folder made, one whose
+        // panels the window holds as tiles, the model pane's, or a trusted one
+        // opened through arc's reading with no table held yet. A Protocol held
+        // back by a step this edition or this Brightfield cannot run is none,
+        // panels or not: trust would not let it run, so Run says why in the
+        // restriction's words below rather than asking for trust.
+        when(
+            self.holds_protocol_to_run()
+                && self
+                    .restricted
+                    .as_ref()
+                    .is_none_or(|restricted| restricted.beyond.is_none()),
+            Condition::ProtocolToRun,
+        );
+        // What Save the spec writes: that Protocol's source, or a panel open
+        // from its tile.
+        when(
+            self.has_protocol_to_save() || self.open_tile_path().is_some(),
+            Condition::ProtocolToSave,
+        );
+        when(
+            !door && self.restricted.is_none() && self.held_untrusted().is_none(),
+            Condition::Trusted,
+        );
+        when(
+            self.protocol_taking_sources().is_some(),
+            Condition::TakesSources,
+        );
+        when(
+            self.fetching.is_none() && self.data_file_to_reload().is_some(),
+            Condition::FileToReload,
+        );
+        // The band is drawn where `carve_shelf_band` draws it: in the hero's
+        // pane group, with the shelf on and the hero's channels to read. A
+        // chart drawn as one picture in one pane draws none, and the band
+        // itself outlives a chart that draws none, so it is not asked.
+        when(
+            self.charts.shelf.enabled
+                && self.charts.doc.stacked_tiles().is_some()
+                && hero_shelf_channels(&self.charts.doc).is_some(),
+            Condition::ShelfDrawn,
+        );
+        // A run of the document open now, which Run would start a second of.
+        when(!self.run_in_progress(), Condition::NotRunning);
+        when(
+            self.rows_reachable(focus.as_ref()),
+            Condition::RowsReachable,
+        );
+        when(
+            self.held_protocol_dir().is_some(),
+            Condition::ProtocolFolder,
+        );
+        when(self.places_shown(), Condition::PlacesShown);
+        let own_table = self.holds_protocol_tables();
+        when(own_table, Condition::DraftOpens);
+        when(
+            own_table
+                || focus
+                    .as_ref()
+                    .is_some_and(|f| self.chart_held_over(f).is_some()),
+            Condition::ChartOpens,
+        );
+        when(self.has_chart_to_rename(), Condition::ChartToRename);
+        when(self.canvas_splits(), Condition::CanvasSplits);
+        let focused_table = focus.as_ref().and_then(|f| f.table());
+        let node_run = focused_table
+            .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
+        let table_rows = focused_table.and_then(|node| protocol.node_row_count(node));
+        let fits_sheet = table_rows.is_none_or(crate::export::fits_a_sheet);
+        when(node_run, Condition::NodeRun);
+        when(fits_sheet, Condition::RowsFitASheet);
+        let mut instead = Vec::new();
+        if let (Some(node), Some(rows)) = (
+            focused_table,
+            table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),
+        ) {
+            let table = protocol.node_label(node);
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::RowsFitASheet),
+                format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
+
+        // A restricted Protocol is one Run has nothing it may act on, so Run
+        // greys for the restriction's reason: the step this edition or this
+        // Brightfield cannot run, or the trust it lacks. The sentence for a
+        // window holding no Protocol would send the analyst to open one.
+        if let Some(restricted) = &self.restricted {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::ProtocolToRun),
+                restricted.run_refused(),
+            ));
+        }
+
+        // A field of the grid's foot row being edited narrows or sorts the
+        // rows as a preview, which is not a change: with nothing else to
+        // save, Save says so and how the preview is kept.
+        if let Some((field, _)) = self.charts.doc.foot_asking() {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::UnsavedWork),
+                format!(
+                    "Nothing to save: the {} in the grid's foot row is a preview. Enter keeps \
+                     it, and Save then records it as a step.",
+                    field.word()
+                ),
+            ));
+        }
+
+        // Counted from the model the window holds, on the canvas or waiting
+        // behind a table's grid, as `open_organise_joins` reads it.
+        let sources = self.model.as_ref().map_or_else(
+            || usize::from(self.has_protocol_to_save()),
+            |pane| pane.doc.model.datasets.len(),
+        );
+        brightfield_keys::Situation {
+            sources,
+            selected,
+            // The shell reports a column of any kind until a command declares
+            // a need for a typed one.
+            column: protocol.outline_column().map(|_| ColumnKind::Any),
+            grants: if crate::edition::current() == crate::edition::Edition::Full {
+                vec![Grant::FullEdition]
+            } else {
+                Vec::new()
+            },
+            conditions,
+            instead,
+            cursor_column: None,
+        }
+    }
+
+    /// The verb rows the inspector's Column section lists under a selected
+    /// column, each greyed with what the window holds said of it. Empty while
+    /// no column is selected, so a frame without one asks nothing.
+    pub(super) fn column_verb_commands(&self) -> Vec<crate::inspector::ColumnCommand> {
+        if self.charts.doc.selected_column().is_none() {
+            return Vec::new();
+        }
+        let situation = self.situation();
+        let registry = brightfield_keys::registry();
+        let mut rows = crate::inspector::verb_commands(|longname| {
+            registry
+                .iter()
+                .find(|v| v.longname == longname)
+                .map(|verb| brightfield_keys::availability(verb, &situation))
+        });
+        rows.extend(self.retype_command());
+        rows
+    }
+
+    /// The Column section's retype row, while the grid shows rows the model
+    /// pane opened: greyed with what it needs when they are a join's, or the
+    /// selected column is not one the model types. `None` with no model behind
+    /// the grid, where there is no model to retype the column in.
+    ///
+    /// It shows no key: `⇧T` is the model pane's, and acts on the table the
+    /// pane has selected.
+    fn retype_command(&self) -> Option<crate::inspector::ColumnCommand> {
+        let model = self.model.as_ref().filter(|m| m.in_grid.is_some())?;
+        let column = self.charts.doc.selected_column()?.column.clone();
+        let label = brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == crate::inspector::RETYPE_COLUMN)?
+            .label
+            .to_string();
+        let unavailable = match &model.grid_table {
+            None => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(dataset)
+                if !crate::model_inspector::is_field(&model.doc.model, dataset, &column) =>
+            {
+                Some(crate::model_inspector::not_a_field(dataset, &column))
+            }
+            Some(_) => None,
+        };
+        Some(crate::inspector::ColumnCommand {
+            verb: crate::inspector::RETYPE_COLUMN,
+            label,
+            key: None,
+            unavailable,
+            operation: false,
+        })
+    }
+
+    /// **Open the inspector's retype picker on the selected column** of the
+    /// model's table in the grid, on the type the model gives it. Answers
+    /// whether it opened; when it cannot, a toast says why, in the sentence
+    /// its row is greyed with.
+    pub fn retype_selected_column(&mut self, ctx: &egui::Context) -> bool {
+        ctx.request_repaint();
+        let Some(row) = self.retype_command() else {
+            // Chosen from the menu or the palette with no column selected.
+            self.toasts
+                .push(Toast::new(Severity::Error, RETYPE_NEEDS_A_COLUMN));
+            return false;
+        };
+        if let Some(why) = row.unavailable {
+            self.toasts.push(Toast::new(Severity::Error, why));
+            return false;
+        }
+        let (Some(model), Some(column)) = (self.model.as_ref(), self.charts.doc.selected_column())
+        else {
+            return false;
+        };
+        let Some(dataset) = model.grid_table.as_deref() else {
+            return false;
+        };
+        match crate::model_inspector::retype_picker_on(&model.doc.model, dataset, &column.column) {
+            Ok(picker) => {
+                let column = column.column.clone();
+                self.charts.inspector_retype.open(picker, &column);
+                // Chosen from the menu or the palette with the rail shut, or
+                // its Column section closed, the picker would open where
+                // nothing draws it.
+                self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+                self.inspector_open
+                    .insert(crate::inspector::Section::Column, true);
+                true
+            }
+            Err(why) => {
+                self.toasts.push(Toast::new(Severity::Error, why));
+                false
+            }
+        }
+    }
+
+    /// The inspector's retype picker, while it is open. A test hook.
+    #[must_use]
+    pub fn inspector_retype(&self) -> &RetypeHandle {
+        &self.charts.inspector_retype
+    }
+
+    /// Close the inspector's retype picker once what it was opened on has
+    /// gone: the model from behind the grid, the table from the grid, or the
+    /// column from the selection, as when another column is selected.
+    pub(super) fn close_stale_retype(&self) {
+        let Some(crate::model_inspector::ModelPicker::Retype { dataset, .. }) =
+            self.charts.inspector_retype.picker()
+        else {
+            return;
+        };
+        let holds = self
+            .model
+            .as_ref()
+            .filter(|m| m.in_grid.is_some())
+            .and_then(|m| m.grid_table.as_deref())
+            == Some(dataset.as_str())
+            && self.charts.doc.selected_column().map(|c| c.column.clone())
+                == self.charts.inspector_retype.opened_on();
+        if !holds {
+            self.charts.inspector_retype.close();
+        }
+    }
+
+    /// **Make the edits the inspector's retype picker chose**, through the
+    /// model pane behind the grid, as the pane's own picker makes them: the
+    /// model is written and its silver steps run again. The grid then opens
+    /// the table's rows again, cast to the new type, with the column still
+    /// selected; while the dashboard holds edits no file holds, the grid
+    /// stays as it is and a banner says how to see the new values.
+    pub(super) fn take_inspector_retype(&mut self, ctx: &egui::Context) {
+        for action in self.charts.inspector_retype.take_chosen() {
+            let crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
+                dataset,
+                field,
+                ..
+            }) = &action
+            else {
+                continue;
+            };
+            let (dataset, field) = (dataset.clone(), field.clone());
+            if self.refuse_if_the_folder_is_gone(ctx) {
+                return;
+            }
+            let Some(model) = self.model.as_mut() else {
+                return;
+            };
+            match model.doc.dispatch(action) {
+                crate::model_pane::Dispatched::Done(said) => {
+                    self.toasts.push(Toast::new(Severity::Success, said));
+                    self.show_retyped(ctx, &dataset, &field);
+                }
+                other => self.report_model_dispatch(ctx, other),
+            }
+        }
+    }
+
+    /// Open `dataset`'s rows in the grid again after `field` was retyped, and
+    /// select `field` there, unless the dashboard holds unsaved edits.
+    fn show_retyped(&mut self, ctx: &egui::Context, dataset: &str, field: &str) {
+        let banner = NotificationId::new("model-grid-retyped-unsaved");
+        if self.charts.doc.has_unsaved_work() {
+            self.notifications.raise(
+                Notification::new(
+                    banner,
+                    Severity::Warning,
+                    "The grid shows the values from before the retype",
+                )
+                .body(format!(
+                    "{dataset}.{field} is retyped in the model. Save the dashboard, or undo its \
+                     edits, then open {dataset} in the grid again to see its new values."
+                )),
+            );
+            return;
+        }
+        self.notifications.dismiss(banner);
+        let target = brightfield_render::model_scene::Selection::Dataset(dataset.to_string());
+        if self.open_model_in_grid(ctx, &target) {
+            self.charts.doc.select_column(field);
+        }
+    }
+
+    /// What the inspector's Column section lists for the selected column: the
+    /// operations started on it from the grid, then the verbs. Empty while no
+    /// column is selected.
+    #[must_use]
+    pub fn inspector_column_commands(&self) -> Vec<crate::inspector::ColumnCommand> {
+        let Some(column) = self.charts.doc.selected_column() else {
+            return Vec::new();
+        };
+        crate::inspector::column_commands(
+            &self.charts.doc,
+            &column.column,
+            self.column_verb_commands(),
+        )
+    }
+
+    /// Whether the command named `longname` can act on what the window holds,
+    /// and the sentence it says when it cannot. `None` for a longname the
+    /// registry lacks.
+    #[must_use]
+    pub fn availability_of(&self, longname: &str) -> Option<brightfield_keys::Availability> {
+        let situation = self.situation();
+        brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == longname)
+            .map(|verb| crate::operation_ui::verb_availability(verb, &situation))
+    }
+}

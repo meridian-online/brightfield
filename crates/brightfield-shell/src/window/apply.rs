@@ -1,0 +1,700 @@
+//! Performing the requests a frame's panes raised: the dispatch of each verb
+//! to what performs it, the SQL of the step the canvas shows, and removing a
+//! recorded step or putting it back, with the sentences a refusal says.
+
+use brightfield_keys::activity::SPLIT_CANVAS;
+use brightfield_workbench::{PaneKey, Request};
+use meridian_egui::{Notification, NotificationId, Picker, Severity, Toast};
+
+use crate::app::CHART;
+use crate::overlays::HelpSheet;
+use crate::protocol::NodeView;
+
+use super::keys::{navigation_verb, registered_longname};
+use super::{
+    chart_rename_sheet, console_tab_of, declared_sentence, place_move_verb, CanvasHolds, Leaving,
+    MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE, CYCLE_SPINE_WIDTH,
+    EXPORT_CHART_PICTURE, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE,
+    NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT,
+    RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL,
+    SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+};
+
+/// The banner's title when a step later steps read is asked to be removed.
+pub const REMOVE_STEP_REFUSED: &str = "This step cannot be removed";
+
+/// The notice's title when a removed step's SQL file could not be deleted after arc took the step
+/// out of `arcform.yaml`.
+pub const SQL_FILE_LEFT_BEHIND: &str = "The removed step's SQL file was left behind";
+
+/// The banner's title when the Protocol changed while a step was being removed, and the manifest
+/// could not be put back as it was before arc's delete.
+pub const REMOVAL_NOT_PUT_BACK: &str = "The Protocol changed during the removal";
+
+/// What that banner says, and only what is known: the Protocol changed while `step` was being
+/// removed and could not be put back, the steps `missing` now compared with the read before the
+/// delete (left out when the manifest read after it does not load), and where the copy from
+/// before is kept.
+pub(super) fn not_put_back_sentence(step: &str, missing: Option<&[String]>) -> String {
+    let missing = match missing {
+        None => String::new(),
+        Some([]) => " No step that was in it before is missing now.".to_string(),
+        Some(names) => format!(" Missing now: {}.", named_list(names)),
+    };
+    format!(
+        "The Protocol changed while {step} was being removed, and it could not be put back automatically.{missing} The copy from before is in Versions."
+    )
+}
+
+/// The banner's title when a removed step that reads one removed after it is asked to be put back.
+pub const PUT_BACK_REFUSED: &str = "This step cannot be put back";
+
+/// `a`, `a and b`, `a, b and c`.
+pub(super) fn named_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// The sentence a refused removal says: the steps that read what `step` makes, each named.
+pub(super) fn readers_sentence(step: &str, readers: &[String]) -> String {
+    let verb = if readers.len() == 1 { "reads" } else { "read" };
+    let them = if readers.len() == 1 { "it" } else { "them" };
+    format!(
+        "{} {verb} what {step} makes. Remove {them} first, then {step}.",
+        named_list(readers)
+    )
+}
+
+/// The sentence a refused put-back says: `step` reads what the removed steps `read` make.
+fn put_back_sentence(step: &str, read: &[String]) -> String {
+    let (makes, is, them) = if read.len() == 1 {
+        ("makes", "is", "it")
+    } else {
+        ("make", "are", "them")
+    };
+    format!(
+        "{step} reads what {} {makes}, which {is} removed too. Put {them} back first.",
+        named_list(read)
+    )
+}
+
+impl MeridianApp {
+    /// The verbs the window applied from a request on the last frame drawn.
+    #[must_use]
+    pub fn verbs_applied(&self) -> &[&'static str] {
+        &self.verbs_applied
+    }
+
+    /// Perform the requests the frame's panes raised, now that the tile tree's
+    /// borrow is over.
+    ///
+    /// A verb goes to the model of the document the canvas holds. Both
+    /// documents' panes draw in the same frame, so this is a routing choice
+    /// rather than a deduction: the canvas is the region a verb typed with no
+    /// pane focused is most plausibly aimed at, and `ProtocolModel::dispatch`
+    /// silently no-ops a verb it does not know, so a verb sent to the wrong
+    /// one would vanish rather than misfire. The chart side has no model; its
+    /// verbs act on the document directly, and the branch is spelled out so
+    /// that a chart control declaring a verb it does not handle is a change to
+    /// *this* line rather than a button that silently does nothing.
+    ///
+    /// Two verbs are the **window's** rather than either document's and are
+    /// intercepted above the branch — see the comments on each.
+    pub(super) fn apply(
+        &mut self,
+        ctx: &egui::Context,
+        graph_on_canvas: bool,
+        requests: Vec<Request>,
+    ) {
+        for request in requests {
+            let (request, by_pointer) = match request {
+                Request::VerbByPointer(verb) => (Request::Verb(verb), true),
+                other => (other, false),
+            };
+            let dispatch = by_pointer.then(|| self.dispatch_context());
+            // The verb's registered name, noted as applied once an arm below
+            // has taken it. An arm that finds the verb is not one it performs
+            // says so.
+            let asked = match &request {
+                Request::Verb(verb) => registered_longname(verb.as_str()),
+                _ => None,
+            };
+            let mut taken = true;
+            match request {
+                // The palette, the help sheet and the node jump, chosen from a
+                // menu: what their keys open.
+                Request::Verb(verb) if verb.as_str() == "open-palette" => {
+                    self.open_palette_for_canvas(graph_on_canvas);
+                }
+                Request::Verb(verb) if verb.as_str() == "open-help" => {
+                    self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+                }
+                Request::Verb(verb) if verb.as_str() == "focus-jump" => {
+                    taken = graph_on_canvas;
+                    if graph_on_canvas {
+                        self.open_jump();
+                    }
+                }
+                Request::Verb(verb) if verb.as_str() == QUICK_OPEN => {
+                    taken = matches!(
+                        self.availability_of(QUICK_OPEN),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.open_quick_open();
+                    }
+                }
+                // set-channel hands the hero pane's keys to the shelf band, as
+                // `e` does with the pane focused.
+                Request::Verb(verb) if verb.as_str() == "set-channel" => {
+                    // Read as `ShelfDrawn` is, not off the band, which stays
+                    // made after the shelf is switched off
+                    // (`e_on_a_chart_that_draws_no_shelf_says_its_sentence`).
+                    taken = !graph_on_canvas
+                        && matches!(
+                            self.availability_of("set-channel"),
+                            Some(brightfield_keys::Availability::Available)
+                        );
+                    if taken {
+                        self.ws_mut().set_focus(PaneKey::new(CHART));
+                        self.charts.shelf.holds = true;
+                        ctx.request_repaint();
+                    }
+                }
+                // A step removed and an address copied are the Protocol
+                // model's whatever the canvas holds, as a column put on a
+                // channel is.
+                Request::Verb(verb)
+                    if matches!(verb.as_str(), crate::protocol::REMOVE_STEP | "yank-address") =>
+                {
+                    let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+                    taken = self
+                        .protocol
+                        .doc
+                        .model
+                        .dispatch(verb.as_str(), canvas_node.as_ref());
+                    self.take_graph_yank(ctx, graph_on_canvas);
+                }
+                // open-home is the window's verb, not either document's, so
+                // it is handled before the branch rather than inside it. The
+                // chart arm string-matches only clear-selection, and the graph
+                // arm forwards to `model.dispatch`, which would silently no-op
+                // an unknown verb — so without this intercept the verb would
+                // reach neither handler.
+                Request::Verb(verb) if verb.as_str() == "open-home" => {
+                    self.leave(ctx, Leaving::Home);
+                }
+                // quit is the window's for the same reason: the close question is the window's
+                // to ask, over whichever document holds the draft.
+                Request::Verb(verb) if verb.as_str() == QUIT => {
+                    self.leave(ctx, Leaving::Quit);
+                }
+                // The open picker is the window's too, for the same reason: chosen from a
+                // palette, it asks for the picker as Cmd+O does, and the dialog runs after this.
+                Request::Verb(verb) if verb.as_str() == OPEN_VERB => {
+                    self.pick_requested = true;
+                }
+                // An operation's verb is the window's: chosen from a palette or a menu, it starts
+                // the operation as its key does, or says what it needs. `open-sources-browser` is
+                // `read-file`'s, so it comes here too and opens the browser over the Protocol the
+                // window holds, whichever document is on the canvas.
+                Request::Verb(verb) if crate::operation_ui::by_verb(verb.as_str()).is_some() => {
+                    taken = self.start_operation_verb(ctx, verb.as_str());
+                }
+                // Retype, from the inspector's Column section over the rows the model pane
+                // opened: the pane is behind the grid, so the inspector asks for the type.
+                Request::Verb(verb)
+                    if verb.as_str() == crate::inspector::RETYPE_COLUMN
+                        && self.model_behind_grid() =>
+                {
+                    taken = self.retype_selected_column(ctx);
+                }
+                // The model pane's verbs are its own, chosen from the palette it opens.
+                Request::Verb(verb) if crate::model_pane::is_model_verb(verb.as_str()) => {
+                    self.perform_model_verb(ctx, verb.as_str());
+                }
+                // The navigator rail's toggle spans both documents for the
+                // same reason open-home does — it is the window's verb, not
+                // one document's — so it is intercepted here rather than
+                // inside the branch, which would send it to a model that
+                // silently no-ops an unknown verb.
+                Request::Verb(verb) if verb.as_str() == NAVIGATOR_TOGGLE => {
+                    self.toggle_navigator_focus(ctx);
+                }
+                Request::Verb(verb) if verb.as_str() == CYCLE_SPINE_WIDTH => {
+                    self.cycle_spine_width(ctx);
+                }
+                // The inspector rail is the window's, as the navigator's is.
+                Request::Verb(verb) if verb.as_str() == INSPECTOR_TOGGLE => {
+                    taken = self.toggle_inspector_rail(ctx);
+                }
+                // The console is the window's too, and so is each of its tabs:
+                // the panes are both documents', and the rail is the window's.
+                Request::Verb(verb) if verb.as_str() == TOGGLE_CONSOLE => {
+                    taken = self.toggle_console(ctx);
+                }
+                // The grid's stored values are the window's: one view for
+                // every grid, as the column list's example values are.
+                Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
+                    taken = self.toggle_stored_values(ctx);
+                }
+                Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
+                    taken = self.open_console_tab(ctx, verb.as_str());
+                }
+                Request::Verb(verb) if verb.as_str() == SPLIT_CANVAS => {
+                    taken = self.split_canvas(ctx);
+                }
+                // reload-data is the window's verb for the same reason
+                // open-home is: the notice that raises it lives on the chart
+                // document, but reloading is a fresh open of a file, not a
+                // dispatch either document's model would recognise. Without
+                // this intercept the graph-on-canvas arm below would forward
+                // it to `model.dispatch`, which silently no-ops an unknown
+                // verb.
+                Request::Verb(verb) if verb.as_str() == RELOAD_DATA => {
+                    self.reload_data_file(ctx);
+                }
+                // run-protocol is the window's: it writes the spec, starts a
+                // worker and later replaces the Protocol document, none of
+                // which either document's model can do to itself.
+                Request::Verb(verb) if verb.as_str() == RUN_PROTOCOL => {
+                    taken = self.run_protocol(ctx);
+                }
+                // The ribbon's verbs are the window's: the ribbon is chrome, which
+                // neither document's model draws.
+                Request::Verb(verb)
+                    if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb.as_str()) =>
+                {
+                    taken = self.perform_ribbon_verb(ctx, verb.as_str());
+                }
+                // The node's activities are the window's for the same reason:
+                // what the canvas holds is the window's latch.
+                Request::Verb(verb)
+                    if brightfield_keys::activity::ACTIVITY_VERBS.contains(&verb.as_str()) =>
+                {
+                    taken = self.perform_activity(ctx, verb.as_str());
+                }
+                // New chart is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::NEW_CHART => {
+                    taken = self.new_chart(ctx);
+                }
+                // Rename chart is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == chart_rename_sheet::RENAME_CHART => {
+                    taken = matches!(
+                        self.availability_of(chart_rename_sheet::RENAME_CHART),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.open_rename_chart();
+                    }
+                }
+                // The open places are the window's for the same reason.
+                Request::Verb(verb)
+                    if brightfield_keys::places::PLACE_VERBS.contains(&verb.as_str()) =>
+                {
+                    taken = self.perform_place_verb(ctx, verb.as_str());
+                }
+                // save-protocol is the window's for the same reason: the editor raises it after
+                // saving its buffer, and what it writes is the Protocol's, not either document's.
+                Request::Verb(verb) if verb.as_str() == SAVE_PROTOCOL => {
+                    self.save_everything(ctx);
+                }
+                // rename-protocol is the window's as F2 is: chosen from a palette, it opens the
+                // title band's name field over the Protocol the window holds.
+                // new-protocol is the window's as Cmd+N is: chosen from a palette, it asks where.
+                Request::Verb(verb) if verb.as_str() == NEW_PROTOCOL => {
+                    self.ask_new_protocol();
+                }
+                // open-preferences is the window's as Cmd+, is.
+                Request::Verb(verb) if verb.as_str() == OPEN_PREFERENCES => {
+                    self.open_preferences();
+                }
+                // open-downloaded-assets opens the Downloaded assets sheet from either palette.
+                Request::Verb(verb) if verb.as_str() == OPEN_DOWNLOADED_ASSETS => {
+                    self.open_downloaded_assets(ctx);
+                }
+                Request::Verb(verb) if verb.as_str() == RENAME_PROTOCOL => {
+                    self.open_place_field(PlaceField::Name);
+                    taken = self.place_edit.is_some();
+                    ctx.request_repaint();
+                }
+                // untrust-protocol is the window's as Trust on the restricted band is: the trust
+                // store and the reopen are the window's, not either document's.
+                Request::Verb(verb) if verb.as_str() == UNTRUST_PROTOCOL => {
+                    self.untrust_open_protocol(ctx);
+                }
+                // organise-joins is the window's too: the sheet is over the model it holds.
+                Request::Verb(verb) if verb.as_str() == crate::protocol::ORGANISE_JOINS => {
+                    self.open_organise_joins(ctx);
+                }
+                // The picture verbs are the window's: what they draw is the
+                // chart document's, and where a file goes is the window's to
+                // say. Over the graph there is no chart, and they say so.
+                Request::Verb(verb)
+                    if matches!(verb.as_str(), COPY_CHART_PICTURE | EXPORT_CHART_PICTURE) =>
+                {
+                    if graph_on_canvas {
+                        self.toasts.push(Toast::new(
+                            Severity::Info,
+                            declared_sentence(
+                                verb.as_str(),
+                                brightfield_keys::Need::Selected(brightfield_keys::Selected::Chart),
+                            ),
+                        ));
+                    } else {
+                        self.chart_picture(ctx, verb.as_str());
+                    }
+                }
+                // The row-save verbs are the window's: they copy the focused
+                // table's whole output out of the last run's database as Excel
+                // or CSV, and where the file goes is the window's to say.
+                Request::Verb(verb) if matches!(verb.as_str(), SAVE_ROWS_EXCEL | SAVE_ROWS_CSV) => {
+                    let format = if verb.as_str() == SAVE_ROWS_EXCEL {
+                        crate::export::DataFormat::Xlsx
+                    } else {
+                        crate::export::DataFormat::Csv
+                    };
+                    self.save_node_rows(ctx, verb.as_str(), format);
+                }
+                // Save a copy to share: opens the dialog listing what travels in
+                // the Protocol archive and gating Save on a fresh run.
+                Request::Verb(verb) if verb.as_str() == SHARE_PROTOCOL => {
+                    self.open_share_dialog(ctx);
+                }
+                // The Share menu is the window's: it lists what the selected node
+                // and the Protocol hand over, anchored below the title band's
+                // Share button.
+                Request::Verb(verb) if verb.as_str() == crate::share_menu::SHARE => {
+                    taken = self.open_share_menu(ctx);
+                }
+                // Early-access door commands open meridian.online's early-access
+                // page in the default browser tagged with what the analyst asked
+                // for. Brightfield sends nothing itself.
+                Request::Verb(verb)
+                    if crate::share_door::Want::from_verb(verb.as_str()).is_some() =>
+                {
+                    let want =
+                        crate::share_door::Want::from_verb(verb.as_str()).expect("matched above");
+                    match self.availability_of(verb.as_str()) {
+                        Some(brightfield_keys::Availability::Missing(sentence)) => {
+                            self.toasts.push(Toast::new(Severity::Info, sentence));
+                            taken = false;
+                        }
+                        _ => {
+                            ctx.open_url(egui::OpenUrl::new_tab(crate::share_door::door_url(want)));
+                        }
+                    }
+                }
+                // undo is the window's: the kept columns it takes back are the
+                // chart document's, and the band and an open list that follow
+                // the page are the window's. The graph has none, so there the
+                // verb goes where every other graph verb goes.
+                Request::Verb(verb) if verb.as_str() == crate::shelf::UNDO && !graph_on_canvas => {
+                    if self.shelf_undo() {
+                        ctx.request_repaint();
+                    }
+                }
+                // A column put on a channel is the Outline's verb whatever the
+                // canvas holds: the model records the column under the
+                // Outline's cursor, and `outline_put` below keeps it on the
+                // hero where the hero is drawn.
+                Request::Verb(verb)
+                    if crate::protocol::put_column_channel(verb.as_str()).is_some() =>
+                {
+                    self.protocol.doc.model.dispatch(verb.as_str(), None);
+                }
+                // Keep as filter acts on the held table's chart selection even
+                // when chosen from the Edit menu while the graph is on the
+                // canvas, so an enabled menu item still acts.
+                Request::Verb(verb) if verb.as_str() == KEEP_SELECTION_AS_FILTER => {
+                    self.keep_selection_as_filter(ctx);
+                }
+                Request::Verb(verb) if graph_on_canvas => {
+                    let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+                    taken = self
+                        .protocol
+                        .doc
+                        .model
+                        .perform(verb.as_str(), canvas_node.as_ref())
+                        .is_some();
+                }
+                Request::Verb(verb) => {
+                    taken = matches!(verb.as_str(), CLEAR_SELECTION | "save-spec")
+                        || self.nav_bindings.iter().any(|(_, v)| *v == verb.as_str());
+                    if verb.as_str() == CLEAR_SELECTION {
+                        self.charts.doc.clear_selection();
+                        ctx.request_repaint();
+                    } else if verb.as_str() == "save-spec" {
+                        // The window's Save, not the editor's. The editor
+                        // consumes cmd-S itself while its text edit holds the
+                        // keyboard (`EditorPane::ui`), so that gesture never
+                        // becomes a request and this arm cannot take it; what
+                        // reaches here is the verb raised from a toolbar or
+                        // dispatched by a test, over a window whose document
+                        // came from a data file. A window with no Protocol
+                        // behind it answers `None` and nothing happens, which
+                        // is what the verb did here before.
+                        self.save_protocol(ctx);
+                    } else if navigation_verb(&mut self.charts.doc, verb.as_str()) {
+                        ctx.request_repaint();
+                    }
+                }
+                Request::VerbByPointer(_) => unreachable!("unwrapped above"),
+                Request::Open(id) => self.open_start(ctx, id),
+                Request::Focus(key) => {
+                    self.ws_mut().set_focus(key);
+                }
+                Request::Repaint => ctx.request_repaint(),
+            }
+            if let (true, Some(verb)) = (taken, asked) {
+                self.verbs_applied.push(verb);
+                if let Some(dispatch) = dispatch {
+                    self.teach_for_verb(ctx, verb, dispatch);
+                }
+            }
+        }
+        // The one place the two documents' idea of "which column" is
+        // reconciled, and it is here because both borrows are over by this
+        // point: an `Item` is handed its own document and no other, so the
+        // outline records a pick and this carries it. The mirror back is
+        // unconditional — a tile click writes the chart document directly and
+        // the rail's highlight has to follow it too.
+        if let Some(column) = self.protocol.doc.model.take_column_pick() {
+            self.charts.doc.select_column(&column);
+            ctx.request_repaint();
+        }
+        // …and a column the Outline put on a channel, by its keys, a chip or
+        // the palette, then the chip the pointer is on: kept first, so a click
+        // on the chip previewed keeps the column it was previewing.
+        self.outline_put(graph_on_canvas);
+        self.outline_chip_preview(graph_on_canvas);
+        // …and the same shape for a view row: the rail reports the gesture, the
+        // window decides what the canvas holds. It is applied unconditionally
+        // rather than while a chart is on the canvas, because the next frame's
+        // `reconcile_canvas_holds` is what refuses a view of a node the
+        // documents no longer have — one rule for that, not two.
+        if let Some(pick) = self.protocol.doc.take_canvas_pick() {
+            self.canvas_holds = pick;
+            ctx.request_repaint();
+        }
+        // …and a click on an open place, or on its close control: the rail
+        // reports which, and the window moves the canvas.
+        if let Some(ask) = self.protocol.doc.take_place_ask() {
+            let dispatch = self.dispatch_context();
+            let (current, len) = match self.model.as_ref() {
+                Some(model) => (model.places.current(), model.places.places().len()),
+                None => (self.places.current(), self.places.places().len()),
+            };
+            match ask {
+                crate::protocol::PlaceAsk::Go(index) => {
+                    self.go_to_place(ctx, index);
+                    if let Some(verb) = place_move_verb(current, index, len) {
+                        self.teach_for_verb(ctx, verb, dispatch);
+                    }
+                }
+                crate::protocol::PlaceAsk::Close(index) => {
+                    self.close_place(ctx, index);
+                    if len > 1 && self.leaving.is_none() {
+                        self.teach_for_verb(ctx, brightfield_keys::places::CLOSE_PLACE, dispatch);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+        // …and the graph chip, which is the same shape again: the rail reports
+        // that it was clicked, and the window decides what that means.
+        //
+        // It is a toggle over one fact rather than two controls, because the
+        // way to the graph and the way back are the same gesture on the same
+        // chip. Off a view it records where the canvas was and takes the graph;
+        // off the graph it puts back exactly what it recorded — which is what
+        // makes a reader's trip to the map a round trip rather than a
+        // one-way door onto the table's dashboard. The `Chart` arm is
+        // unreachable through the UI — a bare chart has no Protocol behind it
+        // and the rail draws no spine to click — and is spelled out rather than
+        // swept into a catch-all.
+        if self.protocol.doc.take_graph_pick() {
+            match &self.canvas_holds {
+                CanvasHolds::View { .. }
+                | CanvasHolds::Dashboard { .. }
+                | CanvasHolds::Draft { .. } => {
+                    self.graph_reached_from = Some(self.canvas_holds.clone());
+                    self.canvas_holds = CanvasHolds::Graph;
+                }
+                CanvasHolds::Graph => {
+                    if let Some(left) = self.graph_reached_from.take() {
+                        self.canvas_holds = left;
+                    }
+                }
+                CanvasHolds::Chart => {}
+            }
+            ctx.request_repaint();
+        }
+        let shown = self.charts.doc.selected_column_name().map(str::to_owned);
+        self.protocol
+            .doc
+            .model
+            .set_selected_column(shown.as_deref());
+        // …and a step `d d` or the palette asked to remove: the model reports which, and the
+        // window decides whether it may go and keeps the draft on the chart document, which a
+        // Protocol read again (after an agent's write, say) does not replace. The spine is told
+        // what is removed each frame, so it strikes the rows through.
+        if let Some(step) = self.protocol.doc.model.take_remove_ask() {
+            self.ask_remove_step(&step);
+            ctx.request_repaint();
+        }
+        // …and `A`, from the spine or the graph: the browser over the Protocol the window holds.
+        if self.protocol.doc.model.take_browser_ask() {
+            self.open_sources_browser(ctx);
+        }
+        // …and `o`: the organise sheet over the model's joins, unless a sheet or a text field
+        // already holds the keys.
+        if self.protocol.doc.model.take_organise_ask()
+            && self.overlay.is_none()
+            && !ctx.egui_wants_keyboard_input()
+        {
+            self.open_organise_joins(ctx);
+        }
+        self.protocol
+            .doc
+            .model
+            .set_removing(self.charts.doc.removing_steps());
+        // The Editor is told the SQL of the step in front, which it shows read-only.
+        let sql = self.step_sql_in_front();
+        if self.charts.doc.set_step_sql(sql) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// **The SQL of the step whose grid the canvas holds**, as the step's name and its text, for
+    /// the Editor: arc's model for the operation being made, as its last edit read; else arc's
+    /// model for a step an operation made, kept or recorded, as the Protocol was laid out with
+    /// it; else the model file of a recorded filter or sort. `None` when the canvas holds another
+    /// view, the loaded table's grid, or the grid of a statement, which is read on its form.
+    ///
+    /// A filter's or a sort's file is read when the step comes to the front and kept until
+    /// another step does or the Protocol is laid out again, so a frame reads no file.
+    fn step_sql_in_front(&mut self) -> Option<(String, String)> {
+        use crate::generated::StepEffect;
+        if let Some(making) = self.making_sql() {
+            return Some(making);
+        }
+        let found = (|| {
+            let CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } = self.canvas_holds()
+            else {
+                return None;
+            };
+            let model = &self.protocol.doc.model;
+            let generated = model.generated()?;
+            let label = model.label_of(node)?.to_lowercase();
+            let step = generated
+                .steps
+                .iter()
+                .find(|s| s.name.to_lowercase() == label)?;
+            match &step.effect {
+                // The model as arc wrote it is what the grid runs, kept or recorded, so the
+                // Editor shows that text and no file is read.
+                StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
+                // A filter's or a sort's step keeps its clause alone, so its file is read.
+                StepEffect::Operation(_) => Some(Err((step.name.clone(), generated.dir.clone()))),
+                StepEffect::Sql => None,
+            }
+        })();
+        let (name, dir) = match found {
+            Some(Ok(sql)) => {
+                self.step_sql_read = None;
+                return Some(sql);
+            }
+            Some(Err(read)) => read,
+            None => {
+                self.step_sql_read = None;
+                return None;
+            }
+        };
+        if self.step_sql_read.as_ref().map(|(step, _)| step) != Some(&name) {
+            let text = std::fs::read_to_string(dir.join("arcform.yaml"))
+                .ok()
+                .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
+                .and_then(|manifest| {
+                    let step = manifest.steps.iter().find(|s| s.name == name)?;
+                    std::fs::read_to_string(dir.join(step.sql.as_ref()?)).ok()
+                });
+            self.step_sql_read = Some((name.clone(), text));
+        }
+        let (_, text) = self.step_sql_read.as_ref()?;
+        text.clone().map(|text| (name, text))
+    }
+
+    /// **Remove the recorded step `step` from the spine as a draft, or put it back**: what `d d`
+    /// and the palette's `remove-step` come to once the model has said which step.
+    ///
+    /// A step later steps read is refused, with a banner naming each of them, since taking it out
+    /// would leave them reading a table nothing makes. A reader already removed does not count, so
+    /// the analyst removes the readers first and then the step, and a Save applies the removals in
+    /// the order they were made. For the same reason a removed step that reads one removed after it
+    /// is not put back until that one is. The step stays in `arcform.yaml` until a Save takes it
+    /// out ([`Self::record_pending`]).
+    ///
+    /// A step kept and not yet saved is in no file, so it is taken back at once and is no draft
+    /// of a removal: it leaves the spine, and a step kept after it that reads its table refuses
+    /// that, named in the banner (`remove_step_takes_a_kept_draft_back`).
+    fn ask_remove_step(&mut self, step: &str) {
+        let banner = NotificationId::new("remove-step");
+        if self.protocol.doc.model.is_typed(step) {
+            match self.charts.doc.discard_kept(step) {
+                Ok(()) => {
+                    self.notifications.dismiss(banner);
+                    self.typed_in_grid = None;
+                    self.lay_out_typed_steps();
+                }
+                Err(readers) => {
+                    self.notifications.raise(
+                        Notification::new(banner, Severity::Warning, REMOVE_STEP_REFUSED)
+                            .body(readers_sentence(step, &readers)),
+                    );
+                }
+            }
+            return;
+        }
+        let model = &self.protocol.doc.model;
+        if self.charts.doc.is_removing(step) {
+            let read: Vec<String> = self
+                .charts
+                .doc
+                .removing_steps()
+                .into_iter()
+                .filter(|other| model.readers_of(other).iter().any(|r| r == step))
+                .collect();
+            if read.is_empty() {
+                self.notifications.dismiss(banner);
+                self.charts.doc.toggle_removal(step);
+            } else {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Warning, PUT_BACK_REFUSED)
+                        .body(put_back_sentence(step, &read)),
+                );
+            }
+            return;
+        }
+        let readers: Vec<String> = model
+            .readers_of(step)
+            .into_iter()
+            .filter(|r| !self.charts.doc.is_removing(r))
+            .collect();
+        if readers.is_empty() {
+            self.notifications.dismiss(banner);
+            self.charts.doc.toggle_removal(step);
+        } else {
+            self.notifications.raise(
+                Notification::new(banner, Severity::Warning, REMOVE_STEP_REFUSED)
+                    .body(readers_sentence(step, &readers)),
+            );
+        }
+    }
+}

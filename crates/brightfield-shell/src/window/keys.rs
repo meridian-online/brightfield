@@ -1,0 +1,1027 @@
+//! The window's keys: the registry's keystroke tokens read as egui keys, the
+//! bindings of the navigation, grid and Versions families, where the keys are
+//! as the registry's contexts resolve, the record of the verbs a key performed
+//! on a frame, and the handlers that take a command's key when it is down.
+
+use brightfield_keys::activity::SPLIT_CANVAS;
+use brightfield_workbench::{arrangement, PaneKey};
+use meridian_egui::Picker;
+
+use crate::data_grid::DATA;
+use crate::editor::EDITOR;
+use crate::overlays::HelpSheet;
+use crate::protocol::OUTLINE;
+
+use super::{
+    region_panes, Leaving, MeridianApp, Overlay, CLEAR_SELECTION, CYCLE_SPINE_WIDTH,
+    INSPECTOR_TOGGLE, NAVIGATOR_TOGGLE, OPEN_VERB, QUICK_OPEN, QUIT, RUN_PROTOCOL, SAVE_PROTOCOL,
+    SHOW_STORED_VALUES, TOGGLE_CONSOLE,
+};
+
+/// The registry-bound keystrokes that open overlays, resolved once at boot.
+///
+/// Tokens, not `egui::Key`s, because the registry speaks tokens; the one
+/// token → key mapping is [`consume_token`]. Resolved from
+/// `brightfield_keys::registry()` so the shell opens its overlays on the keys
+/// the registry declares — the shell may not invent bindings any more than it
+/// may invent verbs.
+pub(super) struct OverlayKeys {
+    /// Each key `open-palette` is bound to, the bare one and the chord.
+    pub(super) palette: Vec<&'static str>,
+    pub(super) help: Option<&'static str>,
+    pub(super) jump: Option<&'static str>,
+    pub(super) quick_open: Option<&'static str>,
+}
+
+impl OverlayKeys {
+    pub(super) fn from_registry() -> Self {
+        let reg = brightfield_keys::registry();
+        let primary = |longname: &str| {
+            reg.iter()
+                .find(|v| v.longname == longname)
+                .and_then(brightfield_keys::VerbEntry::primary_key)
+        };
+        Self {
+            palette: reg
+                .iter()
+                .find(|v| v.longname == "open-palette")
+                .map(|v| v.binding_specs.iter().map(|b| b.keystrokes).collect())
+                .unwrap_or_default(),
+            help: primary("open-help"),
+            jump: primary("focus-jump"),
+            quick_open: primary(QUICK_OPEN),
+        }
+    }
+}
+
+/// Consume the pressed key a registry keystroke token names, if it is down
+/// this frame. Only the tokens the shell actually wires live — the overlay
+/// openers and open-home — are mapped; an unmapped token is simply never
+/// consumed, which fails safe: nothing opens, and nothing else changes.
+pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
+    use egui::{Key, Modifiers};
+    match token {
+        "space" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)),
+        "/" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)),
+        // `?` is shift-`/` on most layouts, its own key on some — egui
+        // reports the logical key either way, with or without the shift.
+        "?" => ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Questionmark)
+                || i.consume_key(Modifiers::SHIFT, Key::Questionmark)
+        }),
+        "cmd-shift-h" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H))
+        }
+        "cmd-shift-p" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P))
+        }
+        "cmd-shift-u" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::U))
+        }
+        "cmd-shift-r" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R))
+        }
+        "cmd-shift-b" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::B))
+        }
+        "cmd-b" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::B)
+        }),
+        // The ribbon's keys: ⌥ and the tab's initial, X for the contextual tab.
+        "alt-s" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::S)),
+        "alt-m" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::M)),
+        "alt-p" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::P)),
+        "alt-c" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::C)),
+        "alt-x" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::X)),
+        "alt-r" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::R)),
+        // The node's activities: ⌘⌥ and the activity's initial.
+        "cmd-alt-g" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::G))
+        }
+        "cmd-alt-b" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::B))
+        }
+        "cmd-alt-m" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::M))
+        }
+        "cmd-alt-n" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::N))
+        }
+        // C with the command key held arrives as `Event::Copy`, as for
+        // cmd-shift-c below, here with ⌥ held and Shift not.
+        "cmd-alt-c" => ctx.input_mut(|i| {
+            let held = i.modifiers.command && i.modifiers.alt && !i.modifiers.shift;
+            let before = i.events.len();
+            i.events
+                .retain(|e| !(held && matches!(e, egui::Event::Copy)));
+            i.events.len() != before || i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::C)
+        }),
+        "cmd-o" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)),
+        "cmd-\\" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)),
+        // The open places. A US layout's Shift turns a bracket into a brace,
+        // and egui reports the logical key, so either spelling is the chord.
+        "cmd-shift-]" => ctx.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::CloseBracket)
+                || i.consume_key(
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                    Key::CloseCurlyBracket,
+                )
+        }),
+        "cmd-shift-[" => ctx.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::OpenBracket)
+                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::OpenCurlyBracket)
+        }),
+        // egui's key match lets a Shift or an ⌥ the pattern leaves out through.
+        "cmd-w" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::W)
+        }),
+        // Quick open. egui's key match ignores a Shift or an ⌥ the pattern
+        // leaves out, so without the guard ⌘P would also take the palette's
+        // ⇧⌘P.
+        "cmd-p" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::P)
+        }),
+        "cmd-n" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)),
+        "cmd-," => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)),
+        // egui's key match lets an ⌥ the pattern leaves out through, and ⌘⌥S is Share's.
+        "cmd-s" => ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::S)),
+        "cmd-alt-s" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::S))
+        }
+        "cmd-q" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)),
+        // egui's key match lets a Shift the pattern leaves out through, and
+        // ⇧F2 is Rename chart's.
+        "f2" => ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F2)),
+        "shift-f2" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)),
+        "cmd-j" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)),
+        // Control, not the command key, on every host: ⌘` cycles a Mac's
+        // windows, and ⌃` is the key a Mac spreadsheet shows stored values on.
+        "ctrl-`" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::CTRL, Key::Backtick)
+        }),
+        // The console's tabs.
+        "cmd-shift-l" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
+        }
+        "cmd-shift-m" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M))
+        }
+        "cmd-shift-y" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y))
+        }
+        "cmd-enter" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)),
+        // egui-winit 0.35 turns a press of C with the command key held, Shift
+        // or not, into `Event::Copy` and drops the key event, so the chord
+        // arrives as a copy with Shift held; the key form is another host's.
+        "cmd-shift-c" => ctx.input_mut(|i| {
+            let held = i.modifiers.command && i.modifiers.shift;
+            let before = i.events.len();
+            i.events
+                .retain(|e| !(held && matches!(e, egui::Event::Copy)));
+            i.events.len() != before || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C)
+        }),
+        "cmd-shift-e" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::E))
+        }
+        // The navigation family. Bare keys, and mapped here for the same
+        // reason the overlay openers are: the shell may not invent a binding,
+        // so the token comes off the registry and only its egui spelling lives
+        // in this table.
+        // The grid's cursor keys: the home row, beside the arrows below.
+        "h" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H)),
+        "j" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)),
+        "k" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K)),
+        "l" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)),
+        // The grid's two keys that open a field of the row at its foot, plus
+        // Shift+W to keep a brushed condition as `where`. Bare `w` refuses a
+        // held Shift so Shift+W never opens the cursor cell's filter instead.
+        "w" => ctx.input_mut(|i| consume_unshifted(i, Key::W)),
+        "shift-w" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::W)),
+        "o" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::O)),
+        "left" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)),
+        "right" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)),
+        "up" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)),
+        "down" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)),
+        // `=` and `+` are one key: egui reports the logical key, and a reader
+        // pressing shift to say "bigger" means the same verb.
+        "=" => ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Equals)
+                || i.consume_key(Modifiers::SHIFT, Key::Equals)
+                || i.consume_key(Modifiers::NONE, Key::Plus)
+        }),
+        "-" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Minus)),
+        "x" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::X)),
+        "u" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::U)),
+        "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
+        // The model pane's view keys.
+        "v" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)),
+        "1" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num1)),
+        "2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num2)),
+        "3" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num3)),
+        // The model pane's reshape keys. Their bare letters refuse a held Shift
+        // (`shift_z_unfolds_rather_than_folds` in `tests/model_reshape.rs`): egui's `consume_key`
+        // lets a Shift the pattern does not name through, so a bare `z` would take the `shift-z`
+        // that unfolds.
+        "y" => ctx.input_mut(|i| consume_unshifted(i, Key::Y)),
+        "r" => ctx.input_mut(|i| consume_unshifted(i, Key::R)),
+        "z" => ctx.input_mut(|i| consume_unshifted(i, Key::Z)),
+        "i" => ctx.input_mut(|i| consume_unshifted(i, Key::I)),
+        "shift-d" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::D)),
+        "shift-a" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::A)),
+        "shift-c" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::C)),
+        "shift-z" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Z)),
+        "shift-x" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::X)),
+        "shift-t" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::T)),
+        // Rediscover, the shifted form of the role key.
+        "shift-r" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::R)),
+        // The grid's keys that start an operation.
+        "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
+        "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),
+        "shift-u" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)),
+        "shift-l" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::L)),
+        // egui 0.35 has no key for `&`, so it is read from the text the keystroke makes,
+        // whichever key a layout puts it on.
+        "&" => ctx.input_mut(|i| {
+            let before = i.events.len();
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "&"));
+            i.events.len() != before
+        }),
+        _ => false,
+    }
+}
+
+/// Consume a press of `key` with no modifier held, Shift included, and answer whether there was
+/// one.
+fn consume_unshifted(i: &mut egui::InputState, key: egui::Key) -> bool {
+    let before = i.events.len();
+    i.events.retain(|event| {
+        !matches!(
+            event,
+            egui::Event::Key { key: k, modifiers, pressed: true, .. }
+                if *k == key && modifiers.matches_exact(egui::Modifiers::NONE)
+        )
+    });
+    i.events.len() != before
+}
+
+/// Whether `event` is the keyboard's: a key, the text it typed, or the copy,
+/// cut or paste a host makes of a chord in place of its key event.
+pub(super) fn is_keyboard_event(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Copy
+            | egui::Event::Cut
+            | egui::Event::Paste(_)
+    )
+}
+
+/// The registry's own spelling of `longname`, when it registers the verb: the
+/// name with the lifetime the window's records keep.
+pub(super) fn registered_longname(longname: &str) -> Option<&'static str> {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            brightfield_keys::registry()
+                .iter()
+                .map(|v| v.longname)
+                .collect()
+        })
+        .iter()
+        .copied()
+        .find(|name| *name == longname)
+}
+
+/// The egui key the registry's `clear-selection` is bound to. Read off the
+/// registry as [`shelf_entry_key`] reads its key; a token this does not map is
+/// a key that clears no selection.
+pub(super) fn clear_selection_egui_key() -> Option<egui::Key> {
+    static TOKEN: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let token = *TOKEN.get_or_init(|| {
+        brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == CLEAR_SELECTION)
+            .and_then(brightfield_keys::VerbEntry::primary_key)
+    });
+    match token? {
+        "escape" => Some(egui::Key::Escape),
+        _ => None,
+    }
+}
+
+/// The egui key the registry's `set-channel` is bound to, which hands the
+/// hero pane's keys to the shelf band.
+///
+/// Read off the registry like every token the shell wires, so a key moved there
+/// moves here; a token this does not map is a key that opens no cell, which fails
+/// safe as [`consume_token`] does.
+pub(super) fn shelf_entry_key() -> Option<egui::Key> {
+    static TOKEN: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let token = *TOKEN.get_or_init(|| {
+        brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == "set-channel")
+            .and_then(brightfield_keys::VerbEntry::primary_key)
+    });
+    match token? {
+        "e" => Some(egui::Key::E),
+        _ => None,
+    }
+}
+
+/// Whether `event` is a press of `Tab` with no modifier held, which egui reads
+/// as a request to move focus.
+pub(super) fn is_bare_tab(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none()
+    )
+}
+
+/// The navigation family's `(keystroke token, longname)` pairs, off the
+/// registry. A verb the registry leaves unbound simply does not appear, so it
+/// stays reachable from the palette and unreachable by key — which is what
+/// "unbound" means.
+pub(super) fn navigation_bindings() -> Vec<(&'static str, &'static str)> {
+    let reg = brightfield_keys::registry();
+    crate::navigation::verb::ALL
+        .iter()
+        .filter_map(|longname| {
+            let entry = reg.iter().find(|v| v.longname == *longname)?;
+            Some((entry.primary_key()?, entry.longname))
+        })
+        .collect()
+}
+
+/// The grid's `(keystroke token, longname)` pairs: every binding the registry
+/// declares in its Grid context, the arrow twins included.
+pub(super) fn grid_bindings() -> Vec<(&'static str, &'static str)> {
+    brightfield_keys::registry()
+        .iter()
+        .flat_map(|verb| {
+            verb.binding_specs
+                .iter()
+                .filter(|spec| spec.context == brightfield_keys::BindingContext::Grid)
+                .map(move |spec| (spec.keystrokes, verb.longname))
+        })
+        .collect()
+}
+
+/// The Versions panel's `(keystroke token, longname)` pairs: every binding the
+/// registry declares in its Versions context, the arrow twins included.
+fn versions_bindings() -> Vec<(&'static str, &'static str)> {
+    brightfield_keys::registry()
+        .iter()
+        .flat_map(|verb| {
+            verb.binding_specs
+                .iter()
+                .filter(|spec| spec.context == brightfield_keys::BindingContext::Versions)
+                .map(move |spec| (spec.keystrokes, verb.longname))
+        })
+        .collect()
+}
+
+/// [`consume_token`] with the Versions panel's two keys no other caller
+/// consumes as a bare token, `enter` and `escape`. They are spelled here rather
+/// than in [`consume_token`] so a verb elsewhere whose primary key is one of
+/// them does not start consuming it.
+fn consume_versions_token(ctx: &egui::Context, token: &str) -> bool {
+    use egui::{Key, Modifiers};
+    match token {
+        "enter" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)),
+        "escape" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)),
+        other => consume_token(ctx, other),
+    }
+}
+
+/// Perform a navigation verb on the chart document, or report that this is not
+/// one. The one place a longname becomes a frame movement.
+pub(super) fn navigation_verb(doc: &mut crate::app::ChartDoc, longname: &str) -> bool {
+    use crate::navigation::{verb, KEY_PAN_FRACTION, KEY_ZOOM_FACTOR};
+    let f = KEY_PAN_FRACTION;
+    match longname {
+        verb::PAN_LEFT => doc.pan_view(f, 0.0),
+        verb::PAN_RIGHT => doc.pan_view(-f, 0.0),
+        verb::PAN_UP => doc.pan_view(0.0, f),
+        verb::PAN_DOWN => doc.pan_view(0.0, -f),
+        verb::ZOOM_IN => doc.zoom_view(KEY_ZOOM_FACTOR),
+        verb::ZOOM_OUT => doc.zoom_view(1.0 / KEY_ZOOM_FACTOR),
+        verb::CYCLE_AXIS_LOCK => {
+            doc.cycle_axis_lock();
+            true
+        }
+        verb::RESET_EXTENT => {
+            doc.reset_navigation();
+            true
+        }
+        _ => return false,
+    };
+    true
+}
+
+impl MeridianApp {
+    /// Open an overlay if its registry-declared key was pressed this frame.
+    ///
+    /// The palette opens either way, but the candidate list differs: with the
+    /// graph on the canvas, `Altitude::Protocol`'s registry scope dispatches
+    /// through the model, with the rows that would put the Outline's column on
+    /// a chart the graph hides greyed — [`Self::open_protocol_palette`]. With a chart
+    /// there, most `Altitude::View` verbs have no handler in this
+    /// shell yet — the editing bridge that would let `add-mark`,
+    /// `set-channel` and the rest apply a `ChartEdit` is not landed — so
+    /// [`Self::open_chart_palette`] restricts the list to
+    /// [`CHART_PALETTE_VERBS`](crate::overlays::CHART_PALETTE_VERBS): exactly
+    /// what [`Self::apply`]'s chart arm dispatches. A palette of rows that
+    /// silently no-op would be worse than none. The node jump stays with the
+    /// graph — it has no chart equivalent yet — and the help sheet is
+    /// read-only and opens anywhere.
+    pub(super) fn overlay_open_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if self.overlay.is_some() {
+            return;
+        }
+        // A bare key is a text field's while one holds the keyboard: a space
+        // or a `?` typed there is text. The palette's chord is no field's, so
+        // it opens the palette from a field too, as ⌘O and ⌘S act there.
+        let typing = ctx.egui_wants_keyboard_input();
+        let pressed =
+            |token: Option<&'static str>| !typing && token.is_some_and(|t| consume_token(ctx, t));
+        // Each of `open-palette`'s keys is read, so a frame carrying two of
+        // them leaves neither for a later handler.
+        let mut palette = false;
+        for token in &self.overlay_keys.palette {
+            if !typing || token.starts_with("cmd-") {
+                palette |= consume_token(ctx, token);
+            }
+        }
+        // Quick open's chord is no field's either, so it opens from a field as
+        // the palette's does.
+        let quick_open = self
+            .overlay_keys
+            .quick_open
+            .is_some_and(|t| (!typing || t.starts_with("cmd-")) && consume_token(ctx, t));
+        if palette {
+            self.open_palette_for_canvas(graph_on_canvas);
+            self.answered("open-palette");
+        } else if quick_open {
+            if !self.refuse_key(ctx, QUICK_OPEN) {
+                self.answered(QUICK_OPEN);
+                self.open_quick_open();
+            }
+        } else if graph_on_canvas && pressed(self.overlay_keys.jump) {
+            self.open_jump();
+            self.answered("focus-jump");
+        } else if pressed(self.overlay_keys.help) {
+            self.overlay = Some(Overlay::Help(Picker::new(HelpSheet::new())));
+            self.answered("open-help");
+        }
+    }
+
+    /// Return home if the registry's `open-home` keystroke was pressed this
+    /// frame and no overlay owns the keyboard.
+    ///
+    /// A sibling of [`overlay_open_keys`](Self::overlay_open_keys) rather than
+    /// a case inside it: `open-home` is a runtime dispatch, not an overlay
+    /// opener, and [`OverlayKeys`] holds the overlay openers. It
+    /// still invents no binding — the token comes off the registry
+    /// ([`Self::home_binding`]) and runs through the same
+    /// [`consume_token`]. `open_home` is a no-op on the front door, so an
+    /// idle press there costs nothing.
+    pub(super) fn home_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.home_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, "open-home")
+        {
+            self.answered("open-home");
+            self.leave(ctx, Leaving::Home);
+        }
+    }
+
+    /// **Note that a key performed `verb` this frame**, where its handler took
+    /// the key.
+    pub(super) fn answered(&mut self, verb: &'static str) {
+        self.keys_answered.push(verb);
+    }
+
+    /// [`Self::answered`], answering `true`, for a chain of conditions.
+    fn note(&mut self, verb: &'static str) -> bool {
+        self.answered(verb);
+        true
+    }
+
+    /// Consume `token`'s key if it is down this frame, noting `verb` as the one
+    /// it performed. Answers whether the key was down.
+    fn took(&mut self, ctx: &egui::Context, token: &str, verb: &'static str) -> bool {
+        consume_token(ctx, token) && self.note(verb)
+    }
+
+    /// Take what the panes' own key paths noted (the Protocol model with its
+    /// column list, the shelf band and the chart document) into the frame's
+    /// record.
+    pub(super) fn take_pane_keys_answered(&mut self) {
+        let mut taken = self.protocol.doc.model.take_keys_answered();
+        if let Some(band) = self.charts.shelf.band.as_mut() {
+            taken.append(&mut band.take_keys_answered());
+        }
+        taken.append(&mut self.charts.doc.take_keys_answered());
+        self.keys_answered.append(&mut taken);
+    }
+
+    /// The verbs a key performed on the last frame drawn, in the order their
+    /// handlers took them. A verb is here when a handler took its key, whether
+    /// or not the verb then found work to do.
+    #[must_use]
+    pub fn keys_answered(&self) -> &[&'static str] {
+        &self.keys_answered
+    }
+
+    /// Ask for the picker if the registry's `open` keystroke was pressed this frame and no overlay
+    /// owns the keyboard.
+    ///
+    /// Unlike [`Self::home_key`] it fires while a text field holds the keyboard, as Cmd+O does in
+    /// any Mac app: no text field here reads the chord, so taking it leaves typing as it was. The
+    /// ask is latched, as the door's Open button's is, and taken later in the frame.
+    pub(super) fn open_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.open_binding.is_some_and(|t| consume_token(ctx, t)) {
+            self.pick_requested = true;
+            self.answered(OPEN_VERB);
+        }
+    }
+
+    /// Save the Protocol if the registry's `save-protocol` keystroke is down this frame.
+    ///
+    /// It fires whatever pane holds focus, and while a text field holds the keyboard, as Cmd+S
+    /// does in any Mac app: no text field but the YAML editor reads the chord, and the editor has
+    /// taken it already when its text holds the keys ([`crate::editor`]). The close question is
+    /// the one overlay it stands down under, since that question asks about saving itself.
+    pub(super) fn save_key(&mut self, ctx: &egui::Context) {
+        if matches!(self.overlay, Some(Overlay::CloseQuestion(_))) {
+            return;
+        }
+        if self.save_binding.is_some_and(|t| consume_token(ctx, t)) {
+            // An operation being made is kept by Save whatever else is left to write, so it is
+            // never refused for having nothing else to save.
+            if self.charts.doc.making().is_none() && self.refuse_key(ctx, SAVE_PROTOCOL) {
+                return;
+            }
+            self.answered(SAVE_PROTOCOL);
+            self.save_everything(ctx);
+        }
+    }
+
+    /// Quit if the registry's `quit` keystroke is down this frame, asking the close question
+    /// first over a draft. On the Mac the app menu's Quit takes Cmd+Q before the window sees it
+    /// and reaches here by the open queue instead; this is the key where no menu takes it.
+    pub(super) fn quit_key(&mut self, ctx: &egui::Context) {
+        if self.quit_binding.is_some_and(|t| consume_token(ctx, t)) {
+            self.answered(QUIT);
+            self.leave(ctx, Leaving::Quit);
+        }
+    }
+
+    /// Move focus to the navigator rail, or put it back, if the registry's
+    /// `toggle-outline-rail` keystroke is down this frame.
+    ///
+    /// Gated exactly as [`Self::home_key`] is: no overlay open, no widget
+    /// holding the keyboard.
+    pub(super) fn navigator_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // ⇧⌘B before ⌘B: egui matches a key with Shift held against the bare
+        // Command binding too, so reading ⌘B first would swallow ⇧⌘B.
+        if self
+            .cycle_spine_width_binding
+            .is_some_and(|t| consume_token(ctx, t))
+        {
+            self.answered(CYCLE_SPINE_WIDTH);
+            self.cycle_spine_width(ctx);
+            return;
+        }
+        if self
+            .navigator_binding
+            .is_some_and(|t| consume_token(ctx, t))
+        {
+            self.answered(NAVIGATOR_TOGGLE);
+            self.toggle_navigator_focus(ctx);
+        }
+    }
+
+    /// Hide the inspector rail, or bring it back, if the registry's
+    /// `toggle-inspector-rail` keystroke is down this frame. Gated exactly as
+    /// [`Self::home_key`] is.
+    pub(super) fn inspector_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self
+            .inspector_binding
+            .is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, INSPECTOR_TOGGLE)
+        {
+            self.answered(INSPECTOR_TOGGLE);
+            self.toggle_inspector_rail(ctx);
+        }
+    }
+
+    /// Show the grid's stored values, or its formatted ones again, if the
+    /// registry's `show-stored-values` keystroke is down this frame. Gated
+    /// exactly as [`Self::home_key`] is.
+    pub(super) fn stored_values_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self
+            .stored_values_binding
+            .is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, SHOW_STORED_VALUES)
+        {
+            self.answered(SHOW_STORED_VALUES);
+            self.toggle_stored_values(ctx);
+        }
+    }
+
+    /// Open the console, or put it away to its one line, if the registry's
+    /// `toggle-console` keystroke is down this frame, and open it on a tab if
+    /// that tab's keystroke is. Gated exactly as [`Self::home_key`] is.
+    pub(super) fn console_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.console_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, TOGGLE_CONSOLE)
+        {
+            self.answered(TOGGLE_CONSOLE);
+            self.toggle_console(ctx);
+        }
+        for (token, verb) in self.console_tab_bindings.clone() {
+            if consume_token(ctx, token) && !self.refuse_key(ctx, verb) {
+                self.answered(verb);
+                self.open_console_tab(ctx, verb);
+            }
+        }
+    }
+
+    /// Run the open Protocol if the registry's `run-protocol` keystroke is down
+    /// this frame. Gated exactly as [`Self::home_key`] is.
+    pub(super) fn run_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.run_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, RUN_PROTOCOL)
+        {
+            self.answered(RUN_PROTOCOL);
+            self.run_protocol(ctx);
+        }
+    }
+
+    /// Open the Share menu if the registry's `share` keystroke is down this
+    /// frame. Gated exactly as [`Self::home_key`] is.
+    pub(super) fn share_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.share_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, crate::share_menu::SHARE)
+        {
+            self.answered(crate::share_menu::SHARE);
+            self.open_share_menu(ctx);
+        }
+    }
+
+    /// **Where the keys are**, as the registry's binding contexts resolve:
+    /// the situation a command's keycap is read in. An overlay holds them over
+    /// everything; then the spine's pick, the sources browser, the shelf, the
+    /// editor, the grid and the Versions panel, each while it holds them; then
+    /// the Protocol's panes, while the graph holds the canvas or the outline
+    /// is focused; and the canvas otherwise.
+    #[must_use]
+    pub fn dispatch_context(&self) -> brightfield_keys::DispatchContext {
+        use brightfield_keys::DispatchContext;
+        let focus = self.ws().focus();
+        if self.overlay.is_some() {
+            DispatchContext::OverlayOpen
+        } else if self.operation.is_picking() {
+            DispatchContext::SpinePickFocused
+        } else if self.sources_browser().is_some() {
+            DispatchContext::BrowserFocused
+        } else if self.shelf_holds_keys() {
+            DispatchContext::ShelfFocused
+        } else if focus == Some(PaneKey::new(EDITOR)) {
+            DispatchContext::EditorFocused
+        } else if self.grid_has_focus() {
+            DispatchContext::GridFocused
+        } else if self.versions_hold {
+            DispatchContext::VersionsFocused
+        } else if self.graph_on_canvas() || focus == Some(PaneKey::new(OUTLINE)) {
+            DispatchContext::ProtocolFocused
+        } else {
+            DispatchContext::CanvasFocused
+        }
+    }
+
+    /// The key that performs `longname` where the keys are now, as its keycap
+    /// reads.
+    pub(super) fn keycap_of(&self, longname: &str) -> Option<String> {
+        crate::ribbon::keycap_of(
+            longname,
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        )
+    }
+
+    /// Split the canvas, or close the pane without focus, if the registry's
+    /// `split-canvas` keystroke is down this frame. Gated exactly as
+    /// [`Self::home_key`] is. Where a split would change nothing the key is
+    /// refused with Split's sentence, as its greyed row says it.
+    pub(super) fn split_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.split_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, SPLIT_CANVAS)
+        {
+            self.answered(SPLIT_CANVAS);
+            self.split_canvas(ctx);
+        }
+    }
+
+    /// Copy or export the chart under the pointer if the registry's
+    /// `copy-chart-picture` or `export-chart-picture` keystroke is down this
+    /// frame. Gated as [`Self::home_key`] is, and while a chart holds the canvas:
+    /// the graph has no chart to picture.
+    pub(super) fn picture_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if graph_on_canvas || self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        for (token, longname) in self.picture_bindings {
+            if token.is_some_and(|t| consume_token(ctx, t)) && !self.refuse_key(ctx, longname) {
+                self.answered(longname);
+                self.chart_picture(ctx, longname);
+            }
+        }
+    }
+
+    /// Take back the last column kept from the shelf if the registry's `undo`
+    /// keystroke is down this frame.
+    ///
+    /// Gated as [`Self::navigation_keys`] is: no overlay open, no widget
+    /// holding the keyboard, the chart on the canvas and not the grid focused.
+    /// With the band or its list holding the keys the shelf has taken the key
+    /// already ([`Self::shelf_keys`]) and no `u` reaches here, so this is the
+    /// `u` of a pane that holds the keys with the band at rest
+    /// (`u_acts_with_the_band_at_rest`).
+    pub(super) fn undo_key(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if graph_on_canvas
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || self.grid_has_focus()
+        {
+            return;
+        }
+        if self.undo_binding.is_some_and(|t| consume_token(ctx, t)) {
+            // On a chart with nothing to take back `u` says why. This handler
+            // also sees `u` on the model pane and a table's view, which are not
+            // its own, so the refusal waits for a chart on the canvas.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart && self.refuse_key(ctx, crate::shelf::UNDO) {
+                return;
+            }
+            self.answered(crate::shelf::UNDO);
+            if self.shelf_undo() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Perform whichever navigation verb's key is down this frame.
+    ///
+    /// Gated exactly as [`Self::home_key`] is — no overlay open, no widget
+    /// holding the keyboard — plus the chart being the thing on the canvas,
+    /// because a frame verb over the asset graph has no frame to move and its
+    /// bare keys would shadow the graph's own grammar.
+    ///
+    /// And not while the grid holds focus: its arrows are the cursor's, and a
+    /// zoom, axis-lock or reset typed at the table would move a chart the
+    /// reader is not looking at.
+    pub(super) fn navigation_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if graph_on_canvas
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || self.grid_has_focus()
+        {
+            return;
+        }
+        for (token, longname) in self.nav_bindings.clone() {
+            if consume_token(ctx, token) {
+                self.answered(longname);
+                if navigation_verb(&mut self.charts.doc, longname) {
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    /// Whether the table's grid is the focused pane — the situation its key
+    /// context, the registry's Grid, resolves in.
+    fn grid_has_focus(&self) -> bool {
+        self.ws().focus() == Some(PaneKey::new(DATA))
+    }
+
+    /// Move the grid's cursor for whichever of the grid's keys is down this
+    /// frame.
+    ///
+    /// Gated as [`Self::navigation_keys`] is — the chart on the canvas, no
+    /// overlay open, no widget holding the keyboard — and on the grid holding
+    /// focus, which a press on one of its cells gives it. Each binding comes
+    /// off the registry's Grid context ([`Self::grid_bindings`]), so the keys
+    /// the help sheet lists for the grid are the keys that move it. A key is
+    /// consumed whether or not the cursor could move, so a move off the
+    /// table's edge does not fall through to a frame verb.
+    ///
+    /// A key that starts an operation goes to
+    /// [`Self::start_operation_verb`], the filter's and the sort's with the
+    /// rest. One that cannot start says what it needs on the status band: in
+    /// the columns layout, where the foot row is not drawn, the filter's key
+    /// says it needs the cursor on a cell
+    /// (`a_key_off_a_cell_says_why_instead_of_nothing`).
+    pub(super) fn grid_cursor_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if graph_on_canvas
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || !self.grid_has_focus()
+        {
+            return;
+        }
+        // A shifted key before its bare letter: egui lets a held Shift the pattern does not name
+        // through, so a bare `l` taken first would take the `shift-l` that limits rows.
+        let mut bindings = self.grid_bindings.clone();
+        bindings.sort_by_key(|(token, _)| !token.starts_with("shift-"));
+        for (token, longname) in bindings {
+            // An operation's key starts it, or says what it needs to start.
+            if crate::operation_ui::by_verb(longname).is_some() {
+                if self.took(ctx, token, longname) {
+                    // The text the same keystroke made is the key's, not a field's: a shifted
+                    // key makes its upper-case letter, so the frame's text goes whole.
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+                    });
+                    self.start_operation_verb(ctx, longname);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
+            let Some(step) = crate::data_grid::CursorStep::of_verb(longname) else {
+                continue;
+            };
+            if self.took(ctx, token, longname) && self.charts.doc.move_grid_cursor(step) {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// **Enter and Esc for the field of the grid's foot row being edited**,
+    /// ahead of every other handler of either key: Enter asks the band to
+    /// apply the field's text as the grid's view and Esc puts the field back.
+    /// Cmd+Enter keeps the text as Enter does, as it keeps a statement on the
+    /// statement form, so the chord is the field's here and runs nothing.
+    /// Both take the keyboard from the field. Esc has already taken it by the time this runs
+    /// (egui lets go of the focused widget on Esc as the frame begins), which
+    /// is why the keys are read here rather than in the field's own draw: a
+    /// later handler would read the Esc as the window's.
+    pub(super) fn grid_foot_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        // Only a field that held the keyboard at the end of the last draw takes
+        // them: one opened and not yet drawn, or drawn nowhere, leaves both
+        // keys to the window.
+        if self.overlay.is_some() || !self.charts.doc.grid_foot().holds_keys() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if let Some(field) = self.charts.doc.foot_cancel() {
+                ctx.memory_mut(|m| m.surrender_focus(field.id()));
+            }
+            // The rail the key moved goes back as it stood: shut again if the
+            // key opened it, and on the pane it was on.
+            self.restore_rail_after_ask();
+            ctx.request_repaint();
+        } else if ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::COMMAND, Key::Enter)
+        }) && self.charts.doc.foot_press_enter()
+        {
+            // Applied by the band's draw, after the field has taken the
+            // frame's own typing — see `ChartDoc::foot_press_enter`.
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether the ledger's Versions panel holds the keys and is drawn — the
+    /// situation its key context, the registry's Versions, resolves in.
+    ///
+    /// A press in the panel gives it the keys and a press anywhere else takes
+    /// them away ([`crate::versions::Versions::take_press`]), as a press does
+    /// for the shelf. The rail's panes are not the dock's, so the workspace's
+    /// focus record does not reach them.
+    fn versions_has_focus(&mut self) -> bool {
+        if let Some(inside) = self.charts.doc.versions_mut().take_press() {
+            self.versions_hold = inside;
+        }
+        if !self.versions_hold {
+            return false;
+        }
+        let ledger = arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL);
+        let panes = region_panes(ledger);
+        !self.collapsed.contains(&ledger.id)
+            && panes.get(self.ledger_panel.min(panes.len().saturating_sub(1)))
+                == Some(&crate::versions::VERSIONS)
+    }
+
+    /// **Give the Versions panel its keys**: the cursor's row, the step back,
+    /// and the way back to now.
+    ///
+    /// Gated as [`Self::grid_cursor_keys`] is — the chart on the canvas, no
+    /// overlay open, no widget holding the keyboard — and on the panel holding
+    /// focus, which a press in it gives it. Each binding comes off the
+    /// registry's Versions context, so the keys the help sheet lists for the
+    /// panel are the keys that act.
+    ///
+    /// - `j` and `k`, and the arrows, move the cursor a row and draw the chart
+    ///   as the version it is on ([`crate::app::ChartDoc::move_version_cursor`]). They are
+    ///   consumed whether or not the cursor could move, so a move off the
+    ///   list's end does not fall through to a Workspace verb.
+    /// - `Enter`, and a click on the Step back control the cursor's row drew,
+    ///   step the chart back to that version as an unsaved edit
+    ///   ([`crate::app::ChartDoc::step_back_to_cursor`]).
+    /// - `Esc` draws the chart as it was before the cursor moved
+    ///   ([`crate::app::ChartDoc::return_to_now`]).
+    ///
+    /// `Enter` and `Esc` are taken with the cursor on a row and left to the
+    /// window's other handlers when the cursor is off the rows. **The panel letting go of the keys
+    /// is the way back to now too**: the version drawn under the cursor is a
+    /// preview of the panel's, and a chart left drawn as it with the keys gone
+    /// elsewhere would take a shelf edit or a switch made to a spec Save does
+    /// not write.
+    pub(super) fn versions_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        let clicked = self.charts.doc.versions_mut().take_step_back_click();
+        if graph_on_canvas || !self.versions_has_focus() {
+            self.versions_hold = false;
+            if self.charts.doc.return_to_now() {
+                self.rebind_shelf();
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if clicked && self.charts.doc.step_back_to_cursor() {
+            self.rebind_shelf();
+            ctx.request_repaint();
+        }
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        for (token, longname) in versions_bindings() {
+            let on_row = self.charts.doc.versions().cursor().is_some();
+            let acted = match longname {
+                "move-version-cursor-down" | "move-version-cursor-up" => {
+                    self.took(ctx, token, longname)
+                        && self
+                            .charts
+                            .doc
+                            .move_version_cursor(longname == "move-version-cursor-down")
+                }
+                "step-back-to-version" => {
+                    on_row
+                        && consume_versions_token(ctx, token)
+                        && self.note(longname)
+                        && self.charts.doc.step_back_to_cursor()
+                }
+                "return-to-now" => {
+                    on_row
+                        && consume_versions_token(ctx, token)
+                        && self.note(longname)
+                        && self.charts.doc.return_to_now()
+                }
+                _ => false,
+            };
+            if acted {
+                self.rebind_shelf();
+                ctx.request_repaint();
+            }
+        }
+    }
+}
