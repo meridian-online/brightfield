@@ -992,7 +992,7 @@ impl LiveDashboard {
     ///
     /// # Errors
     ///
-    /// As [`compose_spec`](super::compose_spec) (returns `Err` when nothing renders).
+    /// As [`compose_spec`](super::compose_spec) (returns `Err` when composition fails).
     pub fn present(&mut self) -> Result<Composed, String> {
         self.composes += 1;
         let (results, facts) = self.execute_for_present();
@@ -1726,8 +1726,8 @@ impl LiveDashboard {
 /// as a predicate in the engine. This is where it acquires ink.
 ///
 /// Applied to the composed dashboard rather than threaded through
-/// [`compose_from_results`](super::compose::compose_from_results) because a [`PlotHandle`] already carries every
-/// input the band needs — the placed rect, the layout, and the *displayed*
+/// [`compose_from_results`](super::compose::compose_from_results) because a [`PlotHandle`] already carries the
+/// inputs the band needs — the placed rect, the layout, and the *displayed*
 /// scales the gesture inverted through.
 fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     for plot in &mut composed.plots {
