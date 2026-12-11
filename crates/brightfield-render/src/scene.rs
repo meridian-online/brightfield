@@ -1851,7 +1851,7 @@ fn scale_kind(scale: &Scale) -> &'static str {
 /// `xTicks`/`yTicks`, `xTickFormat`/`yTickFormat`, `grid`/`xGrid`/`yGrid` and
 /// `xZero`/`xNice`/`yZero`/`yNice` and `xReverse`/`yReverse` and `colorReverse`
 /// requests reach the static composition [`build_multi_mark_scene_pinned`] draws
-/// (`crates/brightfield-shell/src/pipeline.rs`), not this live rebuild path;
+/// (`crates/brightfield-shell/src/pipeline/compose.rs`), not this live rebuild path;
 /// the caller does not carry the request to hand in. The launch set it folds
 /// against is inferred by [`build_multi_mark_scene`] without the request,
 /// so after a gesture an axis that

@@ -5,7 +5,7 @@
 //! Before this card, a plot whose marks each queried clean and drew zero
 //! rows under its navigated extent was silently `continue`d out of
 //! `Composed::plots` and its scene out of `placements`
-//! (`compose_from_results`, `crates/brightfield-shell/src/pipeline.rs`). On a
+//! (`compose_from_results`, `crates/brightfield-shell/src/pipeline/compose.rs`). On a
 //! generated dashboard that is not "the picture goes blank" — it is a plot
 //! COUNT that drops by one while `Dashboard::tile_columns()` (set once, at
 //! file open, and left at that size from then on) keeps its own count, so

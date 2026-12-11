@@ -167,7 +167,7 @@ Hovering a binned rect (`rectY` / `rectX` / `rect` with `{ bin: ... }`) reads th
 
 ## The inspector
 
-An axis's **format** row (`crates/brightfield-shell/src/shelf.rs`) shows where the axis's format came from.
+An axis's **format** row (`crates/brightfield-shell/src/shelf/settings.rs`) shows where the axis's format came from.
 
 - A file holding exactly the rule's specifier reads `auto`, with the specifier beside it.
 - A file holding no specifier reads `default`, the axis's own tick text, with the rule's specifier beside it as a suggestion where the rule has one. The unset row reads `default` on every column, labelled or not.
