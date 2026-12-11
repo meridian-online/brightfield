@@ -65,6 +65,7 @@ mod colour_vocabulary_scheme;
 mod colour_vocabulary_scheme_warning;
 mod colour_vocabulary_steps;
 mod colours_repeat_note;
+mod column_format;
 mod column_header_band;
 mod column_record_prune;
 mod committed_brush_move;

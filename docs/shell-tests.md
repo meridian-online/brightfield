@@ -24,6 +24,8 @@ Many of these files set environment variables or keep statics, and each was writ
 
 Filtered to one file, `cargo test` is what it was before the suites: that file's tests, in one process.
 
+The `gpu` suite, run this way one test at a time, took 1,406 s for its 536 tests on a machine busy with other builds; the nightly's one-thread step, which ran the same files as 48 executables plus the unit tests, has taken 16 to 25 minutes. Running the suite as one process under `cargo test` would start fewer processes, and would also let one file's statics and environment reach another's tests, so it stays under cargo-nextest.
+
 ## Running a file's tests
 
 ```text
