@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -31,7 +31,7 @@ A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct
 - **Arguments that travel together share one struct.** A struct is not made per function when two functions pass the same six things.
 - **`ui: &mut egui::Ui` and `&mut self` stay as arguments.** A struct holding `&mut` borrows of several fields of `MeridianApp` is avoided where it would force the caller to restructure its borrows; such a function becomes a method or takes fewer things.
 - **Evaluation order at the call site is kept.** Struct fields are written in the order the arguments were, since an argument expression may have an effect.
-- **An attribute that allows a second lint keeps it.** Where one `#[allow]` names `too_many_arguments` beside another lint, only `too_many_arguments` goes.
+- **An attribute that allows a second lint keeps it only while the new signature still trips it.** Where one `#[allow]` names `too_many_arguments` beside another lint, `too_many_arguments` always goes, and the second lint goes too when moving arguments into the struct removes what triggered it (for example `fn_params_excessive_bools` when the bools move into the struct).
 - **A parameter struct is its own commit,** apart from any move, because it changes code and a move does not.
 
 ## Checking a move
@@ -175,20 +175,37 @@ In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resour
 | `walk.rs` | `Walker` and its `Value` to typed-AST traversal methods, plot/mark/interactor/input warning emission, and plot-attribute key tables and deferral checks. |
 | `warnings.rs` | `ParseWarning`, `COLOURS_REPEAT_MARK`, and `Display` formatting for every parse warning. |
 
+## The protocol view's modules
+
+`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its nine private child modules under `crates/brightfield-shell/src/protocol/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
+| `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
+| `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
+| `load.rs` | `ProtocolInputs`, offline/arc/contract loading (`load_protocol_offline`, `load_protocol_through_arc`, `load_protocol_through_arc_with_typed`, `load_protocol_str`, `load_manifest`, `load_contract_str`), run adoption, stale-edit marking, and stale-edit loading tests. |
+| `nav.rs` | Protocol key dispatch (`protocol_key_table`, verb constants, `PUT_COLUMN_VERBS`, `chord_letter`, `key_token`), keyboard navigation, drilling, folding (families, SQL CTEs, chain contraction), yanking, `ProtocolModel::perform`, and navigation/fold tests. |
+| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, column verb chips, join curves, and `caption_font`. |
+| `queries.rs` | `readers_in`, graph/table/chart/column/step-removal/inspector-fact/breadcrumb queries on `ProtocolModel`, outline column chords, and the shelf column list (`show_column_list_card`). |
+| `run_state.rs` | `Problem`, `check_message`, `run_header`, `format_step_line`, `EditOverlay`, `run_state_recorded`, status/gloss wording, `human_bytes`, `ProtocolModel` run/log/problem/status methods, and run-state tests. |
+| `spine.rs` | `NodeView`, `SpineMarker`, `SpineRole`, `ModelJoins`, `Spine`, `SpineRow` (with private `PlainSpineRow`), lane geometry, model-first join ordering, `ProtocolModel` spine/outline builders, and file-row label tests. |
+
+In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` groups the identity and display fields passed to `SpineRow::plain`, removing both `too_many_arguments` and `fn_params_excessive_bools` from its signature. In `crates/brightfield-shell/src/share_protocol.rs`, private `AttachTarget` groups the borrowed fields of a parsed `ATTACH` statement passed to `classify_attach`.
+
 ## What is left to split
 
-Four source files are over 5,000 lines:
+Three source files are over 5,000 lines:
 
 | File | Lines |
 | --- | --- |
-| `crates/brightfield-shell/src/protocol.rs` | 11,160 |
 | `crates/brightfield-shell/src/app.rs` | 7,641 |
 | `crates/brightfield-shell/src/shelf.rs` | 6,451 |
 | `crates/brightfield-shell/src/pipeline.rs` | 6,004 |
 
 Each splits along the concern its items already group by: stage, region, or domain.
 
-21 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files, `brightfield-render`, `brightfield-engine`, or `brightfield-spec`:
+19 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files, the protocol view's files, `share_protocol.rs`, `brightfield-render`, `brightfield-engine`, or `brightfield-spec`:
 
 | File | Attributes |
 | --- | --- |
@@ -197,12 +214,8 @@ Each splits along the concern its items already group by: stage, region, or doma
 | `crates/brightfield-shell/src/column_list.rs` | 3 |
 | `crates/brightfield-bench/src/frames.rs` | 1 |
 | `crates/brightfield-shell/src/data_grid.rs` | 1 |
-| `crates/brightfield-shell/src/protocol.rs` | 1 |
-| `crates/brightfield-shell/src/share_protocol.rs` | 1 |
 | `crates/brightfield-sql/src/lower.rs` | 1 |
 | `crates/brightfield-workbench/src/persist.rs` | 1 |
-
-The one in `protocol.rs` also allows `fn_params_excessive_bools`, which stays when `too_many_arguments` goes.
 
 ## Not done in a split
 

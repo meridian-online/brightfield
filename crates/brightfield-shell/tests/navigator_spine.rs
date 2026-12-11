@@ -1480,7 +1480,7 @@ fn the_spines_measurements_hold_at_both_windows() {
         let shapes = win.shapes();
         let painted = texts(&shapes);
         // The contract's mono caption face — one step under the UI size, the
-        // same construction `caption_font` makes in `protocol.rs`, restated
+        // same construction `caption_font` makes in `protocol/outline_pane.rs`, restated
         // here rather than called across the crate boundary a `tests/`
         // binary sits on the far side of.
         let mono_caption = egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0);

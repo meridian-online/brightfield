@@ -2053,11 +2053,13 @@ fn collect_sql_text(
                 }
                 classify_attach(
                     canonical_dir,
-                    &path,
-                    read_only,
-                    alias.as_deref(),
-                    data_path.as_deref(),
-                    attach_type.as_deref(),
+                    AttachTarget {
+                        raw: &path,
+                        read_only,
+                        alias: alias.as_deref(),
+                        data_path: data_path.as_deref(),
+                        attach_type: attach_type.as_deref(),
+                    },
                     written_catalogs,
                     produced,
                     builder,
@@ -2085,6 +2087,15 @@ fn collect_sql_text(
     }
 }
 
+/// Borrowed fields of a parsed `ATTACH` statement passed to [`classify_attach`].
+struct AttachTarget<'a> {
+    raw: &'a str,
+    read_only: bool,
+    alias: Option<&'a str>,
+    data_path: Option<&'a str>,
+    attach_type: Option<&'a str>,
+}
+
 /// Classify an `ATTACH` target: a non-file engine type (such as `TYPE postgres` or `TYPE mysql`)
 /// travels as a [`Fate::Reference`] (`a_remote_type_attach_connection_string_travels_as_a_reference`),
 /// a writable inside database that does not yet exist or is written to by `sql` is treated as run
@@ -2092,18 +2103,20 @@ fn collect_sql_text(
 /// classified as a source (`a_writable_attached_inside_database_is_treated_as_produced`). For a
 /// read local `ducklake:` catalog, also classifies its `DATA_PATH` option (or an existing
 /// `<catalog>.files` directory beside the catalog; `a_local_ducklake_attach_checks_its_data_path`).
-#[allow(clippy::too_many_arguments)]
 fn classify_attach(
     canonical_dir: &Path,
-    raw: &str,
-    read_only: bool,
-    alias: Option<&str>,
-    data_path: Option<&str>,
-    attach_type: Option<&str>,
+    attach: AttachTarget<'_>,
     written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
+    let AttachTarget {
+        raw,
+        read_only,
+        alias,
+        data_path,
+        attach_type,
+    } = attach;
     let trimmed = raw.trim();
     if let Some(ty) = attach_type {
         let lower = ty.to_ascii_lowercase();

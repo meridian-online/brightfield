@@ -1,0 +1,246 @@
+//! The DAG canvas pane: raster presentation, selection framing, canvas hit
+//! testing, and the graph status-band key grammar line.
+
+use brightfield_keys::BindingContext;
+use brightfield_protocol::graph::AssetId;
+use brightfield_protocol::layout::{Flow, Layout, Rect};
+use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
+use meridian_design::spacing;
+
+use crate::starts;
+
+use super::spine::NodeView;
+use super::{CanvasChipDrawn, ProtocolDoc, ProtocolModel, CANVAS, ICON_CANVAS};
+
+/// The DAG canvas: the presented Vello raster in a scroll area, with the
+/// keyboard cursor ringed and click → select hit-testing.
+pub(super) struct CanvasPane;
+
+impl Item<ProtocolDoc> for CanvasPane {
+    fn item_id(&self) -> ItemId {
+        CANVAS
+    }
+
+    /// The protocol view's **front door**.
+    ///
+    /// Reached by switching to this view on a launch that named no manifest,
+    /// so its prose cannot assume one was opened. The affordance opens the
+    /// crosswalk that ships with the binary — see [`crate::starts`] for why it
+    /// is an `Action::Open` and not a verb.
+    ///
+    /// The crosswalk is a manifest with no run behind it, which is the artifact
+    /// class [`super::run_less_manifest_refusal`] gates. It is not exempted here by
+    /// being shipped: it is exempted because its label carries
+    /// [`starts::RUN_LESS_MARK`], which is the disclosure
+    /// [`super::OFFLINE_VAR`] exists to force, made where the user is looking. That
+    /// label is read straight off the [`starts::Start`], so the button and the
+    /// exemption cannot say different things.
+    ///
+    /// The disclosure is made **here**, once, and the layout file remembers the
+    /// pick — a later launch reopens the crosswalk without drawing this pane at
+    /// all. [`super::run_less_manifest_refusal`] states that half of the rule.
+    fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
+        if !doc.model.displayed_graph().nodes.is_empty() {
+            return None;
+        }
+        let mut empty = EmptyState::new(
+            ICON_CANVAS,
+            "Nothing to draw",
+            "No protocol is open, or the graph in view holds no assets. \
+             Start from the example below, or widen the drill scope.",
+        );
+        if let Some(start) = starts::for_pane(CANVAS) {
+            empty = empty.with_next(Affordance::open(start.label, start.id));
+        }
+        Some(empty)
+    }
+
+    fn describe(&self, _doc: &ProtocolDoc) -> Subject {
+        Subject::new("Canvas", ICON_CANVAS, BindingContext::Protocol)
+    }
+
+    fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        // Recorded *before* the texture check and *outside* the scroll area, so
+        // a headless document still reports the box the dock gave this pane.
+        // See `ProtocolDoc::viewport`.
+        doc.viewport = Some(ui.max_rect());
+        // No device behind this document draws no image, and that is the whole
+        // of what a missing device costs: a headless document is a test
+        // fixture, and its pane is blank rather than apologetic because a
+        // message here would be chrome nobody sees. **Where the pane's content
+        // sits, and what a click on it resolves to, are facts about the layout
+        // and not about the device** — so they are worked out either way, which
+        // is what lets a headless frame be clicked.
+        let texture = doc.canvas.texture();
+        let (w, h) = {
+            let l = doc.model.layout();
+            (l.width as f32, l.height as f32)
+        };
+        let mut chips: Vec<CanvasChipDrawn> = Vec::new();
+        let mut hit: Option<CanvasHit> = None;
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
+                if let Some(texture) = texture {
+                    egui::Image::new((texture, rect.size()))
+                        .tint(egui::Color32::WHITE)
+                        .paint_at(ui, rect);
+                }
+                // Where the raster's chips landed on screen, recorded from the
+                // origin this frame gave the image — so a scrolled canvas
+                // reports where a chip is rather than where it would be at rest.
+                for (id, drawn) in &doc.model.layout().view_chips {
+                    for chip in drawn {
+                        if let Some(view) = NodeView::from_label(&chip.label) {
+                            chips.push(CanvasChipDrawn {
+                                node: id.clone(),
+                                view,
+                                rect: node_rect(rect.min, &chip.rect),
+                            });
+                        }
+                    }
+                }
+
+                // The keyboard cursor, ringed with the design system's ONE
+                // focus ring — `meridian-egui`'s, the same primitive every
+                // Meridian surface draws, reading its mode from the themed
+                // context. This was the last shell call site of the workbench
+                // chrome's second ring implementation; the hand-rolled 2px
+                // stroke at a 4px radius both replaced matched nothing else
+                // in the product.
+                // `selection_site`, not `selected`: while the chain fold is open
+                // the selection can name a node the fold absorbed, which the
+                // rail and the Operator still answer for and the canvas has
+                // no rectangle for. The ring goes on the node it folded into.
+                if let Some(sel) = doc.model.selection_site() {
+                    if let Some(node) = doc.model.layout().positions.get(&sel).cloned() {
+                        let r = node_rect(rect.min, &node);
+                        meridian_egui::widgets::focus_ring(ui, r, meridian_design::radius::CONTROL);
+                        frame_selection(ui, doc, cx, r);
+                    }
+                }
+
+                // Click → hit-test canvas-local coords against the layout. A
+                // chip moves the canvas and a card moves the selection, and
+                // which of the two this was is `hit_test`'s to say.
+                if resp.clicked() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let lx = f64::from(p.x - rect.min.x);
+                        let ly = f64::from(p.y - rect.min.y);
+                        hit = hit_test(doc.model.layout(), lx, ly);
+                    }
+                }
+            });
+        doc.canvas_chips = chips;
+        match hit {
+            Some(CanvasHit::Node(id)) => doc.model.select_id(id),
+            // The same channel a view row in the rail reports through, so the
+            // window has one writer of what the canvas holds however the
+            // gesture arrived.
+            Some(CanvasHit::Chip(node, view)) => {
+                doc.canvas_pick = Some(crate::window::CanvasHolds::View { node, view });
+                cx.request_repaint();
+            }
+            None => {}
+        }
+    }
+}
+
+/// Frame follows selection: after a keyboard move, if the selected node has
+/// scrolled out of the viewport (or is within a small margin of an edge), pan it
+/// back into frame. A node that is already comfortably visible is left alone, so
+/// manual scrolling is never fought.
+fn frame_selection(ui: &mut egui::Ui, doc: &ProtocolDoc, cx: &ItemCtx<'_>, node: egui::Rect) {
+    let frame_gen = doc.model.frame_gen();
+    let framed_id = egui::Id::new(("proto-canvas-framed-gen", cx.tile));
+    let last_framed = ui.ctx().data(|d| d.get_temp::<u64>(framed_id)).unwrap_or(0);
+    if frame_gen == last_framed {
+        return;
+    }
+    let margin = spacing::SPACE_7;
+    let vis = ui.clip_rect();
+    let out_of_frame = node.min.x < vis.min.x + margin
+        || node.max.x > vis.max.x - margin
+        || node.min.y < vis.min.y + margin
+        || node.max.y > vis.max.y - margin;
+    if out_of_frame {
+        ui.scroll_to_rect(node.expand(margin), None);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(framed_id, frame_gen));
+}
+
+fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::pos2(origin.x + r.x as f32, origin.y + r.y as f32),
+        egui::vec2(r.width as f32, r.height as f32),
+    )
+}
+
+/// What a click on the DAG canvas landed on.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum CanvasHit {
+    /// A node's card — the click selects it.
+    Node(AssetId),
+    /// One of a node's **view chips**, which sits inside that node's card and
+    /// is resolved before it. The click moves the canvas rather than the
+    /// selection.
+    Chip(AssetId, NodeView),
+}
+
+/// Whether `(lx, ly)` is inside `r`.
+fn inside(r: &Rect, lx: f64, ly: f64) -> bool {
+    lx >= r.x && lx <= r.x + r.width && ly >= r.y && ly <= r.y + r.height
+}
+
+/// What the canvas has at `(lx, ly)`, in canvas-local coordinates.
+///
+/// **Chips before cards, and the order is the whole of it.** A chip is drawn
+/// inside the foot of the node it belongs to, so a point on a chip is a point
+/// on that node too, and a walk that asked the cards first would resolve to
+/// `Node` for a click anywhere on a chip — the chips would draw perfectly and
+/// go dead. `clicking_a_view_chip_on_the_graph_puts_that_view_on_the_canvas`
+/// is what holds the order: it clicks the middle of the `grid` chip and reads
+/// the canvas back.
+///
+/// Cards are id-descending, as they were, so the topmost of two overlapping
+/// cards wins.
+pub(super) fn hit_test(layout: &Layout, lx: f64, ly: f64) -> Option<CanvasHit> {
+    for (id, chips) in &layout.view_chips {
+        for chip in chips {
+            if inside(&chip.rect, lx, ly) {
+                if let Some(view) = NodeView::from_label(&chip.label) {
+                    return Some(CanvasHit::Chip(id.clone(), view));
+                }
+            }
+        }
+    }
+    layout
+        .positions
+        .iter()
+        .rev()
+        .find(|(_, r)| inside(r, lx, ly))
+        .map(|(id, _)| CanvasHit::Node(id.clone()))
+}
+
+/// The key grammar line for the graph canvas or its steps sheet, drawn in the
+/// status band's centre while the graph holds the canvas.
+#[must_use]
+pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
+    // The motion keys follow the drawn flow: along it, produce/consume; across
+    // it, siblings. Spell out which keys are which for the current axis.
+    if model.show_sheet() {
+        // The sheet takes j/k for row motion, so spell out the way back to the canvas.
+        "j/k rows   S / Esc / ⌫ back to canvas   y yank"
+    } else {
+        match model.flow() {
+            Flow::Vertical => {
+                "k/j producer·consumer   h/l siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+            }
+            Flow::Horizontal => {
+                "h/l producer·consumer   j/k siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
+            }
+        }
+    }
+}

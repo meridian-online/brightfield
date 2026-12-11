@@ -1091,7 +1091,7 @@ fn a_click_off_the_card_asks_the_context_for_a_repaint() {
     assert!(
         !repaint_files(&win)
             .iter()
-            .any(|f| f.ends_with("protocol.rs")),
+            .any(|f| std::path::Path::new(f).ends_with("protocol/queries.rs")),
         "a press off the card, which is not yet a click, asked for a repaint from the column \
          list's file: {:?}",
         win.ctx.repaint_causes()
@@ -1102,7 +1102,7 @@ fn a_click_off_the_card_asks_the_context_for_a_repaint() {
     assert!(
         repaint_files(&win)
             .iter()
-            .any(|f| f.ends_with("protocol.rs")),
+            .any(|f| std::path::Path::new(f).ends_with("protocol/queries.rs")),
         "a click off the card asked for no repaint from the column list's file: {:?}",
         win.ctx.repaint_causes()
     );

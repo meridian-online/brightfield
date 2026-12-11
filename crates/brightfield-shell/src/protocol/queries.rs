@@ -1,0 +1,1135 @@
+//! Graph, table, chart, column, step-removal, inspector-fact, and breadcrumb
+//! queries on [`ProtocolModel`], plus outline column chords and the shelf
+//! column list.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use brightfield_protocol::contract::CheckSection;
+use brightfield_protocol::contract_graph::SeamStatus;
+use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
+use brightfield_protocol::panel::{inspector_for, InspectorFacts};
+use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::subject::RunState;
+
+use crate::design::Mode;
+use crate::one_step::{ColumnFacts, OneStepProtocol};
+use crate::shelf::{
+    CardDrawn, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListMark, ListReport,
+    ShelfChannels,
+};
+
+use super::nav::{chord_letter, put_column_channel, REMOVE_STEP_KEYS};
+use super::run_state::{run_state_recorded, step_status_word};
+use super::spine::{rows_output, seam_kind_word, viewable_nodes, NodeView};
+use super::ProtocolModel;
+
+/// **The later steps that read what the step `step` makes in `graph`**, in the
+/// order the Protocol runs them: each step through which an asset `step` makes
+/// flows on. What [`ProtocolModel::readers_of`] answers over the graph it
+/// draws, and what a Save asks again over the Protocol as it stands then.
+#[must_use]
+pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
+    let made: BTreeSet<&AssetId> = graph
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.step.as_deref() == Some(step))
+        .map(|(id, _)| id)
+        .collect();
+    let mut readers: BTreeSet<&StepId> = BTreeSet::new();
+    for edge in graph.edges.iter().filter(|e| made.contains(&e.from)) {
+        let reader = edge
+            .via
+            .as_ref()
+            .or_else(|| graph.nodes.get(&edge.to).and_then(|n| n.step.as_ref()));
+        if let Some(reader) = reader.filter(|r| r.as_str() != step) {
+            readers.insert(reader);
+        }
+    }
+    let mut readers: Vec<&StepId> = readers.into_iter().collect();
+    readers.sort_by_key(|r| graph.seams.get(*r).map_or(usize::MAX, |s| s.index));
+    readers.into_iter().cloned().collect()
+}
+
+impl ProtocolModel {
+    /// **List the columns of the preview of `node` in the Outline in place of
+    /// the held table's**, or the held table's again with `None`. The grid of
+    /// a step that is kept or recorded and not yet run shows the step's
+    /// preview while the window still holds the table it reads, so the
+    /// Outline beside a column the step renamed, hid or added would otherwise
+    /// list the table before it. The columns are rows under the node's own
+    /// row, where a run's profile puts them once the step has run.
+    pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<String>)>) {
+        self.previewed_columns = columns;
+    }
+
+    /// Whether the held table has a column named `name`: what a click on an
+    /// Outline row can select, since a preview's own column has no profile.
+    pub(super) fn holds_column(&self, name: &str) -> bool {
+        self.columns.iter().any(|c| c.column == name)
+    }
+
+    /// The label of the table this Protocol produces — what a view of it is
+    /// named after. `None` for a Protocol with no profiled table behind it.
+    #[must_use]
+    pub fn table_label(&self) -> Option<&str> {
+        let table = self.table.as_ref()?;
+        self.graph_collapsed
+            .nodes
+            .get(table)
+            .map(|node| node.label.as_str())
+    }
+
+    /// The asset id of the table this Protocol produces.
+    #[must_use]
+    pub fn table(&self) -> Option<&AssetId> {
+        self.table.as_ref()
+    }
+
+    /// The dashboard node that reads [`Self::table`] — the page the canvas
+    /// opens on — or `None` on a Protocol that holds no table.
+    ///
+    /// Found in the graph by the edge out of the table, not rebuilt from the
+    /// table's id: [`super::ProtocolInputs::hold_table`] is what put it there, and an
+    /// authored dashboard a run contract named is the one it kept instead of
+    /// adding its own.
+    #[must_use]
+    pub fn dashboard(&self) -> Option<&AssetId> {
+        let table = self.table.as_ref()?;
+        self.graph_collapsed.edges.iter().find_map(|edge| {
+            (edge.from == *table
+                && self
+                    .graph_collapsed
+                    .nodes
+                    .get(&edge.to)
+                    .is_some_and(|n| n.kind == AssetKind::Dashboard))
+            .then_some(&edge.to)
+        })
+    }
+
+    /// **The chart or dashboard node whose file the chart document holds**:
+    /// the one chart the window can draw. It is [`Self::dashboard`] when a
+    /// document opens, and `None` after the window moves to a node no chart
+    /// it holds reads, where [`Self::dashboard`] keeps answering for the held
+    /// table.
+    #[must_use]
+    pub const fn held_chart(&self) -> Option<&AssetId> {
+        self.held_chart.as_ref()
+    }
+
+    /// Name `chart` as the node whose file the chart document holds.
+    pub fn set_held_chart(&mut self, chart: Option<AssetId>) {
+        self.held_chart = chart;
+    }
+
+    /// **The dashboards whose spine row puts a page on the canvas**, each with
+    /// the table it reads: the chart the document holds, over the held table,
+    /// then each table's generated dashboard. A generated dashboard's page is
+    /// the one its table opens on, so after the window has moved, the opened
+    /// table's dashboard row still leads back to it. A saved chart the
+    /// document does not hold is selected by its row instead.
+    #[must_use]
+    pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
+        let mut pages: Vec<(AssetId, AssetId)> = self
+            .held_chart
+            .clone()
+            .zip(self.table.clone())
+            .into_iter()
+            .collect();
+        if self.table.is_none() {
+            return pages;
+        }
+        for edge in &self.graph_collapsed.edges {
+            let generated = brightfield_protocol::graph::generated_dashboard_id(&edge.from);
+            if edge.to == generated
+                && self.is_chart_node(&edge.to)
+                && !pages.iter().any(|(page, _)| *page == edge.to)
+            {
+                pages.push((edge.to.clone(), edge.from.clone()));
+            }
+        }
+        pages
+    }
+
+    /// The kind the collapsed graph gives `node`, when it has it.
+    #[must_use]
+    pub fn kind_of(&self, node: &AssetId) -> Option<AssetKind> {
+        self.graph_collapsed.nodes.get(node).map(|n| n.kind)
+    }
+
+    /// Whether `node` is a chart or dashboard node of the collapsed graph.
+    #[must_use]
+    pub fn is_chart_node(&self, node: &AssetId) -> bool {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+    }
+
+    /// **Hold `table` in place of the table held now**, with its `columns` and
+    /// `tiles`, and `chart` as the node the chart document holds: what a move
+    /// to another node of the graph changes. The graph, the spine's folds,
+    /// the selection and the run are kept, and the graph gains no dashboard
+    /// for it, as with [`super::ProtocolInputs::hold_node`]
+    /// (`moving_to_another_node_adds_no_dashboard_to_it`).
+    pub fn hold_node(
+        &mut self,
+        table: AssetId,
+        columns: Vec<ColumnFacts>,
+        tiles: Vec<ColumnFacts>,
+        chart: Option<AssetId>,
+    ) {
+        self.table = Some(table);
+        self.columns = columns;
+        self.tiles = tiles;
+        self.held_chart = chart;
+        // A column of the table the window left names nothing in this one.
+        self.selected_column = None;
+        self.on_column_row = false;
+        self.column_list = None;
+    }
+
+    /// The charts that read `table`: the chart and dashboard nodes an edge out
+    /// of it reaches in the collapsed graph, then the dashboards reached from
+    /// those charts, each in the order the graph lists its edges, without repeats.
+    ///
+    /// [`Self::dashboard`] answers the first dashboard of these for the held
+    /// table, which is the page the canvas opens on. This answers all of them
+    /// for any node, which is what the Chart activity asks: none, one, or
+    /// several.
+    #[must_use]
+    pub fn charts_reading(&self, table: &AssetId) -> Vec<AssetId> {
+        let graph = &self.graph_collapsed;
+        let kind_of = |id: &AssetId| graph.nodes.get(id).map(|n| n.kind);
+        let mut charts: Vec<AssetId> = Vec::new();
+        for edge in &graph.edges {
+            if edge.from == *table
+                && matches!(
+                    kind_of(&edge.to),
+                    Some(AssetKind::Chart | AssetKind::Dashboard)
+                )
+                && !charts.contains(&edge.to)
+            {
+                charts.push(edge.to.clone());
+            }
+        }
+        let direct = charts.clone();
+        for edge in &graph.edges {
+            if direct.contains(&edge.from)
+                && kind_of(&edge.from) == Some(AssetKind::Chart)
+                && kind_of(&edge.to) == Some(AssetKind::Dashboard)
+                && !charts.contains(&edge.to)
+            {
+                charts.push(edge.to.clone());
+            }
+        }
+        charts
+    }
+
+    /// The tables the chart or dashboard `chart` reads: the tabular nodes an
+    /// edge into it comes from, then those that feed the charts it arranges, in
+    /// the collapsed graph and without repeats. Empty for a node that is
+    /// neither, or one no table feeds.
+    #[must_use]
+    pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
+        let graph = &self.graph_collapsed;
+        let is_chart = |id: &AssetId| {
+            graph
+                .nodes
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+        };
+        if !is_chart(chart) {
+            return Vec::new();
+        }
+        fn tables_into<'g>(graph: &'g AssetGraph, target: &AssetId) -> Vec<&'g AssetId> {
+            graph
+                .edges
+                .iter()
+                .filter(|edge| {
+                    edge.to == *target
+                        && graph
+                            .nodes
+                            .get(&edge.from)
+                            .is_some_and(|n| n.kind.is_tabular())
+                })
+                .map(|edge| &edge.from)
+                .collect()
+        }
+        let mut tables = tables_into(graph, chart);
+        let arranged: Vec<&AssetId> = graph
+            .edges
+            .iter()
+            .filter(|e| {
+                e.to == *chart
+                    && graph
+                        .nodes
+                        .get(&e.from)
+                        .is_some_and(|n| n.kind == AssetKind::Chart)
+            })
+            .map(|e| &e.from)
+            .collect();
+        for feeder in arranged {
+            for table in tables_into(graph, feeder) {
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        tables.retain(|t| {
+            let fresh = !seen.contains(t);
+            seen.push(*t);
+            fresh
+        });
+        tables
+    }
+
+    /// The first of [`Self::tables_read_by`]: the table the chart `chart`
+    /// reads. `None` for a node that is not a chart, or a chart no table feeds.
+    #[must_use]
+    pub fn table_read_by(&self, chart: &AssetId) -> Option<&AssetId> {
+        self.tables_read_by(chart).into_iter().next()
+    }
+
+    /// Whether `node` is a node of the collapsed graph a grid can list — the
+    /// nodes the spine gives a `grid` row.
+    #[must_use]
+    pub fn is_viewable(&self, node: &AssetId) -> bool {
+        self.has_views() && viewable_nodes(&self.graph_collapsed).any(|id| id == node)
+    }
+
+    /// Whether the Protocol's tables have views to open: the window holds
+    /// one of them, or they are offered before it does
+    /// ([`Self::set_offers_views`]).
+    #[must_use]
+    pub const fn has_views(&self) -> bool {
+        self.table.is_some() || self.offers_views
+    }
+
+    /// Say whether the tables of this Protocol have a grid to open though the
+    /// window holds none of them yet: a Protocol Brightfield did not make,
+    /// whose tables are opened from its last run once it is trusted. The
+    /// window says so each frame, since it knows what stands over the Protocol.
+    pub fn set_offers_views(&mut self, offers: bool) {
+        self.offers_views = offers;
+    }
+
+    /// **Every table and view of the Protocol**, for quick open: each node
+    /// whose content is rows, in the outline's order, with its DuckDB name
+    /// (the node's label) and the step that produces it.
+    ///
+    /// Read off the collapsed graph, the one the spine and the canvas draw, so
+    /// a node quick open finds is a node the selection can land on.
+    #[must_use]
+    pub fn tables(&self) -> Vec<(AssetId, String, Option<StepId>)> {
+        let graph = &self.graph_collapsed;
+        brightfield_protocol::panel::outline_order(graph)
+            .into_iter()
+            .filter_map(|id| {
+                let node = graph.nodes.get(&id)?;
+                node.kind
+                    .is_tabular()
+                    .then(|| (id.clone(), node.label.clone(), node.step.clone()))
+            })
+            .collect()
+    }
+
+    /// The label the collapsed graph gives `node`, when it has one.
+    #[must_use]
+    pub fn label_of(&self, node: &AssetId) -> Option<&str> {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .map(|n| n.label.as_str())
+    }
+
+    /// The label `node` carries in the full graph when it is a tabular node:
+    /// `None` if the Protocol no longer produces or reads it as a table or
+    /// view.
+    #[must_use]
+    pub fn tabular_label_of(&self, node: &AssetId) -> Option<&str> {
+        self.graph_full
+            .nodes
+            .get(node)
+            .filter(|n| n.kind.is_tabular())
+            .map(|n| n.label.as_str())
+    }
+
+    /// The columns of the table this Protocol produces, in the table's own
+    /// order — empty for a Protocol with no profiled table behind it.
+    #[must_use]
+    pub fn columns(&self) -> &[ColumnFacts] {
+        &self.columns
+    }
+
+    /// The columns the composition's plots draw, in plot order — one per tile.
+    #[must_use]
+    pub fn tiles(&self) -> &[ColumnFacts] {
+        &self.tiles
+    }
+
+    /// The spec Save would write, when this Protocol came from a data file.
+    ///
+    /// It survives the write: saving does not clear it, so saving twice writes
+    /// the same bytes to the same place rather than the second Save finding
+    /// nothing to do. `MeridianApp::has_protocol_to_save` is this question
+    /// asked of the window, and it is what decides what the **chart command
+    /// palette** offers. The inspector rail does not offer Save on any window
+    /// — the entry it would draw is the editor's own buffer save, under the
+    /// same verb name — see `crate::inspector::dispatchable`.
+    #[must_use]
+    pub const fn source(&self) -> Option<&OneStepProtocol> {
+        self.source.as_ref()
+    }
+
+    /// The steps arc generated after the load, when this Protocol has any.
+    #[must_use]
+    pub const fn generated(&self) -> Option<&crate::generated::GeneratedProtocol> {
+        self.generated.as_ref()
+    }
+
+    /// Why the folder's steps after the load were not laid out, when they
+    /// were not. See [`super::ProtocolInputs::folder_refused`].
+    #[must_use]
+    pub fn folder_refused(&self) -> Option<&str> {
+        self.folder_refused.as_deref()
+    }
+
+    /// Why arc refused to read this Protocol's manifest on the agent-panels
+    /// route, when it did. See [`super::ProtocolInputs::reading_refused`].
+    #[must_use]
+    pub fn reading_refused(&self) -> Option<&str> {
+        self.reading_refused.as_deref()
+    }
+
+    /// The model reads the system refused, off the full graph, so a refusal inside a folded
+    /// family is still found. See [`crate::refusal::refusals_in_graph`].
+    #[must_use]
+    pub fn refusals(&self) -> Vec<crate::refusal::Refusal> {
+        crate::refusal::refusals_in_graph(&self.graph_full, self.manifest_dir.as_deref())
+    }
+
+    /// What the table `node` is belongs to: its name, the step that makes it,
+    /// that step's kind and the state the run record gives it, in the words
+    /// the steps sheet uses. `None` for a node the graph does not hold, or one
+    /// no step makes, such as a file.
+    #[must_use]
+    pub fn column_table(&self, node: &AssetId) -> Option<crate::inspector::ColumnTable> {
+        // Of `node` itself: `inspector` answers for the spine's selection
+        // first, which may be another table.
+        let facts = inspector_for(
+            &self.graph_collapsed,
+            &self.assets,
+            &self.steps,
+            &self.statuses,
+            Some(node),
+        );
+        let step = facts.producing_step?;
+        Some(crate::inspector::ColumnTable {
+            table: facts.label,
+            kind: seam_kind_word(&self.graph_collapsed, &step),
+            state: step_status_word(
+                facts.status,
+                facts.skip_reason,
+                self.node_stale_state(node).is_some(),
+            ),
+            step,
+        })
+    }
+
+    /// The content hash the run record gives the table `node`, when it gives
+    /// one.
+    #[must_use]
+    pub fn content_hash_of(&self, node: &AssetId) -> Option<&str> {
+        self.assets.get(node)?.content_hash.as_deref()
+    }
+
+    /// Whether any step in the Protocol has an edit recorded since the last run.
+    #[must_use]
+    pub fn has_stale_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    /// The stale run state for the step producing `node`, if any.
+    #[must_use]
+    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
+        let graph = self
+            .graph_collapsed
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?;
+        let step = graph.step.as_ref()?;
+        if self.typed.contains_key(step) {
+            return None;
+        }
+        let status = self
+            .statuses
+            .get(step)
+            .copied()
+            .unwrap_or(SeamStatus::NotRun);
+        if matches!(status, SeamStatus::Running | SeamStatus::Failed) {
+            return None;
+        }
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        let effective = self.edits.apply(step, recorded);
+        effective.is_stale().then_some(effective)
+    }
+
+    /// The node of the table the step `name` makes, found by its label in the
+    /// graph the canvas draws.
+    #[must_use]
+    pub fn node_of_step_table(&self, name: &str) -> Option<&AssetId> {
+        // The graph spells a table case folded, as DuckDB resolves it.
+        let name = name.to_lowercase();
+        viewable_nodes(&self.graph_collapsed)
+            .find(|id| self.label_of(id).map(str::to_lowercase).as_deref() == Some(&*name))
+    }
+
+    /// Whether the run record says the step `name` has made its table: it ran
+    /// and succeeded, or the run skipped it because its table was already
+    /// current. A step whose last run failed has no table to work from, so it
+    /// does not count. An edit since the run does not take the table away, so
+    /// it is the record alone that answers.
+    #[must_use]
+    pub fn step_ran(&self, name: &str) -> bool {
+        self.steps.get(name).is_some_and(|s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind()) == RunState::Fresh
+        })
+    }
+
+    /// Whether `step` is made from typed SQL and recorded in no file yet.
+    #[must_use]
+    pub fn is_typed(&self, step: &str) -> bool {
+        self.typed.contains_key(step)
+    }
+
+    /// Note that the table the typed step `step` makes holds `rows` rows, for
+    /// its row in the spine to say. A step that is not typed is left alone.
+    pub fn set_typed_rows(&mut self, step: &str, rows: u64) {
+        if let Some(count) = self.typed.get_mut(step) {
+            *count = Some(rows);
+        }
+    }
+
+    /// Select the table the step `name` makes, as a click on its row would.
+    pub fn select_step_table(&mut self, name: &str) {
+        if let Some(id) = self.node_of_step_table(name).cloned() {
+            self.select_id(id);
+        }
+    }
+
+    /// **The step that makes the selected asset**: the step whose row stands
+    /// above the selected row on the spine, and the one `remove-step` acts on.
+    /// `None` with no asset selected, and on an input the Protocol reads off
+    /// disk. A source host names the step that fetches from it rather than one
+    /// that makes it, so it answers `None` too.
+    #[must_use]
+    pub fn selected_step(&self) -> Option<&StepId> {
+        let node = self.graph_collapsed.nodes.get(self.selected.as_ref()?)?;
+        if node.kind == AssetKind::Source {
+            return None;
+        }
+        node.step.as_ref()
+    }
+
+    /// **The step `remove-step` would remove**: the selected asset's step
+    /// ([`Self::selected_step`]), when this Protocol is one Brightfield saves
+    /// ([`Self::source`]) and the step is recorded in its folder and is neither
+    /// a load nor one of the model's (`fixed_steps`). A step kept and not yet
+    /// saved is one too: no file holds it, so the window takes it back in
+    /// place of drafting a removal.
+    ///
+    /// Whether later steps read it is not asked here: that refusal is said in
+    /// a sentence naming them, so the verb is offered and refuses
+    /// ([`Self::readers_of`]).
+    #[must_use]
+    pub fn removable_step(&self) -> Option<&StepId> {
+        self.source.as_ref()?;
+        self.selected_step().filter(|step| {
+            !self.fixed_steps.contains(*step)
+                && (self.typed.contains_key(*step) || self.graph_full.seams.contains_key(*step))
+        })
+    }
+
+    /// **The later steps that read what the step `step` makes**, in the order
+    /// the Protocol runs them: each step through which an asset `step` makes
+    /// flows on, by the lineage the graph draws from each step's SQL, its
+    /// `depends_on` and its operator's input. Read off the unfolded graph, so a
+    /// reader a family tile or a fold hides is still named.
+    #[must_use]
+    pub fn readers_of(&self, step: &str) -> Vec<String> {
+        readers_in(&self.graph_full, step)
+    }
+
+    /// The tables the step `step` makes, by the labels the unfolded graph gives
+    /// them, case folded as DuckDB resolves a name.
+    #[must_use]
+    pub fn tables_of_step(&self, step: &str) -> Vec<String> {
+        self.graph_full
+            .nodes
+            .values()
+            .filter(|node| node.kind.is_tabular() && node.step.as_deref() == Some(step))
+            .map(|node| node.label.to_lowercase())
+            .collect()
+    }
+
+    /// Mirror in the steps the chart document holds removed and not yet saved,
+    /// so the spine strikes their rows through.
+    pub fn set_removing(&mut self, steps: impl IntoIterator<Item = String>) {
+        self.removing = steps.into_iter().collect();
+    }
+
+    /// Whether the step `step` is drawn removed, as [`Self::set_removing`]
+    /// last mirrored it in.
+    #[must_use]
+    pub fn is_removing(&self, step: &str) -> bool {
+        self.removing.contains(step)
+    }
+
+    /// Take the step `remove-step` was asked for this frame, if it was.
+    pub fn take_remove_ask(&mut self) -> Option<StepId> {
+        self.remove_ask.take()
+    }
+
+    /// Take whether `open-sources-browser` was asked for since the last call:
+    /// `A`, from the spine or the graph, or the palette.
+    pub fn take_browser_ask(&mut self) -> bool {
+        std::mem::take(&mut self.browser_ask)
+    }
+
+    /// Take whether `organise-joins` was asked for since the last call: `o`,
+    /// from the spine or the graph, or the palette.
+    pub fn take_organise_ask(&mut self) -> bool {
+        std::mem::take(&mut self.organise_ask)
+    }
+
+    /// `d d`: ask the window to remove the selected asset's step, or to put
+    /// back one already removed. Nothing is asked on a step that cannot be
+    /// removed.
+    pub(super) fn ask_remove(&mut self) -> bool {
+        let Some(step) = self.removable_step().cloned() else {
+            return false;
+        };
+        self.remove_ask = Some(step);
+        true
+    }
+
+    /// Mirror in which column the chart document has selected, so the
+    /// outline's highlight follows it — a column with a tile and one without.
+    ///
+    /// A column selected anew on the dashboard moves the Outline's cursor to
+    /// its row, as the highlight moves: the mirror runs every frame, so only a
+    /// change of column is a move.
+    pub fn set_selected_column(&mut self, column: Option<&str>) {
+        let next = column.map(str::to_string);
+        if next.is_some() && next != self.selected_column {
+            self.on_column_row = true;
+        }
+        self.selected_column = next;
+    }
+
+    /// Take the column a reader clicked in the outline, if one was clicked
+    /// this frame.
+    pub fn take_column_pick(&mut self) -> Option<String> {
+        self.column_pick.take()
+    }
+
+    /// The column the Outline highlights — the one the chart document has
+    /// selected — whether or not the Outline's cursor is on its row.
+    #[must_use]
+    pub fn selected_column(&self) -> Option<&str> {
+        self.selected_column.as_deref()
+    }
+
+    /// **The column whose row the Outline's cursor is on**, or `None` with the
+    /// cursor on a spine row or on no row. What `z` and a channel put on the
+    /// channel, and what the palette's `put-column-on-*` rows are offered for.
+    #[must_use]
+    pub fn outline_column(&self) -> Option<&str> {
+        self.selected_column
+            .as_deref()
+            .filter(|_| self.on_column_row)
+    }
+
+    /// Take the column put on a channel from the Outline this frame, if one
+    /// was: `z` and the channel, the palette, or a chip on its row.
+    pub fn take_column_put(&mut self) -> Option<(ShelfChannel, String)> {
+        self.column_put.take()
+    }
+
+    /// Put the Outline's column on `channel`: recorded for the window, which
+    /// keeps it on the hero's shelf. Nothing is recorded with the cursor on a
+    /// spine row. Returns whether a column was put.
+    pub(super) fn put_outline_column(&mut self, channel: ShelfChannel) -> bool {
+        let Some(column) = self.outline_column().map(str::to_string) else {
+            return false;
+        };
+        self.column_put = Some((channel, column));
+        true
+    }
+
+    /// **The Outline's `z` and a channel, its `d d`, and its `A`**: what the
+    /// window feeds the model while a dashboard holds the canvas and the
+    /// Outline holds the keys. The rest of the Protocol grammar drives the
+    /// graph, and is fed while the graph is on the canvas
+    /// ([`Self::feed_events`]).
+    ///
+    /// Returns whether the key was taken: a `z`, or the channel's letter after
+    /// one, a `d` while the selected asset's step can be removed, `A`, which
+    /// opens the sources browser, or `o`, which organises the joins. Any other
+    /// key after a `z` or a `d` lets the chord go and is not taken.
+    pub fn feed_column_chord(&mut self, key: egui::Key, mods: egui::Modifiers) -> bool {
+        // `A` opens the sources browser from the spine as it does from the
+        // graph: it is a key of the Protocol, not of the graph.
+        if !self.pending_z && key == egui::Key::A && mods.shift_only() {
+            self.pending_d = false;
+            if let Some(verb) = self.key_table.get("shift-a").copied() {
+                return self.key_dispatch(verb, None);
+            }
+            return false;
+        }
+        // `o` organises the Protocol's joins from the spine as from the graph.
+        if !self.pending_z && key == egui::Key::O && mods.is_none() {
+            self.pending_d = false;
+            if let Some(verb) = self.key_table.get("o").copied() {
+                return self.key_dispatch(verb, None);
+            }
+            return false;
+        }
+        // `d d` on a spine row whose step can be removed, as with the graph on
+        // the canvas: the Outline holds the keys, so the chart's own `d` is not
+        // pressed by it.
+        if key == egui::Key::D && mods.is_none() && self.removable_step().is_some() {
+            self.pending_z = false;
+            if std::mem::take(&mut self.pending_d) {
+                if let Some(verb) = self.key_table.get(REMOVE_STEP_KEYS).copied() {
+                    self.key_dispatch(verb, None);
+                }
+            } else {
+                self.pending_d = true;
+            }
+            return true;
+        }
+        self.pending_d = false;
+        if self.pending_z {
+            self.pending_z = false;
+            let verb = self
+                .chord_verb(key)
+                .filter(|v| put_column_channel(v).is_some() && mods.is_none());
+            return match verb {
+                Some(verb) => {
+                    self.key_dispatch(verb, None);
+                    true
+                }
+                None => false,
+            };
+        }
+        if key == egui::Key::Z && mods.is_none() {
+            self.pending_z = true;
+            return true;
+        }
+        false
+    }
+
+    /// Let a pending `z` go: the keys it was waiting for went elsewhere.
+    pub fn drop_chord(&mut self) {
+        self.pending_z = false;
+        self.pending_d = false;
+    }
+
+    /// The verb the registry binds to `z` then `key` in the Protocol context.
+    pub(super) fn chord_verb(&self, key: egui::Key) -> Option<&'static str> {
+        let letter = chord_letter(key)?;
+        self.key_table.get(&format!("z {letter}")).copied()
+    }
+
+    /// Open the Outline's list of `channel`'s columns, headed with `tile`, the
+    /// cursor on the column `channels` binds to the channel.
+    pub fn open_column_list(&mut self, tile: &str, channel: ShelfChannel, channels: ShelfChannels) {
+        let columns = self
+            .columns
+            .iter()
+            .map(|c| ListColumn {
+                name: c.column.clone(),
+                kind: c.leaf.clone(),
+                moments: c.moments.clone(),
+            })
+            .collect();
+        self.column_list = Some(ColumnList::new(ColumnListRequest {
+            tile: tile.to_string(),
+            channel,
+            channels,
+            columns,
+        }));
+        self.list_reports.clear();
+    }
+
+    /// Tell the open list what the plot binds now, after a kept column was taken
+    /// back: its cursor goes to the column its channel holds again
+    /// ([`ColumnList::rebind`]). Nothing when no list is open.
+    pub fn rebind_column_list(&mut self, channels: ShelfChannels) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.rebind(channels);
+        }
+    }
+
+    /// Hand the open list the channels the plot binds after a keep landed
+    /// late, and the settings and marks read from them, moving its cursor to
+    /// the row held when it rested on the row held before
+    /// ([`ColumnList::rehold`]). Nothing when no list is open.
+    pub fn rehold_column_list(
+        &mut self,
+        channels: ShelfChannels,
+        settings: Option<ChannelSettings>,
+        marks: Option<Vec<ListMark>>,
+    ) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.rehold(channels, settings, marks);
+        }
+    }
+
+    /// Hand the open list what the settings of x, y and colour read, which the window reads
+    /// from the plot the list belongs to ([`ColumnList::set_settings`]). Nothing
+    /// when no list is open.
+    pub fn set_column_list_settings(&mut self, settings: ChannelSettings) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_settings(settings);
+        }
+    }
+
+    /// Update the open list's out-of-range row counts without disturbing its
+    /// cursor or open field ([`ColumnList::set_rows_past`]). Nothing when no
+    /// list is open.
+    pub fn set_column_list_rows_past(&mut self, past: brightfield_render::past_ends::PastEnds) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_rows_past(past);
+        }
+    }
+
+    /// Hand the open list the Mosaic marks judged against the plot the list
+    /// belongs to ([`ColumnList::set_marks`]). Nothing when no list is open.
+    pub fn set_column_list_marks(&mut self, marks: Vec<ListMark>) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_marks(marks);
+        }
+    }
+
+    /// Turn the open list to its settings with the cursor on `row`
+    /// ([`ColumnList::open_on_row`]). Says whether it did; false when no list is
+    /// open or its channel has no such row.
+    pub fn open_column_list_on_row(&mut self, row: &str) -> bool {
+        self.column_list
+            .as_mut()
+            .is_some_and(|list| list.open_on_row(row))
+    }
+
+    /// Close the list: the Outline draws its plain column rows again.
+    pub fn close_column_list(&mut self) {
+        self.column_list = None;
+        self.list_reports.clear();
+    }
+
+    /// The open list, if a shelf cell is active.
+    #[must_use]
+    pub fn column_list(&self) -> Option<&ColumnList> {
+        self.column_list.as_ref()
+    }
+
+    /// Draw the open list as a card hung from the band's cell for its channel,
+    /// where the Outline that would draw it is not drawn. `cells` are the
+    /// band's, as it drew them. Nothing when no list is open.
+    ///
+    /// What the card decides — the pointer over a row, a click on one, a click
+    /// outside it — is held for the next [`Self::feed_column_list`] exactly as
+    /// what the Outline's drawing of the list decides is, so the two places the
+    /// list can be drawn end on the same reports.
+    pub fn show_column_list_card(
+        &mut self,
+        ctx: &egui::Context,
+        cells: &[egui::Rect; 4],
+        mode: Mode,
+    ) -> Option<CardDrawn> {
+        let list = self.column_list.as_mut()?;
+        let cell = cells[list.channel().index()];
+        let mut card = list.show_card(ctx, cell, mode);
+        if !card.list.reports.is_empty() {
+            ctx.request_repaint();
+        }
+        self.list_reports.append(&mut card.list.reports);
+        Some(card)
+    }
+
+    /// Hand the open list `events`, and take what it reports, with what a click
+    /// on one of its rows reported since the last call. Empty when no list is
+    /// open.
+    pub fn feed_column_list(&mut self, events: &[egui::Event]) -> Vec<ListReport> {
+        let mut out = std::mem::take(&mut self.list_reports);
+        if let Some(list) = self.column_list.as_mut() {
+            out.extend(list.feed_events(events));
+            self.keys_answered.append(&mut list.take_keys_answered());
+        }
+        out
+    }
+
+    /// Record that `column`'s outline row was clicked.
+    pub(super) fn pick_column(&mut self, column: &str) {
+        self.column_pick = Some(column.to_string());
+        self.selected_column = Some(column.to_string());
+        self.on_column_row = true;
+    }
+
+    /// Select `id` on the spine, the cursor with it: the click, the jump,
+    /// `h j k l`, a drill and a fold each end here, so the Outline's cursor
+    /// leaves a column's row for a spine row ([`Self::on_column_row`]).
+    pub(super) fn select_on_spine(&mut self, id: Option<AssetId>) {
+        self.selected = id;
+        self.on_column_row = false;
+    }
+
+    /// The inspector facts for the current selection, or for `canvas_node`
+    /// when no asset is explicitly selected — see
+    /// [`ProtocolModel::has_selection`], which this agrees with: the two are
+    /// read together in `InspectorPane::empty_state` and its `ui`, off the
+    /// same subject, so the pane cannot promise a field it then has no
+    /// content for —
+    /// `switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table`
+    /// reads both off one frame.
+    #[must_use]
+    pub fn inspector(&self, canvas_node: Option<&AssetId>) -> InspectorFacts {
+        inspector_for(
+            &self.graph_collapsed,
+            &self.assets,
+            &self.steps,
+            &self.statuses,
+            self.selected.as_ref().or(canvas_node),
+        )
+    }
+
+    /// The checks the last run made of the asset `id`, in run order, each
+    /// with what the record says it found
+    /// ([`brightfield_protocol::checks::checks_reading`]).
+    #[must_use]
+    pub fn checks_on(&self, id: &AssetId) -> Vec<CheckSection> {
+        brightfield_protocol::checks::checks_reading(&self.graph_full, &self.steps, id)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The measures the last run took of the asset `id`, each with the value
+    /// the comparison run recorded
+    /// ([`brightfield_protocol::checks::measures_of`]).
+    #[must_use]
+    pub fn measures_on(&self, id: &AssetId) -> Vec<brightfield_protocol::checks::MeasureMove> {
+        brightfield_protocol::checks::measures_of(
+            &self.graph_full,
+            &self.steps,
+            &self.previous_measures,
+            id,
+        )
+    }
+
+    /// The folder holding the manifest this model was loaded from on disk, when
+    /// loaded offline (`None` for in-memory starts and empty documents).
+    #[must_use]
+    pub fn manifest_dir(&self) -> Option<&Path> {
+        self.manifest_dir.as_deref()
+    }
+
+    /// The producing step of the node the Step section describes when that step
+    /// is an operator step (`SeamKind::Op`), or `None` for non-operator steps
+    /// and unselected states.
+    #[must_use]
+    pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        let id = self.selected.as_ref().or(canvas_node)?;
+        let step = self.graph_collapsed.nodes.get(id)?.step.as_deref()?;
+        let seam = self
+            .graph_collapsed
+            .seams
+            .get(step)
+            .or_else(|| self.graph_full.seams.get(step))?;
+        matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
+    }
+
+    /// The four crumbs that place a view of `node`, which the window's title
+    /// reads: the file `node`'s
+    /// step read, the step's own name, `node`'s name and `view`.
+    ///
+    /// `None` where `lineage_crumbs` is — a caller with the window's
+    /// title to fall back to should use that instead rather than draw a
+    /// partial line.
+    #[must_use]
+    pub fn view_crumbs(&self, node: &AssetId, view: NodeView) -> Option<Vec<String>> {
+        let mut crumbs = self.lineage_crumbs(node)?;
+        crumbs.push(view.label().to_string());
+        Some(crumbs)
+    }
+
+    /// The crumbs that place a dashboard node on the canvas: the
+    /// lineage of the table it reads, then **the dashboard's own label as the
+    /// node** — where a view of the table would have put a view's word.
+    ///
+    /// Read off the graph's edge into the dashboard, not off the table this
+    /// document holds, so an authored dashboard named `overview` reads
+    /// `overview` here and a view's word could not stand in for it.
+    ///
+    /// `None` when `dashboard` is absent from the collapsed graph, when no edge
+    /// feeds it, or where `lineage_crumbs` is for the node that does.
+    #[must_use]
+    pub fn dashboard_crumbs(&self, dashboard: &AssetId) -> Option<Vec<String>> {
+        let node = self.graph_collapsed.nodes.get(dashboard)?;
+        let reads = self
+            .graph_collapsed
+            .edges
+            .iter()
+            .find(|edge| &edge.to == dashboard)?;
+        let mut crumbs = self.lineage_crumbs(&reads.from)?;
+        crumbs.push(node.label.clone());
+        Some(crumbs)
+    }
+
+    /// Where `node` sits, most general first: the file `node`'s step read, the
+    /// step's own name and `node`'s name.
+    ///
+    /// The file is the node at the `from` end of the edge into `node`, spelled
+    /// by its file name rather than its full label — a label built from
+    /// `depends_on` carries a leading `./` that is not what a stranger typed.
+    ///
+    /// `None` when `node` is absent from the collapsed graph, when it has no
+    /// producing step, or when no edge feeds it.
+    fn lineage_crumbs(&self, node: &AssetId) -> Option<Vec<String>> {
+        let asset = self.graph_collapsed.nodes.get(node)?;
+        let step = asset.step.clone()?;
+        let file = self
+            .graph_collapsed
+            .edges
+            .iter()
+            .find(|edge| &edge.to == node)
+            .and_then(|edge| self.graph_collapsed.nodes.get(&edge.from))
+            .map(|from| {
+                Path::new(&from.label)
+                    .file_name()
+                    .map_or_else(|| from.label.clone(), |f| f.to_string_lossy().into_owned())
+            })?;
+        Some(vec![file, step, asset.label.clone()])
+    }
+
+    /// The pane header's crumbs for `node`: the step that made it, then the
+    /// node itself (`rank › ranking`).
+    ///
+    /// A dashboard is made by no step, so its header names the table it
+    /// reads, then itself.
+    ///
+    /// `None` when `node` is absent from the collapsed graph, or when it has
+    /// neither a producing step nor a table feeding it.
+    #[must_use]
+    pub fn header_crumbs(&self, node: &AssetId) -> Option<Vec<String>> {
+        let asset = self.graph_collapsed.nodes.get(node)?;
+        let made_by = match asset.step.clone() {
+            Some(step) => step,
+            None => {
+                let reads = self
+                    .graph_collapsed
+                    .edges
+                    .iter()
+                    .find(|edge| &edge.to == node)?;
+                self.graph_collapsed.nodes.get(&reads.from)?.label.clone()
+            }
+        };
+        Some(vec![made_by, asset.label.clone()])
+    }
+
+    /// The display label of `node` in the collapsed graph, falling back to its
+    /// raw id when absent.
+    #[must_use]
+    pub fn node_label<'a>(&'a self, node: &'a AssetId) -> &'a str {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .map_or(node.as_str(), |n| n.label.as_str())
+    }
+
+    /// The measured row count of `node`, when a run recorded one.
+    #[must_use]
+    pub fn node_row_count(&self, node: &AssetId) -> Option<u64> {
+        self.assets.get(node).and_then(|meta| meta.row_count)
+    }
+
+    /// Whether `node` is a tabular asset whose rows a non-preview run produced:
+    /// its asset was materialised (or measured when skipped as current) by a
+    /// recorded run, and its producing step is not a typed draft waiting to be
+    /// saved.
+    #[must_use]
+    pub fn node_has_run(&self, node: &AssetId) -> bool {
+        if self.run_is_preview() {
+            return false;
+        }
+        let Some(asset) = self.graph_collapsed.nodes.get(node) else {
+            return false;
+        };
+        if !asset.kind.is_tabular() {
+            return false;
+        }
+        if asset
+            .step
+            .as_deref()
+            .is_some_and(|step| self.typed.contains_key(step))
+        {
+            return false;
+        }
+        if self
+            .assets
+            .get(node)
+            .is_some_and(|meta| meta.materialized || meta.row_count.is_some())
+        {
+            return true;
+        }
+        asset.step.as_deref().is_some_and(|step| {
+            self.steps.get(step).is_some_and(|detail| {
+                run_state_recorded(Some(detail.state), detail.skip_reason_kind()) == RunState::Fresh
+            })
+        })
+    }
+
+    /// The pane header's right end for `node`: its kind, then its rows when a
+    /// run measured them or the session holds them (`held_rows`), such as
+    /// "table · 19,028 rows".
+    ///
+    /// `None` when `node` is absent from the collapsed graph.
+    #[must_use]
+    pub fn size_note(&self, node: &AssetId, held_rows: Option<u64>) -> Option<String> {
+        let asset = self.graph_collapsed.nodes.get(node)?;
+        let kind = brightfield_protocol::panel::kind_label(asset.kind);
+        let rows = self
+            .assets
+            .get(node)
+            .and_then(|meta| meta.row_count)
+            .or_else(|| {
+                (self.table.as_ref() == Some(node))
+                    .then_some(held_rows)
+                    .flatten()
+            });
+        Some(match rows {
+            Some(rows) => format!("{kind} \u{b7} {}", rows_output(rows)),
+            None => kind.to_string(),
+        })
+    }
+
+    /// The drill breadcrumb labels, root → deepest.
+    #[must_use]
+    pub fn breadcrumb(&self) -> Vec<String> {
+        self.nav
+            .breadcrumb()
+            .iter()
+            .map(|id| {
+                self.graph_collapsed
+                    .nodes
+                    .get(id)
+                    .map_or_else(|| id.clone(), |n| n.label.clone())
+            })
+            .collect()
+    }
+}
