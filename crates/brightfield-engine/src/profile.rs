@@ -1,7 +1,8 @@
 //! Per-source DuckDB column profiles (sidebar profiling).
 //!
 //! Pure data types + framework-free helpers for [`Session::profile_sources`]
-//! (implemented in `lib.rs`, where the private `conn`/`spec` fields live). No
+//! (implemented in `profiler.rs`, a child module of `lib.rs` where the private
+//! `conn`/`spec` fields live). No
 //! UI framework, no rendering: `brightfield-model`'s `profile_model` formats these for the Data
 //! sidebar. Profiles describe the SOURCE — full-table stats, not any live
 //! cross-filter selection.

@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `mark/`, `scale/`) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `mark/`, `scale/`, and `brightfield-engine`'s child modules) put their code, and which files and attributes are still over the line. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -136,14 +136,30 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, `draw_plot_with_appearance`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes`, `draw_multi_mark_scene`, and `draw_multi_mark_scene_with_appearance`.
 
+## The engine crate's modules
+
+`crates/brightfield-engine/src/lib.rs` holds the crate's doc comment, `pub mod` and private `mod` declarations, `pub use` re-exports keeping every public item at the crate root, `BatchAssemblyError`, DuckDB connection and User-Agent helpers, `DispatchResult`, the `Session` struct, `CachedStatement` and `SqlCache`, core session accessors and lifecycle (`reload_spec`, `invalidate_derived_state`, `observe_data_fingerprint`, `set_sample`, `set_geometry_keys`, scan tally bookkeeping, query classification, and `build_mark_index_map`), and cross-module tests. Its eight private child modules under `crates/brightfield-engine/src/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `execute.rs` | Mark SQL emission, DuckDB execution (`execute_mark`, `execute_all`, `execute_emitted`), `mark_schema`, `unsampled_mark_facts`, and `drawn_primitive_estimate`. |
+| `load.rs` | `Engine`, `LoadOptions`, `LoadResult`, `NetworkPolicy`, source DDL execution, extension setup, and offline/network failure classification. |
+| `materialise.rs` | `MATERIALISE_BUDGET_FLOOR_BYTES`, `Session::materialise_source`, `reshape_copy`, `hidden_columns`, `set_hidden_columns`, and `in_memory_table_bytes`. |
+| `navigation.rs` | `AxisExtent`, `NavigationExtent`, `DeclinedMark`, plot pan/zoom navigation extents, `NavigationFilterPass` construction, `navigate`, `update_extent`, and `declined_navigation`. |
+| `profiler.rs` | `Profiler`, `Session::profile_sources`, `profile_sources_counting_scans`, `profile_columns_with`, distribution histograms, and exact distinct-count queries. |
+| `reactive.rs` | Reactive parameter and crossfilter selection state, `propagate_param`, `update_param`, `propagate_selection`, `clear_selection`, and contributor predicates. |
+| `rows.rs` | `DistinctValues`, `Unmatched`, `UNMATCHED_BLANK`, `RegionReader`, `RowsView`, `CellLiteral`, step row queries and windowed grid reads, `cell_literal`, `nearest_row`, `bin_at`, `unmatched`, and `distinct_values`. |
+| `sql_gate.rs` | `condition_statement_count`, `order_statement_count`, `read_only_statement`, `PlainSelect`, `plain_select`, `StatementReading`, `statement_reading`, AST inspection helpers, and windowed SQL builders. |
+
+In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.
+
 ## What is left to split
 
-Seven source files are over 5,000 lines:
+Six source files are over 5,000 lines:
 
 | File | Lines |
 | --- | --- |
 | `crates/brightfield-shell/src/protocol.rs` | 11,160 |
-| `crates/brightfield-engine/src/lib.rs` | 11,140 |
 | `crates/brightfield-shell/src/app.rs` | 7,641 |
 | `crates/brightfield-shell/src/shelf.rs` | 6,451 |
 | `crates/brightfield-spec/src/layout.rs` | 6,004 |
@@ -152,13 +168,12 @@ Seven source files are over 5,000 lines:
 
 Each splits along the concern its items already group by: stage, region, or domain.
 
-24 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files or in `brightfield-render`:
+21 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's files, `brightfield-render`, or `brightfield-engine`:
 
 | File | Attributes |
 | --- | --- |
 | `crates/brightfield-shell/src/capture.rs` | 7 |
 | `crates/brightfield-shell/src/pipeline.rs` | 5 |
-| `crates/brightfield-engine/src/preview.rs` | 3 |
 | `crates/brightfield-shell/src/column_list.rs` | 3 |
 | `crates/brightfield-bench/src/frames.rs` | 1 |
 | `crates/brightfield-shell/src/data_grid.rs` | 1 |
