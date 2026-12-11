@@ -173,6 +173,31 @@ impl PreviewStop {
     }
 }
 
+/// Resource and cancellation bounds for a cold preview read: the file-size
+/// ceiling, the wall-clock deadline, and the stop switch.
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewBounds<'a> {
+    /// Largest data file allowed on disk, in bytes.
+    pub file_limit_bytes: u64,
+    /// Wall-clock deadline across loading and running the chain.
+    pub deadline: Duration,
+    /// Cancellation switch shared with the caller.
+    pub stop: &'a PreviewStop,
+}
+
+impl<'a> PreviewBounds<'a> {
+    /// Standard preview bounds ([`PREVIEW_FILE_LIMIT_BYTES`] and
+    /// [`PREVIEW_DEADLINE`]) paired with `stop`.
+    #[must_use]
+    pub const fn new(stop: &'a PreviewStop) -> Self {
+        Self {
+            file_limit_bytes: PREVIEW_FILE_LIMIT_BYTES,
+            deadline: PREVIEW_DEADLINE,
+            stop,
+        }
+    }
+}
+
 /// Why a preview has no rows to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewRefusal {
@@ -292,45 +317,43 @@ pub fn preview_first_page_within(
     file_limit_bytes: u64,
     deadline: Duration,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    let stop = PreviewStop::default();
     preview_first_page_stoppable(
         data,
         reader,
         root_table,
         chain,
         limit,
-        file_limit_bytes,
-        deadline,
-        &PreviewStop::default(),
+        PreviewBounds {
+            file_limit_bytes,
+            deadline,
+            stop: &stop,
+        },
     )
 }
 
-/// [`preview_first_page_within`] that also ends when `stop` is stopped: the
-/// connection is interrupted within about ten milliseconds of the stop, as it
-/// is at the deadline, and the read ends as [`PreviewRefusal::Superseded`].
+/// [`preview_first_page_within`] that also ends when `bounds.stop` is stopped:
+/// the connection is interrupted within about ten milliseconds of the stop, as
+/// it is at the deadline, and the read ends as [`PreviewRefusal::Superseded`].
 ///
 /// # Errors
 ///
 /// As [`preview_first_page_within`], and [`PreviewRefusal::Superseded`] for a
-/// read stopped through `stop`.
-#[allow(clippy::too_many_arguments)]
+/// read stopped through `bounds.stop`.
 pub fn preview_first_page_stoppable(
     data: &Path,
     reader: FileReader,
     root_table: &str,
     chain: &[(String, PreviewOp)],
     limit: u64,
-    file_limit_bytes: u64,
-    deadline: Duration,
-    stop: &PreviewStop,
+    bounds: PreviewBounds<'_>,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
     with_chain(
         data,
         reader,
         root_table,
         chain,
-        file_limit_bytes,
-        deadline,
-        stop,
+        bounds,
         |conn, last, refused, _| {
             first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
         },
@@ -418,18 +441,14 @@ pub fn preview_row_count_stoppable(
     reader: FileReader,
     root_table: &str,
     chain: &[(String, PreviewOp)],
-    file_limit_bytes: u64,
-    deadline: Duration,
-    stop: &PreviewStop,
+    bounds: PreviewBounds<'_>,
 ) -> Result<u64, PreviewRefusal> {
     with_chain(
         data,
         reader,
         root_table,
         chain,
-        file_limit_bytes,
-        deadline,
-        stop,
+        bounds,
         |conn, last, refused, _| count_rows(conn, last, refused),
     )
 }
@@ -449,25 +468,20 @@ pub fn preview_row_count_stoppable(
 /// As [`preview_first_page_stoppable`], with DuckDB's words in
 /// [`PreviewRefusal::Engine`] when `table` cannot be described or measured,
 /// which is how a table the chain does not make is refused.
-#[allow(clippy::too_many_arguments)]
 pub fn preview_profile_stoppable(
     data: &Path,
     reader: FileReader,
     root_table: &str,
     chain: &[(String, PreviewOp)],
     table: &str,
-    file_limit_bytes: u64,
-    deadline: Duration,
-    stop: &PreviewStop,
+    bounds: PreviewBounds<'_>,
 ) -> Result<(u64, Vec<crate::ColumnProfile>), PreviewRefusal> {
     with_chain(
         data,
         reader,
         root_table,
         chain,
-        file_limit_bytes,
-        deadline,
-        stop,
+        bounds,
         |conn, _last, _, refused_in| profile_of_table(conn, table, refused_in),
     )
 }
@@ -475,17 +489,14 @@ pub fn preview_profile_stoppable(
 /// Loads `data`, shuts and locks the connection, makes each step of `chain`
 /// as a table, and hands `read` the connection, the last table's name, the
 /// map from a DuckDB error to a refusal, and the same map from DuckDB's words.
-/// One watch of `deadline` and `stop`
+/// One watch of `bounds.deadline` and `bounds.stop`
 /// covers the load, the steps and `read`.
-#[allow(clippy::too_many_arguments)]
 fn with_chain<T>(
     data: &Path,
     reader: FileReader,
     root_table: &str,
     chain: &[(String, PreviewOp)],
-    file_limit_bytes: u64,
-    deadline: Duration,
-    stop: &PreviewStop,
+    bounds: PreviewBounds<'_>,
     read: impl FnOnce(
         &Connection,
         &str,
@@ -493,17 +504,17 @@ fn with_chain<T>(
         &dyn Fn(&str) -> PreviewRefusal,
     ) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
-    if stop.is_stopped() {
+    if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
     }
-    let bytes = size_within(data, file_limit_bytes)?;
+    let bytes = size_within(data, bounds.file_limit_bytes)?;
     let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
     // Taken before any SQL runs, and dropped (stopping the watch) on every
     // way out of this function.
-    let watch = Watchdog::start(&conn, deadline, stop.clone());
+    let watch = Watchdog::start(&conn, bounds.deadline, bounds.stop.clone());
     let refused_in = |msg: &str| {
         watch
-            .refusal(deadline)
+            .refusal(bounds.deadline)
             .unwrap_or_else(|| refusal(msg, bytes))
     };
     let refused = |e: duckdb::Error| refused_in(&e.to_string());
@@ -513,7 +524,7 @@ fn with_chain<T>(
         reader,
         root_table,
         chain,
-        file_limit_bytes,
+        bounds.file_limit_bytes,
         &refused,
     )?;
 
@@ -526,7 +537,7 @@ fn with_chain<T>(
     let out = read(&conn, previous, &refused, &refused_in)?;
     // An interrupt that landed between statements is not an error from any
     // of them, and the result it leaves is not to be trusted as complete.
-    if let Some(why) = watch.refusal(deadline) {
+    if let Some(why) = watch.refusal(bounds.deadline) {
         return Err(why);
     }
     Ok(out)

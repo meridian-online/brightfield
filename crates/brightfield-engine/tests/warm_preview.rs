@@ -431,9 +431,7 @@ fn a_chain_page_is_the_page_a_cold_read_gives() {
             FileReader::Csv,
             "t",
             chain,
-            PREVIEW_FILE_LIMIT_BYTES,
-            brightfield_engine::PREVIEW_DEADLINE,
-            &stop,
+            brightfield_engine::PreviewBounds::new(&stop),
         )
         .expect("the cold count");
         assert_eq!(

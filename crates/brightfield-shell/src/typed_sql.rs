@@ -136,8 +136,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use brightfield_engine::{
-    preview_row_count_stoppable, statement_reading, FileReader, PreviewOp, PreviewRefusal,
-    PreviewStop, StatementReading, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    preview_row_count_stoppable, statement_reading, FileReader, PreviewBounds, PreviewOp,
+    PreviewRefusal, PreviewStop, StatementReading, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
@@ -1017,9 +1017,7 @@ pub(crate) fn spawn_row_count_behind(
                     source.reader,
                     &root,
                     &chain,
-                    PREVIEW_FILE_LIMIT_BYTES,
-                    PREVIEW_DEADLINE,
-                    &stopped,
+                    PreviewBounds::new(&stopped),
                 )
             },
         ) else {
