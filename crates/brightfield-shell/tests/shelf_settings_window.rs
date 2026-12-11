@@ -13,6 +13,7 @@
 //! it: the open list, the band's active cell, the context's keyboard focus, the
 //! card's drawn record and the chart's preview.
 
+use crate::support::harness::{button, housing, key_down};
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::{
@@ -25,30 +26,6 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::arrangement;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::PaneKey;
-
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 /// One headless window over the housing sample, the dashboard on the canvas.
 struct Window {

@@ -21,6 +21,7 @@
 //! a window first would void it. Ordering-dependent tests are a way of
 //! learning nothing slowly.
 
+use crate::support::harness::click_at;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{CANVAS, OUTLINE, STEPS};
@@ -214,20 +215,6 @@ fn run(app: &mut MeridianApp, ctx: &egui::Context, frames: Vec<Vec<egui::Event>>
 /// `frames` frames of nothing happening.
 fn settle(app: &mut MeridianApp, ctx: &egui::Context, frames: usize) {
     run(app, ctx, vec![Vec::new(); frames]);
-}
-
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
 }
 
 /// Frames in which nobody rearranged anything leave the layout exactly as it

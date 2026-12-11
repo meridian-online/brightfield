@@ -24,18 +24,13 @@
 //! this is the case every column here exercises. The deviation is the SAMPLE
 //! deviation, `stddev_samp`, over `n - 1`.
 
+use crate::support::harness::housing;
 use brightfield_engine::semantic::TypeSourceSpec;
 use brightfield_shell::column_header::{format_value, GridDensity};
 use brightfield_shell::data_file::OpenOptions;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::NodeView;
 use brightfield_shell::window::{Boot, MeridianApp};
-
-/// The committed table every window here opens over.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 /// The window the grid view's contract was measured in.
 const SCREEN: (f32, f32) = (1440.0, 900.0);

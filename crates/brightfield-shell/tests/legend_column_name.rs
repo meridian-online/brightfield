@@ -12,6 +12,7 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::compose;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
     block_width, draw_below_block, draw_right, max_right_band_width, ramp_strip_colours,
@@ -52,11 +53,6 @@ fn page_of(values: &[f64], column: &str, fill: &str, attrs: &str) -> String {
     format!(
         "data:\n  t:\n{rows}plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: {fill}\n  - legend: color\nwidth: 420\nheight: 300\n{attrs}"
     )
-}
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
 }
 
 /// One thing the legend painted.

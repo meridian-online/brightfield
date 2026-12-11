@@ -22,6 +22,7 @@
 
 use crate::support::gpu_jitter;
 
+use crate::support::harness::key_down as key_event;
 use brightfield_render::axis::compute_ticks;
 use brightfield_render::channel::Channel;
 use brightfield_render::text::LABEL_SIZE;
@@ -46,16 +47,6 @@ use egui_kittest::{Harness, SnapshotOptions};
 // ---------------------------------------------------------------------------
 // The list alone.
 // ---------------------------------------------------------------------------
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 fn text(typed: &str) -> egui::Event {
     egui::Event::Text(typed.to_string())

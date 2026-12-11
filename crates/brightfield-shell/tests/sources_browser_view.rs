@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button as button_at, runner};
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::open_queue::OpenRequest;
-use brightfield_shell::run::Runner;
 use brightfield_shell::sources_browser::{Browser, Disk, Effect, Pane, Place, ProposedJoin};
 use brightfield_shell::sources_browser_view::{
     self as view, Page, Previews, ProposeJoins, ReadPage, Sheet, Shown,
@@ -110,15 +110,6 @@ fn press_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers,
-    }
-}
-
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
     }
 }
 
@@ -518,10 +509,6 @@ fn it_takes_the_window_theme() {
 // ---------------------------------------------------------------------------
 // The window around the browser.
 // ---------------------------------------------------------------------------
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// **A folder's preview leaves the trust store as it was**: dovetail's sample pass reads a scratch
 /// Protocol of the folder made in the system's temporary folder and taken away again, which is

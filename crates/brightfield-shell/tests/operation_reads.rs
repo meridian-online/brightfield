@@ -7,21 +7,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_engine::FileReader;
 use brightfield_shell::data_file;
 use brightfield_shell::data_grid::{use_own_preview_gate_on_this_thread, PREVIEW_ROWS};
 use brightfield_shell::operation::{self, StepRequest};
 use brightfield_shell::operation_ui::draft::draft_model;
 use brightfield_shell::operation_ui::reads::DraftReads;
-use brightfield_shell::run::Runner;
 use brightfield_shell::typed_sql::TypedSource;
 
 /// The table the sample's load makes.
 const ROOT: &str = "california_housing_sample";
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

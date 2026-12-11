@@ -29,6 +29,7 @@
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
 //! --test gpu workflow_graph_baseline::`.
 
+use crate::support::harness::{click_at, housing};
 use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::graph::AssetKind;
 use brightfield_shell::capture::capture_png_at;
@@ -42,13 +43,6 @@ const SCALE: f32 = 1.0;
 /// The window this pair is committed at, per the milestone's condition on the
 /// first screen's composition.
 const WINDOW: (f32, f32) = (1440.0, 900.0);
-
-/// The committed table this file's window is opened over: California
-/// Housing, the fixture `tests/navigator_spine.rs`'s own `housing` opens.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 /// A boot over [`housing`], as the front door's picker and
 /// `brightfield-shot --spec table.csv` both build it.
@@ -121,20 +115,6 @@ fn chip_pos(app: &MeridianApp) -> egui::Pos2 {
         })
         .rect
         .center()
-}
-
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
 }
 
 /// The probe, driven through one click on the graph chip — the window the

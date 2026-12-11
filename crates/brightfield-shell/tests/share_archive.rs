@@ -11,8 +11,9 @@ use brightfield_shell::discovery::MODEL_FILE;
 use brightfield_shell::protocol_archive::{self, Limits};
 
 const SOURCES_FILE: &str = ".sources.json";
+use crate::support::harness::runner;
 use brightfield_shell::protocol_panels::{load_shipped, OpenProblem};
-use brightfield_shell::run::{Run, Runner};
+use brightfield_shell::run::Run;
 use brightfield_shell::share_protocol::{
     write_archive, write_archive_within, RESULTS_DIR, SEED_LIMIT,
 };
@@ -39,10 +40,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 fn run_protocol(dir: &Path) {

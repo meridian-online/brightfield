@@ -7,8 +7,7 @@
 //! Regenerate the committed PNG baselines on the reference machine with:
 //! `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell mark_options::`
 
-use std::path::PathBuf;
-
+use crate::support::harness::capture_path as scratch;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_png;
@@ -106,12 +105,6 @@ hconcat:
     width: 220
     height: 260
 ";
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
-}
 
 #[test]
 fn mark_options_produce_no_advisory_notes_and_infer_sqrt_radius_scale() {

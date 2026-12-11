@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use crate::support::harness::{button, runner};
 use brightfield_keys::{Altitude, CommandTier, Drives};
 use brightfield_ossie::{Band, DecidedBy, Edit, Model, Role};
 use brightfield_render::model_scene::Selection;
@@ -18,7 +19,6 @@ use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::design::Mode;
 use brightfield_shell::model_inspector::{self, ModelAction, ModelPicker};
 use brightfield_shell::model_pane::{self, Dispatched, ModelPane, ModelView, RESHAPE_VERBS};
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp};
 
 fn scratch() -> &'static Path {
@@ -42,10 +42,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// The retail extract: eight CSVs, and the model written for them.
@@ -142,15 +138,6 @@ fn draw(ctx: &egui::Context, pane: &mut ModelPane, events: Vec<egui::Event>) {
         ..Default::default()
     };
     let _ = ctx.run_ui(raw, |ui| pane.ui(ui, Mode::Light));
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 /// The two frames of a click at `at`: the press, then the release.

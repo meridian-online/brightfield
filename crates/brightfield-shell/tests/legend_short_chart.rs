@@ -15,8 +15,7 @@
 //! Regenerate the photographs with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
 //! brightfield-shell --test gpu legend_short_chart::`.
 
-use std::path::PathBuf;
-
+use crate::support::harness::capture_path as scratch;
 use brightfield_shell::capture::capture_png;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{draw_right, ramp_floor, LegendSpec, RAMP_HEIGHT};
@@ -369,12 +368,6 @@ fn a_chart_taller_than_the_block_draws_the_whole_ramp_where_it_always_did() {
             assert_eq!(foot - top, RAMP_HEIGHT, "{height} {attrs:?}: the ramp");
         }
     }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// The short chart as a booted page, photographed: the structural fact first, so

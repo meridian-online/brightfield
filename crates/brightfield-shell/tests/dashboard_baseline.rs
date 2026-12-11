@@ -62,6 +62,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_render::channel::Channel;
 use brightfield_shell::capture::{capture_png, capture_vello_only};
 use brightfield_shell::dashboard::{self, ChosenBy, Dashboard, Omission};
@@ -295,14 +296,6 @@ fn assert_site_readings(dash: &Dashboard) {
         "a column was left out of this dashboard: {:?}",
         dash.omitted()
     );
-}
-
-/// Where the capture's intermediate PNG goes. Under the target dir, already
-/// git-ignored, so a concurrent test cannot race this one on a path.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// **The tile choice, as a table**: which kind each column of the fixture was

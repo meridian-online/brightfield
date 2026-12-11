@@ -16,6 +16,7 @@
 //! spec asking for nothing, since a fixture whose default is the setting asked
 //! for would pass without the key being read.
 
+use crate::support::harness::said;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
 use brightfield_render::axis::compute_ticks;
@@ -121,11 +122,6 @@ fn compose_from(template: &str, attrs: &str) -> Composed {
         .expect("the spec loads")
         .present()
         .expect("the spec composes")
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 // ---------------------------------------------------------------------------

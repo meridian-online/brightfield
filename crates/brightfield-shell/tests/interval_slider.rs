@@ -29,6 +29,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::screen;
 use brightfield_engine::RecordBatch;
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
@@ -52,12 +53,6 @@ fn live_window(path: &Path) -> MeridianApp {
     boot.live = Some(live);
     boot.spec_path = Some(path.to_path_buf());
     MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-}
-
-/// The window rect every frame here is run at — big enough that the rail is
-/// laid out rather than collapsed.
-fn screen() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))
 }
 
 /// Run one frame with `events`.

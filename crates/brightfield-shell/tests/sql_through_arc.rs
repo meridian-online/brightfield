@@ -6,16 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::runner;
 use brightfield_shell::operation::{recognise, record_sql, Recognised};
-use brightfield_shell::run::Runner;
 use brightfield_shell::{data_file, starts};
 
 const BY_AGE: &str = "select house_age, count(*) as n\nfrom california_housing\ngroup by house_age";
 const STEP: &str = "california_housing_sql_by_house_age";
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

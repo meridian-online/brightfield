@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::support::harness::{button as button_at, command, press};
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::run::Runner;
@@ -57,32 +58,6 @@ fn housing_copy(name: &str) -> PathBuf {
     )
     .expect("the housing sample copies");
     csv
-}
-
-fn command() -> egui::Modifiers {
-    egui::Modifiers {
-        command: true,
-        ..Default::default()
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    }
-}
-
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// One headless window holding the one-source Protocol made of a copy of the housing sample.

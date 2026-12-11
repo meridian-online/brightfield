@@ -7,11 +7,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::support::harness::runner;
 use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
 use brightfield_engine::SemanticType;
 use brightfield_shell::column_record;
 use brightfield_shell::data_file::{self, Opened};
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{names_a_data_file, Boot};
 
 fn scratch() -> &'static Path {
@@ -35,10 +35,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 fn input(name: &str) -> PathBuf {

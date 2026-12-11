@@ -10,10 +10,11 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::{about, compose, painted};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, SequentialScheme};
 use brightfield_shell::legend::{diverging_strip_colours, LegendSpec};
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::Composed;
 use kurbo::{Affine, Circle};
 use meridian_design::colour::Rgba;
 use meridian_design::viz::{DIVERGING_BLUE_ARM, DIVERGING_MID_LIGHT, DIVERGING_RED_ARM};
@@ -32,11 +33,6 @@ fn spec(values: &[f64], attrs: &str) -> String {
     )
 }
 
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
-
 /// A colour as the scene encodes it, by drawing one circle in it.
 fn packed(colour: [f32; 4]) -> u32 {
     let mut scene = Scene::new();
@@ -50,11 +46,6 @@ fn packed(colour: [f32; 4]) -> u32 {
     let words: Vec<u32> = scene.encoding().draw_data.to_vec();
     assert_eq!(words.len(), 1, "one solid fill encodes one colour word");
     words[0]
-}
-
-/// The colour words the whole composed scene paints.
-fn painted(composed: &Composed) -> Vec<u32> {
-    composed.scene.encoding().draw_data.to_vec()
 }
 
 fn rgba(c: Rgba) -> [f32; 4] {
@@ -338,17 +329,6 @@ fn the_pair_beside_a_scheme_draws_the_themes_diverging_ramp() {
         &design_stops(),
         "the pair draws the design system's ramp, not viridis"
     );
-}
-
-/// What the page is told about `key`, as it words it.
-fn about(composed: &Composed, key: &str) -> Vec<String> {
-    composed
-        .diagnostics
-        .diagnostics
-        .iter()
-        .filter(|d| d.wire_name == key)
-        .map(ToString::to_string)
-        .collect()
 }
 
 /// **AC5.** A `colorScale` brightfield does not draw, `symlog` say, draws the

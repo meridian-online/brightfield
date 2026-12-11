@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_png;
@@ -24,12 +25,6 @@ const SCALE: f32 = 1.0;
 
 fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/geo-quantile.yaml")
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// The eight regions fall two to a step, and the legend is the four blocks.

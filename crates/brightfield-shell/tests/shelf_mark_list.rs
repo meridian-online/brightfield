@@ -18,6 +18,7 @@
 
 use std::collections::HashSet;
 
+use crate::support::harness::{button, housing, key_down};
 use brightfield_engine::ColumnProfile;
 use brightfield_protocol::chart_text::write_chart_edit;
 use brightfield_shell::app::CHART;
@@ -36,11 +37,6 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use brightfield_workbench::arrangement;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::PaneKey;
-
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 fn col(name: &str, type_name: &str) -> ColumnProfile {
     ColumnProfile {
@@ -72,25 +68,6 @@ fn find_mark(marks: &[ListMark], kind: MarkKind) -> &ListMark {
         .iter()
         .find(|m| m.kind == kind)
         .unwrap_or_else(|| panic!("{} missing from offer_marks", kind.wire_name()))
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 struct Window {

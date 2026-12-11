@@ -39,6 +39,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_sql::ir::ScalarValue;
 
+use crate::support::harness::{button, example};
 use image::RgbaImage;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -173,12 +174,6 @@ fn row_rules(img: &RgbaImage, x_end: u32) -> Vec<f64> {
 // The fixture and its gestures
 // ---------------------------------------------------------------------------
 
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
-}
-
 /// The whole window over an example, live, with a real DuckDB session behind
 /// it and one settled frame drawn.
 fn window(name: &str, ctx: &egui::Context) -> MeridianApp {
@@ -222,15 +217,6 @@ fn at(app: &MeridianApp, plot: usize, fraction: f32) -> egui::Pos2 {
         raster.min.x + rect.x as f32 + rect.width as f32 * fraction,
         raster.min.y + rect.y as f32 + rect.height as f32 * 0.5,
     )
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// Press at `from` and drag to `to` WITHOUT releasing — the frames a gesture

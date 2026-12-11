@@ -21,6 +21,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_shell::app::{GridLayout, CHART};
 use brightfield_shell::capture::capture_png_staged;
 use brightfield_shell::design::Mode;
@@ -35,12 +36,6 @@ const SCALE: f32 = 1.0;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

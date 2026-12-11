@@ -10,6 +10,7 @@
 //! alone (the spec and the text it writes), and the window (the chart it draws,
 //! the status band, the unsaved mark, the file Save writes).
 
+use crate::support::harness::{button, key_down as key_event};
 use brightfield_protocol::{write_chart_edit, ChartTextRefusal};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
@@ -34,16 +35,6 @@ use brightfield_workbench::PaneKey;
 // ---------------------------------------------------------------------------
 // The list alone.
 // ---------------------------------------------------------------------------
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 fn channels() -> ShelfChannels {
     ShelfChannels {
@@ -291,15 +282,6 @@ impl Stage {
             );
         });
         drawn.expect("the list drew")
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

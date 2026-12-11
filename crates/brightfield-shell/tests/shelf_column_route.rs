@@ -15,6 +15,7 @@
 
 use crate::support::agent_protocol;
 
+use crate::support::harness::{button, key_down};
 use brightfield_keys::{registry, VerbStatus};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
@@ -52,16 +53,6 @@ fn baseline() -> std::path::PathBuf {
         .join(BASELINE_FILE)
 }
 
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
 /// A key pressed with `modifiers` held, as a keyboard brings it.
 fn key_down_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
@@ -70,15 +61,6 @@ fn key_down_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

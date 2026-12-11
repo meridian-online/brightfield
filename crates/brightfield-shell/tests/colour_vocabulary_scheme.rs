@@ -10,12 +10,13 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::{compose, painted};
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, SequentialScheme};
 use brightfield_shell::legend::LegendSpec;
-use brightfield_shell::pipeline::{compose_spec_str, Composed, LiveDashboard};
+use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::SpecValue;
 use brightfield_sql::ir::ScalarValue;
@@ -55,11 +56,6 @@ fn dot(fill: &str) -> String {
     format!("  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    fill: {fill}\n")
 }
 
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
-
 /// The stops of the plot's fill scale, when it is a ramp.
 fn fill_stops(composed: &Composed, plot: usize) -> Option<Vec<[f32; 4]>> {
     match composed.plots[plot].scales.get(Channel::Fill) {
@@ -89,11 +85,6 @@ fn packed(colour: Color) -> u32 {
     let words: Vec<u32> = scene.encoding().draw_data.to_vec();
     assert_eq!(words.len(), 1, "one solid fill encodes one colour word");
     words[0]
-}
-
-/// The colour words the whole composed scene paints.
-fn painted(composed: &Composed) -> Vec<u32> {
-    composed.scene.encoding().draw_data.to_vec()
 }
 
 /// The colour word a value takes along `scheme`'s ramp over `[min, max]`.

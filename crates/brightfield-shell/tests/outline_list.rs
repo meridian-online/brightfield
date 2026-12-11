@@ -33,6 +33,7 @@ use crate::support::gpu_jitter;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use crate::support::harness::{housing, near};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
@@ -73,10 +74,6 @@ const ORANGE: usize = 5;
 // ---------------------------------------------------------------------------
 // The fixture: the table a data file opens as, and the channels the tile takes.
 // ---------------------------------------------------------------------------
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 fn open() -> data_file::OpenedFile {
     let path = housing();
@@ -321,10 +318,6 @@ fn search(list: &mut ColumnList, word: &str) -> Vec<ListReport> {
 
 fn moved(name: &str) -> ListReport {
     ListReport::Moved(name.to_string())
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 0.01
 }
 
 fn categorical(mode: Mode, slot: usize) -> egui::Color32 {

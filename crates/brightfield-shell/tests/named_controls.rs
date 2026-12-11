@@ -53,6 +53,7 @@
 //! The front door is not the first screen this file reads: it draws before a
 //! file is open, and its cards and rows are its own tests' subject.
 
+use crate::support::harness::click_at;
 use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::GRAPH_CHIP_HINT;
@@ -205,20 +206,6 @@ impl Live {
                 panic!("no control is named {name:?}; the list names {names:?}")
             })
     }
-}
-
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
 }
 
 /// The text of each galley the frame painted, tooltips included.

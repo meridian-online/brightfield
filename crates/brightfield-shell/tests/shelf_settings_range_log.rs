@@ -7,6 +7,7 @@
 //! The shelf's range row refuses the same ends as they are typed, in
 //! `shelf_settings_range.rs`.
 
+use crate::support::harness::said;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
@@ -50,11 +51,6 @@ fn log_ends(composed: &Composed) -> (f64, f64) {
         } => (*domain_min, *domain_max),
         other => panic!("x was not drawn as a log scale: {other:?}"),
     }
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 /// **AC6.** The draw leaves ends through zero on a log axis, so the axis runs over

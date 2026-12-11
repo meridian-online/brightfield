@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::{button, runner};
 use brightfield_ossie::{Band, DecidedBy, Edit, ListRow, Model, Role};
 use brightfield_render::model_scene::Selection;
 use brightfield_shell::data_file::{self, Opened};
@@ -23,7 +24,6 @@ use brightfield_shell::discovery::{Discovery, Pass};
 use brightfield_shell::model_inspector::ModelAction;
 use brightfield_shell::model_pane::{Dispatched, ModelPane, ModelView, FILE_PAUSE_MS};
 use brightfield_shell::own_files::OwnProtocol;
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp};
 
 fn scratch() -> &'static Path {
@@ -47,10 +47,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// The retail extract: eight CSVs, and the model written for them.
@@ -132,15 +128,6 @@ fn card_band(pane: &ModelPane, dataset: &str) -> Option<Band> {
         .iter()
         .find(|c| c.dataset == dataset)
         .map(|c| c.band)
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 fn key(key: egui::Key) -> egui::Event {

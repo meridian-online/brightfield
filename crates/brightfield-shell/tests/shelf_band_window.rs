@@ -12,6 +12,7 @@
 //! record, the panes' rects, the model the Outline reads its list from — and
 //! not a field a key wrote.
 
+use crate::support::harness::{button, housing, key_down};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::app::{PaneViews, CHART};
 use brightfield_shell::capture::capture_png;
@@ -23,34 +24,9 @@ use brightfield_shell::window::{Boot, CanvasPane, MeridianApp};
 use brightfield_workbench::channel::{ShelfChannel, BAND_HEIGHT};
 use brightfield_workbench::{PaneKey, RunState};
 
-/// The housing sample every window criterion opens.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
 /// A letter as a keyboard brings it: the key press, then the text it makes.
 fn letter(key: egui::Key, text: &str) -> Vec<egui::Event> {
     vec![key_down(key), egui::Event::Text(text.to_owned())]
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 /// One headless window over the housing sample.

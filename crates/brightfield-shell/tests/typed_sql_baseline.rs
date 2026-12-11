@@ -24,6 +24,7 @@ use brightfield_shell::starts;
 use brightfield_shell::window::{Boot, MeridianApp};
 
 use crate::support::gpu_jitter;
+use crate::support::harness::press;
 
 /// The window's size: the accepted frame's.
 const WINDOW: (f32, f32) = (1440.0, 900.0);
@@ -54,16 +55,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
     }
 }
 

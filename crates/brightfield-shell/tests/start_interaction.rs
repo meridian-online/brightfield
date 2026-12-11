@@ -62,6 +62,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::button as button_at;
 use brightfield_engine::{Session, SqlPredicate};
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::LiveDashboard;
@@ -317,16 +318,6 @@ impl Window {
         self.run(vec![vec![egui::Event::PointerMoved(end)]]);
         self.run(vec![vec![button_at(end, false)]]);
         self.settle();
-    }
-}
-
-/// A primary-button press or release at `pos`.
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
     }
 }
 

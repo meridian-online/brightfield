@@ -30,8 +30,7 @@
 
 use crate::support::gpu_jitter;
 
-use std::path::PathBuf;
-
+use crate::support::harness::{housing, near};
 use brightfield_engine::{ColumnProfile, ProfileOutcome};
 use brightfield_keys::registry::{registry, BindingContext};
 use brightfield_render::channel::Channel;
@@ -88,10 +87,6 @@ const SLOTS: [(ShelfChannel, usize); 4] = [
 // ---------------------------------------------------------------------------
 // The fixture: the generated map, as a data file opens it.
 // ---------------------------------------------------------------------------
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 struct Opened {
     file: OpenedFile,
@@ -309,10 +304,6 @@ fn key_event(key: egui::Key) -> egui::Event {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 0.01
 }
 
 /// A design-system token as the colour the band paints it in.

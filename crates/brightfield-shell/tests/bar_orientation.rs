@@ -17,15 +17,9 @@
 //! cause is the harness, not the renderer, and the test says so instead of
 //! quietly passing.
 
+use crate::support::harness::example;
 use brightfield_shell::capture::capture_vello_only;
 use brightfield_shell::pipeline::compose_spec;
-use std::path::PathBuf;
-
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
-}
 
 /// The mark colour a bar takes when nothing binds a colour channel — Harbour
 /// slot 1, read from the token layer so a palette bump moves the expectation

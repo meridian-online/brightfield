@@ -12,10 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::{OpenQueue, OpenRequest};
-use brightfield_shell::run::Runner;
 use brightfield_shell::starts;
 use brightfield_shell::startup;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -67,10 +67,6 @@ fn housing_copy(name: &str) -> PathBuf {
 
 fn protocol_dir(name: &str) -> PathBuf {
     scratch().join("protocols").join(name)
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// One headless window and what its frames have sent the operating system.

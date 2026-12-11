@@ -6,11 +6,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::{button as button_at, runner};
 use brightfield_shell::design::Mode;
 use brightfield_shell::model_inspector::ModelAction;
 use brightfield_shell::model_pane::ModelPane;
 use brightfield_shell::protocol::{SpineRole, SpineRow, MODEL_STEP};
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::arrangement;
 
@@ -35,10 +35,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// The retail extract: eight CSVs, and the model written for them, whose joins the spine leads
@@ -252,15 +248,6 @@ fn a_model_with_no_join_still_lists_the_model_step() {
     assert_eq!(model, vec![rows.len() - 1], "{rows:?}");
     assert_eq!(rows.last().unwrap().kind, "model \u{b7} 0 joins");
     win.frame(Vec::new());
-}
-
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 impl Window {

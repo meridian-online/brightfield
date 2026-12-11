@@ -6,6 +6,7 @@
 pub mod agent_protocol;
 pub mod gpu_jitter;
 pub mod hand_written;
+pub mod harness;
 pub mod http_stub;
 pub mod operations;
 pub mod orders_protocol;

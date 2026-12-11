@@ -14,6 +14,7 @@
 
 use crate::support::gpu_jitter;
 
+use crate::support::harness::key_down as key_event;
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::Projection;
 use brightfield_render::past_ends::{EndCounts, PastEnds};
@@ -33,16 +34,6 @@ use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::chrome;
 use egui_kittest::{Harness, SnapshotOptions};
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 fn typed(text: &str) -> egui::Event {
     egui::Event::Text(text.to_string())

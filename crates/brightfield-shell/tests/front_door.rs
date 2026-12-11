@@ -385,20 +385,6 @@ fn returning_recents() -> [(&'static str, &'static str, RunState, u64); 3] {
     ]
 }
 
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
-}
-
 /// One frame's worth of the `open-home` keystroke, cmd-shift-h. `command` and
 /// `shift` are what `consume_key`'s logical match reads — mac_cmd/ctrl are
 /// platform detail the pattern ignores — so this fires the same on every
@@ -2866,6 +2852,7 @@ fn going_home_returns_to_the_door_but_keeps_the_session() {
 // `UPDATE_SNAPSHOTS=1` workflow. It lives here rather than there because the
 // door and its gallery are this file's subject.
 
+use crate::support::harness::{capture_path as scratch, click_at};
 use brightfield_shell::capture::{capture_png_at, capture_png_at_with_layout, thumbnail};
 
 /// The size the front door is photographed at: the default window geometry,
@@ -2874,14 +2861,6 @@ use brightfield_shell::capture::{capture_png_at, capture_png_at_with_layout, thu
 /// the explicit-size capture entry point exists for (an empty boot's content
 /// self-measures a few tens of points).
 const DOOR_SIZE: (f32, f32) = (1280.0, 820.0);
-
-/// Where a capture's intermediate PNG goes: per-name, under the target dir,
-/// as `surfaces.rs` does it.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
-}
 
 fn read_rgba(path: &PathBuf) -> image::RgbaImage {
     image::open(path)

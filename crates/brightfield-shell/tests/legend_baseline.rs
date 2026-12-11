@@ -21,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_engine::ProfileOutcome;
 use brightfield_shell::capture::capture_png;
 use brightfield_shell::data_file;
@@ -45,12 +46,6 @@ const PIVOT: i64 = 18;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/point_map_baseline.csv")
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// Whether `legend` is the scale [`coloured_hero`] puts on the hero: a sequential

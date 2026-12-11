@@ -85,15 +85,11 @@ fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
     );
     row
 }
+use crate::support::harness::screen;
 use brightfield_workbench::{Item, PaneKey};
 use operations::{runner, OpWindow};
 
 const DASHBOARD: &str = "../../examples/dashboard.yaml";
-
-/// The window rect every frame here runs at.
-fn screen() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))
-}
 
 /// Run one frame with no input.
 fn frame(app: &mut MeridianApp, ctx: &egui::Context) {

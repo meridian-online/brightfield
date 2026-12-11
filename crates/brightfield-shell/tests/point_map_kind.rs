@@ -42,6 +42,7 @@ use brightfield_spec::{
 use brightfield_sql::ir::ScalarValue;
 use brightfield_workbench::registry::{ChartKind, Field, FieldSlot, FieldType};
 
+use crate::support::harness::{button, screen};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -403,10 +404,6 @@ fn two_tile_document() -> String {
     out
 }
 
-fn screen() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))
-}
-
 fn gesture_frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {
     let raw = egui::RawInput {
         screen_rect: Some(screen()),
@@ -441,15 +438,6 @@ fn at(app: &MeridianApp, plot: usize, fx: f64, fy: f64) -> egui::Pos2 {
     let x = p.rect.x + l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * fx;
     let y = p.rect.y + l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy;
     egui::pos2(raster.min.x + x as f32, raster.min.y + y as f32)
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// Press at one corner, move to the opposite one, release.

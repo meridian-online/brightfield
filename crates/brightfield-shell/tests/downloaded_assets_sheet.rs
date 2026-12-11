@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_shell::asset_confirm::AssetConfirmAction;
 use brightfield_shell::design::Mode;
 use brightfield_shell::downloaded_assets::{
     visible_runtime_bytes, visible_runtime_items, DownloadedAssetsAction,
 };
 use brightfield_shell::edition::Edition;
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp, OPEN_DOWNLOADED_ASSETS};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -31,10 +31,6 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// Serialises tests in this binary because each sets `ARCFORM_*` environment
 /// variables inherited by child `arc` processes.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 fn config_root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();

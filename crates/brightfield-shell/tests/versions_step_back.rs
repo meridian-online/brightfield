@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::support::harness::housing;
 use brightfield_protocol::chart_history::LocalHistory;
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::app::VERSION_REFUSED;
@@ -54,10 +55,6 @@ const RAIL_HEIGHT: f32 = 236.0;
 /// The words the status band says while the version saved at 14:02 is drawn.
 const SHOWING: &str = "showing the version saved at 14:02 \u{b7} Enter steps back to it as an \
                        unsaved edit \u{b7} Esc returns to now";
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

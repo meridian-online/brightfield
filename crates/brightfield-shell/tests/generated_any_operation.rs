@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button, runner};
 use brightfield_engine::{preview_first_page, FileReader, RecordBatch};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::data_file;
@@ -20,16 +21,11 @@ use brightfield_shell::generated::{
 };
 use brightfield_shell::operation::{self, StepRequest};
 use brightfield_shell::protocol::SpineRole;
-use brightfield_shell::run::Runner;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 
 /// The table the sample's load makes.
 const ROOT: &str = "california_housing_sample";
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);
@@ -235,15 +231,6 @@ fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
             }
         }
         _ => {}
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

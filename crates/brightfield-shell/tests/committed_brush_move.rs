@@ -30,6 +30,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_sql::ir::ScalarValue;
 use brightfield_workbench::arrangement;
 
+use crate::support::harness::button;
 use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
@@ -84,15 +85,6 @@ fn frame(
     let mut input = raw.clone();
     input.events = events;
     let _ = ctx.run_ui(input, |ui| app.draw(ui));
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// A plain sweep: press at `from`, move to `to`, release — the draw path as

@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_ossie::{CombinationKind, DecidedBy, Edit, Model, Role};
 use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::discovery::{
@@ -96,10 +97,6 @@ fn stand_in_without_model_lists_unclear_tables() {
     let customers = &model.datasets[0];
     let fields: Vec<&str> = customers.fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(fields, ["id", "name"]);
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// Held around each open that makes a Protocol folder.

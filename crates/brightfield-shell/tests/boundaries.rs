@@ -6,13 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::runner;
 use brightfield_shell::boundaries::{add_countries, Added, COUNTRIES, COUNTRY_NAMES};
 use brightfield_shell::operation::record_sql;
-use brightfield_shell::run::{arc_with_args, Runner};
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
+use brightfield_shell::run::arc_with_args;
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

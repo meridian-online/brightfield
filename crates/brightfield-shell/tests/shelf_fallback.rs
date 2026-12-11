@@ -18,6 +18,7 @@
 
 use crate::support::gpu_jitter;
 
+use crate::support::harness::{button, housing, key_down};
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::{self, Mode};
@@ -50,30 +51,6 @@ const NARROW: f32 = 450.0;
 /// How near two edges must be to be the same edge: egui lays a card out on the
 /// pixel grid, so an edge can sit half a point off the cell it hangs from.
 const EDGE: f32 = 0.51;
-
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= EDGE

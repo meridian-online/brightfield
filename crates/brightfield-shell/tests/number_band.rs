@@ -11,10 +11,11 @@
 //! Vello renderer the window and the exports share, and read the diagnostics
 //! the page is handed.
 
+use crate::support::harness::compose;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_render::VelloRenderer;
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::Composed;
 use image::RgbaImage;
 
 /// Twelve months, written out of order, each with a value of its own.
@@ -54,11 +55,6 @@ plot:
 width: 640
 height: 400
 ";
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
 
 fn raster(composed: &Composed) -> RgbaImage {
     let (w, h) = (composed.width, composed.height);

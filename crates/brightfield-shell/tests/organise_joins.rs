@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::{key_down, runner};
 use brightfield_ossie::{DecidedBy, Model};
 use brightfield_shell::design::Mode;
-use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::PaneKey;
 
@@ -36,10 +36,6 @@ fn scratch() -> &'static Path {
     })
 }
 
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
 /// The retail extract: eight CSVs, and the model written for them, with six likely joins
 /// discovery found, one possible join waiting on the analyst, and categories folded into
 /// products by the only join between them.
@@ -54,16 +50,6 @@ const PROPOSAL: &str = "customer_segments_customers";
 const FOLDING: &str = "products_categories";
 /// A likely join discovery found, already the model's.
 const LIKELY: &str = "transactions_customers";
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
 
 /// One headless window over a Protocol.
 struct Window {

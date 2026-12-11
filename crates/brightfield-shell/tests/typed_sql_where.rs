@@ -11,10 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{press, runner};
 use brightfield_engine::RowsView;
 use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
 use brightfield_shell::design::Mode;
-use brightfield_shell::run::Runner;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -22,10 +22,6 @@ use brightfield_shell::window::{Boot, MeridianApp};
 const FILTER: &str = "select * from california_housing where house_age > 28";
 const BY_AGE: &str = "select house_age, count(*) as n\nfrom california_housing\ngroup by house_age";
 const STEP: &str = "california_housing_sql_by_house_age";
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own. The window over it hands back a
 /// [`Removed`] for it, so the directory lasts as long as that does.
@@ -52,16 +48,6 @@ struct Removed(PathBuf);
 impl Drop for Removed {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
     }
 }
 

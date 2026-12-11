@@ -11,6 +11,7 @@
 //! every sentence the panel is checked for is read from arc's own
 //! `operation describe` rather than written down here.
 
+use crate::support::harness::{button, collect_text, runner};
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
 use brightfield_shell::grid_foot::FootField;
@@ -27,10 +28,6 @@ fn data(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
 fn press(key: egui::Key) -> egui::Event {
     egui::Event::Key {
         key,
@@ -38,27 +35,6 @@ fn press(key: egui::Key) -> egui::Event {
         pressed: true,
         repeat: false,
         modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-    match shape {
-        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text(shape, out);
-            }
-        }
-        _ => {}
     }
 }
 

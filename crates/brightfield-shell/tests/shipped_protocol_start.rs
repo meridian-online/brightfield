@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::run::Runner;
@@ -48,10 +49,6 @@ fn datasets_into_scratch(test: &str) -> MutexGuard<'static, ()> {
     std::fs::create_dir_all(&dir).expect("a scratch config directory");
     std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &dir);
     held
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 #[cfg(unix)]
