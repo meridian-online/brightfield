@@ -1232,6 +1232,74 @@ fn protocol_fields(
     BTreeMap::new()
 }
 
+/// Where the record of the columns of the file at `path` is kept, as the open reads it
+/// ([`settled`]): the package and the resource in it. A Protocol's grid copy is recorded on the
+/// resource its stem names, in whichever of the Protocol's packages holds it; a lone file in
+/// its own record under [`crate::column_record::flat_record_path`].
+///
+/// # Errors
+///
+/// A grid copy no package of its Protocol names, or a lone file whose path cannot be resolved.
+pub fn record_location(path: &Path) -> Result<(PathBuf, String), String> {
+    let Some(protocol) = grid_folder_protocol(path) else {
+        return Ok((
+            crate::column_record::flat_record_path(path)?,
+            SOURCE.to_string(),
+        ));
+    };
+    let resource = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut packages: Vec<PathBuf> = std::fs::read_dir(protocol.join("packages"))
+        .map_err(|e| format!("{}: {e}", protocol.join("packages").display()))?
+        .flatten()
+        .map(|e| e.path().join("datapackage.json"))
+        .filter(|p| p.is_file())
+        .collect();
+    packages.sort();
+    for package in packages {
+        if crate::column_record::read_record(&package, &resource)?.is_some() {
+            return Ok((package, resource));
+        }
+    }
+    Err(format!(
+        "{}: no package of its Protocol records the table {resource}",
+        path.display()
+    ))
+}
+
+/// Record `prefer` as the analyst's preferred format of `column` of the file at `path`, in the
+/// record the next open of the file reads ([`record_location`]). Everything else the record holds
+/// is left as it was.
+///
+/// # Errors
+///
+/// The record cannot be found, read or written.
+pub fn set_preference(
+    path: &Path,
+    column: &str,
+    prefer: crate::column_record::Prefer,
+) -> Result<(), String> {
+    let (package, resource) = record_location(path)?;
+    let mut record = crate::column_record::read_record(&package, &resource)?.unwrap_or_default();
+    record.fields.entry(column.to_string()).or_default().prefer = prefer;
+    crate::column_record::write_record(&package, &resource, &record)
+}
+
+/// What the record of the file at `path` prefers for `column`: empty when it records none, or
+/// the record cannot be found or read.
+#[must_use]
+pub fn preference_of(path: &Path, column: &str) -> crate::column_record::Prefer {
+    record_location(path)
+        .and_then(|(package, resource)| crate::column_record::read_record(&package, &resource))
+        .ok()
+        .flatten()
+        .and_then(|mut record| record.fields.remove(column))
+        .map(|field| field.prefer)
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // Opening anything the door accepts
 // ---------------------------------------------------------------------------
@@ -1424,6 +1492,20 @@ pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<Opened
         ));
     };
     let rows = crate::own_files::grid_copy(protocol, &table.name)?;
+    open_grid_copy(&rows, protocol)
+}
+
+/// The grid and dashboard of `rows`, the grid copy of `protocol`'s one table already written,
+/// opened as [`open_one_table`] opens it without writing the copy again: how the window shows a
+/// change to the copy's record, which the copy's values do not depend on.
+///
+/// # Errors
+///
+/// The reason when the open fails.
+pub fn open_grid_copy(
+    rows: &Path,
+    protocol: &crate::own_files::OwnProtocol,
+) -> Result<OpenedFile, String> {
     let options = OpenOptions {
         countries: crate::boundaries::backdrop_copy(&protocol.dir),
         ..OpenOptions::default()

@@ -1728,13 +1728,25 @@ impl MeridianApp {
             }
             return;
         }
+        self.open_keeping_grid(ctx, &path);
+    }
+
+    /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale
+    /// and the open document's id, as a reload does.
+    pub(super) fn open_keeping_grid(&mut self, ctx: &egui::Context, file: &std::path::Path) {
+        self.keeping_grid(|app| app.open_data_file(ctx, &file.to_string_lossy()));
+    }
+
+    /// Run `open`, which opens a document in place of this one, and put the grid's layout, sort
+    /// and scale and the open document's id back as they were before it.
+    pub(super) fn keeping_grid(&mut self, open: impl FnOnce(&mut Self)) {
         let preserved = (
             self.grid_layout,
             self.grid_sort,
             self.grid_scale,
             self.open_doc_id.clone(),
         );
-        self.open_data_file(ctx, &path.to_string_lossy());
+        open(self);
         self.grid_layout = preserved.0;
         self.grid_sort = preserved.1;
         self.grid_scale = preserved.2;

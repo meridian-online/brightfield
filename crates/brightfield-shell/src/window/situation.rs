@@ -1,7 +1,7 @@
 //! What the window tells the command registry: the situation a command's
 //! declared needs are read against and whether a command can act on it, and
 //! the commands the inspector's Column section lists for a selected column,
-//! retyping it among them.
+//! retyping it and choosing its format among them.
 
 use std::path::PathBuf;
 
@@ -10,11 +10,21 @@ use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::inspector::RetypeHandle;
 
-use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
+use super::{hero_shelf_channels, CanvasHolds, MeridianApp, OneSourceOpenKind};
 
 /// What retype says when it is chosen over rows the model pane opened with no
 /// column selected.
 pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
+
+/// What a toast says when a format is chosen while the window holds edits no file holds (the
+/// dashboard's, the YAML editor's or the model pane's): the file is opened again to show the
+/// format, which would ask to drop them.
+const FORMAT_NEEDS_SAVED_EDITS: &str =
+    "Save or undo the window's unsaved edits, then choose the column's format.";
+
+/// What a toast says when a format is chosen while an open is fetching or the window is closing.
+const FORMAT_NEEDS_A_SETTLED_WINDOW: &str =
+    "The column's format can be chosen once the window has finished what it is doing.";
 
 /// What the inspector's retype row says over a join's rows in the grid, which
 /// are no one table of the model's.
@@ -448,6 +458,150 @@ impl MeridianApp {
         if !holds {
             self.charts.inspector_retype.close();
         }
+    }
+
+    /// The file whose record a column's format is kept in: the file the dashboard reads, where its
+    /// record lasts. `None` while the model pane is behind the grid (its rows are the model's
+    /// table, not that file), while the dashboard reads a table held from a Protocol Brightfield
+    /// did not make or the table a later step makes (a temporary or derived copy, which no lasting
+    /// record is kept for), while a saved chart is open that opening the file again would not
+    /// read back (any but an own-files Protocol's page of its table), or while no file is open. Both the drop-down and the choice it makes ask this, so a choice is
+    /// never taken where no drop-down is offered.
+    fn format_file(&self) -> Option<PathBuf> {
+        let model = &self.protocol.doc.model;
+        // The canvas on a table a later step makes, as the inspector reads it
+        // (`Self::inspected_table`): its rows are not the file's.
+        let on_a_later_table = self
+            .protocol
+            .doc
+            .canvas_holds
+            .node()
+            .is_some_and(|node| model.table() != Some(node));
+        // A saved chart the reopen would not read back: showing a format opens the file again,
+        // which reads only an own-files Protocol's page of its table (its `dashboards/` chart, or
+        // the older `panels/` one), so any other saved chart would give way to another.
+        let spec = self.charts.doc.spec_path.as_deref();
+        let on_a_saved_chart = spec
+            .and_then(|spec| spec.parent()?.file_name()?.to_str())
+            .is_some_and(|folder| {
+                use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR};
+                [CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR].contains(&folder)
+            });
+        let read_back = self.own_protocol.is_some()
+            && model.source().is_some_and(|source| {
+                let absolute = |p: &std::path::Path| std::path::absolute(p).ok();
+                let spec = spec.and_then(absolute);
+                spec.is_some()
+                    && [source.chart_file(), source.older_chart_file()]
+                        .iter()
+                        .any(|page| absolute(page) == spec)
+            });
+        let on_a_chart_not_read_back = on_a_saved_chart && !read_back;
+        if self.model_behind_grid()
+            || self.run_table_copy.is_some()
+            || self.holds_a_moved_node()
+            || on_a_later_table
+            || on_a_chart_not_read_back
+        {
+            return None;
+        }
+        self.data_file_to_reload()
+    }
+
+    /// Declare the format drop-down the inspector's Column section draws for the selected
+    /// column, when a column is selected and [`Self::format_file`] gives a file
+    /// (`a_held_table_offers_no_column_format` in `tests/open_hand_written.rs`).
+    pub(super) fn declare_format_offer(&mut self) {
+        let offer = (|| {
+            let file = self.format_file()?;
+            let column = self.charts.doc.selected_column()?.clone();
+            let fresh = self
+                .charts
+                .format_record
+                .as_ref()
+                .is_some_and(|(f, c, _)| *f == file && *c == column.column);
+            if !fresh {
+                let prefer = crate::data_file::preference_of(&file, &column.column);
+                self.charts.format_record = Some((file, column.column.clone(), prefer));
+            }
+            let (_, _, prefer) = self.charts.format_record.as_ref()?;
+            crate::column_format::offer_for(&column, prefer)
+        })();
+        self.charts.inspector_format.set(offer);
+    }
+
+    /// The format drop-down the inspector's Column section draws. A test hook.
+    #[must_use]
+    pub fn inspector_format(&self) -> &crate::column_format::FormatHandle {
+        &self.charts.inspector_format
+    }
+
+    /// **Keep the format the inspector's format drop-down chose** as the selected column's
+    /// preference, in the record of the file the dashboard reads, then open that file again so
+    /// its tiles, the grid and the tooltip are drawn from the record as it now stands, with the
+    /// column still selected.
+    ///
+    /// Nothing is written when the file cannot be opened again at once: while the window holds
+    /// edits no file holds, the dashboard's, the YAML editor's or the model pane's (opening the
+    /// file again would ask to drop them), while an open is
+    /// fetching, or while the window is closing. A toast says why, so the record never prefers a
+    /// format the window is not drawing.
+    pub(super) fn take_inspector_format(&mut self, ctx: &egui::Context) {
+        let Some((column, kind, format)) = self.charts.inspector_format.take_chosen() else {
+            return;
+        };
+        let Some(file) = self.format_file() else {
+            return;
+        };
+        ctx.request_repaint();
+        let refusal = if self.has_unsaved_work() {
+            Some(FORMAT_NEEDS_SAVED_EDITS)
+        } else if self.fetching.is_some() || self.closing || self.close_after_runs {
+            Some(FORMAT_NEEDS_A_SETTLED_WINDOW)
+        } else {
+            None
+        };
+        if let Some(why) = refusal {
+            self.toasts.push(Toast::new(Severity::Warning, why));
+            return;
+        }
+        let now = crate::data_file::preference_of(&file, &column);
+        let prefer = kind.put(&now, format);
+        // Read again from the file on the next frame, whatever the write did.
+        self.charts.format_record = None;
+        if let Err(e) = crate::data_file::set_preference(&file, &column, prefer) {
+            self.toasts.push(Toast::new(
+                Severity::Error,
+                format!("The format of {column} was not kept: {e}"),
+            ));
+            return;
+        }
+        self.open_for_format(ctx, &file);
+        // The new dashboard selects nothing; the analyst was looking at this column.
+        self.charts.doc.select_column(&column);
+    }
+
+    /// Open `file`, the file the dashboard reads, again after its record changed, as little as
+    /// that needs, keeping the grid's layout, sort and scale: an own-files Protocol's grid copy is
+    /// opened as it is, with no run of the Protocol (its steps, packages and copy are not what
+    /// changed); any other file is opened as Reload opens it.
+    fn open_for_format(&mut self, ctx: &egui::Context, file: &std::path::Path) {
+        // The rails and the inspector's sections stay as the analyst has them: the format was
+        // chosen in the inspector, which a new document's defaults could shut.
+        let rails = (self.collapsed.clone(), self.inspector_open.clone());
+        match self.own_protocol.clone() {
+            None => self.open_keeping_grid(ctx, file),
+            Some(protocol) => match crate::data_file::open_grid_copy(file, &protocol) {
+                Ok(opened) => self.keeping_grid(|app| {
+                    app.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload);
+                }),
+                Err(e) => {
+                    self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e);
+                    return;
+                }
+            },
+        }
+        (self.collapsed, self.inspector_open) = rails;
     }
 
     /// **Make the edits the inspector's retype picker chose**, through the

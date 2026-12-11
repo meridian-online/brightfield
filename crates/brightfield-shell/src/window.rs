@@ -265,6 +265,13 @@ struct ChartView {
     /// selected column of the model's table in the grid
     /// ([`MeridianApp::retype_selected_column`]).
     inspector_retype: RetypeHandle,
+    /// The format drop-down the inspector's Column section draws for the selected column
+    /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
+    inspector_format: crate::column_format::FormatHandle,
+    /// What the record of the file the dashboard reads prefers for a column, read once for the
+    /// file and column selected and kept until another is, or until a format is chosen: the
+    /// format drop-down is declared every frame, and the record is a file.
+    format_record: Option<(PathBuf, String, crate::column_record::Prefer)>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
@@ -1464,6 +1471,7 @@ impl MeridianApp {
         let inspector_inspected = InspectedHandle::default();
         let inspector_commands = CommandsHandle::default();
         let inspector_retype = RetypeHandle::default();
+        let inspector_format = crate::column_format::FormatHandle::default();
         let inspector_sections = SectionHandle::default();
         let mut chart_items = charts.instantiate();
         chart_items.insert(
@@ -1473,6 +1481,7 @@ impl MeridianApp {
                     .with_inspected(inspector_inspected.clone())
                     .with_commands(inspector_commands.clone())
                     .with_retype(inspector_retype.clone())
+                    .with_format(inspector_format.clone())
                     .with_sections(inspector_sections.clone()),
             ),
         );
@@ -1493,6 +1502,8 @@ impl MeridianApp {
                 inspector_inspected,
                 inspector_commands,
                 inspector_retype,
+                inspector_format,
+                format_record: None,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
                 grid_rows_profiles: ColumnProfiles::default(),
@@ -2066,6 +2077,9 @@ impl MeridianApp {
         // assigns it immediately before this call, and the engine is reading
         // those files for the life of the document that just arrived.
         self.fetching = None;
+        // The format drop-down's record is read again for the document that arrived: a reload or
+        // reopen may bring a record changed since it was read.
+        self.charts.format_record = None;
         // A Protocol opening on a worker is dropped the same way: its channel goes with it, and
         // the document the worker builds is dropped on that thread. So is one that landed and
         // waits on the close question: the window has moved on from the question it asked.

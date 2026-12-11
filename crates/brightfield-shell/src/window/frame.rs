@@ -1048,6 +1048,7 @@ impl MeridianApp {
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
+            self.declare_format_offer();
             let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
@@ -2683,6 +2684,9 @@ impl MeridianApp {
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.
         self.take_inspector_retype(&ctx);
+        // A format chosen in the Column section's format drop-down: kept in the column's record, and
+        // the file read again so every surface is drawn from it.
+        self.take_inspector_format(&ctx);
         // Cmd+S, after the panes have drawn: the YAML editor takes the chord while its text holds
         // the keyboard, saves its buffer and raises the window's Save, applied just above, so
         // what reaches here is a press from anywhere else.
