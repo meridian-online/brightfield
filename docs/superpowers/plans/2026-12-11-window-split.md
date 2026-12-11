@@ -206,3 +206,24 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 - Still by hand, from the compiler's messages: a lower-case name used as a value and not called (`.any(is_bare_tab)`), and a name imported for the module that a `use` inside a function already brings in (`Selection` in `situation.rs`, reported as unused).
 
 **Tests.** No test failed. The region targets were `ribbon`, `ribbon_keys`, `keys_answered`, `menu_commands`, `availability`, `remove_step`, `model_inspector`, `overlay_wiring`, `palette_words`, `operation_registry`, `cmd_s_saves_the_protocol`, `grid_cursor`, `versions_panel` and `shelf_undo`.
+
+### Found by moving overlay, typed and closing
+
+**What left the plan's lists, and why.**
+
+- Went to `overlay.rs` beyond the list: `open_palette_for_canvas`, `sheet` (what stands over the window, as the menus read it), `open_quick_open`, `quick_open_to`, `quick_open_rows`, `which_protocol_choices` and `PALETTE_ID`, with the "overlay slot" banner above the first of them.
+- Went to `typed.rs` beyond the list: `typed_step_in_front` and `statement_in_front` (they sat among the palette openers), `reads_table`, `NOT_KEPT_READS_REMOVED`, `reads_removed_sentence` and the not-kept-on-a-join banner and body.
+- Went to `closing.rs` beyond the list: the `leaving` test hook and `say_menu_quit_unrouted` with its banner and title.
+- Left in `window.rs`: `Ask`, which the plan lists under closing but which says whether a reading of the Protocol's refusals may ask for folders (it is read where a Protocol is opened, run or laid out again, and not by the close); `empty_canvas_words` (the canvas's, read by `draw`); `say_protocols_stayed` (the move of the Protocols folder's, for the preferences module, still private, since a child module calls its parent's private methods); `share_dialog_drawn` (Share's, for the save module); `EDITOR_NOT_SAVED_BANNER` (only `save_editor_buffer` raises it); `Move`, `PlaceField`, `PlaceEdit` and `RailBeforeAsk`.
+- Left in `window.rs` with no banner above them now: the menu accessors (`menu_rows`, `menu_state`, `menu_host`, `set_menu_host`, `on_menu_host`, `menu_said`, `take_menu_verbs`), which the spec's table gives no module, for the last moving task to place, and `mark_rect` and `mark_menu_drawn`, the title band's.
+- The types the plan lists stayed with the overlay though other modules will hold what acts on them: `DefaultAppQuestion` and `default_app_body` (the preferences module's methods raise and answer it), `NewProtocolSheet`, `NewProtocolPlace` and `new_protocol_body` (the sources module's `ask_new_protocol` makes the sheet), `BrowserOverlay`. `overlay_ui` draws each, and the fields those methods read are `pub(super)`.
+
+**What the tools did not do.**
+
+- An import an earlier module of the batch took out of `window.rs`, which a later module also needs (`TypedAnswer`, taken by `overlay.rs`, used by `typed.rs`): the later `fix_imports.py` run no longer found it in `window.rs`. It now reads the sibling modules' imports from outside the family and imports a name by the path they write, when they agree on one. That widens what it may import wrongly: an enum variant or a name a `use` inside a function brings in (`Landed`, `TryRecvError`, `Draft` on this tree). The compiler's unused-import warning names each; remove them by hand.
+- `fix_imports.py` imported `Landed` into `closing.rs` for the variant `Leaving::Landed`, as it did `Request` before.
+- `StatementCard` is an import only `mod tests` still uses, so it moved under its `use super::*`; `CloseQuestion` and `TypedSource` were left unused in `window.rs` and came out by hand.
+- A range's two ends both take the type: `MeridianApp::a..MeridianApp::b`.
+- The field errors come in rounds: a struct's private fields are reported only once its type is reachable, so this move took four checks.
+
+**Tests.** No test failed. The region targets were `overlay_wiring`, `palette_words`, `palette_history`, `quick_open`, `typed_sql_keep`, `typed_sql_palette`, `typed_sql_end_to_end`, `typed_sql_reads`, `operation_keep`, `close_question_every_way_out`, `close_question_keeps_unsaved`, `chart_save_close_asks`, `draft_leave_asks`, `new_protocol` and `open_gestures`.
