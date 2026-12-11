@@ -28,8 +28,8 @@ use brightfield_sql::lower::{compile_selection, NO_SELF_EXCLUDE};
 use vello::Scene;
 
 use super::compose::{
-    active_marks_for_placements, automatic_sample, compose_from_results_with_layout,
-    marks_beyond_frame, unsampled_facts,
+    active_marks_for_placements, automatic_sample, compose_from_results, marks_beyond_frame,
+    unsampled_facts, ComposeInputs,
 };
 use super::handles::{dead_shape_toggles, text_column, PlotHandle, ShapeLayer};
 use super::reshape::{
@@ -1021,19 +1021,21 @@ impl LiveDashboard {
         } else {
             None
         };
-        let mut composed = compose_from_results_with_layout(
+        let mut composed = compose_from_results(
             &self.spec,
-            layout_spec.as_ref(),
             results,
-            &facts,
-            &self.view_extents,
-            &beyond,
+            &ComposeInputs {
+                layout_spec: layout_spec.as_ref(),
+                facts: &facts,
+                extents: &self.view_extents,
+                beyond_frame: &beyond,
+                viewport: self.viewport,
+                mode: self.mode,
+                session: Some(self.coordinator.session()),
+                plot_placements: self.plot_placements.as_deref(),
+            },
             &mut self.pins,
             &mut self.right_legends,
-            self.viewport,
-            self.mode,
-            Some(self.coordinator.session()),
-            self.plot_placements.as_deref(),
         )?
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
@@ -1726,7 +1728,7 @@ impl LiveDashboard {
 /// as a predicate in the engine. This is where it acquires ink.
 ///
 /// Applied to the composed dashboard rather than threaded through
-/// [`compose_from_results`](super::compose::compose_from_results) because a [`PlotHandle`] already carries the
+/// [`compose_from_results`] because a [`PlotHandle`] already carries the
 /// inputs the band needs — the placed rect, the layout, and the *displayed*
 /// scales the gesture inverted through.
 fn ink_committed_selections(composed: &mut Composed, session: &Session) {

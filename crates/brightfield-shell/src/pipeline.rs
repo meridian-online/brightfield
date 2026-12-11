@@ -50,7 +50,9 @@ use brightfield_workbench::subject::RunState;
 use vello::Scene;
 
 use crate::design::Mode;
-use compose::{compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts};
+use compose::{
+    compose_from_results, marks_beyond_frame, resolved_sample, unsampled_facts, ComposeInputs,
+};
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
@@ -671,7 +673,6 @@ fn source_name(spec_path: &str) -> String {
 /// dropped at each call site to satisfy it, and all four of them did. A
 /// function that cannot be called without the warnings is the only version of
 /// this that stays fixed.
-#[allow(clippy::too_many_arguments)]
 fn compose(
     parsed: ParseOutput,
     source: Option<String>,
@@ -692,7 +693,6 @@ fn compose(
 }
 
 /// [`compose()`], loading the session with `options`.
-#[allow(clippy::too_many_arguments)]
 fn compose_with(
     parsed: ParseOutput,
     source: Option<String>,
@@ -727,21 +727,26 @@ fn compose_with(
     let beyond = marks_beyond_frame(&session, &spec, results.len());
     // Read BEFORE `results` is moved into `compose_from_results` below.
     let rows = compute_row_count(&session, &spec);
+    let extents = ViewExtents::new();
     Ok(compose_from_results(
         &spec,
         results,
-        &facts,
-        &ViewExtents::new(),
-        &beyond,
+        &ComposeInputs {
+            layout_spec: None,
+            facts: &facts,
+            extents: &extents,
+            beyond_frame: &beyond,
+            viewport,
+            mode,
+            // A one-shot compose passes an empty `ViewExtents::new()` above, so
+            // the empty-under-navigation fallback below has no navigated plot to
+            // act on — passed anyway rather than `None`, so this path is
+            // exercised against a real session shape here, not just the live one.
+            session: Some(&session),
+            plot_placements: None,
+        },
         &mut PlotPins::new(),
         &mut None,
-        viewport,
-        mode,
-        // A one-shot compose passes an empty `ViewExtents::new()` above, so
-        // the empty-under-navigation fallback below has no navigated plot to
-        // act on — passed anyway rather than `None`, so this path is
-        // exercised against a real session shape here, not just the live one.
-        Some(&session),
     )?
     .with_diagnostics(diagnostics)
     .with_row_count(rows))

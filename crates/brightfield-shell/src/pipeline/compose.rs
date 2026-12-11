@@ -213,6 +213,20 @@ fn skipped_plot_handle(
     }
 }
 
+/// Read-only inputs shared by one-shot and live dashboard composition.
+pub(super) struct ComposeInputs<'a> {
+    pub(super) layout_spec: Option<&'a Spec>,
+    pub(super) facts: &'a [Option<MarkFacts>],
+    pub(super) extents: &'a ViewExtents,
+    pub(super) beyond_frame: &'a [bool],
+    pub(super) viewport: Rect,
+    pub(super) mode: Mode,
+    /// The live session, for a mark's column types when its query drew no
+    /// rows to infer them from (`None` when a caller has no session).
+    pub(super) session: Option<&'a Session>,
+    pub(super) plot_placements: Option<&'a [PlotPlacement]>,
+}
+
 /// Build the composited dashboard from a spec and its per-mark execution
 /// results. Shared by the one-shot [`super::compose()`] path and the live
 /// [`LiveDashboard`](super::LiveDashboard) re-query seam, so a re-composite after an interaction takes
@@ -224,58 +238,26 @@ fn skipped_plot_handle(
 /// captures it back afterwards. A caller with nowhere to keep the store passes
 /// a fresh one — a composition that is never repeated cannot observe a pin, so
 /// the one-shot path is unaffected by construction.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compose_from_results(
     spec: &Spec,
     results: Vec<Result<Vec<RecordBatch>, EngineError>>,
-    facts: &[Option<MarkFacts>],
-    extents: &ViewExtents,
-    beyond_frame: &[bool],
-    pins: &mut PlotPins,
-    right_legends: &mut Option<Vec<crate::legend::RightBand>>,
-    viewport: Rect,
-    mode: Mode,
-    session: Option<&Session>,
-) -> Result<Composed, String> {
-    compose_from_results_with_layout(
-        spec,
-        None,
-        results,
-        facts,
-        extents,
-        beyond_frame,
-        pins,
-        right_legends,
-        viewport,
-        mode,
-        session,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn compose_from_results_with_layout(
-    spec: &Spec,
-    layout_spec: Option<&Spec>,
-    results: Vec<Result<Vec<RecordBatch>, EngineError>>,
-    facts: &[Option<MarkFacts>],
-    extents: &ViewExtents,
-    beyond_frame: &[bool],
+    inputs: &ComposeInputs<'_>,
     pins: &mut PlotPins,
     // The plots the last composition drew a legend at the right of, read as
     // this one's first guess and written with its answer; `None` guesses from
     // the file. See `LiveDashboard::right_legends`.
     right_legends: &mut Option<Vec<crate::legend::RightBand>>,
-    viewport: Rect,
-    mode: Mode,
-    // The live session, for the one thing this function cannot get from its
-    // other arguments: a mark's real column TYPES when its query drew no
-    // rows to infer them from. `None` for a caller with no session behind it
-    // — every unit test below — which simply leaves the empty-under-navigation
-    // fallback unreachable, same as today.
-    session: Option<&Session>,
-    plot_placements: Option<&[PlotPlacement]>,
 ) -> Result<Composed, String> {
+    let ComposeInputs {
+        layout_spec,
+        facts,
+        extents,
+        beyond_frame,
+        viewport,
+        mode,
+        session,
+        plot_placements,
+    } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
     // cannot end up a different mode from the dashboard behind it.
@@ -991,11 +973,13 @@ pub(super) fn compose_from_results_with_layout(
                         &plot_label(&plot.path, node),
                         node,
                         spec,
-                        axis_ends,
-                        tick_counts,
-                        &tick_formats,
-                        axis_reverse,
-                        &written_ends,
+                        &PlotAxisSettings {
+                            ends: axis_ends,
+                            counts: tick_counts,
+                            formats: &tick_formats,
+                            reverse: axis_reverse,
+                            written: &written_ends,
+                        },
                         &scales,
                     ));
                     found
@@ -1327,6 +1311,15 @@ fn plot_axis(channel: Channel) -> PlotAxis {
 /// `xTickFormat`, `xGrid`, `xReverse`, the bare `grid`) on a plot with a map
 /// projection, whose x and y are no axis.
 ///
+/// Resolved per-plot axis instructions checked against drawn scales.
+struct PlotAxisSettings<'a> {
+    ends: AxisEnds,
+    counts: TickCounts,
+    formats: &'a TickFormats,
+    reverse: AxisReverse,
+    written: &'a DomainReadings,
+}
+
 /// Known here, where the data has typed the scales, and asked of the judges the
 /// draw goes through ([`axis_ends_apply`], [`tick_count_applies`],
 /// [`tick_format_applies`], [`axis_keys_apply`]), so an instruction the draw
@@ -1338,20 +1331,20 @@ fn plot_axis(channel: Channel) -> PlotAxis {
 /// instruction and says nothing. A plot with a projection says each key once,
 /// as changing nothing on a plot with a map projection, and says nothing of the
 /// kind of axis the key landed on, since there is none.
-// Each argument is resolved elsewhere from the plot and read here once, so a
-// struct would be a name for the argument list rather than for a thing.
-#[allow(clippy::too_many_arguments)]
 fn inert_axis_instructions(
     plot: &str,
     node: &PlotNode,
     spec: &Spec,
-    ends: AxisEnds,
-    counts: TickCounts,
-    formats: &TickFormats,
-    reverse: AxisReverse,
-    written: &DomainReadings,
+    settings: &PlotAxisSettings<'_>,
     scales: &ScaleSet,
 ) -> Vec<ParseWarning> {
+    let PlotAxisSettings {
+        ends,
+        counts,
+        formats,
+        reverse,
+        written,
+    } = *settings;
     let projected = !axis_keys_apply(scales);
     // `grid` and `xGrid` are no instruction unless they ask for gridlines.
     let grid_asked =
@@ -1560,17 +1553,23 @@ plot:
         // the path-count delta is purely the extra dots.
         let (full_results, total) = two_chunk_dot_results(first_rows, second_rows);
         assert_eq!(total, materialised);
+        let extents = ViewExtents::new();
+        let inputs = ComposeInputs {
+            layout_spec: None,
+            facts: &[],
+            extents: &extents,
+            beyond_frame: &[],
+            viewport: Rect::zero(),
+            mode: Mode::Light,
+            session: None,
+            plot_placements: None,
+        };
         let full = compose_from_results(
             &spec,
             full_results,
-            &[],
-            &ViewExtents::new(),
-            &[],
+            &inputs,
             &mut PlotPins::new(),
             &mut None,
-            Rect::zero(),
-            Mode::Light,
-            None,
         )
         .expect("compose full");
 
@@ -1578,19 +1577,9 @@ plot:
             (0..first_rows).map(|i| (i % 101) as f64).collect(),
             (0..first_rows).map(|i| (i % 101) as f64).collect(),
         )])];
-        let first = compose_from_results(
-            &spec,
-            first_only,
-            &[],
-            &ViewExtents::new(),
-            &[],
-            &mut PlotPins::new(),
-            &mut None,
-            Rect::zero(),
-            Mode::Light,
-            None,
-        )
-        .expect("compose first");
+        let first =
+            compose_from_results(&spec, first_only, &inputs, &mut PlotPins::new(), &mut None)
+                .expect("compose first");
 
         let drawn_delta = count_scene_paths(&full.scene) - count_scene_paths(&first.scene);
         assert_eq!(
@@ -1603,19 +1592,8 @@ plot:
             (0..materialised).map(|i| (i % 101) as f64).collect(),
             (0..materialised).map(|i| (i % 101) as f64).collect(),
         )])];
-        let single = compose_from_results(
-            &spec,
-            single,
-            &[],
-            &ViewExtents::new(),
-            &[],
-            &mut PlotPins::new(),
-            &mut None,
-            Rect::zero(),
-            Mode::Light,
-            None,
-        )
-        .expect("compose single");
+        let single = compose_from_results(&spec, single, &inputs, &mut PlotPins::new(), &mut None)
+            .expect("compose single");
         assert_eq!(
             count_scene_paths(&full.scene),
             count_scene_paths(&single.scene),
@@ -1663,17 +1641,22 @@ plot:
         let results: Vec<Result<Vec<RecordBatch>, EngineError>> = vec![Ok(vec![a, b])];
         // `.err()` rather than `.expect_err()` — `Composed` is deliberately not
         // `Debug` (it holds a Vello scene), so we inspect the error side directly.
+        let extents = ViewExtents::new();
         let err = compose_from_results(
             &spec,
             results,
-            &[],
-            &ViewExtents::new(),
-            &[],
+            &ComposeInputs {
+                layout_spec: None,
+                facts: &[],
+                extents: &extents,
+                beyond_frame: &[],
+                viewport: Rect::zero(),
+                mode: Mode::Light,
+                session: None,
+                plot_placements: None,
+            },
             &mut PlotPins::new(),
             &mut None,
-            Rect::zero(),
-            Mode::Light,
-            None,
         )
         .err()
         .expect("must fail loudly");
