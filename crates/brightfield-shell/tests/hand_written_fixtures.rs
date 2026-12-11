@@ -157,7 +157,7 @@ fn runnable_shapes_succeed_and_only_refused_fails_order_validation() {
     );
 }
 
-/// Running a Protocol with a `parquet_export` step twice with nothing changed
+/// Running a Protocol with a `parquet_export` step twice without changes
 /// skips the export as current on the second run; the exported file keeps its
 /// `Dataset` kind and has no issue on both runs.
 #[test]

@@ -23,8 +23,8 @@
 //!   (from `sql.statements`) and no other step consumes it; a `parquet_export`
 //!   dest that reaches no other export becomes the terminal **Dataset**;
 //!   `finetype_validate` is a shield on its guarded edge, never a node.
-//! - **Status.** An asset whose `produced_by` step failed, or was skipped for a
-//!   reason that proves nothing, is not materialised: flagged, and not
+//! - **Status.** An asset whose `produced_by` step failed, or was skipped
+//!   without a freshness proof, is not materialised: flagged, and not
 //!   re-kinded to the Dataset sink. One whose step was skipped as current is in
 //!   place instead: an earlier run made it and it is still there, so it is not
 //!   flagged and keeps the Dataset sink kind. Its
