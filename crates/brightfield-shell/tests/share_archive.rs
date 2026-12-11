@@ -222,6 +222,10 @@ fn an_archive_holds_only_what_the_allow_list_names() {
         &src.join(VERSIONS_FILENAME),
         b"{\"ts\":\"2026-12-01T00:00:00Z\",\"event\":\"init\"}\n",
     );
+    write_file(
+        &src.join("arcform-log.txt"),
+        b"{\"ts\":\"2026-11-30T00:00:00Z\",\"event\":\"legacy\"}\n",
+    );
 
     // Excluded and stray files that must NEVER enter the archive.
     write_file(&src.join(".env"), b"API_KEY=secret-value\n");
@@ -266,6 +270,7 @@ steps:
         "quarterly/.sources.json",
         "quarterly/model.ossie.yaml",
         &format!("quarterly/{VERSIONS_FILENAME}"),
+        "quarterly/arcform-log.txt",
         "quarterly/data/measures.csv",
         &format!("quarterly/{RESULTS_DIR}/measures.parquet"),
     ]

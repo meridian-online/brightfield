@@ -53,6 +53,12 @@ const PACKAGES_DIR: &str = "packages";
 /// The Protocol's rendered markdown report.
 const REPORT_FILE: &str = "report.md";
 
+/// The legacy provenance log filename `arc` used before [`VERSIONS_FILENAME`].
+/// `arc` keeps its `OLD_VERSIONS_FILENAME` private, still reads it from folders
+/// not yet saved since the rename (and reads both when both exist), so Share
+/// carries it alongside [`VERSIONS_FILENAME`].
+const OLD_VERSIONS_FILENAME: &str = "arcform-log.txt";
+
 /// The maximum symlink hops followed when resolving a dangling symlink target.
 const MAX_SYMLINK_DEPTH: usize = 16;
 
@@ -963,8 +969,15 @@ fn collect_archive_entries(
         }
     }
 
-    // 4. `report.md`, `.sources.json`, `model.ossie.yaml`, and the provenance log.
-    for file in [REPORT_FILE, SOURCES_FILE, MODEL_FILE, VERSIONS_FILENAME] {
+    // 4. `report.md`, `.sources.json`, `model.ossie.yaml`, and the provenance log
+    // (both the current filename and the legacy name arc still reads).
+    for file in [
+        REPORT_FILE,
+        SOURCES_FILE,
+        MODEL_FILE,
+        VERSIONS_FILENAME,
+        OLD_VERSIONS_FILENAME,
+    ] {
         let path = canonical_dir.join(file);
         if std::fs::symlink_metadata(&path).is_ok() {
             add_inside_file(canonical_dir, Path::new(file), &path, excluded, entries)?;
