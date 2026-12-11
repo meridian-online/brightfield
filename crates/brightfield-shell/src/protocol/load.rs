@@ -135,9 +135,10 @@ pub struct ProtocolInputs {
 impl ProtocolInputs {
     /// Inputs with nothing in them — no assets, no seams, no steps.
     ///
-    /// The document [`brightfield_workbench::audit`] runs a registry over: the
-    /// gate constructs every pane and asks each for its [`brightfield_workbench::Subject`] over an
-    /// empty document, so "empty" has to be a value this crate can build
+    /// The document [`brightfield_workbench::audit`] runs a registry over
+    /// (`every_protocol_pane_passes_the_contract_audit`): the gate constructs
+    /// every pane and asks each for its [`brightfield_workbench::Subject`] over
+    /// an empty document, so "empty" has to be a value this crate can build
     /// without a manifest, a device or a window. It is also the state a first
     /// run of the panel would show if the manifest it opened declared nothing,
     /// which is exactly the case each pane's empty state is written for.
