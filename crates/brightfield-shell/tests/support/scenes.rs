@@ -68,7 +68,7 @@ fn unique(stem: &str) -> String {
 /// [`cached_descriptions`]. Turned on by [`scene_for`] so a sweep that opens
 /// many windows fetches built operations' descriptions once per process instead
 /// of spawning `arc describe` children on each window's first frame, while
-/// single-window tests that never invoke an operation do not wait on it.
+/// single-window tests that do not invoke an operation do not wait on it.
 static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
 
 fn runner() -> Runner {
