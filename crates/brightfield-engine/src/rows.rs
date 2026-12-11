@@ -598,7 +598,7 @@ impl Session {
     ///
     /// The order makes a deep offset cost an ordered scan of the prefix on
     /// every read. That cost is carried on the same terms as this read being
-    /// synchronous at all (the posture the [`crate::coordinator`] module note
+    /// synchronous at all (the posture the [`coordinator`] module note
     /// records): a known item for the later materialisation layer, not this
     /// wrap's to fix.
     ///
@@ -608,6 +608,8 @@ impl Session {
     /// # Errors
     ///
     /// As [`Self::step_rows_count`].
+    ///
+    /// [`coordinator`]: crate::coordinator
     pub fn execute_step_rows_window(
         &self,
         index: usize,
