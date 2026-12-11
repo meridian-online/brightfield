@@ -389,7 +389,7 @@ const EMPTY_PROTOCOLS_HEIGHT: f32 = 2.0 * spacing::SPACE_5 + 2.0 * spacing::ROW_
 /// The buckets are exclusive upper bounds in seconds: 60, 3,600, 86,400, then
 /// two days, seven days, thirty days. `the_relative_time_says_what_it_means`
 /// walks every boundary either side.
-pub(super) fn relative_time(now: u64, then: u64) -> String {
+fn relative_time(now: u64, then: u64) -> String {
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
     const DAY: u64 = 24 * HOUR;
@@ -1581,5 +1581,56 @@ impl MeridianApp {
             );
             self.door_thumbs.push((start.id, tex));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_time;
+
+    /// Every bucket of a Protocols row's relative time, walked from both
+    /// sides of every boundary.
+    ///
+    /// The boundaries are where this goes wrong: an inclusive `<=` at the day
+    /// mark turns *23h ago* into *yesterday* an hour early, and nothing on a
+    /// door row makes that visible. The pairs below are the second either
+    /// side of each edge, so an off-by-one in any comparison changes exactly
+    /// one of them.
+    #[test]
+    fn the_relative_time_says_what_it_means() {
+        const MINUTE: u64 = 60;
+        const HOUR: u64 = 60 * MINUTE;
+        const DAY: u64 = 24 * HOUR;
+        // A fixed "now" well past every bucket, so no case saturates.
+        let now = 400 * DAY;
+        let cases: [(u64, &str); 16] = [
+            (0, "just now"),
+            (MINUTE - 1, "just now"),
+            (MINUTE, "1m ago"),
+            (2 * MINUTE + 30, "2m ago"),
+            (HOUR - 1, "59m ago"),
+            (HOUR, "1h ago"),
+            (DAY - 1, "23h ago"),
+            (DAY, "yesterday"),
+            (2 * DAY - 1, "yesterday"),
+            (2 * DAY, "2 days ago"),
+            (7 * DAY - 1, "6 days ago"),
+            (7 * DAY, "1 week ago"),
+            (14 * DAY, "2 weeks ago"),
+            (30 * DAY - 1, "4 weeks ago"),
+            (30 * DAY, "1 month ago"),
+            (400 * DAY, "13 months ago"),
+        ];
+        for (ago, said) in cases {
+            assert_eq!(
+                relative_time(now, now - ago),
+                said,
+                "{ago}s ago should read {said:?}"
+            );
+        }
+        // A clock that went backwards between two launches — ordinary on a
+        // machine that has just synchronised — reads as the present rather
+        // than underflowing.
+        assert_eq!(relative_time(now, now + 10 * DAY), "just now");
     }
 }

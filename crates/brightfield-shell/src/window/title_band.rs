@@ -10,7 +10,7 @@ use crate::design::Mode;
 use crate::protocol::ui_font;
 
 use super::places::{name_field_width, place_band_ui, PlaceDrawn};
-use super::{MeridianApp, PlaceField, RUN_LABEL, RUN_PROTOCOL};
+use super::{MeridianApp, PlaceField, RUN_PROTOCOL};
 
 /// The mark's side in the title band, where it is the control that goes home.
 ///
@@ -463,6 +463,9 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
         .size()
         .x
 }
+
+/// The words on the title band's Run control.
+pub const RUN_LABEL: &str = "Run";
 
 impl MeridianApp {
     /// The rect the top bar's Home button occupied in the last frame this
@@ -944,5 +947,23 @@ impl MeridianApp {
         }
         self.holds_protocol_to_run()
             .then_some(TitleActivity::NotRun)
+    }
+
+    /// What the title band's name offers on hover: where the document came
+    /// from. A panel open from its tile names its file; a chart composed from
+    /// a spec file names that file, without its folder, so a picture of the
+    /// window does not depend on the machine that drew it.
+    #[must_use]
+    pub fn document_source_about(&self) -> Option<String> {
+        self.open_tile_file()
+            .map(|file| crate::panel_tiles::panel_about(&file))
+            .or_else(|| {
+                self.charts
+                    .doc
+                    .spec_path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
     }
 }

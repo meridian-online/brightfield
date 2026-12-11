@@ -181,7 +181,7 @@ fn rows_count_words(n: u64) -> String {
 
 /// The count clause read off a composed chart alone: its row count when the
 /// composition carries one, else its sample or mark count.
-pub(super) fn composed_count_words(composed: &Composed) -> Option<String> {
+fn composed_count_words(composed: &Composed) -> Option<String> {
     if let Some(rows) = composed.rows {
         return Some(if rows.selected == rows.total {
             rows_count_words(rows.total)
@@ -685,5 +685,150 @@ impl MeridianApp {
     #[must_use]
     pub fn rail(&self) -> &chrome::StatusDrawn {
         &self.rail
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_protocol::layout::Flow;
+
+    use crate::design::Mode;
+    use crate::protocol::{load_protocol_offline, NodeView};
+
+    use super::super::{Boot, CanvasHolds, MeridianApp};
+    use super::composed_count_words;
+
+    /// AC1: the idle line leads with the row count, comma-grouped, when the
+    /// composed document carries one — a document opened over a ghost/subset
+    /// device (every generated dashboard is one; see
+    /// `crate::pipeline::ghost_subset_marks`) with nobody having brushed yet,
+    /// so selected and total read the same.
+    ///
+    /// `1,234` rather than the card's own `16,640` because this is a fixture,
+    /// not California Housing — the grouping is the property under test, and
+    /// four digits already needs one comma.
+    #[test]
+    fn the_idle_line_leads_with_the_row_count_when_the_document_has_one() {
+        let spec = r#"
+params:
+  sel:
+    select: intersect
+data:
+  t:
+    query: "SELECT i AS x FROM range(1234) t(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: x }
+    y: { count: }
+  - mark: rectY
+    data: { from: t, filterBy: $sel }
+    x: { bin: x }
+    y: { count: }
+"#;
+        let composed = crate::pipeline::compose_spec_str(spec, None).expect("compose");
+        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
+        assert_eq!(
+            text, "1,234 rows",
+            "the row count leads, comma-grouped, when the document carries one"
+        );
+    }
+
+    /// The row count is absent, not zero and not guessed, for a document
+    /// whose marks carry no `filterBy:` at all — the count falls back to the
+    /// mark count, so a hand-authored single-layer plot still reports a figure.
+    #[test]
+    fn the_idle_line_keeps_its_old_wording_with_no_ghost_subset_device() {
+        let spec = r#"
+data:
+  t:
+    - { x: 1, y: 1 }
+    - { x: 2, y: 2 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+"#;
+        let composed = crate::pipeline::compose_spec_str(spec, None).expect("compose");
+        assert!(
+            composed.rows.is_none(),
+            "no filterBy: mark anywhere in this spec"
+        );
+        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
+        assert_eq!(text, "1 mark");
+    }
+
+    #[test]
+    fn a_grid_view_of_another_table_does_not_repeat_a_charts_selected_column() {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("load offline protocol");
+        let composed = crate::pipeline::compose_spec(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/dashboard.yaml")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("compose");
+        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
+        boot.composed = composed;
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        // Mirror a chart column selection into the protocol outline, then point
+        // the canvas at a Grid view of a different table node with no grid cursor.
+        app.charts.doc.select_column("x");
+        app.protocol.doc.model.set_selected_column(Some("x"));
+        let other = app
+            .protocol
+            .doc
+            .model
+            .selected()
+            .expect("protocol selects a node")
+            .clone();
+        assert_ne!(app.protocol.doc.model.table(), Some(&other));
+        app.canvas_holds = CanvasHolds::View {
+            node: other,
+            view: NodeView::Grid,
+        };
+
+        let lead = app.status_lead();
+        assert!(
+            !lead.contains("column x"),
+            "a Grid view of a table other than the chart's must not carry the chart's selected column; got {lead:?}"
+        );
+    }
+
+    #[test]
+    fn the_graph_lead_does_not_repeat_a_charts_selected_column_on_another_node() {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("load offline protocol");
+        let composed = crate::pipeline::compose_spec(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/dashboard.yaml")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("compose");
+        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
+        boot.composed = composed;
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        app.charts.doc.select_column("x");
+        app.protocol.doc.model.set_selected_column(Some("x"));
+        app.canvas_holds = CanvasHolds::Graph;
+        assert_ne!(
+            app.protocol.doc.model.selected(),
+            app.protocol.doc.model.table()
+        );
+
+        let lead = app.status_lead();
+        assert!(
+            !lead.contains("column x"),
+            "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
+        );
     }
 }

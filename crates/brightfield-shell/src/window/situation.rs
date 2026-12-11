@@ -10,7 +10,7 @@ use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::inspector::RetypeHandle;
 
-use super::{hero_shelf_channels, CanvasHolds, MeridianApp, NEEDS_NEWER_BRIGHTFIELD};
+use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
 
 /// What retype says when it is chosen over rows the model pane opened with no
 /// column selected.
@@ -20,6 +20,10 @@ pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype i
 /// are no one table of the model's.
 pub const RETYPE_NEEDS_A_TABLE: &str =
     "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
+
+/// What an operation over a Protocol held for an operator this Brightfield does not know needs.
+const NEEDS_NEWER_BRIGHTFIELD: &str =
+    "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
 impl MeridianApp {
     /// **Whether this window has a Protocol for Save to write** — one of the

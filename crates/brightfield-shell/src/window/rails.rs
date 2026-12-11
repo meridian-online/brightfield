@@ -334,11 +334,18 @@ pub(super) fn draw_inspector_sections(
 /// width of its widest, hovered bar and the gap inside it from the body while
 /// the body scrolls. With egui's floating bar taking no width, a body that
 /// overflowed a narrow rail drew its rows' right-hand ends under the bar.
-pub(super) fn section_scroll_style(content: egui::style::ScrollStyle) -> egui::style::ScrollStyle {
+fn section_scroll_style(content: egui::style::ScrollStyle) -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
         floating_allocated_width: content.bar_width + content.bar_inner_margin,
         ..content
     }
+}
+
+/// The words a rail's selector strip offers its panes under — each pane's own
+/// [`brightfield_workbench::Subject`] title, so the strip and the pane cannot say different things
+/// about the same pane.
+pub(super) fn pane_labels(labels: &[String]) -> Vec<&str> {
+    labels.iter().map(String::as_str).collect()
 }
 
 impl MeridianApp {
@@ -914,5 +921,55 @@ impl MeridianApp {
             self.ws_mut().set_focus(rail);
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_scroll_style;
+
+    /// A section body that overflows lays its rows out short of the strip its
+    /// scroll bar takes at its widest, so the bar never draws over a row's
+    /// right-hand end; one that fits keeps the full width.
+    #[test]
+    fn a_scrolling_section_body_keeps_clear_of_its_bar() {
+        let ctx = egui::Context::default();
+        let width = 200.0;
+        let body_width = |tall: f32| {
+            let mut seen = 0.0;
+            for _ in 0..3 {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let floating = ui.spacing().scroll;
+                        ui.spacing_mut().scroll = section_scroll_style(floating);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("section-bar", tall as u32))
+                            .max_height(100.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                seen = ui.available_width();
+                                ui.allocate_space(egui::vec2(10.0, tall));
+                            });
+                    },
+                );
+            }
+            seen
+        };
+        let floating = egui::style::ScrollStyle::default();
+        let bar = floating.bar_width + floating.bar_inner_margin;
+        let fits = body_width(50.0);
+        let scrolls = body_width(400.0);
+        assert!(bar > floating.bar_width, "a gap is kept inside the bar");
+        assert!(
+            (fits - scrolls - bar).abs() < 0.5,
+            "a scrolling body gives up {bar} to its bar: {fits} against {scrolls}"
+        );
     }
 }

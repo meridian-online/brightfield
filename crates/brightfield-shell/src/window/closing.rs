@@ -5,8 +5,10 @@
 use std::path::PathBuf;
 
 use brightfield_protocol::graph::AssetId;
+use brightfield_workbench::PaneKey;
 use meridian_egui::{Notification, NotificationId, Severity};
 
+use crate::editor::EDITOR;
 use crate::overlays::{CloseAnswer, CloseQuestion};
 
 use super::{
@@ -939,5 +941,15 @@ impl MeridianApp {
     #[must_use]
     pub fn leaving(&self) -> Option<&Leaving> {
         self.leaving.as_ref()
+    }
+
+    /// Put a fresh YAML editor in the old one's place, which drops its
+    /// buffer: what a close without saving does to the buffer once it is kept,
+    /// when the window then holds something else.
+    fn drop_editor_buffer(&mut self) {
+        if let Some(editor) = self.charts.items.get_mut(&PaneKey::new(EDITOR)) {
+            *editor = Box::new(crate::editor::EditorPane::new());
+        }
+        self.charts.doc.set_editor_buffer(None);
     }
 }

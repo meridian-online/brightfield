@@ -1025,3 +1025,40 @@ impl MeridianApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::OverlayKeys;
+
+    /// The overlay openers are read off the registry, not invented here — if
+    /// a binding moves in `brightfield-keys`, the shell follows it.
+    #[test]
+    fn the_overlay_keys_come_from_the_registry() {
+        let keys = OverlayKeys::from_registry();
+        let reg = brightfield_keys::registry();
+        let primary = |name: &str| {
+            reg.iter()
+                .find(|v| v.longname == name)
+                .and_then(brightfield_keys::VerbEntry::primary_key)
+        };
+        assert_eq!(keys.palette.first().copied(), primary("open-palette"));
+        assert_eq!(keys.palette, ["space", "cmd-shift-p"]);
+        assert_eq!(keys.help, primary("open-help"));
+        assert_eq!(keys.jump, primary("focus-jump"));
+        assert_eq!(keys.quick_open, primary("quick-open"));
+        // …and every token an opener binds today is one `consume_token` can
+        // map to a key, so none of them is silently unwired.
+        let tokens = keys.palette.iter().copied().chain(
+            [keys.help, keys.jump, keys.quick_open]
+                .into_iter()
+                .flatten(),
+        );
+        for token in tokens {
+            assert!(
+                matches!(token, "space" | "cmd-shift-p" | "/" | "?" | "cmd-p"),
+                "registry token {token:?} has no key mapping in consume_token — \
+                 the opener would be dead"
+            );
+        }
+    }
+}

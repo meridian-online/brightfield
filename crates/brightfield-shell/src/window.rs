@@ -59,7 +59,7 @@
 //! the moment it gains content.
 
 use std::collections::BTreeSet;
-use std::path::{Component, PathBuf};
+use std::path::PathBuf;
 
 use egui_tiles::{Container, Tile};
 
@@ -70,19 +70,18 @@ use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, Reg
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
 use brightfield_workbench::{
-    chrome, DirtyTracker, ItemId, ItemMap, PaneKey, Request, RunState, SavedLayout, StatusEntry,
-    Subject, ToolbarEntry, Verb, WindowGeometry, Workspace,
+    chrome, DirtyTracker, ItemId, ItemMap, PaneKey, RunState, SavedLayout, StatusEntry, Subject,
+    ToolbarEntry, WindowGeometry, Workspace,
 };
 use meridian_egui::{Notification, NotificationId, NotificationLayer, Severity, Toast, ToastLayer};
 
 use crate::app::{chart_registry, ChartDoc, ChartFault, CHART, CONTROLS};
 use crate::canvas::EguiCanvasHost;
-use crate::column_profiles::{ColumnProfiles, PreviewProfilesRead, ProfileRead};
+use crate::column_profiles::ColumnProfiles;
 use crate::design::Mode;
-use crate::editor::EDITOR;
 use crate::inspector::{
-    CommandsHandle, InspectedHandle, InspectedTable, InspectorPane, RetypeHandle, SectionHandle,
-    Selection, TableHandle,
+    CommandsHandle, InspectedHandle, InspectorPane, RetypeHandle, SectionHandle, Selection,
+    TableHandle,
 };
 use crate::panel_tiles::PanelTiles;
 use crate::pipeline::Composed;
@@ -153,9 +152,6 @@ pub const INSPECTOR_RAIL_MIN_WIDTH: f32 = arrangement::INSPECTOR_RAIL_MIN_WIDTH;
 /// draws; this is that dot as a title can carry it. It is the bullet
 /// character rather than a drawn shape, because a title is text.
 pub const UNSAVED_MARK: &str = "\u{2022}";
-
-/// The words on the title band's Run control.
-pub const RUN_LABEL: &str = "Run";
 
 /// The `run-protocol` verb's longname — the registry's, spelled once here for
 /// the window's dispatch, its key and the palette.
@@ -241,10 +237,6 @@ fn display_name(path: &std::path::Path) -> String {
         |n| n.to_string_lossy().into_owned(),
     )
 }
-
-/// What an operation over a Protocol held for an operator this Brightfield does not know needs.
-const NEEDS_NEWER_BRIGHTFIELD: &str =
-    "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
 /// The chart half of the window: its document and its live items.
 struct ChartView {
@@ -342,19 +334,6 @@ fn wire_columns(chart: &mut ChartDoc, model: &ProtocolModel, table: &TableHandle
 struct ProtocolView {
     doc: ProtocolDoc,
     items: ItemMap<ProtocolDoc>,
-}
-
-/// How a profile of a table is asked for.
-#[derive(Clone, Copy)]
-enum ProfileAsk {
-    /// Say where it stands, and start nothing.
-    Peek,
-    /// Start its read when none is kept or under way.
-    Read {
-        /// Whether the inspector is asking, so the read stops when the canvas
-        /// leaves the table.
-        for_inspector: bool,
-    },
 }
 
 /// The window.
@@ -2222,16 +2201,6 @@ impl MeridianApp {
         self.charts.doc.has_unsaved_work() || self.editor_unsaved() || self.model_draft_unsaved()
     }
 
-    /// Put a fresh YAML editor in the old one's place, which drops its
-    /// buffer: what a close without saving does to the buffer once it is kept,
-    /// when the window then holds something else.
-    fn drop_editor_buffer(&mut self) {
-        if let Some(editor) = self.charts.items.get_mut(&PaneKey::new(EDITOR)) {
-            *editor = Box::new(crate::editor::EditorPane::new());
-        }
-        self.charts.doc.set_editor_buffer(None);
-    }
-
     /// [`Self::title`] without the unsaved mark: the name of the subject, for
     /// the places that say what the window holds rather than what state it is
     /// in — the last crumb of a chart's pane header.
@@ -2281,214 +2250,6 @@ impl MeridianApp {
     #[must_use]
     pub fn inspector_selection(&self) -> Option<Subject> {
         self.charts.inspector_selection.get()
-    }
-
-    /// **The columns of `table`, profiled**: the file's own table's from its
-    /// profile, and any other's once it has been read.
-    ///
-    /// A table a later step makes is profiled on a worker the first time it is
-    /// asked about, and kept against its content hash and the steps it is made
-    /// through ([`crate::column_profiles::ProfileKey`]); `None` until the read
-    /// has an answer, and for a table whose columns could not be read.
-    pub fn column_facts_for(&mut self, table: &str) -> Option<&[crate::one_step::ColumnFacts]> {
-        let model = &self.protocol.doc.model;
-        if model
-            .source()
-            .is_some_and(|source| source.name.eq_ignore_ascii_case(table))
-        {
-            return Some(self.protocol.doc.model.columns());
-        }
-        match self.column_profile_for(
-            table,
-            ProfileAsk::Read {
-                for_inspector: false,
-            },
-        ) {
-            ProfileRead::Read(columns) => self.charts.column_profiles.kept(&columns),
-            ProfileRead::Reading | ProfileRead::Failed(_) => None,
-        }
-    }
-
-    /// Where the profile of `table` stands, starting its read under `ask`
-    /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
-    fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
-        let Some(source) = self.typed_source(None) else {
-            return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
-        };
-        let model = &self.protocol.doc.model;
-        let hash = model
-            .node_of_step_table(table)
-            .and_then(|node| model.content_hash_of(node));
-        let key = ColumnProfiles::key(table, hash, &source);
-        let profiles = &mut self.charts.column_profiles;
-        match ask {
-            // Until the inspector draws the table, nothing is read, and what
-            // it will draw first is the reading line.
-            ProfileAsk::Peek => profiles.peek(&key).unwrap_or(ProfileRead::Reading),
-            ProfileAsk::Read { for_inspector } => profiles.read(
-                key,
-                &source,
-                &self.charts.doc.preview_hooks().beside_the_grid(),
-                for_inspector,
-            ),
-        }
-    }
-
-    /// **Measure the grid's columns over the rows its `where` keeps**, so the
-    /// header band's counts, ranges and histograms describe the rows the grid
-    /// shows. The rows are read as a preview reads a step's table: the data
-    /// file loaded on a connection of its own, the condition kept as one more
-    /// step, and that table profiled on a worker, under the preview's limits.
-    /// After a move to another node, the file loaded is the copy of that
-    /// node's rows the grid reads, under the casts its session read it
-    /// through ([`Self::moved_source`]).
-    /// An answer is kept against the condition and the file, so returning to
-    /// a condition already read reads nothing.
-    ///
-    /// With no condition, the band describes the whole table again. A read
-    /// that cannot be made (a file over the preview's size, a condition
-    /// DuckDB refuses, a read that runs out of time) leaves the band on the
-    /// whole table's figures, and is not read again until the condition or
-    /// the file changes.
-    fn follow_grid_condition(&mut self, ctx: &egui::Context) {
-        let condition = self
-            .charts
-            .doc
-            .grid_view()
-            .condition
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned);
-        let Some(condition) = condition else {
-            self.charts.doc.clear_grid_rows_facts();
-            // A condition kept again after this is a fresh ask, and a read
-            // of the one cleared stops rather than holding the preview gate.
-            self.charts.grid_rows_profiles.stop_the_inspectors();
-            return;
-        };
-        if self.charts.doc.column_facts().is_empty() {
-            return;
-        }
-        // The rows the grid reads: the file's own table under the window's
-        // casts, or after a move the copy of the moved-to node's rows under
-        // the casts its session read them through. A model's join is held by
-        // no file, and keeps its own figures.
-        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let source = if in_join {
-            None
-        } else if self.has_moved() {
-            self.moved_source()
-        } else {
-            self.typed_source(None)
-        };
-        let Some(source) = source else {
-            self.charts.doc.clear_grid_rows_facts();
-            self.charts.grid_rows_profiles.stop_the_inspectors();
-            return;
-        };
-        let mut key = ColumnProfiles::key(&source.root_table, None, &source);
-        key.chain.1.push((
-            GRID_ROWS_TABLE.to_string(),
-            brightfield_engine::PreviewOp::Where(condition.clone()),
-        ));
-        key.table = GRID_ROWS_TABLE.to_string();
-        let hooks = self.charts.doc.preview_hooks().beside_the_grid();
-        // Asked as the inspector asks, once per frame for what it shows: a
-        // refusal that may pass, such as running out of time, is read again
-        // only when the condition or the file changes, not on every frame.
-        match self.charts.grid_rows_profiles.read_profiles(
-            key,
-            &source,
-            &hooks,
-            true,
-            Some(ctx.clone()),
-        ) {
-            PreviewProfilesRead::Read(table) => {
-                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
-                    self.charts
-                        .doc
-                        .set_grid_rows_profile(condition, &table.profiles);
-                }
-            }
-            PreviewProfilesRead::Reading => {}
-            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
-        }
-    }
-
-    /// Whether the grid's band is waiting on a read of the rows its `where`
-    /// keeps.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn grid_rows_profile_under_way(&self) -> bool {
-        self.charts.grid_rows_profiles.is_reading()
-    }
-
-    /// Whether the inspector is describing a step's table whose columns it
-    /// has not yet had: it draws the reading line in their place.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn inspector_awaits_columns(&self) -> bool {
-        self.charts
-            .inspector_inspected
-            .get()
-            .is_some_and(|inspected| inspected.columns == ProfileRead::Reading)
-    }
-
-    /// Whether a column profile is being read.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn column_profile_under_way(&self) -> bool {
-        self.charts.column_profiles.is_reading()
-    }
-
-    /// How many column profiles the window has started reading.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn column_profiles_started(&self) -> usize {
-        self.charts.column_profiles.started()
-    }
-
-    /// What a selected column of `table` belongs to: the step that makes it,
-    /// that step's kind and its state, read from the Protocol's model.
-    #[must_use]
-    pub fn column_table_for(&self, table: &str) -> Option<crate::inspector::ColumnTable> {
-        let model = &self.protocol.doc.model;
-        let node = model.node_of_step_table(table)?;
-        model.column_table(node)
-    }
-
-    /// The table the inspector describes this frame, when the canvas holds
-    /// one a step after the load makes: what makes it, and its columns as far
-    /// as they have been read. The file's own table is described by its
-    /// tiles, so it is not among them.
-    ///
-    /// The columns are read only once the inspector has drawn the table
-    /// (`asked`), and a read the inspector started is stopped once the canvas
-    /// no longer holds a table to describe, so the grid's own reads of the
-    /// table in view do not wait behind it.
-    fn inspected_table(&mut self, asked: bool) -> Option<InspectedTable> {
-        let model = &self.protocol.doc.model;
-        let table = self
-            .protocol
-            .doc
-            .canvas_holds
-            .node()
-            .filter(|node| model.table() != Some(*node) && model.is_viewable(node))
-            .and_then(|node| model.column_table(node));
-        let Some(table) = table else {
-            self.charts.column_profiles.stop_the_inspectors();
-            return None;
-        };
-        let ask = if asked {
-            ProfileAsk::Read {
-                for_inspector: true,
-            }
-        } else {
-            ProfileAsk::Peek
-        };
-        let columns = self.column_profile_for(&table.table, ask);
-        Some(InspectedTable { table, columns })
     }
 
     /// Move focus to `key` — the same effect the
@@ -3012,76 +2773,6 @@ impl MeridianApp {
         self.layout.flush(path)
     }
 
-    /// The menu bar's rows, read against what the window holds now.
-    #[must_use]
-    pub fn menu_rows(&self) -> Vec<crate::menu_bar::MenuRow> {
-        crate::menu_bar::menu_rows(&self.situation(), self.sheet())
-    }
-
-    /// The rows the last frame published, shared by clone with whatever draws
-    /// the menus.
-    #[must_use]
-    pub fn menu_state(&self) -> crate::menu_bar::MenuState {
-        self.menu_state.clone()
-    }
-
-    /// Which menus this window's host draws: the native bar's, or the ones
-    /// the mark opens. A window draws for a host with a menu bar until
-    /// [`Self::set_menu_host`] says otherwise, as `main` does for the build's
-    /// host.
-    #[must_use]
-    pub fn menu_host(&self) -> crate::menu_bar::MenuHost {
-        self.menu_host
-    }
-
-    /// Say which menus this window's host draws.
-    pub fn set_menu_host(&mut self, host: crate::menu_bar::MenuHost) {
-        self.menu_host = host;
-    }
-
-    /// [`Self::set_menu_host`], as a window is built.
-    #[must_use]
-    pub fn on_menu_host(mut self, host: crate::menu_bar::MenuHost) -> Self {
-        self.menu_host = host;
-        self
-    }
-
-    /// The sentence said for the last command the window refused, chosen from
-    /// a menu or by its key — a test hook, since the toast layer does not give
-    /// its text back.
-    #[must_use]
-    pub fn menu_said(&self) -> Option<&str> {
-        self.menu_said.as_deref()
-    }
-
-    /// **Take the commands chosen from a menu** off the open queue into the
-    /// frame's requests. One a sheet stops is dropped; one chosen under a
-    /// picker closes the picker first; one the
-    /// window cannot take now says its sentence in a toast and is not applied.
-    fn take_menu_verbs(&mut self, requests: &mut Vec<Request>) {
-        for longname in self.open_queue.take_verbs() {
-            let sheet = self.sheet();
-            if sheet.stops(longname) {
-                continue;
-            }
-            if sheet == crate::menu_bar::Sheet::None {
-                self.overlay = None;
-            }
-            match self.availability_of(longname) {
-                Some(brightfield_keys::Availability::Available) => {
-                    requests.push(Request::VerbByPointer(Verb::new(longname)));
-                }
-                Some(brightfield_keys::Availability::Missing(sentence)) => {
-                    self.record_telemetry_command_refused(longname);
-                    self.toasts
-                        .push(Toast::new(Severity::Info, sentence.clone()));
-                    self.menu_said = Some(sentence);
-                }
-                None => {}
-            }
-        }
-    }
-
     /// The persistent banner layer, read-only — what a test holds the
     /// replace-not-stack contract against.
     #[must_use]
@@ -3229,57 +2920,6 @@ impl MeridianApp {
             self.charts.doc.title().to_string()
         }
     }
-
-    /// Put the own-files Protocol in `dir` at the head of Recents, from the moment it is made or
-    /// opened, saved or not, so the door lists it the next time it is shown.
-    ///
-    /// Its entry keeps the way its grid was reading and where it sat, which the window that held
-    /// another document before this one has no say in. With `restore`, for a Protocol that opens
-    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does;
-    /// without `restore` (for an empty Protocol or the model pane, which shows no grid),
-    /// [`Self::adopt_boot`] has already reset the window's grid view state to defaults when
-    /// `opened_id` is `None`, leaving the defaults in place.
-    fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
-        let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
-        let (grid_layout, grid_sort, grid_scale) = read_grid_view(self.layout.live(), &id);
-        if restore {
-            self.grid_layout = grid_layout;
-            self.grid_sort = grid_sort;
-            self.grid_scale = grid_scale;
-            self.open_doc_id = Some(id.clone());
-            self.split_open = true;
-        }
-        let run = crate::door_tree::run_state(dir);
-        // And what the next launch reopens, as it was last saved.
-        self.layout.live_mut().reopen_protocol_at(dir);
-        self.layout.live_mut().remember(
-            &id,
-            &display_name(dir),
-            run,
-            grid_layout,
-            grid_sort,
-            grid_scale,
-            now_secs(),
-        );
-    }
-
-    /// What the title band's name offers on hover: where the document came
-    /// from. A panel open from its tile names its file; a chart composed from
-    /// a spec file names that file, without its folder, so a picture of the
-    /// window does not depend on the machine that drew it.
-    #[must_use]
-    pub fn document_source_about(&self) -> Option<String> {
-        self.open_tile_file()
-            .map(|file| crate::panel_tiles::panel_about(&file))
-            .or_else(|| {
-                self.charts
-                    .doc
-                    .spec_path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-    }
 }
 
 /// Whether the window's tab strip has the steps sheet in front, or `None`
@@ -3314,25 +2954,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// (`the_refusals_the_window_says_are_declared`).
 fn declared_sentence(longname: &str, need: brightfield_keys::Need) -> String {
     brightfield_keys::sentence(longname, need).unwrap_or_default()
-}
-
-/// The name the rows the grid's `where` keeps are made under, on the preview
-/// connection that measures them for the header band
-/// ([`MeridianApp::follow_grid_condition`]). Chosen to stay clear of a step's
-/// name: arc names a step after its table, in plain words.
-const GRID_ROWS_TABLE: &str = "__brightfield_grid_rows";
-
-/// Whole seconds since the Unix epoch, as [`Recent::opened_at`] records them.
-///
-/// A clock set before 1970 reads as the epoch rather than panicking: a wrong
-/// clock is a row that says *just now*, which is a cosmetic wrong answer, and
-/// a window that will not draw its own front door is not.
-///
-/// [`Recent::opened_at`]: brightfield_workbench::Recent::opened_at
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// The verb that reaches the navigator rail and returns from it.
@@ -3407,73 +3028,6 @@ fn canvas_occupants(region: &Region) -> (&'static [Projection], ItemId) {
     }
 }
 
-/// The id a document opened from a **path** is remembered and looked up under:
-/// that path made absolute against the working directory it was named from.
-///
-/// The layout outlives the process and the working directory does not. A path
-/// kept as it was spelled — `../data/arcform.yaml` — resolves against the
-/// directory the next launch starts in, where [`front_door::reopenable`] found no file and
-/// the saved Protocol lost its row on the door it was saved to reach:
-/// `a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory` in
-/// `tests/saved_protocol_working_directory.rs` drives that launch.
-///
-/// Absolute and not canonical: [`std::path::absolute`] joins the working
-/// directory without following links, so a directory reached through a link
-/// keeps the name the reader gave it, and an absolute path with no `.`, `..`
-/// or doubled separator in it comes back unchanged. A path with no working
-/// directory to resolve against is kept as spelled.
-///
-/// A `..` is folded away as well, which [`std::path::absolute`] does not do:
-/// `../data/arcform.yaml` named from `<root>/launch` is
-/// `<root>/data/arcform.yaml`, and left as `<root>/launch/../data/arcform.yaml`
-/// it names the file while `<root>/launch` exists and stops naming it once
-/// that is removed — [`front_door::reopenable`] then finds no file — and is a second id for
-/// the document when the next launch names it from another directory, where the
-/// row and the layout saved under the first are not found.
-/// [`fold_parent_dirs`] says how.
-fn remembered_id(path: &str) -> String {
-    std::path::absolute(path).map_or_else(
-        |_| path.to_string(),
-        |absolute| fold_parent_dirs(&absolute).to_string_lossy().into_owned(),
-    )
-}
-
-/// `absolute` with each `.` and `..` folded into the components around it,
-/// without resolving a link.
-///
-/// A `..` drops the component before it, except after a link: `link/..` is
-/// the parent of where `link` points, not the directory `link` sits in, so
-/// dropping `link` would name a different directory from the one the operating
-/// system reaches. There the link is resolved first and its target's parent is
-/// dropped, so a directory reached through a link keeps its spelled name
-/// wherever a `..` does not cut through it. A `..` at the root is dropped, as
-/// the operating system does.
-fn fold_parent_dirs(absolute: &std::path::Path) -> PathBuf {
-    let mut folded = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if folded.is_symlink() {
-                    if let Ok(target) = std::fs::canonicalize(&folded) {
-                        folded = target;
-                    }
-                }
-                folded.pop();
-            }
-            other => folded.push(other),
-        }
-    }
-    folded
-}
-
-/// The words a rail's selector strip offers its panes under — each pane's own
-/// [`Subject`] title, so the strip and the pane cannot say different things
-/// about the same pane.
-fn pane_labels(labels: &[String]) -> Vec<&str> {
-    labels.iter().map(String::as_str).collect()
-}
-
 // ---------------------------------------------------------------------------
 // Unit tests — the notification wiring, which only this module can drive
 // through its private entry points.
@@ -3486,6 +3040,7 @@ mod canvas_panes;
 mod chart_choice;
 mod chart_rename_sheet;
 mod closing;
+mod column_profiles;
 mod columns_pane;
 mod downloaded_assets_state;
 mod draft_chart;
@@ -3496,6 +3051,7 @@ mod front_door;
 mod grants;
 mod grid_pane;
 mod keys;
+mod menus;
 mod model_pane;
 mod node_move;
 mod notices;
@@ -3508,6 +3064,7 @@ mod preferences;
 mod preview_run;
 mod protocol_folder;
 mod rails;
+mod recents;
 mod ribbon;
 mod run;
 mod save;
@@ -3589,9 +3146,11 @@ pub use protocol_folder::{
     FOLDER_GONE_TITLE, MOVE_PROTOCOL_BANNER, NOT_FOLLOWED_BANNER, OPEN_WRITING,
 };
 use rails::{
-    console_tab_of, draw_inspector_sections, navigator_panel, rail_collapse, rail_collapsed,
-    rail_default, rail_min, region_panes, InspectorDocs, ManifestMark, RailBeforeAsk,
+    console_tab_of, draw_inspector_sections, navigator_panel, pane_labels, rail_collapse,
+    rail_collapsed, rail_default, rail_min, region_panes, InspectorDocs, ManifestMark,
+    RailBeforeAsk,
 };
+use recents::{now_secs, remembered_id};
 use ribbon::{ribbon_row_ui, RibbonRowDrawn};
 pub(crate) use run::first_error_line;
 use run::{classify_protocol_run_outcome, fetch_urls_in, PendingRun};
@@ -3615,7 +3174,7 @@ pub use status::{
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{
     ACTIVITY_CONTROL_NAME, CANCEL_DOWNLOAD_LABEL, DOWNLOAD_ACTIVITY_CONTROL_NAME,
-    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NOT_RUN_YET,
+    HOME_CONTROL_NAME, MENUS_CONTROL_NAME, NOT_RUN_YET, RUN_LABEL,
 };
 use trust::{draw_inline_restricted_banner, InlineRestrictedResult, RESTRICTED_BANNER};
 pub use trust::{Restricted, TrustScope, RESTRICTED_TITLE};
@@ -3624,65 +3183,11 @@ pub use typed::{NOT_KEPT_ON_A_JOIN_BODY, NOT_KEPT_READS_REMOVED};
 
 #[cfg(test)]
 mod tests {
-    use super::columns_pane::{
-        band_drawn_of_receipt, column_meta_facts, fallback_profile, histogram_x_scale,
-        prepare_column_meta,
-    };
-    use super::front_door::relative_time;
-    use super::rails::section_scroll_style;
-    use super::status::composed_count_words;
     use super::*;
-    use crate::protocol::load_protocol_offline;
     use crate::typed_card::StatementCard;
-    use brightfield_protocol::layout::Flow;
 
     fn app() -> MeridianApp {
         MeridianApp::headless(Boot::empty(), Mode::Light)
-    }
-
-    /// A section body that overflows lays its rows out short of the strip its
-    /// scroll bar takes at its widest, so the bar never draws over a row's
-    /// right-hand end; one that fits keeps the full width.
-    #[test]
-    fn a_scrolling_section_body_keeps_clear_of_its_bar() {
-        let ctx = egui::Context::default();
-        let width = 200.0;
-        let body_width = |tall: f32| {
-            let mut seen = 0.0;
-            for _ in 0..3 {
-                let _ = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(width, 400.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let floating = ui.spacing().scroll;
-                        ui.spacing_mut().scroll = section_scroll_style(floating);
-                        egui::ScrollArea::vertical()
-                            .id_salt(("section-bar", tall as u32))
-                            .max_height(100.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                seen = ui.available_width();
-                                ui.allocate_space(egui::vec2(10.0, tall));
-                            });
-                    },
-                );
-            }
-            seen
-        };
-        let floating = egui::style::ScrollStyle::default();
-        let bar = floating.bar_width + floating.bar_inner_margin;
-        let fits = body_width(50.0);
-        let scrolls = body_width(400.0);
-        assert!(bar > floating.bar_width, "a gap is kept inside the bar");
-        assert!(
-            (fits - scrolls - bar).abs() < 0.5,
-            "a scrolling body gives up {bar} to its bar: {fits} against {scrolls}"
-        );
     }
 
     /// A handler that refuses for a need its command declares says the
@@ -3739,52 +3244,6 @@ mod tests {
                 "{verb} declares no sentence for {need:?}: {said:?}"
             );
         }
-    }
-
-    /// Every bucket of a Protocols row's relative time, walked from both
-    /// sides of every boundary.
-    ///
-    /// The boundaries are where this goes wrong: an inclusive `<=` at the day
-    /// mark turns *23h ago* into *yesterday* an hour early, and nothing on a
-    /// door row makes that visible. The pairs below are the second either
-    /// side of each edge, so an off-by-one in any comparison changes exactly
-    /// one of them.
-    #[test]
-    fn the_relative_time_says_what_it_means() {
-        const MINUTE: u64 = 60;
-        const HOUR: u64 = 60 * MINUTE;
-        const DAY: u64 = 24 * HOUR;
-        // A fixed "now" well past every bucket, so no case saturates.
-        let now = 400 * DAY;
-        let cases: [(u64, &str); 16] = [
-            (0, "just now"),
-            (MINUTE - 1, "just now"),
-            (MINUTE, "1m ago"),
-            (2 * MINUTE + 30, "2m ago"),
-            (HOUR - 1, "59m ago"),
-            (HOUR, "1h ago"),
-            (DAY - 1, "23h ago"),
-            (DAY, "yesterday"),
-            (2 * DAY - 1, "yesterday"),
-            (2 * DAY, "2 days ago"),
-            (7 * DAY - 1, "6 days ago"),
-            (7 * DAY, "1 week ago"),
-            (14 * DAY, "2 weeks ago"),
-            (30 * DAY - 1, "4 weeks ago"),
-            (30 * DAY, "1 month ago"),
-            (400 * DAY, "13 months ago"),
-        ];
-        for (ago, said) in cases {
-            assert_eq!(
-                relative_time(now, now - ago),
-                said,
-                "{ago}s ago should read {said:?}"
-            );
-        }
-        // A clock that went backwards between two launches — ordinary on a
-        // machine that has just synchronised — reads as the present rather
-        // than underflowing.
-        assert_eq!(relative_time(now, now + 10 * DAY), "just now");
     }
 
     /// The id-dedup contract at this shell's real raise site: the same start
@@ -3926,461 +3385,6 @@ mod tests {
         );
     }
 
-    /// The overlay openers are read off the registry, not invented here — if
-    /// a binding moves in `brightfield-keys`, the shell follows it.
-    #[test]
-    fn the_overlay_keys_come_from_the_registry() {
-        let keys = OverlayKeys::from_registry();
-        let reg = brightfield_keys::registry();
-        let primary = |name: &str| {
-            reg.iter()
-                .find(|v| v.longname == name)
-                .and_then(brightfield_keys::VerbEntry::primary_key)
-        };
-        assert_eq!(keys.palette.first().copied(), primary("open-palette"));
-        assert_eq!(keys.palette, ["space", "cmd-shift-p"]);
-        assert_eq!(keys.help, primary("open-help"));
-        assert_eq!(keys.jump, primary("focus-jump"));
-        assert_eq!(keys.quick_open, primary("quick-open"));
-        // …and every token an opener binds today is one `consume_token` can
-        // map to a key, so none of them is silently unwired.
-        let tokens = keys.palette.iter().copied().chain(
-            [keys.help, keys.jump, keys.quick_open]
-                .into_iter()
-                .flatten(),
-        );
-        for token in tokens {
-            assert!(
-                matches!(token, "space" | "cmd-shift-p" | "/" | "?" | "cmd-p"),
-                "registry token {token:?} has no key mapping in consume_token — \
-                 the opener would be dead"
-            );
-        }
-    }
-
-    /// AC1: the idle line leads with the row count, comma-grouped, when the
-    /// composed document carries one — a document opened over a ghost/subset
-    /// device (every generated dashboard is one; see
-    /// `crate::pipeline::ghost_subset_marks`) with nobody having brushed yet,
-    /// so selected and total read the same.
-    ///
-    /// `1,234` rather than the card's own `16,640` because this is a fixture,
-    /// not California Housing — the grouping is the property under test, and
-    /// four digits already needs one comma.
-    #[test]
-    fn the_idle_line_leads_with_the_row_count_when_the_document_has_one() {
-        let spec = r#"
-params:
-  sel:
-    select: intersect
-data:
-  t:
-    query: "SELECT i AS x FROM range(1234) t(i)"
-plot:
-  - mark: rectY
-    data: { from: t }
-    x: { bin: x }
-    y: { count: }
-  - mark: rectY
-    data: { from: t, filterBy: $sel }
-    x: { bin: x }
-    y: { count: }
-"#;
-        let composed = crate::pipeline::compose_spec_str(spec, None).expect("compose");
-        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
-        assert_eq!(
-            text, "1,234 rows",
-            "the row count leads, comma-grouped, when the document carries one"
-        );
-    }
-
-    /// The row count is absent, not zero and not guessed, for a document
-    /// whose marks carry no `filterBy:` at all — the count falls back to the
-    /// mark count, so a hand-authored single-layer plot still reports a figure.
-    #[test]
-    fn the_idle_line_keeps_its_old_wording_with_no_ghost_subset_device() {
-        let spec = r#"
-data:
-  t:
-    - { x: 1, y: 1 }
-    - { x: 2, y: 2 }
-plot:
-  - mark: dot
-    data: { from: t }
-    x: x
-    y: y
-"#;
-        let composed = crate::pipeline::compose_spec_str(spec, None).expect("compose");
-        assert!(
-            composed.rows.is_none(),
-            "no filterBy: mark anywhere in this spec"
-        );
-        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
-        assert_eq!(text, "1 mark");
-    }
-
-    #[test]
-    fn a_grid_view_of_another_table_does_not_repeat_a_charts_selected_column() {
-        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
-        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
-            .expect("load offline protocol");
-        let composed = crate::pipeline::compose_spec(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../examples/dashboard.yaml")
-                .to_str()
-                .expect("utf-8 path"),
-        )
-        .expect("compose");
-        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
-        boot.composed = composed;
-        let mut app = MeridianApp::headless(boot, Mode::Light);
-
-        // Mirror a chart column selection into the protocol outline, then point
-        // the canvas at a Grid view of a different table node with no grid cursor.
-        app.charts.doc.select_column("x");
-        app.protocol.doc.model.set_selected_column(Some("x"));
-        let other = app
-            .protocol
-            .doc
-            .model
-            .selected()
-            .expect("protocol selects a node")
-            .clone();
-        assert_ne!(app.protocol.doc.model.table(), Some(&other));
-        app.canvas_holds = CanvasHolds::View {
-            node: other,
-            view: NodeView::Grid,
-        };
-
-        let lead = app.status_lead();
-        assert!(
-            !lead.contains("column x"),
-            "a Grid view of a table other than the chart's must not carry the chart's selected column; got {lead:?}"
-        );
-    }
-
-    #[test]
-    fn the_graph_lead_does_not_repeat_a_charts_selected_column_on_another_node() {
-        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
-        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
-            .expect("load offline protocol");
-        let composed = crate::pipeline::compose_spec(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../examples/dashboard.yaml")
-                .to_str()
-                .expect("utf-8 path"),
-        )
-        .expect("compose");
-        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
-        boot.composed = composed;
-        let mut app = MeridianApp::headless(boot, Mode::Light);
-
-        app.charts.doc.select_column("x");
-        app.protocol.doc.model.set_selected_column(Some("x"));
-        app.canvas_holds = CanvasHolds::Graph;
-        assert_ne!(
-            app.protocol.doc.model.selected(),
-            app.protocol.doc.model.table()
-        );
-
-        let lead = app.status_lead();
-        assert!(
-            !lead.contains("column x"),
-            "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
-        );
-    }
-
-    /// **The id a document opened from a path is remembered under has no `.`
-    /// or `..` in it**, so the same file named from two directories is one id
-    /// and the id names the file after the directory it was named from is
-    /// gone.
-    ///
-    /// Three spellings, each read against the working directory this test
-    /// stands in, which it does not move — a unit-test binary has no lock
-    /// around the working directory and `tests/saved_protocol_working_directory.rs`
-    /// does. `here` plays `<root>/launch` for the first two and `<root>` for
-    /// the third:
-    ///
-    /// ```text
-    /// ../data/x.yaml                  from <root>/launch
-    /// <root>/launch/../data/x.yaml    from anywhere
-    /// ./data/x.yaml                   from <root>
-    /// ```
-    ///
-    /// Each comes back as `<root>/data/x.yaml`. Left as
-    /// [`std::path::absolute`] returns them, the first two keep the `..` and
-    /// the first is a second id for the second's file.
-    #[test]
-    fn a_remembered_id_folds_dot_and_dot_dot_away() {
-        let here = std::env::current_dir().expect("a working directory");
-        let above = here.parent().expect("a working directory below the root");
-        let beside = above.join("data").join("x.yaml");
-        let below = here.join("data").join("x.yaml");
-        let id = |path: &std::path::Path| remembered_id(&path.to_string_lossy());
-
-        assert_eq!(
-            remembered_id("../data/x.yaml"),
-            beside.to_string_lossy(),
-            "a relative path with a `..` in it, named from `<root>/launch`"
-        );
-        assert_eq!(
-            id(&here.join("..").join("data").join("x.yaml")),
-            beside.to_string_lossy(),
-            "the same file spelled absolutely, through the directory it was named from"
-        );
-        assert_eq!(
-            remembered_id("./data/x.yaml"),
-            below.to_string_lossy(),
-            "a relative path with a `.` in it, named from `<root>`"
-        );
-        assert_eq!(
-            id(&below),
-            below.to_string_lossy(),
-            "an absolute path with nothing to fold comes back unchanged"
-        );
-    }
-
-    /// **A directory reached through a link keeps the name the reader gave
-    /// it, unless a `..` cuts through the link.**
-    ///
-    /// ```text
-    /// <root>/data/                  a directory
-    /// <root>/other/deep/            a directory
-    /// <root>/link      -> data      a link
-    /// <root>/deeplink  -> other/deep   a link
-    /// ```
-    ///
-    /// `<root>/link/x.yaml` is remembered as spelled: the id is not the
-    /// link's target. `<root>/deeplink/../x.yaml` is the file in `other/`,
-    /// the parent of where `deeplink` points, and not the file in `<root>`
-    /// that dropping `deeplink` and the `..` together would name.
-    #[cfg(unix)]
-    #[test]
-    fn a_remembered_id_keeps_a_links_name_and_follows_it_for_a_dot_dot() {
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("bf-remembered-id-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(dir.join("data")).expect("a directory");
-        std::fs::create_dir_all(dir.join("other/deep")).expect("a nested directory");
-        let scratch = Scratch(dir);
-        // The temporary directory may itself be reached through a link, and
-        // the test compares against paths under this root.
-        let root = std::fs::canonicalize(&scratch.0).expect("the root resolves");
-        std::os::unix::fs::symlink(root.join("data"), root.join("link")).expect("a link");
-        std::os::unix::fs::symlink(root.join("other/deep"), root.join("deeplink"))
-            .expect("a link to a nested directory");
-
-        let through_link = root.join("link").join("x.yaml");
-        assert_eq!(
-            remembered_id(&through_link.to_string_lossy()),
-            through_link.to_string_lossy(),
-            "a path through a link is remembered by the name it was spelled with"
-        );
-        let cut_through = root.join("deeplink").join("..").join("x.yaml");
-        assert_eq!(
-            remembered_id(&cut_through.to_string_lossy()),
-            root.join("other").join("x.yaml").to_string_lossy(),
-            "a `..` after a link is the parent of the link's target"
-        );
-    }
-
-    /// A column the header band draws at `0% valid` because its values
-    /// contradict its type reads the same in the receipt the fallback
-    /// profile feeds, though its facts carry no label.
-    #[test]
-    fn the_fallback_profile_keeps_the_failed_values_of_an_unlabelled_column() {
-        let mut col = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
-            name: "when".to_owned(),
-            type_name: "VARCHAR".to_owned(),
-            non_null: 100,
-            nulls: 0,
-            distinct: 100,
-            min: None,
-            max: None,
-            semantic: brightfield_engine::SemanticType::NotAsked,
-            moments: None,
-            temporal: None,
-            top: None,
-            example: None,
-        });
-        col.invalid = 100;
-        let fallback = fallback_profile(&col);
-        assert_eq!(crate::receipt::valid_share_text(&fallback), "0%");
-        assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
-
-        col.invalid = 0;
-        assert_eq!(
-            crate::receipt::valid_share_text(&fallback_profile(&col)),
-            "100%"
-        );
-    }
-
-    #[test]
-    fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
-        let col = crate::one_step::ColumnFacts {
-            column: "email".to_owned(),
-            label: Some("identity.person.email".to_owned()),
-            leaf: "email".to_owned(),
-            storage: "VARCHAR".to_owned(),
-            tile: None,
-            because: String::new(),
-            paired: None,
-            coordinate: false,
-            rows: 50,
-            nulls: 5,
-            invalid: 0,
-            min: None,
-            max: None,
-            moments: None,
-            title: None,
-            icon: None,
-            representation: crate::representation::Representation::default(),
-        };
-        let fallback = fallback_profile(&col);
-        assert_eq!(
-            crate::receipt::receipt_lines(&fallback),
-            vec![
-                ("distinct", "\u{2014}".to_owned()),
-                ("top", "\u{2014}".to_owned()),
-                ("valid", "90%".to_owned()),
-            ]
-        );
-
-        let frame = crate::column_header::column_header_frame(
-            crate::column_header::GridDensity::Row,
-            Mode::Light,
-        );
-        let cell = egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(
-                crate::receipt::RECEIPT_WIDTH,
-                crate::receipt::receipt_extent(),
-            ),
-        );
-        let type_rect = egui::Rect::from_min_size(egui::pos2(8.0, 20.0), egui::vec2(40.0, 12.0));
-        let drawn = crate::receipt::ReceiptDrawn {
-            glyph_rect: None,
-            name_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(8.0, 4.0),
-                egui::vec2(60.0, 14.0),
-            )),
-            type_rect: Some(type_rect),
-            range_rects: None,
-            entries: Vec::new(),
-            stacked: 75.0,
-        };
-
-        let glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::USER);
-        let labelled_band =
-            band_drawn_of_receipt(0, &col.column, &fallback, glyph, cell, cell, &frame, &drawn);
-        assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
-        assert_eq!(labelled_band.storage, None);
-        assert_eq!(labelled_band.type_rects, None);
-        assert_eq!(labelled_band.parts.kind, Some(type_rect));
-        assert_eq!(labelled_band.extent, crate::receipt::receipt_extent());
-        assert_eq!(labelled_band.stacked, 75.0);
-
-        let mut unlabelled = fallback;
-        unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
-        let fallback_glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE);
-        let unlabelled_band = band_drawn_of_receipt(
-            0,
-            &col.column,
-            &unlabelled,
-            fallback_glyph,
-            cell,
-            cell,
-            &frame,
-            &drawn,
-        );
-        assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
-        assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
-        assert_eq!(unlabelled_band.type_rects, None);
-        assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
-    }
-
-    #[test]
-    fn prepare_column_meta_uses_catalogue_coordinate_and_unusable_fallback() {
-        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
-            r#"[
-              {"x-finetype-label": "identity.person.email", "pattern": "^.+@.+$", "x-finetype-icon": "mail"}
-            ]"#,
-        )
-        .expect("catalogue parses");
-        let email_profile = brightfield_engine::ColumnProfile {
-            name: "email".to_owned(),
-            type_name: "VARCHAR".to_owned(),
-            non_null: 10,
-            nulls: 0,
-            distinct: 10,
-            min: None,
-            max: None,
-            semantic: brightfield_engine::SemanticType::Labelled {
-                label: "identity.person.email".to_owned(),
-                confidence: 0.99,
-                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
-            },
-            moments: None,
-            temporal: None,
-            top: None,
-            example: None,
-        };
-        let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
-        assert_eq!(
-            normal.glyph,
-            crate::type_glyph::Glyph::Icon(meridian_egui::icons::MAIL)
-        );
-
-        let coord_facts = crate::one_step::ColumnFacts {
-            column: "email".to_owned(),
-            label: Some("identity.person.email".to_owned()),
-            leaf: "email".to_owned(),
-            storage: "VARCHAR".to_owned(),
-            tile: None,
-            because: String::new(),
-            paired: Some("other".to_owned()),
-            coordinate: true,
-            rows: 10,
-            nulls: 0,
-            invalid: 0,
-            min: None,
-            max: None,
-            moments: None,
-            title: None,
-            icon: None,
-            representation: crate::representation::Representation::default(),
-        };
-        let coord = prepare_column_meta(&email_profile, None, Some(&coord_facts), Some(&catalogue));
-        assert_eq!(
-            coord.glyph,
-            crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION)
-        );
-
-        let mut unusable_profile = email_profile;
-        unusable_profile.semantic = brightfield_engine::SemanticType::Unusable {
-            label: "identity.person.email".to_owned(),
-            confidence: 0.99,
-            checked: 10,
-            failed: 8,
-            first_failure: None,
-        };
-        let fallback = prepare_column_meta(&unusable_profile, None, None, Some(&catalogue));
-        assert_eq!(
-            fallback.glyph,
-            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
-        );
-    }
-
     #[test]
     fn preview_grid_pane_without_preview_source_does_not_draw_live_side_list() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -4483,93 +3487,5 @@ plot:
                 },
             ));
         assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::Rows);
-    }
-
-    #[test]
-    fn histogram_x_scale_gates_on_histogram_and_prefers_tile_facts() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/california_housing_sample.csv");
-        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
-        let app = MeridianApp::headless(boot, Mode::Light);
-
-        let facts_map = app.charts.doc.column_facts();
-        let tile_columns = app.charts.doc.tile_columns();
-        let catalogue = app.charts.doc.catalogue();
-        let lon_idx = tile_columns
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find(|(_, f)| f.column == "longitude")
-            .map(|(i, _)| i)
-            .expect("longitude has a histogram tile past the hero");
-        let lon_profile = app
-            .protocol
-            .doc
-            .model
-            .source()
-            .expect("source")
-            .profiles
-            .iter()
-            .find(|p| p.name == "longitude")
-            .expect("longitude profile");
-        let lon_facts = column_meta_facts(Some(lon_idx), tile_columns, &facts_map, "longitude");
-        let lon_meta = prepare_column_meta(lon_profile, Some(lon_idx), lon_facts, catalogue);
-        assert!(
-            lon_meta.is_histogram,
-            "tile_columns must supply longitude's binned-histogram tile instead of point-map"
-        );
-        let lon_plot = app.charts.doc.composed.plots.get(lon_idx);
-        assert!(histogram_x_scale(lon_plot, lon_meta.is_histogram).is_some());
-        assert!(histogram_x_scale(lon_plot, false).is_none());
-    }
-
-    #[test]
-    fn protocol_run_classification_uses_structured_signals() {
-        use crate::telemetry::events::{ProtocolRunFailureKind, ProtocolRunOutcome};
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let disconnected = crate::run::Finished {
-            record: None,
-            log: "the run of /x/trust-edition-yaml stopped without an answer".into(),
-            succeeded: false,
-        };
-        assert_eq!(
-            classify_protocol_run_outcome(tmp.path(), &disconnected, None),
-            (
-                ProtocolRunOutcome::Failed,
-                None,
-                Some(ProtocolRunFailureKind::RunnerError),
-            )
-        );
-
-        let broken_manifest_dir = tmp.path().join("broken");
-        std::fs::create_dir_all(&broken_manifest_dir).expect("mkdir");
-        std::fs::write(broken_manifest_dir.join("arcform.yaml"), ":\n  - [\n").expect("write");
-        assert_eq!(
-            classify_protocol_run_outcome(&broken_manifest_dir, &disconnected, None),
-            (
-                ProtocolRunOutcome::Failed,
-                None,
-                Some(ProtocolRunFailureKind::ManifestInvalid),
-            )
-        );
-
-        // A Protocol held back for an operator this Brightfield does not know is refused, not
-        // malformed, though arc's own load refuses its manifest.
-        let unknown_operator_dir = tmp.path().join("unknown-operator");
-        std::fs::create_dir_all(&unknown_operator_dir).expect("mkdir");
-        std::fs::write(
-            unknown_operator_dir.join("arcform.yaml"),
-            "name: newer\nengine: duckdb\nsteps:\n  - name: geocode_places\n    op: geocode@1\n",
-        )
-        .expect("write");
-        assert_eq!(
-            classify_protocol_run_outcome(&unknown_operator_dir, &disconnected, None),
-            (
-                ProtocolRunOutcome::Failed,
-                None,
-                Some(ProtocolRunFailureKind::EditionRefused),
-            )
-        );
     }
 }

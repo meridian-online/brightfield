@@ -342,7 +342,7 @@ pub(super) struct PreparedColumnMeta<'a> {
     omission: Option<&'a str>,
 }
 
-pub(super) fn histogram_x_scale(
+fn histogram_x_scale(
     plot: Option<&crate::pipeline::PlotHandle>,
     is_histogram: bool,
 ) -> Option<&brightfield_render::scale::Scale> {
@@ -351,7 +351,7 @@ pub(super) fn histogram_x_scale(
         .flatten()
 }
 
-pub(super) fn column_meta_facts<'a>(
+fn column_meta_facts<'a>(
     tile_idx: Option<usize>,
     tile_columns: &'a [crate::one_step::ColumnFacts],
     facts_map: &'a crate::column_header::ColumnBandFacts,
@@ -362,7 +362,7 @@ pub(super) fn column_meta_facts<'a>(
         .or_else(|| facts_map.get(name))
 }
 
-pub(super) fn prepare_column_meta<'a>(
+fn prepare_column_meta<'a>(
     profile: &brightfield_engine::ColumnProfile,
     tile_idx: Option<usize>,
     facts: Option<&'a crate::one_step::ColumnFacts>,
@@ -1450,9 +1450,7 @@ pub(super) fn draw_transposed_pane_group(
     (panes, picked, picked_scale, picked_sort)
 }
 
-pub(super) fn fallback_profile(
-    column: &crate::one_step::ColumnFacts,
-) -> brightfield_engine::ColumnProfile {
+fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine::ColumnProfile {
     brightfield_engine::ColumnProfile {
         name: column.column.clone(),
         type_name: column.storage.clone(),
@@ -1533,7 +1531,7 @@ fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRang
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn band_drawn_of_receipt(
+fn band_drawn_of_receipt(
     column_index: usize,
     name: &str,
     profile: &brightfield_engine::ColumnProfile,
@@ -1633,5 +1631,243 @@ fn band_drawn_of_list_line(
         distinct: None,
         distinct_text: None,
         distinct_rect: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use crate::design::Mode;
+
+    use super::super::{Boot, MeridianApp};
+    use super::{
+        band_drawn_of_receipt, column_meta_facts, fallback_profile, histogram_x_scale,
+        prepare_column_meta,
+    };
+
+    /// A column the header band draws at `0% valid` because its values
+    /// contradict its type reads the same in the receipt the fallback
+    /// profile feeds, though its facts carry no label.
+    #[test]
+    fn the_fallback_profile_keeps_the_failed_values_of_an_unlabelled_column() {
+        let mut col = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
+            name: "when".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 100,
+            nulls: 0,
+            distinct: 100,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+            example: None,
+        });
+        col.invalid = 100;
+        let fallback = fallback_profile(&col);
+        assert_eq!(crate::receipt::valid_share_text(&fallback), "0%");
+        assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
+
+        col.invalid = 0;
+        assert_eq!(
+            crate::receipt::valid_share_text(&fallback_profile(&col)),
+            "100%"
+        );
+    }
+
+    #[test]
+    fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
+        let col = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 50,
+            nulls: 5,
+            invalid: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let fallback = fallback_profile(&col);
+        assert_eq!(
+            crate::receipt::receipt_lines(&fallback),
+            vec![
+                ("distinct", "\u{2014}".to_owned()),
+                ("top", "\u{2014}".to_owned()),
+                ("valid", "90%".to_owned()),
+            ]
+        );
+
+        let frame = crate::column_header::column_header_frame(
+            crate::column_header::GridDensity::Row,
+            Mode::Light,
+        );
+        let cell = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                crate::receipt::RECEIPT_WIDTH,
+                crate::receipt::receipt_extent(),
+            ),
+        );
+        let type_rect = egui::Rect::from_min_size(egui::pos2(8.0, 20.0), egui::vec2(40.0, 12.0));
+        let drawn = crate::receipt::ReceiptDrawn {
+            glyph_rect: None,
+            name_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(8.0, 4.0),
+                egui::vec2(60.0, 14.0),
+            )),
+            type_rect: Some(type_rect),
+            range_rects: None,
+            entries: Vec::new(),
+            stacked: 75.0,
+        };
+
+        let glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::USER);
+        let labelled_band =
+            band_drawn_of_receipt(0, &col.column, &fallback, glyph, cell, cell, &frame, &drawn);
+        assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
+        assert_eq!(labelled_band.storage, None);
+        assert_eq!(labelled_band.type_rects, None);
+        assert_eq!(labelled_band.parts.kind, Some(type_rect));
+        assert_eq!(labelled_band.extent, crate::receipt::receipt_extent());
+        assert_eq!(labelled_band.stacked, 75.0);
+
+        let mut unlabelled = fallback;
+        unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
+        let fallback_glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE);
+        let unlabelled_band = band_drawn_of_receipt(
+            0,
+            &col.column,
+            &unlabelled,
+            fallback_glyph,
+            cell,
+            cell,
+            &frame,
+            &drawn,
+        );
+        assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.type_rects, None);
+        assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
+    }
+
+    #[test]
+    fn prepare_column_meta_uses_catalogue_coordinate_and_unusable_fallback() {
+        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
+            r#"[
+              {"x-finetype-label": "identity.person.email", "pattern": "^.+@.+$", "x-finetype-icon": "mail"}
+            ]"#,
+        )
+        .expect("catalogue parses");
+        let email_profile = brightfield_engine::ColumnProfile {
+            name: "email".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 10,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Labelled {
+                label: "identity.person.email".to_owned(),
+                confidence: 0.99,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            moments: None,
+            temporal: None,
+            top: None,
+            example: None,
+        };
+        let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            normal.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::MAIL)
+        );
+
+        let coord_facts = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: Some("other".to_owned()),
+            coordinate: true,
+            rows: 10,
+            nulls: 0,
+            invalid: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let coord = prepare_column_meta(&email_profile, None, Some(&coord_facts), Some(&catalogue));
+        assert_eq!(
+            coord.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION)
+        );
+
+        let mut unusable_profile = email_profile;
+        unusable_profile.semantic = brightfield_engine::SemanticType::Unusable {
+            label: "identity.person.email".to_owned(),
+            confidence: 0.99,
+            checked: 10,
+            failed: 8,
+            first_failure: None,
+        };
+        let fallback = prepare_column_meta(&unusable_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            fallback.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
+    }
+
+    #[test]
+    fn histogram_x_scale_gates_on_histogram_and_prefers_tile_facts() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let app = MeridianApp::headless(boot, Mode::Light);
+
+        let facts_map = app.charts.doc.column_facts();
+        let tile_columns = app.charts.doc.tile_columns();
+        let catalogue = app.charts.doc.catalogue();
+        let lon_idx = tile_columns
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, f)| f.column == "longitude")
+            .map(|(i, _)| i)
+            .expect("longitude has a histogram tile past the hero");
+        let lon_profile = app
+            .protocol
+            .doc
+            .model
+            .source()
+            .expect("source")
+            .profiles
+            .iter()
+            .find(|p| p.name == "longitude")
+            .expect("longitude profile");
+        let lon_facts = column_meta_facts(Some(lon_idx), tile_columns, &facts_map, "longitude");
+        let lon_meta = prepare_column_meta(lon_profile, Some(lon_idx), lon_facts, catalogue);
+        assert!(
+            lon_meta.is_histogram,
+            "tile_columns must supply longitude's binned-histogram tile instead of point-map"
+        );
+        let lon_plot = app.charts.doc.composed.plots.get(lon_idx);
+        assert!(histogram_x_scale(lon_plot, lon_meta.is_histogram).is_some());
+        assert!(histogram_x_scale(lon_plot, false).is_none());
     }
 }

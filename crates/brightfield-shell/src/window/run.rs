@@ -970,3 +970,58 @@ impl MeridianApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::classify_protocol_run_outcome;
+
+    #[test]
+    fn protocol_run_classification_uses_structured_signals() {
+        use crate::telemetry::events::{ProtocolRunFailureKind, ProtocolRunOutcome};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let disconnected = crate::run::Finished {
+            record: None,
+            log: "the run of /x/trust-edition-yaml stopped without an answer".into(),
+            succeeded: false,
+        };
+        assert_eq!(
+            classify_protocol_run_outcome(tmp.path(), &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::RunnerError),
+            )
+        );
+
+        let broken_manifest_dir = tmp.path().join("broken");
+        std::fs::create_dir_all(&broken_manifest_dir).expect("mkdir");
+        std::fs::write(broken_manifest_dir.join("arcform.yaml"), ":\n  - [\n").expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&broken_manifest_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::ManifestInvalid),
+            )
+        );
+
+        // A Protocol held back for an operator this Brightfield does not know is refused, not
+        // malformed, though arc's own load refuses its manifest.
+        let unknown_operator_dir = tmp.path().join("unknown-operator");
+        std::fs::create_dir_all(&unknown_operator_dir).expect("mkdir");
+        std::fs::write(
+            unknown_operator_dir.join("arcform.yaml"),
+            "name: newer\nengine: duckdb\nsteps:\n  - name: geocode_places\n    op: geocode@1\n",
+        )
+        .expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&unknown_operator_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::EditionRefused),
+            )
+        );
+    }
+}
