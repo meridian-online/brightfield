@@ -303,3 +303,55 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 - Three checks were needed: the first widened 73 methods and fields, the second the seven fields it uncovered, the third `ModelSpine`.
 
 **Tests.** No test failed. The region targets were `cmd_s_saves_the_protocol`, `chart_save_writes_chart`, `save_records_operation`, `reload_data_file`, `chart_picture`, `share_rows`, `share_menu`, `share_protocol_window`, `protocol_panels_window`, `run_control`, `protocol_run_start`, `model_pane`, `dashboard_baseline` and `close_question_baseline`.
+
+### Found by moving the canvas's panes, the column views, the grid pane, the shelf and the frame
+
+**Five modules, as planned, in one build.** `canvas_panes.rs` (1,909 lines), `columns_pane.rs` (1,637), `grid_pane.rs` (1,208), `shelf_host.rs` (999) and `frame.rs` (2,919). `window.rs` is 4,575 lines. No module needed a further cut: the pane header and the activity switcher stay in `canvas_panes.rs`, as the spec's table has them.
+
+**What left the plan's lists, and why.**
+
+- Went to `columns_pane.rs` and not `canvas_panes.rs`: the list beside the rows on a wide pane (`SIDE_LIST_FROM`, `SIDE_LIST_WIDTH`, `split_rows_and_side_list`, `draw_side_list_divider`, `SideListConfig`, `draw_side_list_in_rows_pane`), which is the column list drawn in a second place, and what the preview's column views say (`UNRUN_BRUSH_NOTICE`, `PREVIEW_REQUIRES_DATA_FILE`, `split_unrun_notice_band`, `draw_unrun_brush_notice`, `draw_preview_pane_message`), which only they draw.
+- Went to `canvas_panes.rs` and not `grid_pane.rs`: `pane_body_drawn` and `pane_header_of`, which every pane of the group uses. Beyond the list: `empty_canvas_words`, `draw_empty_canvas` and `empty_canvas_said`; `subject_icon`, `draw_chart_body`, `canvas_head` and `activity_keycap`; `canvas_condition_frame`, `draw_inline_missing_packs_banner` and `with_canvas_banner`; `canvas_scroll`, `canvas_split`, `canvas_panes`, `canvas_chips` and `projection`; `activity_keys`, `perform_activity`, `node_in_focus`, `chart_reading` and `chart_for`; `plot_under`, `crumb_link_rect` and `clear_selection_key`. Both banners ("Drawing a region's occupant" and "The canvas's pane group") went by hand.
+- Went to `grid_pane.rs` beyond the list: `grid_rows_note` (from the canvas's range; it is the grid pane's header note), `read_grid_view`, `toggle_stored_values`, `previewed_step_columns`, `preview_request`, `unheld_grid_said`, `keep_selection_as_filter` and `keep_selection_as_filter_key`.
+- Went to `shelf_host.rs` beyond the list: `shelf_owns`, `HERO_PLOT`, `loading_shelf_pages_on_a_worker` and its setter, and the Outline's methods (`outline_keys`, `outline_put`, `outline_chip_preview`, `outline_chips`, `chip_preview_is_up`), which sit in the shelf's range and put a column on a channel as the shelf does.
+- Went to `frame.rs` with `draw`: `RegionPicks`, `set_active_tab`, `read_active_tab` and `sweep`, which only `draw` uses.
+- Left in `window.rs` from the ranges: `pane_labels` (a rail's selector strip's words, which only `draw` calls; it could join `rails.rs`), `region_rect` and `drawn_regions`, and `follow_grid_condition`, `grid_rows_profile_under_way` and `GRID_ROWS_TABLE`, which belong with the column profiles (below).
+
+**A re-export only a test names.** `map_pane_title` is `pub(crate)` and the one caller outside the window's modules is a unit test in `one_step.rs`, so its re-export in `window.rs` is unused in a build without tests. It is written `#[cfg(test)] pub(crate) use canvas_panes::map_pane_title;`. `moved_lines.py` now counts a `#[cfg(...)]` line directly above a `use` statement as part of that statement.
+
+**Doc links.** Five took a path, each written by `fix_imports.py`: [`draw_transposed_pane_group`] became [`super::columns_pane::draw_transposed_pane_group`] and [`ProtocolModel::charts_reading`] became [`crate::protocol::ProtocolModel::charts_reading`] twice in `canvas_panes.rs`, and [`ProtocolModel::show_column_list_card`] and [`ProtocolModel::feed_column_chord`] took `crate::protocol::` in `shelf_host.rs`. The comment check reported nothing on them.
+
+**What the tools did not do.**
+
+- `fix_imports.py` took out of `window.rs` an import from outside the family that `window.rs` no longer names but an older sibling reaches as `use super::Name` (`Notification` in four modules, `CHART` in `draft_chart.rs`). It now keeps an import a sibling reaches through the parent. With `window.rs` this small, most of what it still imports is there for a sibling.
+- `who.py` read the item lists of an earlier move; it now lists the file's items itself.
+- By hand, from the compiler's messages: `use egui_tiles::Behavior;` into `canvas_panes.rs` (a trait whose method is called, not named; it came out of `window.rs`); `CanvasHolds` into `grid_pane.rs` (named only in a `let ... else` pattern); `is_bare_tab` into `shelf_host.rs` (a function passed as a value); `FocusedNode` and `NodeActivity` out of `canvas_panes.rs` and `NodeActivity` out of `frame.rs` (a `use` inside a function already brings each in); `semantic`, `spacing` and `GridDensity` out of `window.rs`; `PaneColumns` and `PreparedColumnMeta` widened, since `widen.py` widened their fields and the functions that take them but not the types. Five imports only `mod tests` uses (`band_drawn_of_receipt`, `column_meta_facts`, `fallback_profile`, `histogram_x_scale`, `prepare_column_meta`) moved under its `use super::*`.
+- Four checks: the first found the missing names, the next two widened 58 methods and fields, the fourth passed.
+- A list of `--test` flags held in a shell variable is one word in zsh, and `cargo test` then takes it as a name filter and runs nothing while every target reports `ok` with all tests filtered out. Run the list from a `bash` script, and read the pass counts.
+
+**Two more tests that fail before the move too.** `a_wide_table_queries_only_the_lines_on_screen` in `tests/grid_column_list.rs` fails at the commit before this move with the same message (25 queries for 24 tiles). `a_press_over_no_pane_of_the_group_is_over_no_page` in `tests/canvas_pane_group.rs` passes alone and fails on some runs of its whole target: the test binary built from the commit before this move failed in four of six whole-target runs.
+
+**Tests.** No other test failed. The region targets were `canvas_pane_group`, `pane_reflow`, `keyed_canvas`, `activity_switcher`, `chart_nodes`, `data_grid`, `grid_column_list`, `grid_transposed_layout`, `grid_view_switches`, `column_header_band`, `column_header_type`, `stored_values`, `grid_any_table`, `grid_filter_selection`, `keep_brush_as_filter`, `shelf_band`, `shelf_band_window`, `shelf_undo`, `shelf_settings_window`, `outline_list`, `dashboard_baseline`, `four_square`, `region_baseline`, `snapshot`, `typed_formats_baseline`, `one_window`, `node_preview_run` and `automatic_sample`.
+
+**What is left in `window.rs`** (4,575 lines), by group, with rough line counts:
+
+- The module's doc comment and `use` lines: 95.
+- The chrome budget (`BAR_HEIGHT`, `DOCK_INSET`, the inspector rail's widths): 50.
+- The verbs' longname constants, `UNSAVED_MARK`, `RUN_LABEL`, `NEEDS_NEWER_BRIGHTFIELD`, `Ask` and `display_name`: 110, and five more constants lower down (`NAVIGATOR_TOGGLE` to `SHOW_STORED_VALUES`): 20.
+- `ChartView`, `wire_columns`, `ProtocolView` and `ProfileAsk`: 110.
+- The `MeridianApp` struct and its `Drop`: 900.
+- `new`, `with_layout`, `headless`, `headless_with_layout` and `assemble`: 620.
+- What the canvas holds and the documents (`open_chart`, `ws`, `ws_mut`, `graph_on_canvas`, `canvas_holds`, `reconcile_canvas_holds`, `sync_table_sessions_type_source`, `documents_changed`, `documents_changed_within`): 280.
+- The title and focus (`focused_pane`, `title`, `retitle`, `retitle_if_changed`, `carries_unsaved_mark`, `has_unsaved_work`, `subject_title`, `subject_name`, `focus_pane`, `clear_focus`, `drop_editor_buffer`, `document_source_about`): 150.
+- The column profiles (`column_facts_for`, `column_profile_for`, `follow_grid_condition`, `grid_rows_profile_under_way`, `inspector_awaits_columns`, `column_profile_under_way`, `column_profiles_started`, `column_table_for`, `inspected_table`, with `ProfileAsk` and `GRID_ROWS_TABLE`): 230. A concern of its own, with no module in the spec's table.
+- Pane titles and what the last frame drew, mostly test hooks (`chart_pane_title`, `chart_pane_toolbar`, `chart_pane_status`, `pane_title_of`, `pane_titles`, `latest_log_entry`, `chart_viewport`, `inspector_selection`, `region_rect`, `drawn_regions`, `composed_plot_rects`, `spine_rows`, `spine_curves`, `spine_body`, `affordance_rect`, `named_controls`, `name_controls`): 330.
+- The file dialog (`pick_requested`, `picker_asks`, `allowing_dialogs`): 25.
+- The builders and setters a window is made with (`exporting_files_to` to `set_clock`, `now`): 70.
+- `step_values_dir`, `sync_versions`, `protocol_model`, `chart_doc`, `protocol_doc`, `chart_doc_mut`: 100.
+- The layout file (`layout`, `observe_window`, `poll_layout`, `layout_armed`, `flush_layout`), under its banner: 65.
+- The menu accessors and `take_menu_verbs`: 70.
+- `notifications`, `dismiss_chart_fault`, `toasts`: 25.
+- Recents (`remember_own_protocol`, `remembered_id`, `fold_parent_dirs`, `now_secs`): 105.
+- Free helpers (`steps_tab_is_active`, `plural`, `declared_sentence`, `panel_id`, `band_extent`, `canvas_occupants` under "Reading the arrangement", `pane_labels`): 95.
+- The `mod`, `use` and `pub use` lines: 150.
+- `mod tests`: 950.
