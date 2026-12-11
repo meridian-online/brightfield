@@ -74,3 +74,5 @@ Check these recurring Brightfield failure modes before committing:
 `docs/downloaded-assets.md` says how a Run waits for the downloaded asset packs its steps read, when the Download confirmation sheet asks and when a pack downloads without asking, the title band's download progress and Cancel, and the calm inline banner at the top of the canvas over a Protocol opened without a large pack it needs; read it before changing how a run starts, the preflight or download path, or the banner, sheet or progress.
 
 `docs/share.md` says what Share hands over for each node, when a Protocol may travel and why; read it before changing Share, the Protocol archive Share writes, or a door link.
+
+`docs/source-layout.md` says how a source file over 5,000 lines is split into child modules by pure moves and how a move is checked, the rules for a parameter struct in place of a long argument list, what `window.rs` and each module under `crates/brightfield-shell/src/window/` holds, and which files and `too_many_arguments` attributes are still to go; read it before splitting a source file, adding or moving code between the window's modules, or adding a function with many arguments.
