@@ -355,3 +355,29 @@ Found by moving the notices (10 methods and 2 constants, 312 lines) to `window/n
 - Free helpers (`steps_tab_is_active`, `plural`, `declared_sentence`, `panel_id`, `band_extent`, `canvas_occupants` under "Reading the arrangement", `pane_labels`): 95.
 - The `mod`, `use` and `pub use` lines: 150.
 - `mod tests`: 950.
+
+### Found by moving what was left
+
+**Three modules.** `column_profiles.rs` (236 lines), `menus.rs` (79) and `recents.rs` (223, tests included). `window.rs` is 3,491 lines, and every module but `frame.rs` (2,919) is under 2,100.
+
+**What moved, and why.**
+
+- To `column_profiles.rs`: `ProfileAsk`, `GRID_ROWS_TABLE` and the nine methods from `column_facts_for` to `inspected_table`.
+- To `menus.rs`: the seven methods from `menu_rows` to `take_menu_verbs`.
+- To `recents.rs`: `remember_own_protocol`, `remembered_id`, `fold_parent_dirs` and `now_secs`. No existing module owns them: the boot, the opens, the save, the sources, the model pane, the door and trust each call one. `read_grid_view` stays in `grid_pane.rs`.
+- To the module of its one caller: `pane_labels` to `rails.rs`, `RUN_LABEL` and `document_source_about` to `title_band.rs`, `drop_editor_buffer` to `closing.rs`, `NEEDS_NEWER_BRIGHTFIELD` to `situation.rs`.
+- Left in `window.rs`: the struct and its construction, the documents and what the canvas holds, the title and focus, the last frame's test hooks, the builders and setters, the layout file, the chrome budget, the verbs' longname constants, `Ask`, `display_name`, `plural`, `declared_sentence` and `steps_tab_is_active`, which several modules read. The file dialog's three methods (25 lines), `notifications`, `dismiss_chart_fault` and `toasts` (25), and the three functions under "Reading the arrangement" (45) are each too small for a module and have no one caller.
+
+**Unit tests.** Fourteen of the 21 tests in `window.rs`'s `mod tests` moved to a `mod tests` in the one module whose items they name: one to `rails.rs`, one to `front_door.rs`, one to `keys.rs`, four to `status.rs`, two to `recents.rs`, four to `columns_pane.rs` and one to `run.rs`. Each new `mod tests` names its imports. Seven stayed: `the_refusals_the_window_says_are_declared` reads `window.rs`'s own constants; three that open a start share the `app()` fixture with `a_protocol_opened_over_a_chart_leaves_the_chart_on_the_canvas`, which spans the starts, the frame and the canvas; `preview_grid_pane_without_preview_source_does_not_draw_live_side_list` names the grid pane and `node_move`; `drawn_as_keeps_columns_layout_when_statement_overlay_has_no_typed_rows` names the grid pane and the overlay. Eight functions that were `pub(super)` only so `window.rs`'s tests could call them are private again (`section_scroll_style`, `relative_time`, `composed_count_words`, `fallback_profile`, `prepare_column_meta`, `histogram_x_scale`, `column_meta_facts`, `band_drawn_of_receipt`). The move's commit message says fifteen tests; fourteen is the count.
+
+**What the tools did not do.**
+
+- `move_items.py` does not reach inside `mod tests`; `move_tests.py`, beside it, cuts a test with its doc comment and attributes and pastes it into the destination's `mod tests`, which it opens when there is none.
+- `moved_lines.py` reported the seven new `#[cfg(test)]` and `mod tests {` openers. It now leaves out a `mod tests {` opener and a `#[cfg(test)]` directly above one, as it does an `impl` opener.
+- `fix_imports.py` was run only over the three new modules. The four older modules took their imports by hand from the compiler's messages: `PaneKey` and `EDITOR` into `closing.rs`, and the moved names out of the `use super::` lines of `situation.rs` and `title_band.rs`. `pane_labels` is `pub(super)` and imported in `window.rs`, since `frame.rs` reaches it through the parent.
+
+**Doc links.** Three took a path: [`reopenable`], twice in `remembered_id`'s comment, is [`super::front_door::reopenable`] in `recents.rs`, and [`Subject`] in `pane_labels`'s comment is [`brightfield_workbench::Subject`] in `rails.rs`; the `doc` step named the last. The comment check reported nothing on them.
+
+**One more test that fails before the move too.** `a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory` in `tests/saved_protocol_working_directory.rs` fails at the commit before this move with the same message (the pane header's crumbs lead with `dashboard`, not `california_housing_sample`), checked from a second worktree of that commit.
+
+**Tests.** No other test failed. The unit tests number 893 before and after. The region targets were `menu_commands`, `inspector_contract`, `column_header_band`, `saved_protocol_working_directory`, `title_band`, `close_question_keeps_unsaved`, `grid_filter_selection`, `mark_menu`, `status_rail`, `keys_answered` and `new_protocol`.
