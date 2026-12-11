@@ -14,9 +14,9 @@
 //! - **Ink** is read off the frame: the mesh painted for each ramp, its colours
 //!   strip by strip; the stroke painted for the ring; the galley of each name.
 //! - **Pixels** are baselines, one for each theme: colour's list with the cursor
-//!   on the scheme row, on the scale row of a diverging plot, on the scale row
-//!   with its pivot field open, and on the scheme row of a diverging plot with
-//!   its strip. Regenerate them with
+//!   on the scheme row, on the scale row of a diverging plot with its pivot
+//!   field open, and on the scheme row of a diverging plot with its strip.
+//!   Regenerate them with
 //!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test shell
 //!   shelf_settings_colour::`, and read what moved before committing it.
 
@@ -1577,14 +1577,29 @@ fn the_scale_row_draws_its_parameter_muted_while_auto() {
 /// number to leave them room; it is still muted while auto.
 #[test]
 fn under_the_cursor_the_pivot_is_the_bare_number_beside_the_chips() {
-    let muted = chrome::colour(semantic(false).text.muted);
-    let stage = Stage::new(Mode::Light);
-    let mut list = on_scale_row("colorScale: diverging\ncolorPivot: 3.47");
-    let frame = stage.draw(&mut list);
-    let row = drawn_row(&frame, SCALE_ROW);
-    assert!(row.chips.is_some());
-    assert_eq!(row_text(&frame, row), "diverging 3.47 \u{2190} \u{2192}");
-    assert_eq!(ink_of_text(&frame, row, "3.47"), muted);
+    for mode in [Mode::Light, Mode::Dark] {
+        let sem = semantic(mode.is_dark());
+        let stage = Stage::new(mode);
+        let mut list = on_scale_row("colorScale: diverging\ncolorPivot: 3.47");
+        let frame = stage.draw(&mut list);
+        let row = drawn_row(&frame, SCALE_ROW);
+        assert!(row.chips.is_some(), "{mode:?}");
+        assert_eq!(
+            row_text(&frame, row),
+            "diverging 3.47 \u{2190} \u{2192}",
+            "{mode:?}"
+        );
+        assert_eq!(
+            ink_of_text(&frame, row, "3.47"),
+            chrome::colour(sem.text.muted),
+            "{mode:?}: the pivot's ink"
+        );
+        assert_eq!(
+            ink_of_text(&frame, row, "diverging"),
+            chrome::colour(sem.text.primary),
+            "{mode:?}: the word's ink"
+        );
+    }
 }
 
 #[test]
@@ -1682,14 +1697,8 @@ fn on_diverging_the_strip_draws_the_pair_and_rdbu_and_rings_the_current_one() {
 // The baselines of the scale row and the diverging strip.
 // ---------------------------------------------------------------------------
 
-/// The scale row on a diverging scale with the cursor on it: the word, the pivot
-/// muted beside it while it is the auto one, and the chips.
-fn scale_diverging() -> ColumnList {
-    on_scale_row("colorScale: diverging\ncolorPivot: 3.47")
-}
-
-/// The same with `Enter` pressed and a `2` typed: the field takes the pivot's
-/// place behind the word.
+/// The scale row on a diverging scale with the cursor on it, `Enter` pressed and
+/// a `2` typed: the field takes the pivot's place behind the word.
 fn scale_pivot_field() -> ColumnList {
     let mut list = on_scale_row("colorScale: diverging\ncolorPivot: 3.47");
     list.feed_events(&enter());
@@ -1704,24 +1713,6 @@ fn diverging_strip_list() -> ColumnList {
         "colorScale: diverging\ncolorPivot: 3.47\ncolorRange: {}",
         pair_text()
     ))
-}
-
-#[test]
-fn colours_scale_row_diverging_light_matches_its_baseline() {
-    baseline_of(
-        scale_diverging(),
-        "shelf_settings_colour_scale_diverging_light",
-        Mode::Light,
-    );
-}
-
-#[test]
-fn colours_scale_row_diverging_dark_matches_its_baseline() {
-    baseline_of(
-        scale_diverging(),
-        "shelf_settings_colour_scale_diverging_dark",
-        Mode::Dark,
-    );
 }
 
 #[test]

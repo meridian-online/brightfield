@@ -1,11 +1,13 @@
 //! **A committed baseline, in both themes, of the hero map with a number column
-//! on colour: the legend at its right when the chart holds the legend item, and
-//! no legend when it does not; and, with the colour scale diverging, the legend
-//! at its right with the pivot at the ramp's middle.** The structural half is `legend_declared.rs`,
+//! on colour: the legend at its right when the chart holds the legend item; and,
+//! with the colour scale diverging, the legend at its right with the pivot at
+//! the ramp's middle.** The structural half is `legend_declared.rs`,
 //! which holds the rule over rects; this file is the photograph of it, and each
 //! test states the structural fact before it takes the picture, so a reader of
 //! a red image can tell whether the legend or only the ink moved
-//! (`tests/dashboard_baseline.rs` says why the order matters).
+//! (`tests/dashboard_baseline.rs` says why the order matters). The chart without
+//! the item has no photograph: that it draws no legend and gives up no band is
+//! read off the composed page.
 //!
 //! The chart is the one the shelf makes: the generated dashboard for the point
 //! map's table, its hero map coloured by the `reading` column through
@@ -165,17 +167,12 @@ fn the_coloured_hero_with_the_legend_item_dark_baseline() {
     baseline("legend_hero_with_item_dark", Mode::Dark, true, false);
 }
 
-/// **The hero coloured by a number column, the legend item taken out — light.**
-/// The points wear the colour and no legend is drawn.
+/// **The hero coloured by a number column, the legend item taken out.** The hero
+/// keeps its colour scale, and the page draws no legend and gives up no band for
+/// one; [`coloured_hero`] asserts each as it composes the page.
 #[test]
-fn the_coloured_hero_without_the_legend_item_light_baseline() {
-    baseline("legend_hero_without_item_light", Mode::Light, false, false);
-}
-
-/// **The same chart in dark.**
-#[test]
-fn the_coloured_hero_without_the_legend_item_dark_baseline() {
-    baseline("legend_hero_without_item_dark", Mode::Dark, false, false);
+fn the_coloured_hero_without_the_legend_item_draws_no_legend_and_gives_up_no_band() {
+    coloured_hero(false, false);
 }
 
 /// **The hero coloured by a number column on a diverging scale — light.** The

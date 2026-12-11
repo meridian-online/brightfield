@@ -450,16 +450,6 @@ fn the_range_row_on_auto_dark_matches_its_baseline() {
 }
 
 #[test]
-fn the_range_row_on_a_files_two_ends_light_matches_its_baseline() {
-    baseline_of("shelf_settings_range_set_light", Mode::Light, set());
-}
-
-#[test]
-fn the_range_row_on_a_files_two_ends_dark_matches_its_baseline() {
-    baseline_of("shelf_settings_range_set_dark", Mode::Dark, set());
-}
-
-#[test]
 fn the_range_fields_open_on_the_low_light_matches_its_baseline() {
     baseline_of("shelf_settings_range_open_light", Mode::Light, editing());
 }
@@ -518,6 +508,41 @@ fn text_ink_in_row(shapes: &[egui::Shape], row: &SettingRowDrawn, needle: &str) 
             _ => None,
         })
         .unwrap_or_else(|| panic!("no text {needle:?} drawn in range row"))
+}
+
+/// The row over a file's two ends, read off the drawn frame in both themes: the
+/// ends in full ink, a filled dot at the marker and no word *auto*.
+#[test]
+fn the_range_row_on_a_files_two_ends_draws_them_in_full_ink_with_a_dot_and_no_auto() {
+    const ENDS: &str = "0 \u{2013} 20000";
+    for mode in [Mode::Light, Mode::Dark] {
+        let primary = chrome::colour(meridian_design::semantic(mode.is_dark()).text.primary);
+        let list = set();
+        let row = list.setting_cursor().expect("cursor on range");
+        assert_eq!((row.value.as_str(), row.set), (ENDS, true));
+        let (frame, shapes) = draw_list(list, WIDTH, mode);
+        let row = frame
+            .settings
+            .iter()
+            .find(|r| r.name == RANGE_ROW)
+            .expect("range row drawn");
+        assert_eq!(row.auto_rect, None, "{mode:?}: a set row says auto");
+        assert_eq!(
+            text_ink_in_row(&shapes, row, ENDS),
+            primary,
+            "{mode:?}: the ends' ink"
+        );
+        let dot = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Circle(c) if (c.center - row.marker.center()).length() < 0.5 => {
+                    Some(c.fill)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{mode:?}: nothing round was painted at the marker"));
+        assert_eq!(dot, primary, "{mode:?}: the marker is a filled dot");
+    }
 }
 
 fn list_with_past(attrs: &str, drawn: &ScaleSet, past: EndCounts) -> ColumnList {

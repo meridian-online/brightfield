@@ -18,8 +18,8 @@
 //!   the glyph count of each x tick label, held against the labels the render
 //!   crate's own ticks print under the format, so a preset that wrote its key and
 //!   did not redraw is a test that reddens.
-//! - **Pixels**: the row on short, with custom open and with a file's `$,.2f`, in
-//!   both themes. Regenerate them with `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
+//! - **Pixels**: the row on short and with custom open, in both themes. A file's
+//!   `$,.2f` is read off the row and the drawn frame. Regenerate them with `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
 //!   brightfield-shell --test shell shelf_settings_format::`, and read what moved before
 //!   committing it.
 
@@ -535,6 +535,13 @@ fn the_row_draws_its_sample_whole_and_gives_the_chips_up_to_a_field_and_to_custo
         "the sample stands between the value and the chips"
     );
 
+    let row = format_row("xTickFormat: '$,.2f'", &drawn);
+    assert_eq!((row.value.as_str(), row.set), ("custom", true));
+    assert_eq!(
+        row.format.and_then(|f| f.sample).as_deref(),
+        Some("$35,000.00"),
+        "custom's sample is the top drawn tick under the file's specifier"
+    );
     let custom = drawn_format_row(list_on_format_drawn("xTickFormat: '$,.2f'", &drawn));
     assert!(custom.chips.is_none(), "custom draws no chips");
     let sample = custom
@@ -1007,12 +1014,6 @@ fn custom_open() -> ColumnList {
     list
 }
 
-/// The format row over a file's `$,.2f`: custom, the sample `$30,000.00`, and the
-/// foot saying what `h` and `l` do to it.
-fn custom_from_file() -> ColumnList {
-    list_on_format_drawn("xTickFormat: '$,.2f'", &drawn_to(35_682.0))
-}
-
 #[test]
 fn the_format_row_on_short_light_matches_its_baseline() {
     baseline_of("shelf_settings_format_short_light", Mode::Light, short());
@@ -1038,23 +1039,5 @@ fn the_format_custom_field_open_dark_matches_its_baseline() {
         "shelf_settings_format_custom_open_dark",
         Mode::Dark,
         custom_open(),
-    );
-}
-
-#[test]
-fn the_format_row_on_a_files_custom_light_matches_its_baseline() {
-    baseline_of(
-        "shelf_settings_format_custom_file_light",
-        Mode::Light,
-        custom_from_file(),
-    );
-}
-
-#[test]
-fn the_format_row_on_a_files_custom_dark_matches_its_baseline() {
-    baseline_of(
-        "shelf_settings_format_custom_file_dark",
-        Mode::Dark,
-        custom_from_file(),
     );
 }

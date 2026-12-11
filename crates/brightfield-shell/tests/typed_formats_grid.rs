@@ -5,8 +5,8 @@
 //! accepted them would have, so no FineType bundle is needed and the casts run from the transforms
 //! vendored into `brightfield-protocol`.
 //!
-//! Regenerate the picture with `UPDATE_SNAPSHOTS=1`, with no FineType bundle beside the test
-//! binary.
+//! The drawn pane is read by its labels in both themes; the grid's look is `data_grid.rs`'s
+//! picture.
 
 use std::path::PathBuf;
 
@@ -284,16 +284,52 @@ fn pane_showing(
 }
 
 /// The pane reads the representations off the document's facts, so the drawn grid carries the
-/// unit in its header and the file's convention in its cells.
+/// unit in its header and the file's convention in its cells, in both themes: each header, each
+/// cell of the four rows, and the footer's count.
 #[test]
 fn the_pane_draws_the_unit_and_the_formatted_cells() {
     use egui_kittest::kittest::Queryable;
-    let harness = pane(Mode::Light);
-    // The table draws a header once per scrolling region, so a label may be found more than once.
-    for label in ["revenue · £", "share · %", "(£12.00)", "45%"] {
-        assert!(
-            harness.query_all_by_label(label).next().is_some(),
-            "the grid draws no {label}"
+    const DRAWN: &[&str] = &[
+        "revenue · £",
+        "share · %",
+        "count",
+        "day",
+        "booked",
+        "£1,234.50",
+        "(£12.00)",
+        "£900.00",
+        "£15.25",
+        "45%",
+        "12%",
+        "80%",
+        "3%",
+        "1234567",
+        "2",
+        "3",
+        "4",
+        "2024-01-05",
+        "2024-02-10",
+        "2024-03-15",
+        "2024-04-20",
+        "05 Jan 2024",
+        "10 Feb 2024",
+        "15 Mar 2024",
+        "20 Apr 2024",
+    ];
+    for mode in [Mode::Light, Mode::Dark] {
+        let harness = pane(mode);
+        // The table draws a header once per scrolling region, so a label may be found more than
+        // once.
+        for label in DRAWN {
+            assert!(
+                harness.query_all_by_label(label).next().is_some(),
+                "{mode:?}: the grid draws no {label}"
+            );
+        }
+        assert_eq!(
+            harness.state().0.foot_drawn().map(|f| f.count.as_str()),
+            Some("4 rows · 5 columns"),
+            "{mode:?}: the footer's count"
         );
     }
 }
@@ -316,16 +352,6 @@ fn the_pane_showing_stored_values_draws_them_under_bare_names() {
             "the grid still draws the formatted {label}"
         );
     }
-}
-
-#[test]
-fn typed_grid_light_snapshot() {
-    pane(Mode::Light).snapshot("typed_grid_light");
-}
-
-#[test]
-fn typed_grid_dark_snapshot() {
-    pane(Mode::Dark).snapshot("typed_grid_dark");
 }
 
 /// The labels of the committed typed fixture's columns. `notes` has none.
