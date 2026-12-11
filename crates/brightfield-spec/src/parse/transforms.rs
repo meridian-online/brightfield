@@ -1,0 +1,1117 @@
+//! Mark channel transforms, positional bin-and-count histogram lifting,
+//! banded aggregates, ranked bar sorts, inline schema harvesting, and
+//! shadowed-colour detection.
+
+use crate::ast::{AggregateFunc, BinOperand};
+use crate::vocab::{is_colour_literal, MarkKind};
+
+use super::{dollar_ident, maybe_lift};
+
+/// Mark channel fields that may carry a self-aggregating transform
+/// (`fill: {count:}`, `fill: {avg: col}`, `r: {count:}`). Scoped to the
+/// encoding channels the hexbin / self-aggregating-cell corpus uses, so a
+/// single-key map at, say, `x: {bin: t}` (a positional bin transform) is not
+/// mistaken for an aggregate. Pinned to what the vendored corpus exercises.
+pub const AGGREGATE_CHANNEL_FIELDS: &[&str] = &["fill", "r"];
+
+/// Single-key channel-map keys that are recognised Mosaic channel TRANSFORMS,
+/// not aggregates — so a `{sql: 'POW(10, mag)'}` expression channel (the
+/// vendored region-tests / earthquakes corpus uses `r: {sql: …}`) is left to
+/// ordinary lifting instead of being mistaken for a typo'd aggregate and
+/// warned about. Aggregates (`count`/`avg`/…) are matched by
+/// [`AggregateFunc::from_wire`]; anything else on this list is a transform we
+/// carry as a plain object; only a genuinely unknown key warns.
+pub(super) const CHANNEL_TRANSFORM_KEYS: &[&str] = &["sql"];
+
+/// The mark channels a renderer maps to ink. A single-key map on one of these
+/// is a request to *compute* the channel — `x: {bin: t}`, `y: {count:}` — and
+/// no lowerer computes any of them, so each one is a hole in the drawing
+/// rather than an ignored knob.
+///
+/// Deliberately narrower than [`crate::vocab::CONSUMED_MARK_OPTION_KEYS`],
+/// which also carries scalars (`bins`, `binWidth`, `thresholds`, `geometry`,
+/// `type`, `filterBy`) read as plain values that never carry a transform.
+/// Warning on those would be guessing at a shape the corpus does not show.
+pub(super) const RENDERED_CHANNEL_FIELDS: &[&str] = &[
+    "x", "y", "x1", "y1", "x2", "y2", "fill", "stroke", "size", "text",
+];
+
+/// The two positional channels a `bin` + `count` pair can occupy, in the order
+/// [`binned_histogram`] tries them: `bin` on `x` counting on `y` (a `rectY`
+/// histogram), then the transpose (`rectX`).
+const BIN_COUNT_AXES: [(&str, &str); 2] = [("x", "y"), ("y", "x")];
+
+/// The modifier keys a `{bin: col, …}` map may carry and still be lifted.
+/// Anything else means the author asked for something the lowerer does not do,
+/// and the pair is left uncomputed rather than half-honoured.
+const BIN_MODIFIER_KEYS: &[&str] = &["steps"];
+
+/// The channels that, bound to a COLUMN, split a binned rect into groups. `z`
+/// is the explicit grouping channel; `fill`/`stroke` group implicitly when they
+/// name a field rather than a colour constant.
+const GROUPING_CHANNEL_FIELDS: &[&str] = &["z", "fill", "stroke"];
+
+/// One mark's lifted positional `bin` + `count` pair.
+pub(super) struct BinnedHistogram {
+    /// The positional channel carrying `{bin: …}` (`"x"` or `"y"`).
+    pub(super) bin_channel: &'static str,
+    /// The opposite positional channel, carrying `{count:}`.
+    pub(super) count_channel: &'static str,
+    /// What the `bin` names: a column, or an expression.
+    pub(super) operand: BinOperand,
+    /// The `steps:` hint, when written.
+    pub(super) steps: Option<i64>,
+}
+
+/// The interval channels that make a bar a PRE-EXTENTED one — the author has
+/// written both ends themselves, so there is nothing to aggregate and the
+/// band lift is refused. Present on a mark, any one of them is enough.
+const INTERVAL_CHANNEL_FIELDS: &[&str] = &["x1", "x2", "y1", "y2"];
+
+/// The one key a `sort:` map may carry beside its channel entry.
+const SORT_MODIFIER_KEYS: &[&str] = &["limit"];
+
+/// One mark's lifted `sort:` — the ranked half of a ranked category bar:
+/// `sort: { y: -x, limit: 10 }` on a `barX`.
+pub(super) struct MarkSort {
+    /// The channel whose order the sort sets — the mark's band axis.
+    pub(super) channel: &'static str,
+    /// The channel the order is read from — the mark's value axis.
+    pub(super) by: &'static str,
+    /// Whether the spec wrote the `-` prefix.
+    pub(super) descending: bool,
+    /// `limit:`, when written.
+    pub(super) limit: Option<u64>,
+}
+
+/// One mark's lifted positional aggregate over a band channel — the ranked
+/// category bar: `x: {sum: gold}` with `y: nationality` on a `barX`.
+pub(super) struct BandedAggregate {
+    /// The positional channel carrying the aggregate (`"x"` on a `barX`).
+    pub(super) value_channel: &'static str,
+    /// The aggregate written there.
+    pub(super) func: AggregateFunc,
+    /// The column the aggregate consumes; `None` for `{count:}`.
+    pub(super) column: Option<String>,
+}
+
+/// Resolve a mark's positional `bin` + `count` pair, or `None` when the mark
+/// is not the histogram idiom brightfield computes.
+///
+/// Every condition below is a refusal that keeps a spec's uncomputed-transform
+/// diagnostic rather than drawing something wrong:
+///
+/// - **The mark kind** must bin positionally ([`MarkKind::bins_positionally`]).
+/// - **Both halves** must be present, on opposite positional axes. A lone
+///   `x: {bin: t}` has nothing to aggregate and a lone `y: {count:}` has
+///   nothing to group by; either alone keeps warning.
+/// - **The `bin` map's keys** must be `bin`, `steps`, or a
+///   [`BIN_MODIFIER_KEYS`] entry. An unrecognised modifier refuses the lift
+///   rather than dropping it: honouring the `bin` and ignoring the modifier
+///   would draw a different chart from the one asked for.
+/// - **No grouping channel the lowerer cannot carry**
+///   ([`binned_grouping_is_unsupported`]). A `fill:` naming a column is
+///   carried: `RectLowerer` adds it to the GROUP BY and stacks the segments it
+///   produces. `z` and `stroke` are not, and lifting a mark that binds either
+///   would collapse its groups into one bar per bin — the right TOTAL, with the
+///   composition the author asked for silently gone. A different chart, drawn
+///   confidently.
+pub(super) fn binned_histogram(
+    kind: MarkKind,
+    parent: &serde_yaml::Mapping,
+) -> Option<BinnedHistogram> {
+    if !kind.bins_positionally() || binned_grouping_is_unsupported(parent) {
+        return None;
+    }
+    BIN_COUNT_AXES
+        .iter()
+        .find_map(|(bin_channel, count_channel)| {
+            let (operand, steps) = bin_transform(channel_map_at(parent, bin_channel)?)?;
+            is_count_transform(channel_map_at(parent, count_channel)?).then_some(BinnedHistogram {
+                bin_channel,
+                count_channel,
+                operand,
+                steps,
+            })
+        })
+}
+
+/// Resolve a mark's positional aggregate over a band channel, or `None` when
+/// the mark is not the ranked-category-bar idiom brightfield computes.
+///
+/// The shape is one aggregate on the mark's VALUE axis and a plain column on
+/// its BAND axis — `x: {sum: gold}` with `y: nationality` on a `barX` — which
+/// lowers to one `GROUP BY` on the band column and one aggregate call.
+///
+/// Like [`binned_histogram`], every condition below is a refusal that keeps a
+/// spec's uncomputed-transform diagnostic rather than drawing something wrong:
+///
+/// - **The mark kind** must have a band axis
+///   ([`MarkKind::band_aggregate_axes`]), and the aggregate must sit on the
+///   VALUE half of that pair. An aggregate on the band axis is a different
+///   chart from the one the kind names.
+/// - **The band channel** must name a plain column. A `$param`, a map or a
+///   number is not a category to group by, and inventing one would group by an
+///   expression the author never wrote.
+/// - **No interval channel** ([`INTERVAL_CHANNEL_FIELDS`]). A bar carrying
+///   `x1`/`x2` already has both ends written; aggregating over it would throw
+///   one of them away.
+/// - **No grouping channel beyond the band itself**
+///   ([`mark_is_grouped_beyond`]). Mosaic STACKS a bar split by a second
+///   column and brightfield does not, so lifting one would collapse the
+///   stacks into a single bar — the right TOTAL with the composition silently
+///   gone, which is the same failure the binned rect refuses.
+/// - **A column-taking aggregate must name its column.** A bare `{sum:}` has
+///   nothing to sum; degrading it to a count would answer a question nobody
+///   asked.
+/// - **`count` must take no column.** `{count: col}` is `COUNT(col)` in
+///   Mosaic and `COUNT(*)` is what this path emits — a different number
+///   wherever `col` is nullable, so the pair is refused rather than
+///   approximated.
+pub(super) fn banded_aggregate(
+    kind: MarkKind,
+    parent: &serde_yaml::Mapping,
+) -> Option<BandedAggregate> {
+    let (value_channel, band_channel) = kind.band_aggregate_axes()?;
+    if INTERVAL_CHANNEL_FIELDS
+        .iter()
+        .any(|f| parent.contains_key(serde_yaml::Value::String((*f).to_string())))
+    {
+        return None;
+    }
+    let band_column = plain_column_at(parent, band_channel)?;
+    if mark_is_grouped_beyond(parent, &band_column) {
+        return None;
+    }
+    let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
+    Some(BandedAggregate {
+        value_channel,
+        func,
+        column,
+    })
+}
+
+/// Resolve a mark's `sort:` into the order a lowerer can emit, or `None` when
+/// the shape is one nothing computes.
+///
+/// `sort: { y: -x, limit: 10 }` on a `barX` orders the `y` band by the `x`
+/// value, descending, and keeps ten bars.
+///
+/// Every condition below is a refusal that keeps the mark's
+/// [`super::ParseWarning::UnconsumedSort`] rather than ordering by something the
+/// author did not ask for:
+///
+/// - **The mark kind** must have a band axis
+///   ([`MarkKind::band_aggregate_axes`]) — the one list `BarLowerer` is
+///   registered against, so a lifted sort always has a reader.
+/// - **The sort key** must be that band axis. `sort: {x: -y}` on a `barX` asks
+///   for the value axis to be re-ordered, which is a continuous scale with no
+///   order to set.
+/// - **The value** must name the mark's value axis, optionally behind a single
+///   `-`. Ordering a band by a channel that is not on the mark would need a
+///   column the query does not select.
+/// - **`limit:`** must be a positive integer. `0` and a negative both mean a
+///   chart with nothing in it, which is worth a diagnostic rather than a blank
+///   frame.
+/// - **No other key.** Mosaic's `sort:` also takes `reverse`, `reduce` and an
+///   explicit `order`; none of them reaches a lowerer, and honouring the half
+///   of a map that does would order the bars while silently dropping the rest
+///   of the instruction.
+pub(super) fn mark_sort(kind: MarkKind, parent: &serde_yaml::Mapping) -> Option<MarkSort> {
+    let (value_channel, band_channel) = kind.band_aggregate_axes()?;
+    let m = channel_map_at(parent, "sort")?;
+    let mut descending = None;
+    let mut limit = None;
+    for (k, v) in m {
+        let key = k.as_str()?;
+        if key == band_channel {
+            let written = v.as_str()?;
+            let (desc, named) = written
+                .strip_prefix('-')
+                .map_or((false, written), |rest| (true, rest));
+            if named != value_channel {
+                return None;
+            }
+            descending = Some(desc);
+        } else if SORT_MODIFIER_KEYS.contains(&key) {
+            let n = v.as_u64()?;
+            if n == 0 {
+                return None;
+            }
+            limit = Some(n);
+        } else {
+            return None;
+        }
+    }
+    Some(MarkSort {
+        channel: band_channel,
+        by: value_channel,
+        descending: descending?,
+        limit,
+    })
+}
+
+/// The column name written plainly at `channel` — a bare string that is not a
+/// `$param` reference. `None` for every other shape.
+fn plain_column_at(parent: &serde_yaml::Mapping, channel: &str) -> Option<String> {
+    let s = parent
+        .get(serde_yaml::Value::String(channel.to_string()))?
+        .as_str()?;
+    (dollar_ident(s).is_none()).then(|| s.to_string())
+}
+
+/// The `(func, column)` of a single-key aggregate map — `{count:}`,
+/// `{sum: col}`, `{avg: col}`. `None` for any other shape, including a
+/// recognised aggregate name carrying the wrong argument (see
+/// [`banded_aggregate`] for why each of those is a refusal rather than a
+/// best effort).
+fn aggregate_transform(m: &serde_yaml::Mapping) -> Option<(AggregateFunc, Option<String>)> {
+    let mut entries = m.iter();
+    let (k, v) = entries.next()?;
+    if entries.next().is_some() {
+        return None;
+    }
+    let func = AggregateFunc::from_wire(k.as_str()?)?;
+    match (func, v) {
+        (AggregateFunc::Count, serde_yaml::Value::Null) => Some((func, None)),
+        (AggregateFunc::Count, _) => None,
+        (_, serde_yaml::Value::String(col)) if dollar_ident(col).is_none() => {
+            Some((func, Some(col.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a mark carries a grouping channel that would split each band into
+/// MORE than one bar.
+///
+/// The band column itself does not count. `observable-latency.yaml` writes
+/// `fill: route` beside `y: route`: that colours one bar per route, it does
+/// not stack two routes into one. A colour constant does not count either,
+/// for the same reason [`binned_grouping_is_unsupported`] excludes it.
+/// Anything else does.
+fn mark_is_grouped_beyond(parent: &serde_yaml::Mapping, band_column: &str) -> bool {
+    GROUPING_CHANNEL_FIELDS.iter().any(|field| {
+        match parent.get(serde_yaml::Value::String((*field).to_string())) {
+            None => false,
+            Some(serde_yaml::Value::String(s)) => {
+                s != band_column && (*field == "z" || !is_colour_literal(s))
+            }
+            // A non-string binding on a grouping channel (a map, a `$param`, a
+            // number) is not the band column and not a colour constant, so it
+            // may carry groups.
+            Some(_) => true,
+        }
+    })
+}
+
+/// The mapping written at `channel`, or `None` when the channel is absent or
+/// is not a map (a plain column, a literal, a `$param`).
+fn channel_map_at<'a>(
+    parent: &'a serde_yaml::Mapping,
+    channel: &str,
+) -> Option<&'a serde_yaml::Mapping> {
+    match parent.get(serde_yaml::Value::String(channel.to_string()))? {
+        serde_yaml::Value::Mapping(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// The `(operand, steps)` of a `{bin: col}` / `{bin: col, steps: n}` map.
+///
+/// The operand is a column name or, in the spelling Mosaic's spec gives a
+/// `SQLExpression` (`TransformField = string | ParamRef | SQLExpression |
+/// Transform` in `packages/vgplot/spec/src/spec/Transform.ts`), an expression:
+///
+/// ```yaml
+/// x: { bin: { sql: '"revenue" / 1e9' } }
+/// ```
+///
+/// `None` for any other shape — including a `bin` whose value is neither, an
+/// expression map carrying a key beside `sql:` (its `label:` included), and a
+/// map carrying a modifier this lowerer does not honour.
+fn bin_transform(m: &serde_yaml::Mapping) -> Option<(BinOperand, Option<i64>)> {
+    let mut column: Option<BinOperand> = None;
+    let mut steps: Option<i64> = None;
+    for (k, v) in m {
+        match k.as_str()? {
+            "bin" => column = Some(bin_operand(v)?),
+            "steps" => steps = Some(v.as_i64()?),
+            other if BIN_MODIFIER_KEYS.contains(&other) => {}
+            _ => return None,
+        }
+    }
+    Some((column?, steps))
+}
+
+/// The value of a `bin:` key as a [`BinOperand`]: a column name, or a map
+/// whose one key is `sql:`.
+///
+/// An expression that is one bare identifier, `{sql: revenue}`, is that column
+/// and lifts as one. Kept as an expression it would be projected under its own
+/// text, `(revenue) AS "revenue"`, beside the source's `revenue`, and the bins
+/// would name a column the query holds twice.
+fn bin_operand(v: &serde_yaml::Value) -> Option<BinOperand> {
+    match v {
+        serde_yaml::Value::String(column) => Some(BinOperand::Column(column.clone())),
+        serde_yaml::Value::Mapping(m) if m.len() == 1 => {
+            let expr = m.get(serde_yaml::Value::String("sql".to_string()))?;
+            let expr = expr.as_str()?.to_string();
+            Some(if is_bare_identifier(&expr) {
+                BinOperand::Column(expr)
+            } else {
+                BinOperand::Expression(expr)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether `text` is an unquoted SQL identifier: a letter or `_`, then letters,
+/// digits and `_`.
+fn is_bare_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a channel map is exactly `{count:}` — the corpus writes it both
+/// bare and as `{count: null}`, and both mean "count the rows in the group".
+fn is_count_transform(m: &serde_yaml::Mapping) -> bool {
+    let mut entries = m.iter();
+    let Some((k, v)) = entries.next() else {
+        return false;
+    };
+    entries.next().is_none() && k.as_str() == Some("count") && v.is_null()
+}
+
+/// Column names per inline data source, keyed by the `data:` entry's name.
+///
+/// An inline `data: { obs: [ {v: 1}, … ] }` is the only schema a spec carries
+/// in itself; a `file:` or `query:` source's columns are DuckDB's and the
+/// parser never asks.
+pub(super) type InlineColumns =
+    std::collections::HashMap<String, std::collections::HashSet<String>>;
+
+/// Harvest [`InlineColumns`] from the raw root mapping.
+///
+/// Every key of every row object counts, not just the first row's: a ragged
+/// source still HAS the column its later rows carry, and the question asked of
+/// this map is "could this name be a column", where a false negative is the
+/// expensive answer.
+pub(super) fn inline_source_columns(root: &serde_yaml::Mapping) -> InlineColumns {
+    let mut out = InlineColumns::new();
+    let Some(serde_yaml::Value::Mapping(data)) =
+        root.get(serde_yaml::Value::String("data".to_string()))
+    else {
+        return out;
+    };
+    for (name, def) in data {
+        let (Some(name), serde_yaml::Value::Sequence(rows)) = (name.as_str(), def) else {
+            continue;
+        };
+        let columns: std::collections::HashSet<String> = rows
+            .iter()
+            .filter_map(|row| match row {
+                serde_yaml::Value::Mapping(m) => Some(m),
+                _ => None,
+            })
+            .flat_map(|m| m.keys().filter_map(|k| k.as_str().map(str::to_string)))
+            .collect();
+        if !columns.is_empty() {
+            out.insert(name.to_string(), columns);
+        }
+    }
+    out
+}
+
+/// A `fill`/`stroke` string that reads as a colour constant but is also a
+/// COLUMN of the mark's own source.
+pub(super) struct ShadowedColour {
+    /// The channel it sat on (`fill` or `stroke`).
+    pub(super) field: &'static str,
+    /// The name that is both, as written.
+    pub(super) name: String,
+    /// The data source that has a column by that name.
+    pub(super) source: String,
+}
+
+/// The colour-versus-column collision, reported where the schema is knowable.
+///
+/// **This changes NOTHING about what is drawn — it reports, and that is all.**
+/// The temptation is to refuse the histogram lift here, on the theory that a
+/// real column means real groups. Refusing would blank a frame Mosaic renders:
+/// unlifted, the two channels stay plain objects, which is exactly the
+/// [`super::ParseWarning::UnconsumedChannelTransform`] case — no column reaches the
+/// renderer and the mark draws no ink. Under the colour-constant rule
+/// ([`is_colour_literal`]) `fill: gold` means the constant, so one bar per bin
+/// carrying whole-row counts is the correct reading and there is no ambiguity
+/// to protect the author from. Only their intent is in doubt, and a warning is
+/// the right instrument for that.
+///
+/// Raised only where the shadow is PROVABLE: the mark reads an inline source
+/// and that source has a column by that name.
+pub(super) fn shadowed_colour(
+    parent: &serde_yaml::Mapping,
+    inline: &InlineColumns,
+) -> Option<ShadowedColour> {
+    let columns = mark_source_columns(parent, inline)?;
+    GROUPING_CHANNEL_FIELDS.iter().find_map(|field| {
+        if *field == "z" {
+            return None;
+        }
+        let name = parent
+            .get(serde_yaml::Value::String((*field).to_string()))?
+            .as_str()?;
+        (is_colour_literal(name) && columns.contains(name)).then(|| ShadowedColour {
+            field,
+            name: name.to_string(),
+            source: mark_source_name(parent).unwrap_or_default().to_string(),
+        })
+    })
+}
+
+/// The inline columns of the source a mark reads, when it reads one.
+fn mark_source_columns<'a>(
+    parent: &serde_yaml::Mapping,
+    inline: &'a InlineColumns,
+) -> Option<&'a std::collections::HashSet<String>> {
+    inline.get(mark_source_name(parent)?)
+}
+
+/// The `data: { from: … }` source name a mark reads.
+fn mark_source_name(parent: &serde_yaml::Mapping) -> Option<&str> {
+    let serde_yaml::Value::Mapping(data) =
+        parent.get(serde_yaml::Value::String("data".to_string()))?
+    else {
+        return None;
+    };
+    data.get(serde_yaml::Value::String("from".to_string()))?
+        .as_str()
+}
+
+/// Whether a mark binds a grouping channel the binned-rect lowerer does not
+/// carry — the refusal [`binned_histogram`] turns on.
+///
+/// `fill: species`, a field name on the one grouping channel with a renderer
+/// behind it, is carried and so is NOT a refusal: the lowerer groups by it and
+/// the rect stacks the segments. The other bindings in
+/// `GROUPING_CHANNEL_FIELDS` still refuse, each for its own reason:
+///
+/// - **`z`**, whatever its value. `brightfield-render`'s `Channel` has no `z`
+///   variant, so no colour, no stack order and no legend could be recovered
+///   from it downstream.
+/// - **`stroke`** naming a field. A rect is drawn as a fill and reads no
+///   per-row stroke column, so a split on it would be invisible.
+/// - **A non-string binding on a colour channel** (a map, a `$param`, a
+///   number) — not a colour constant, and not a column name either.
+///
+/// A name that is BOTH a colour keyword and a column classifies as a colour
+/// constant here, and is reported one level up by `shadowed_colour` rather
+/// than silently taken (see [`is_colour_literal`]).
+fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
+    GROUPING_CHANNEL_FIELDS.iter().any(|field| {
+        match parent.get(serde_yaml::Value::String((*field).to_string())) {
+            None => false,
+            Some(_) if *field == "z" => true,
+            Some(serde_yaml::Value::String(s)) => *field != "fill" && !is_colour_literal(s),
+            Some(_) => true,
+        }
+    })
+}
+
+/// If `v` is a lift-shaped form, return the lifted ParamRef.
+/// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
+/// Whether a mark option value is written in a shape the renderer actually
+/// reads, for keys whose consumption depends on value shape (`dx`, `dy`,
+/// `inset`, `fontSize`, `opacity`, and `r` on `dot`). Shapes the renderer
+/// drops still emit `ParseWarning::UnconsumedMarkOption`.
+pub(super) fn consumed_option_shape_is_readable(
+    mark_name: &str,
+    key: &str,
+    val: &serde_yaml::Value,
+) -> bool {
+    if maybe_lift(val).is_some() {
+        return true;
+    }
+    let is_finite_number = |v: &serde_yaml::Value| match v {
+        serde_yaml::Value::Number(n) => {
+            n.as_i64().is_some() || n.as_u64().is_some() || n.as_f64().is_some_and(f64::is_finite)
+        }
+        _ => false,
+    };
+    match (mark_name, key) {
+        ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
+        ("text", "dx" | "dy")
+        | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        ("text", "fontSize") => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
+            serde_yaml::Value::String(s) => {
+                let trimmed = s.trim();
+                let num = trimmed
+                    .strip_suffix("px")
+                    .or_else(|| trimmed.strip_suffix("pt"))
+                    .or_else(|| trimmed.strip_suffix("em"))
+                    .unwrap_or(trimmed)
+                    .trim();
+                num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
+            }
+            _ => false,
+        },
+        (_, "opacity") => {
+            is_finite_number(val)
+                || matches!(val, serde_yaml::Value::String(s) if !s.trim().ends_with('%'))
+        }
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{parse_spec, serialise_spec, Format, ParseWarning};
+    use crate::ast::{Component, SpecValue, ValueOrParamRef};
+
+    // -----------------------------------------------------------------------
+    // Self-aggregating channel transforms (fill/r {count:}/{avg:})
+    // -----------------------------------------------------------------------
+
+    use crate::ast::{AggregateFunc, BinOperand};
+
+    fn mark_channel(src: &str, channel: &str) -> ValueOrParamRef<SpecValue> {
+        let out = parse_spec(src, Format::Yaml).expect("parses");
+        let m = match out.spec.root.expect("root") {
+            Component::Mark(m) => m,
+            other => panic!("expected mark, got {other:?}"),
+        };
+        m.options.get(channel).expect("channel present").clone()
+    }
+
+    /// `fill: {count:}` (flights-hexbin / mark-types) parses to a
+    /// typed count aggregate with no source column.
+    #[test]
+    fn fill_count_parses_to_aggregate() {
+        let entry = mark_channel("mark: hexbin\nfill: { count: }\n", "fill");
+        assert_eq!(
+            entry,
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Count,
+                column: None,
+            })
+        );
+    }
+
+    /// `fill: {avg: score_value}` (wnba-shots) parses to a typed avg
+    /// aggregate carrying its source column.
+    #[test]
+    fn fill_avg_parses_to_aggregate_with_column() {
+        let entry = mark_channel("mark: hexbin\nfill: { avg: score_value }\n", "fill");
+        assert_eq!(
+            entry,
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Avg,
+                column: Some("score_value".to_string()),
+            })
+        );
+    }
+
+    /// `r: {count:}` (wnba-shots) parses to an aggregate on the r
+    /// channel — recorded, deferred at execution, NOT a parse error.
+    #[test]
+    fn r_count_parses_to_aggregate() {
+        let out = parse_spec("mark: hexbin\nr: { count: }\n", Format::Yaml).expect("parses");
+        let m = match out.spec.root.unwrap() {
+            Component::Mark(m) => m,
+            _ => panic!("mark"),
+        };
+        assert_eq!(
+            m.options.get("r"),
+            Some(&ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Count,
+                column: None,
+            }))
+        );
+        assert!(
+            !out.warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::UnknownAggregate { .. })),
+            "count is a recognised aggregate — no warning"
+        );
+    }
+
+    /// `mean` is an accepted alias for `avg`.
+    #[test]
+    fn mean_aliases_avg() {
+        let entry = mark_channel("mark: hexbin\nfill: { mean: v }\n", "fill");
+        assert_eq!(
+            entry,
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Avg,
+                column: Some("v".to_string()),
+            })
+        );
+    }
+
+    /// an UNKNOWN aggregate name warns (naming it) and degrades to a
+    /// plain object — never a silent column lookup for a column named after the
+    /// key. The renderer's channel extraction ignores the object.
+    #[test]
+    fn unknown_aggregate_warns_and_degrades() {
+        let out = parse_spec("mark: hexbin\nfill: { stdev: v }\n", Format::Yaml).expect("parses");
+        assert!(
+            out.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::UnknownAggregate { field, name }
+                    if field == "fill" && name == "stdev"
+            )),
+            "expected UnknownAggregate for fill.stdev, got {:?}",
+            out.warnings
+        );
+        let m = match out.spec.root.unwrap() {
+            Component::Mark(m) => m,
+            _ => panic!("mark"),
+        };
+        // Degraded to an object, NOT an aggregate and NOT a column ref.
+        assert!(matches!(
+            m.options.get("fill"),
+            Some(ValueOrParamRef::Value(SpecValue::Object(_)))
+        ));
+    }
+
+    // -----------------------------------------------------------------------
+    // Positional bin + count (the rect histogram idiom)
+    // -----------------------------------------------------------------------
+
+    /// A `rectY` binding `{bin: col}` on one positional channel and `{count:}`
+    /// on the other lifts BOTH, as a pair — with the `steps:` hint carried.
+    #[test]
+    fn a_rect_bin_and_count_pair_lifts_together() {
+        let src = "mark: rectY\nx: { bin: delay, steps: 60 }\ny: { count: }\nfill: steelblue\n";
+        assert_eq!(
+            mark_channel(src, "x"),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column("delay".to_string()),
+                steps: Some(60),
+            })
+        );
+        assert_eq!(
+            mark_channel(src, "y"),
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Count,
+                column: None,
+            })
+        );
+        // The transpose, and the bare `{bin: col}` with no hint.
+        assert_eq!(
+            mark_channel("mark: rectX\nx: { count: }\ny: { bin: delay }\n", "y"),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column("delay".to_string()),
+                steps: None,
+            })
+        );
+    }
+
+    /// Every refusal, in one place. Each leaves the channels as plain objects,
+    /// which is what keeps the uncomputed-transform diagnostic firing. The
+    /// one grouping channel the lowerer CAN carry — a column-valued `fill` —
+    /// is pinned separately, as a LIFT rather than a refusal, in
+    /// [`a_column_valued_fill_still_lifts_the_bin_as_a_stack`].
+    #[test]
+    fn the_bin_lift_refuses_everything_it_cannot_compute() {
+        let refused = |src: &str, why: &str| {
+            let entry = mark_channel(src, if src.contains("y: { bin") { "y" } else { "x" });
+            assert!(
+                !matches!(entry, ValueOrParamRef::Value(SpecValue::Bin { .. })),
+                "{why}: lifted anyway ({entry:?})"
+            );
+        };
+        // A mark kind with no binning lowerer.
+        refused(
+            "mark: dot\nx: { bin: delay }\ny: { count: }\n",
+            "only the rect family bins positionally",
+        );
+        // Half the idiom: a bin with nothing to aggregate.
+        refused(
+            "mark: rectY\nx: { bin: delay }\ny: value\n",
+            "a bin with no count opposite it has nothing to group",
+        );
+        // An explicit `z`, whatever the fill.
+        refused(
+            "mark: rectY\nx: { bin: delay }\ny: { count: }\nz: version\nfill: steelblue\n",
+            "`z` is Mosaic's grouping channel",
+        );
+        // A field-valued `stroke`: a rect draws no per-row stroke, so a
+        // split on it would be invisible.
+        refused(
+            "mark: rectY\nx: { bin: delay }\ny: { count: }\nstroke: version\nfill: steelblue\n",
+            "a rect reads no per-row stroke column",
+        );
+        // A non-string binding on a colour channel (here a map): not a
+        // colour constant, and not a column name either.
+        refused(
+            "mark: rectY\nx: { bin: delay }\ny: { count: }\nfill: { sql: 'a + b' }\n",
+            "a non-string binding on a colour channel is neither literal nor column",
+        );
+        // A modifier the lowerer does not honour. Honouring the `bin` and
+        // ignoring the modifier would draw a chart nobody asked for.
+        refused(
+            "mark: rectY\nx: { bin: delay, interval: day }\ny: { count: }\n",
+            "an unknown modifier beside the bin",
+        );
+        // A bin over an aggregate: one number per group is not a value each
+        // row carries, so there is nothing to cut into bins.
+        refused(
+            "mark: rectY\nx: { bin: { agg: 'sum(a)' } }\ny: { count: }\n",
+            "the bin must name a column or a row-level expression",
+        );
+        // An expression carrying a key beside its `sql:`. Mosaic's `label:`
+        // titles the axis, which this lift has nowhere to carry, so it is
+        // refused rather than dropped.
+        refused(
+            "mark: rectY\nx: { bin: { sql: 'a + b', label: Total } }\ny: { count: }\n",
+            "an expression key the lift does not honour",
+        );
+    }
+
+    /// A bin takes an expression as well as a column, in the spelling
+    /// Mosaic's spec gives an expression anywhere it takes a transform field:
+    /// a map whose one key is `sql:`.
+    #[test]
+    fn bin_takes_an_expression() {
+        let src = "mark: rectY\nx: { bin: { sql: '\"revenue\" / 1e9' } }\ny: { count: }\n";
+        assert_eq!(
+            mark_channel(src, "x"),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Expression("\"revenue\" / 1e9".to_string()),
+                steps: None,
+            })
+        );
+    }
+
+    /// An expression that is one bare column name is that column. Lifted as
+    /// an expression, the bin would project a second `revenue` beside the
+    /// source's own.
+    #[test]
+    fn an_expression_naming_one_column_bins_that_column() {
+        let src = "mark: rectY\nx: { bin: { sql: revenue } }\ny: { count: }\n";
+        assert_eq!(
+            mark_channel(src, "x"),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column("revenue".to_string()),
+                steps: None,
+            })
+        );
+    }
+
+    /// The one grouping channel the lowerer CAN carry: a `fill:` naming a
+    /// column lifts the bin exactly as a plain histogram does.
+    /// `RectLowerer` carries the column into the GROUP BY and stacks the
+    /// segments it produces, so the refusal pinned in
+    /// [`the_bin_lift_refuses_everything_it_cannot_compute`] does not reach
+    /// this case.
+    #[test]
+    fn a_column_valued_fill_still_lifts_the_bin_as_a_stack() {
+        let entry = mark_channel(
+            "mark: rectY\nx: { bin: delay }\ny: { count: }\nfill: version\n",
+            "x",
+        );
+        assert_eq!(
+            entry,
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column("delay".to_string()),
+                steps: None,
+            })
+        );
+    }
+
+    /// A CSS colour keyword that is also a COLUMN of the mark's own source
+    /// still draws, and says so.
+    ///
+    /// **The histogram must still lift.** Refusing it would blank a frame
+    /// Mosaic renders, over a grouping the spec never asked for. Only the
+    /// author's intent is in doubt, which no amount of parsing can settle —
+    /// hence a warning and not a refusal. This pins both halves at once,
+    /// because getting the warning right while quietly dropping the picture is
+    /// the failure that shipped here first.
+    ///
+    /// Two sources make it a test of the RESOLUTION rather than of the keyword:
+    /// identical mark text, one source with a `gold` column and one without,
+    /// same lifted result, different diagnostic.
+    #[test]
+    fn a_colour_name_that_is_also_a_column_still_lifts_and_says_so() {
+        let spec = |rows: &str| {
+            format!(
+                "data:\n  obs: {rows}\nplot:\n  - mark: rectY\n    data: {{ from: obs }}\n    \
+                 x: {{ bin: v }}\n    y: {{ count: }}\n    fill: gold\n"
+            )
+        };
+        let parse = |src: &str| parse_spec(src, Format::Yaml).expect("parses");
+
+        // No `gold` column: `fill: gold` is unambiguously the colour, the pair
+        // lifts, and nothing is said.
+        let clean = parse(&spec("[ { v: 1 }, { v: 2 } ]"));
+        let mark = match &clean.spec.root {
+            Some(Component::Plot(p)) => match &p.items[0] {
+                Component::Mark(m) => m.clone(),
+                other => panic!("expected mark, got {other:?}"),
+            },
+            other => panic!("expected plot, got {other:?}"),
+        };
+        assert!(
+            matches!(
+                mark.options.get("x"),
+                Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
+            ),
+            "an unshadowed colour keyword still lifts: {:?}",
+            mark.options.get("x")
+        );
+        assert!(
+            !clean
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::ColourNameShadowsColumn { .. })),
+            "nothing to shadow, so nothing to say: {:?}",
+            clean.warnings
+        );
+
+        // Same mark, a source that HAS a `gold` column. The lift is identical;
+        // the only difference is that the collision is named.
+        let shadowed = parse(&spec("[ { v: 1, gold: 3 }, { v: 2, gold: 4 } ]"));
+        let mark = match &shadowed.spec.root {
+            Some(Component::Plot(p)) => match &p.items[0] {
+                Component::Mark(m) => m.clone(),
+                other => panic!("expected mark, got {other:?}"),
+            },
+            other => panic!("expected plot, got {other:?}"),
+        };
+        assert!(
+            matches!(
+                mark.options.get("x"),
+                Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
+            ),
+            "a shadowed colour name must not blank a frame Mosaic renders: {:?}",
+            mark.options.get("x")
+        );
+        let uncomputed: Vec<String> = shadowed
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, ParseWarning::UnconsumedChannelTransform { .. }))
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            uncomputed.is_empty(),
+            "the pair lifted, so neither channel is uncomputed: {uncomputed:?}"
+        );
+
+        // And the collision names itself, so an author who meant the column
+        // learns that the spec does not say so.
+        let said = shadowed
+            .warnings
+            .iter()
+            .find(|w| matches!(w, ParseWarning::ColourNameShadowsColumn { .. }))
+            .map(ToString::to_string)
+            .expect("the shadow must be reported");
+        assert!(
+            said.contains("fill: gold"),
+            "names what was written: {said}"
+        );
+        assert!(said.contains('`'), "quotes the names: {said}");
+        assert!(
+            said.contains("obs"),
+            "names the source that has the column: {said}"
+        );
+
+        // The three above pin the message's SHAPE — which names it mentions —
+        // and the false message this line replaced satisfied every one, so they
+        // are not enough on their own. What follows pins CLAIMS.
+        //
+        // Both are stated as bans on saying something FALSE, never as a
+        // required phrase. An earlier attempt asserted the exact wording and
+        // rejected a truer rewrite for not matching it; a message can be
+        // rephrased freely, it just may not assert either of these.
+        assert!(
+            !said.contains("z: "),
+            "must not offer `z:` as the remedy — it is dead advice. `z` is a \
+             GROUPING_CHANNEL_FIELD, so it refuses the lift, and nothing in the \
+             render path reads it: a spec that takes the advice draws a blank \
+             frame. Measured, not reasoned — {said}"
+        );
+        assert!(
+            !said.contains("uncomputed"),
+            "must not say the pair was left uncomputed: it lifted, and the \
+             assertion above proves it — {said}"
+        );
+        assert!(
+            !said.contains("default colour"),
+            "must not say the bars stay the default colour: a colour keyword \
+             now reaches the canvas, and this clause outlived the gap it \
+             described. `crates/brightfield-shell/tests/colour_literals.rs` \
+             renders `fill: gold` over a source WITH a `gold` column and reads \
+             #ffd700 off the picture — {said}"
+        );
+    }
+
+    /// The shadow check reads the mark's OWN source, reads the whole file, and
+    /// reads every row of it.
+    ///
+    /// Four failure modes it would be easy to ship: keying off any inline
+    /// source rather than the one the mark names (which would report a
+    /// collision over a source that does not have the column), depending on
+    /// `data:` preceding `plot:` in the document, which is the author's key
+    /// order and not a guarantee, harvesting only the first row's keys, which
+    /// misses a ragged source, and mistaking the `file:` gap for coverage.
+    #[test]
+    fn the_shadow_is_resolved_against_the_marks_own_source_whatever_the_key_order() {
+        let quiet = |src: &str| {
+            let out = parse_spec(src, Format::Yaml).expect("parses");
+            !out.warnings
+                .iter()
+                .any(|w| matches!(w, ParseWarning::ColourNameShadowsColumn { .. }))
+        };
+        // `plot:` written first, `data:` last: the harvest is a pre-pass, so
+        // the column is still found.
+        assert!(
+            !quiet(
+                "plot:\n  - mark: rectY\n    data: { from: obs }\n    x: { bin: v }\n    \
+                 y: { count: }\n    fill: gold\ndata:\n  obs: [ { v: 1, gold: 3 } ]\n"
+            ),
+            "a source declared after the mark that reads it is still its source"
+        );
+        // A `gold` column on a DIFFERENT source is not this mark's problem.
+        assert!(
+            quiet(
+                "data:\n  obs: [ { v: 1 } ]\n  other: [ { gold: 3 } ]\nplot:\n  - mark: rectY\n    \
+                 data: { from: obs }\n    x: { bin: v }\n    y: { count: }\n    fill: gold\n"
+            ),
+            "the shadow is per-source, not per-document"
+        );
+        // A RAGGED source: `gold` appears only on the second row. Inline rows
+        // are free-form mappings, so the column set is the union of every
+        // row's keys and not the first row's. Harvesting one row would go
+        // quiet here, which is the expensive direction to be wrong in — the
+        // author who meant the column would never learn they lost it.
+        assert!(
+            !quiet(
+                "data:\n  obs: [ { v: 1 }, { v: 2, gold: 3 } ]\nplot:\n  - mark: rectY\n    \
+                 data: { from: obs }\n    x: { bin: v }\n    y: { count: }\n    fill: gold\n"
+            ),
+            "the column set is the union of every row's keys, not the first row's"
+        );
+        // A `file:` source carries no schema here, so the same spec is
+        // unresolvable and keeps the reference reading. This is the honest
+        // limit of the check, and pinning it stops it being mistaken for
+        // coverage it does not have.
+        assert!(
+            quiet(
+                "data:\n  obs: { file: obs.parquet }\nplot:\n  - mark: rectY\n    \
+                 data: { from: obs }\n    x: { bin: v }\n    y: { count: }\n    fill: gold\n"
+            ),
+            "nothing in the parse path knows a parquet's columns"
+        );
+    }
+
+    /// The lifted pair re-serialises to the shape it was written in, so
+    /// `parse → serialise → parse` stays idempotent. The `steps:` key appears
+    /// only when the spec wrote one.
+    #[test]
+    fn a_lifted_bin_re_serialises_to_its_wire_form() {
+        for src in [
+            "mark: rectY\nx: { bin: delay }\ny: { count: }\n",
+            "mark: rectY\nx: { bin: delay, steps: 60 }\ny: { count: }\n",
+            "mark: rectY\nx: { bin: { sql: '\"revenue\" / 1e9' } }\ny: { count: }\n",
+        ] {
+            let first = parse_spec(src, Format::Yaml).expect("parses");
+            let wire = serialise_spec(&first.spec).expect("serialises");
+            let second = parse_spec(&wire, Format::Yaml).expect("re-parses");
+            assert_eq!(
+                first.spec, second.spec,
+                "round trip changed the spec; wire form was:\n{wire}"
+            );
+        }
+        let wire = serialise_spec(
+            &parse_spec(
+                "mark: rectY\nx: { bin: delay }\ny: { count: }\n",
+                Format::Yaml,
+            )
+            .expect("parses")
+            .spec,
+        )
+        .expect("serialises");
+        assert!(
+            !wire.contains("steps"),
+            "a spec that took the default must not gain a `steps` key: {wire}"
+        );
+    }
+
+    /// plain column/literal/param fill channels are untouched by
+    /// aggregate detection.
+    #[test]
+    fn plain_fill_channels_untouched() {
+        // String column.
+        assert_eq!(
+            mark_channel("mark: dot\nfill: species\n", "fill"),
+            ValueOrParamRef::Value(SpecValue::String("species".to_string()))
+        );
+        // Literal colour.
+        assert_eq!(
+            mark_channel("mark: dot\nfill: steelblue\n", "fill"),
+            ValueOrParamRef::Value(SpecValue::String("steelblue".to_string()))
+        );
+        // Param ref still lifts to the outer Param wrapper.
+        assert!(mark_channel("mark: dot\nfill: $c\n", "fill").is_param());
+        // `{param: c}` shorthand at fill still lifts to a ParamRef, not an aggregate.
+        assert!(mark_channel("mark: dot\nfill: { param: c }\n", "fill").is_param());
+    }
+
+    /// the three vendored corpus specs with aggregate channels parse
+    /// cleanly (no error) after the aggregate form lands.
+    #[test]
+    fn vendored_hexbin_corpus_parses() {
+        for name in ["flights-hexbin", "wnba-shots", "mark-types"] {
+            let path = format!(
+                "{}/vendor/mosaic-specs/yaml/{name}.yaml",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            parse_spec(&src, Format::Yaml)
+                .unwrap_or_else(|e| panic!("corpus {name} failed to parse: {e}"));
+        }
+    }
+
+    /// A Mosaic `{sql: …}` channel-transform expression is NOT a
+    /// typo'd aggregate — the vendored specs that carry `r: {sql: 'POW(10, mag)'}`
+    /// must parse with ZERO `UnknownAggregate` warnings (the warning is
+    /// author-facing via the app's stderr).
+    #[test]
+    fn f2_sql_channel_expression_emits_no_unknown_aggregate_warning() {
+        for name in ["region-tests", "earthquakes-feed", "earthquakes-globe"] {
+            let path = format!(
+                "{}/vendor/mosaic-specs/yaml/{name}.yaml",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            let out = parse_spec(&src, Format::Yaml)
+                .unwrap_or_else(|e| panic!("corpus {name} failed to parse: {e}"));
+            let unknown: Vec<_> = out
+                .warnings
+                .iter()
+                .filter(|w| matches!(w, ParseWarning::UnknownAggregate { .. }))
+                .collect();
+            assert!(
+                unknown.is_empty(),
+                "corpus {name}: sql channel transform must not warn, got {unknown:?}"
+            );
+        }
+    }
+
+    /// an aggregate channel round-trips through serialise → parse.
+    #[test]
+    fn aggregate_channel_round_trips() {
+        let src = "mark: hexbin\nfill: { avg: score_value }\nr: { count: }\n";
+        let a = parse_spec(src, Format::Yaml).expect("first parse");
+        let serialised = serde_yaml::to_string(&a.spec).expect("serialise");
+        let b = parse_spec(&serialised, Format::Yaml).expect("second parse");
+        assert_eq!(a.spec, b.spec, "serialised:\n{serialised}");
+    }
+}
