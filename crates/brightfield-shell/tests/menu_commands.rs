@@ -3,16 +3,37 @@
 //! sentence where it cannot. The rows a menu draws carry each command's title,
 //! key and that sentence.
 
-use crate::support::scenes;
+use crate::support::scenes::{self, SceneKind};
 
 use brightfield_keys::{
     registry, Availability, BindingContext, Condition, Need, Selected, Situation,
 };
 use brightfield_shell::menu_bar::{menu_rows, Sheet, SHEET_UP};
 
-#[test]
-fn every_menu_command_acts_where_it_is_available() {
-    for row in menu_rows(&Situation::default(), Sheet::None) {
+/// Menu sweep partition: every [`SceneKind`] maps to one test so nextest runs
+/// the scene groups side by side without building the same template twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuSweepGroup {
+    DataFile,
+    Model,
+    Other,
+}
+
+fn group_of(longname: &'static str) -> MenuSweepGroup {
+    match scenes::preferred_scene(longname, BindingContext::Global) {
+        SceneKind::DataFile => MenuSweepGroup::DataFile,
+        SceneKind::OwnFiles => MenuSweepGroup::Model,
+        SceneKind::Door | SceneKind::Crosswalk | SceneKind::LiveChart => MenuSweepGroup::Other,
+    }
+}
+
+fn sweep_menu_group(group: MenuSweepGroup) {
+    let mut swept = 0;
+    for row in menu_rows(&Situation::default(), Sheet::None)
+        .into_iter()
+        .filter(|row| group_of(row.longname) == group)
+    {
+        swept += 1;
         let mut win = scenes::scene_for(row.longname, BindingContext::Global);
         win.choose(row.longname);
         assert!(
@@ -24,6 +45,22 @@ fn every_menu_command_acts_where_it_is_available() {
             win.said()
         );
     }
+    assert!(swept > 0, "no menu command fell into {group:?}");
+}
+
+#[test]
+fn every_menu_command_on_a_data_file_acts_where_it_is_available() {
+    sweep_menu_group(MenuSweepGroup::DataFile);
+}
+
+#[test]
+fn every_menu_command_on_the_model_acts_where_it_is_available() {
+    sweep_menu_group(MenuSweepGroup::Model);
+}
+
+#[test]
+fn every_menu_command_on_the_door_graph_or_chart_acts_where_it_is_available() {
+    sweep_menu_group(MenuSweepGroup::Other);
 }
 
 #[test]

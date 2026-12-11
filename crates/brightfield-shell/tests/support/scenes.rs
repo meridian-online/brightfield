@@ -11,9 +11,10 @@
 
 #![allow(dead_code)]
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use brightfield_keys::{Availability, BindingContext, Condition, Need, Selected};
 use brightfield_protocol::layout::Flow;
@@ -37,7 +38,7 @@ pub fn scratch() -> &'static Path {
     ROOT.get_or_init(|| {
         let root = std::env::temp_dir().join(format!("bf-scenes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for sub in ["config", "history", "db", "protocols", "input"] {
+        for sub in ["config", "history", "db", "protocols", "input", "templates"] {
             std::fs::create_dir_all(root.join(sub)).expect("a scratch folder");
         }
         // Set once, before any window in this binary reads them, and not
@@ -63,8 +64,53 @@ fn unique(stem: &str) -> String {
     format!("{stem}_{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Whether [`Window::open`] pre-populates arc's operation descriptions from
+/// [`cached_descriptions`]. Turned on by [`scene_for`] so a sweep that opens
+/// dozens of windows fetches every built operation's description once per
+/// process instead of spawning `arc describe` children on every window's first
+/// frame, while single-window tests that never invoke an operation do not wait
+/// on it.
+static SEED_DESCRIPTIONS: AtomicBool = AtomicBool::new(false);
+
 fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
+}
+
+/// arc's operation descriptions for every built operation, fetched once per
+/// test process from the pinned runner so opening many windows does not spawn
+/// `arc describe` children per operation on every window's first frame.
+fn cached_descriptions() -> brightfield_shell::operation::Descriptions {
+    static CACHE: OnceLock<BTreeMap<String, brightfield_shell::operation::OperationDescription>> =
+        OnceLock::new();
+    let ready = CACHE.get_or_init(|| {
+        scratch();
+        let runner = runner();
+        let names: Vec<&'static str> = brightfield_shell::operation_ui::built()
+            .map(|spec| spec.long_name)
+            .collect();
+        std::thread::scope(|s| {
+            let handles: Vec<_> = names
+                .into_iter()
+                .map(|name| {
+                    let runner = runner.clone();
+                    s.spawn(move || {
+                        (
+                            name.to_string(),
+                            brightfield_shell::operation::describe(&runner, name),
+                        )
+                    })
+                })
+                .collect();
+            let mut out = BTreeMap::new();
+            for handle in handles {
+                let (name, res) = handle.join().expect("describe worker joined");
+                let desc = res.unwrap_or_else(|e| panic!("describing {name}: {e}"));
+                out.insert(name, desc);
+            }
+            out
+        })
+    });
+    brightfield_shell::operation::Descriptions::from_ready(ready.clone())
 }
 
 /// A key press with no modifier held.
@@ -113,18 +159,34 @@ pub struct Window {
 impl Window {
     /// A window over `boot`, settled.
     pub fn open(boot: Boot) -> Self {
-        Self::open_with_runner(boot, Some(runner()))
+        let mut win = Self::open_unsettled(
+            boot,
+            Some(runner()),
+            SEED_DESCRIPTIONS.load(Ordering::Relaxed),
+        );
+        win.settle();
+        win
     }
 
     /// A window over `boot` given `runner`, settled.
     pub fn open_with_runner(boot: Boot, runner: Option<Runner>) -> Self {
+        let mut win = Self::open_unsettled(boot, runner, false);
+        win.settle();
+        win
+    }
+
+    fn open_unsettled(boot: Boot, runner: Option<Runner>, seed_descriptions: bool) -> Self {
         scratch();
-        let mut win = Self {
-            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                .running_with(runner)
-                .keeping_history(Some(brightfield_protocol::HistoryStore::At(
-                    scratch().join("versions"),
-                ))),
+        let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+            .running_with(runner)
+            .keeping_history(Some(brightfield_protocol::HistoryStore::At(
+                scratch().join("versions"),
+            )));
+        if seed_descriptions {
+            app = app.with_descriptions(cached_descriptions());
+        }
+        Self {
+            app,
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)),
             commands: Vec::new(),
@@ -134,9 +196,7 @@ impl Window {
             table: None,
             drawn: Vec::new(),
             time: 0.0,
-        };
-        win.settle();
-        win
+        }
     }
 
     /// Run one frame for each list of events.
@@ -465,17 +525,26 @@ fn click_a_grid_cell(win: &mut Window) -> bool {
     let Some(drawn) = win.app.chart_doc().grid_drawn().cloned() else {
         return false;
     };
-    let (Some((_, head, head_clip)), Some((_, line, line_clip))) =
-        (drawn.header_cells.first(), drawn.row_cells.first())
-    else {
+    let Some((_, line, line_clip)) = drawn.row_cells.first() else {
         return false;
     };
-    let at = egui::pos2(
-        head.intersect(*head_clip).center().x,
-        line.intersect(*line_clip).center().y,
-    );
-    win.click(at);
-    win.app.chart_doc().grid_cursor_on_cell()
+    let y = line.intersect(*line_clip).center().y;
+    // Try column 1 first when present (numeric columns right-align their label
+    // off the cell's centre, avoiding a left-aligned string label intercepting
+    // the click), then fall back across every drawn column.
+    let order = drawn
+        .header_cells
+        .get(1)
+        .into_iter()
+        .chain(drawn.header_cells.iter());
+    for (_, head, head_clip) in order {
+        let x = head.intersect(*head_clip).center().x;
+        win.click(egui::pos2(x, y));
+        if win.app.chart_doc().grid_cursor_on_cell() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Click a cell of the first column with missing values, in a scene whose
@@ -674,56 +743,141 @@ pub fn keep_a_column(win: &mut Window) -> bool {
     win.app.chart_doc().last_shelf_edit().is_some()
 }
 
-/// **A window in which `longname` can act**: the first of the scenes in which,
-/// once each of the command's needs is arranged, the window reads it available.
-/// Panics naming the command when no scene does.
-pub fn scene_for(longname: &'static str, context: BindingContext) -> Window {
+/// Which scene constructor [`scene_for`] tries first for a command.
+///
+/// Sweeps can partition their commands by this kind so nextest runs the
+/// scene groups side by side without building the same template twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneKind {
+    Door,
+    DataFile,
+    Crosswalk,
+    OwnFiles,
+    LiveChart,
+}
+
+impl SceneKind {
+    const fn index(self) -> usize {
+        match self {
+            Self::Door => 0,
+            Self::DataFile => 1,
+            Self::Crosswalk => 2,
+            Self::OwnFiles => 3,
+            Self::LiveChart => 4,
+        }
+    }
+}
+
+/// The scene kind [`scene_for`] tries first for `longname` in `context`, read
+/// from the command's declared needs and context.
+pub fn preferred_scene(longname: &'static str, context: BindingContext) -> SceneKind {
     let reg = brightfield_keys::registry();
     let verb = reg
         .iter()
         .find(|v| v.longname == longname)
         .unwrap_or_else(|| panic!("{longname} is not in the registry"));
-    let mut scenes: Vec<fn() -> Window> = vec![
+    preferred_scene_for_verb(verb, context)
+}
+
+fn preferred_scene_for_verb(
+    verb: &brightfield_keys::VerbEntry,
+    context: BindingContext,
+) -> SceneKind {
+    verb.needs
+        .iter()
+        .find_map(|r| match r.need {
+            Need::Selected(Selected::Model | Selected::ModelTable | Selected::ModelJoin)
+            | Need::Sources(2..) => Some(SceneKind::OwnFiles),
+            Need::Selected(Selected::Graph) => Some(SceneKind::Crosswalk),
+            Need::Condition(Condition::SelectionHeld) => Some(SceneKind::LiveChart),
+            Need::Selected(Selected::Step)
+            | Need::Condition(Condition::ColumnHasNulls | Condition::TakesSources)
+            | Need::Column(_) => Some(SceneKind::DataFile),
+            _ => None,
+        })
+        .unwrap_or_else(|| match context {
+            BindingContext::Protocol => SceneKind::Crosswalk,
+            BindingContext::Shelf
+            | BindingContext::Grid
+            | BindingContext::Versions
+            | BindingContext::Browser
+            | BindingContext::Editor
+            | BindingContext::SpinePick => SceneKind::DataFile,
+            BindingContext::Global | BindingContext::Workspace => {
+                if verb.needs.iter().any(|r| {
+                    matches!(
+                        r.need,
+                        Need::Selected(_) | Need::Condition(_) | Need::Sources(_) | Need::Column(_)
+                    )
+                }) {
+                    SceneKind::DataFile
+                } else {
+                    SceneKind::Door
+                }
+            }
+        })
+}
+
+/// **A window in which `longname` can act**: the first of the scenes in which,
+/// once each of the command's needs is arranged, the window reads it available.
+/// Panics naming the command when no scene does.
+pub fn scene_for(longname: &'static str, context: BindingContext) -> Window {
+    SEED_DESCRIPTIONS.store(true, Ordering::Relaxed);
+    let reg = brightfield_keys::registry();
+    let verb = reg
+        .iter()
+        .find(|v| v.longname == longname)
+        .unwrap_or_else(|| panic!("{longname} is not in the registry"));
+    // `data_file_with_nulls` stands in for the single-table own-files scene:
+    // its 3-row table without coordinates builds and clones without bundled
+    // country boundaries and already carries missing values for `fill-nulls`.
+    // `data_file` (California Housing) stays last as a fallback.
+    let all_scenes: [fn() -> Window; 6] = [
         door,
-        data_file,
+        data_file_with_nulls,
         crosswalk,
         own_files,
         || live_chart("crossfilter.yaml"),
-        data_file_with_nulls,
+        data_file,
     ];
-    // The scene a need names is tried first, which saves opening the ones
-    // before it; the order decides nothing else, since a scene is taken on
-    // what the window reads.
-    let first = verb.needs.iter().find_map(|r| match r.need {
-        Need::Selected(Selected::Graph) => Some(2),
-        Need::Selected(Selected::Model | Selected::ModelTable | Selected::ModelJoin) => Some(3),
-        Need::Condition(Condition::SelectionHeld) => Some(4),
-        _ => None,
-    });
-    // A pane's own keys are read in a window that draws the pane: the graph
-    // for the Protocol's, a data file's dashboard for the rest.
-    let first = first.or(match context {
-        BindingContext::Global | BindingContext::Workspace => None,
-        BindingContext::Protocol => Some(2),
-        BindingContext::Shelf
-        | BindingContext::Grid
-        | BindingContext::Versions
-        | BindingContext::Browser
-        | BindingContext::Editor
-        | BindingContext::SpinePick => Some(1),
-    });
-    if let Some(first) = first {
-        scenes.swap(0, first);
-    }
+    let mut order: Vec<usize> = (0..all_scenes.len()).collect();
+    // Remember per process which scene made `(context, longname)` available so
+    // a command with several bindings tries its winning scene first.
+    static WINNER: OnceLock<Mutex<HashMap<(u8, &'static str), usize>>> = OnceLock::new();
+    let ctx_id = match context {
+        BindingContext::Workspace => 0,
+        BindingContext::Editor => 1,
+        BindingContext::Protocol => 2,
+        BindingContext::Shelf => 3,
+        BindingContext::Grid => 4,
+        BindingContext::Versions => 5,
+        BindingContext::Browser => 6,
+        BindingContext::SpinePick => 7,
+        BindingContext::Global => 8,
+    };
+    let winners = WINNER.get_or_init(|| Mutex::new(HashMap::new()));
+    let first = winners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(ctx_id, longname))
+        .copied()
+        .unwrap_or_else(|| preferred_scene_for_verb(verb, context).index());
+    order.swap(0, first);
     let mut said = Vec::new();
-    for scene in scenes {
-        let mut win = scene();
+    for idx in order {
+        let mut win = all_scenes[idx]();
         for requirement in verb.needs {
             arrange(&mut win, requirement.need);
         }
         win.settle();
         match win.app.availability_of(longname) {
-            Some(Availability::Available) => return win,
+            Some(Availability::Available) => {
+                winners
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((ctx_id, longname), idx);
+                return win;
+            }
             other => said.push(format!("{other:?}")),
         }
     }
@@ -839,23 +993,181 @@ pub fn data_file_with_nulls() -> Window {
     data_file_of("nulls", "with_nulls.csv")
 }
 
+/// A built own-files Protocol parked under `scratch()/templates/` so a process
+/// that opens the same fixture more than once copies the Protocol folder and
+/// its DuckDB file into a fresh unique folder instead of running `arc` and
+/// FineType again for each window.
+#[derive(Clone)]
+struct BuiltTemplate {
+    dir: PathBuf,
+    db: PathBuf,
+    protocol: brightfield_shell::own_files::OwnProtocol,
+    table: Option<String>,
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn wal_path(db: &Path) -> PathBuf {
+    let mut name = db.as_os_str().to_os_string();
+    name.push(".wal");
+    PathBuf::from(name)
+}
+
+/// Build an own-files Protocol once from `source` and move it and its working
+/// DuckDB file under `scratch()/templates/` so `scratch()/protocols/` holds
+/// only the folders live windows open.
+fn build_template(stem: &str, source: &Path) -> BuiltTemplate {
+    let opened = brightfield_shell::data_file::open_all(&[source.to_path_buf()], &runner())
+        .unwrap_or_else(|e| panic!("building scene template {stem}: {e}"));
+    let (protocol, table) = match opened {
+        brightfield_shell::data_file::Opened::OneTable(_, protocol) => {
+            let table = protocol.sources.tables.first().map(|t| t.name.clone());
+            (protocol, table)
+        }
+        brightfield_shell::data_file::Opened::Model(protocol) => (protocol, None),
+    };
+    let orig_dir = protocol.dir.clone();
+    let orig_db =
+        arc::spec::protocol_db_path(&orig_dir).expect("the built template has a working database");
+    assert!(
+        !orig_db.starts_with(&orig_dir),
+        "expected an out-of-folder arc database for {}",
+        orig_dir.display()
+    );
+    let _ = brightfield_shell::trust::Store::current().revoke(&orig_dir);
+
+    let tag = unique(&format!("tpl_{stem}"));
+    let tpl_dir = scratch().join("templates").join(&tag);
+    std::fs::rename(&orig_dir, &tpl_dir).expect("move template Protocol into templates/");
+    let tpl_db = scratch().join("templates").join(format!("{tag}.duckdb"));
+    std::fs::rename(&orig_db, &tpl_db).expect("move template database into templates/");
+    let orig_wal = wal_path(&orig_db);
+    if orig_wal.is_file() {
+        let _ = std::fs::rename(&orig_wal, wal_path(&tpl_db));
+    }
+    if let Some(key_dir) = orig_db.parent() {
+        let _ = std::fs::remove_dir_all(key_dir);
+    }
+
+    let mut stored = protocol;
+    stored.dir = tpl_dir.clone();
+    BuiltTemplate {
+        dir: tpl_dir,
+        db: tpl_db,
+        protocol: stored,
+        table,
+    }
+}
+
+/// Clone `tpl` into a fresh unique Protocol folder and DuckDB database, trust
+/// it, and open a fresh headless window over it.
+fn open_from_template(stem: &str, tpl: &BuiltTemplate) -> Window {
+    let dest_dir = scratch().join("protocols").join(unique(stem));
+    copy_dir_all(&tpl.dir, &dest_dir).expect("copy template Protocol folder");
+
+    // Record the fresh folder's canonical path in `.sources.json` as rename does.
+    let sources_path = dest_dir.join(".sources.json");
+    if let Ok(text) = std::fs::read_to_string(&sources_path) {
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let (Ok(canon), Some(map)) = (dest_dir.canonicalize(), value.as_object_mut()) {
+                map.insert(
+                    "dir".to_string(),
+                    serde_json::Value::String(canon.to_string_lossy().into_owned()),
+                );
+                let out = serde_json::to_string_pretty(&value).expect("format .sources.json");
+                std::fs::write(&sources_path, format!("{out}\n")).expect("write .sources.json");
+            }
+        }
+    }
+
+    let dest_db =
+        arc::spec::protocol_db_path(&dest_dir).expect("the cloned Protocol has a working database");
+    assert_ne!(dest_db, tpl.db, "cloned database must not alias template");
+    if let Some(parent) = dest_db.parent() {
+        std::fs::create_dir_all(parent).expect("create arc database key dir");
+        std::fs::write(
+            parent.join("protocol-path"),
+            format!("{}\n", dest_dir.display()),
+        )
+        .expect("write protocol-path");
+    }
+    std::fs::copy(&tpl.db, &dest_db).expect("copy template DuckDB database");
+    let tpl_wal = wal_path(&tpl.db);
+    if tpl_wal.is_file() {
+        std::fs::copy(&tpl_wal, wal_path(&dest_db)).expect("copy template DuckDB wal");
+    }
+
+    brightfield_shell::trust::Store::current()
+        .trust(&dest_dir)
+        .expect("trust cloned Protocol");
+
+    let mut protocol = tpl.protocol.clone();
+    protocol.dir = dest_dir;
+
+    let mut win = Window::open_unsettled(
+        Boot::empty(),
+        Some(runner()),
+        SEED_DESCRIPTIONS.load(Ordering::Relaxed),
+    );
+    let ctx = win.ctx.clone();
+    win.app
+        .adopt_own_protocol(&ctx, protocol)
+        .unwrap_or_else(|e| panic!("adopting cloned {stem} Protocol failed: {e}"));
+    win.settle();
+    win.table = tpl.table.clone();
+    win
+}
+
+fn cached_template(key: String, build: impl FnOnce() -> BuiltTemplate) -> BuiltTemplate {
+    static TEMPLATES: OnceLock<Mutex<HashMap<String, BuiltTemplate>>> = OnceLock::new();
+    let map = TEMPLATES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .cloned()
+    {
+        return existing;
+    }
+    let built = build();
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.entry(key).or_insert(built).clone()
+}
+
 /// A copy of the fixture `file` under `tests/data/`, named from `stem`, opened
 /// on its dashboard.
 pub fn data_file_of(stem: &str, file: &str) -> Window {
-    let name = unique(stem);
-    let folder = scratch().join("input").join(&name);
-    std::fs::create_dir_all(&folder).expect("an input folder");
-    let csv = folder.join(format!("{name}.csv"));
-    std::fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data")
-            .join(file),
-        &csv,
-    )
-    .expect("the fixture copies");
-    let mut win = Window::open(Boot::empty());
-    win.open_path(&csv);
-    win.table = Some(name);
+    scratch();
+    let tpl = cached_template(format!("file:{stem}:{file}"), || {
+        let name = unique(stem);
+        let folder = scratch().join("input").join(&name);
+        std::fs::create_dir_all(&folder).expect("an input folder");
+        let csv = folder.join(format!("{name}.csv"));
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data")
+                .join(file),
+            &csv,
+        )
+        .expect("the fixture copies");
+        build_template(stem, &csv)
+    });
+    let win = open_from_template(stem, &tpl);
     assert!(
         win.app.chart_doc().is_live(),
         "the data file's dashboard is drawn: {}",
@@ -984,14 +1296,17 @@ pub fn crosswalk() -> Window {
 /// A Protocol Brightfield made from a folder of two tables, with the model
 /// pane on the canvas.
 pub fn own_files() -> Window {
-    let folder = scratch().join("input").join(unique("shop"));
-    std::fs::create_dir_all(&folder).expect("an input folder");
-    std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n")
-        .expect("the customers table");
-    std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n")
-        .expect("the orders table");
-    let mut win = Window::open(Boot::empty());
-    win.open_path(&folder);
+    scratch();
+    let tpl = cached_template("model:shop".to_string(), || {
+        let folder = scratch().join("input").join(unique("shop"));
+        std::fs::create_dir_all(&folder).expect("an input folder");
+        std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n")
+            .expect("the customers table");
+        std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n")
+            .expect("the orders table");
+        build_template("shop", &folder)
+    });
+    let win = open_from_template("shop", &tpl);
     assert!(
         win.app.model_pane().is_some(),
         "two tables open the model: {}",

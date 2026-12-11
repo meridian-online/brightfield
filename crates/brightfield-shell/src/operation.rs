@@ -1176,6 +1176,20 @@ impl Descriptions {
         }
     }
 
+    /// A cache pre-populated with descriptions already read from the pinned
+    /// runner, so a test process that opens many windows does not spawn a
+    /// fresh `arc describe` child per operation on every window's first frame.
+    #[must_use]
+    pub fn from_ready(ready: BTreeMap<String, OperationDescription>) -> Self {
+        Self {
+            by_name: ready
+                .into_iter()
+                .map(|(name, desc)| (name, Entry::Answered(Ok(desc))))
+                .collect(),
+            wake: None,
+        }
+    }
+
     /// The state of `long_name`'s description, starting the ask on the first
     /// call (`descriptions_are_pending_then_ready_and_a_failure_is_kept`).
     pub fn get(&mut self, runner: &Runner, long_name: &str) -> DescriptionState<'_> {
