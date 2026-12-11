@@ -38,6 +38,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::housing;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -52,11 +53,6 @@ const CHART_FILE: &str = "california_housing_sample.yaml";
 
 /// The banner's headline when a Save could not write the chart.
 const BANNER: &str = "Could not save this chart";
-
-/// The committed table the window is opened over.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

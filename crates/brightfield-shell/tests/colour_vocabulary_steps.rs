@@ -12,10 +12,11 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::{about, compose, painted};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, SequentialScheme};
 use brightfield_shell::legend::LegendSpec;
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::Composed;
 use kurbo::{Affine, Circle};
 use peniko::{Color, Fill};
 use vello::Scene;
@@ -58,11 +59,6 @@ fn spec_by_string(groups: &[&str], attrs: &str) -> String {
     )
 }
 
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
-
 /// A colour as the scene encodes it, by drawing one circle in it.
 fn packed(colour: [f32; 4]) -> u32 {
     let mut scene = Scene::new();
@@ -78,11 +74,6 @@ fn packed(colour: [f32; 4]) -> u32 {
     words[0]
 }
 
-/// The colour words the whole composed scene paints.
-fn painted(composed: &Composed) -> Vec<u32> {
-    composed.scene.encoding().draw_data.to_vec()
-}
-
 /// How many times the scene paints `colour`.
 fn points_in(composed: &Composed, colour: [f32; 4]) -> usize {
     let word = packed(colour);
@@ -92,17 +83,6 @@ fn points_in(composed: &Composed, colour: [f32; 4]) -> usize {
 /// How many points wear each of `colours`, in order.
 fn counts(composed: &Composed, colours: &[[f32; 4]]) -> Vec<usize> {
     colours.iter().map(|c| points_in(composed, *c)).collect()
-}
-
-/// What the page is told about `key`, as it words it.
-fn about(composed: &Composed, key: &str) -> Vec<String> {
-    composed
-        .diagnostics
-        .diagnostics
-        .iter()
-        .filter(|d| d.wire_name == key)
-        .map(ToString::to_string)
-        .collect()
 }
 
 /// The colour a ramp of `stops` has at `t`, `0` to `1`: a lerp between the two

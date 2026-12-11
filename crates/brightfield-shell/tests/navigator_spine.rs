@@ -18,6 +18,7 @@
 //! loudly as on a dropped row, which is why the structural half is here and
 //! reads in sentences.
 
+use crate::support::harness::{button as button_at, click_at, housing};
 use brightfield_protocol::contract_graph::{AssetMeta, SeamStatus};
 use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
@@ -28,13 +29,6 @@ use brightfield_shell::spine::SpineState;
 use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp};
 use meridian_design::{control, semantic, spacing};
 use meridian_egui::StepMark;
-
-/// The committed table this file's windows are opened over — its nine columns
-/// are [`HOUSING_COLUMNS`], and two of them are a coordinate pair.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 /// A boot over [`housing`], as the front door's picker and
 /// `brightfield-shot --spec table.csv` both build it.
@@ -272,32 +266,6 @@ impl Live {
             Vec::new(),
             Vec::new(),
         ]);
-    }
-}
-
-/// One frame's worth of a pointer move and a primary click at `pos`.
-fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
-    let mut events = vec![egui::Event::PointerMoved(pos)];
-    for pressed in [true, false] {
-        events.push(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    events
-}
-
-/// A primary pointer button event at `pos`, `pressed` or released — the half
-/// of [`click_at`] that [`Live::click_tile`] drives as two separate frames
-/// rather than one.
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
     }
 }
 

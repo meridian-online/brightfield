@@ -11,8 +11,8 @@
 //! The YAML snapshot is the baseline that reddens when a label's format changes: each tile's tick
 //! format, title unit and scale is written into it from FineType's display block for the label.
 //!
-//! Regenerate the snapshots with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test
-//! typed_formats_baseline`, with no FineType bundle beside the test binary.
+//! Regenerate the snapshots with `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell
+//! typed_formats_baseline::`, with no FineType bundle beside the test binary.
 
 use std::path::{Path, PathBuf};
 

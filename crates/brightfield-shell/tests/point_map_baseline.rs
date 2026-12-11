@@ -12,11 +12,12 @@
 //! only where the countries do; a Protocol's spine would carry a run's time.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test point_map_baseline`.
+//! --test gpu point_map_baseline::`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_shell::boundaries::{add_countries, backdrop_copy};
 use brightfield_shell::capture::capture_png;
 use brightfield_shell::dashboard::{ChosenBy, Dashboard};
@@ -102,12 +103,6 @@ fn boot() -> Boot {
     let chosen = path.to_str().expect("utf-8 fixture path");
     Boot::data_file_with(chosen, &options())
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// **The tile choice, as a table** — `tests/dashboard_baseline.rs`'s device,

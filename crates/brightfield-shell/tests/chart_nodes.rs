@@ -1,8 +1,7 @@
 //! A chart or dashboard saved in a Protocol's folder comes back, when the
 //! Protocol is opened again, as a node of its graph under the tables it reads.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 

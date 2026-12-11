@@ -15,22 +15,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::runner;
 use brightfield_shell::assets::{
     managed_assets_dir_from, run_asset_action, AssetTransfer, AssetTransferUpdate, AssetsListJob,
     DownloadEvent, OperatorPackStatus, PackInspectReport, PreflightJob, RemoveReport,
 };
 use brightfield_shell::edition::Edition;
-use brightfield_shell::run::{Run, Runner};
+use brightfield_shell::run::Run;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 /// Serialises tests in this binary that temporarily adjust process environment
 /// variables inherited by the `arc` child process.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();

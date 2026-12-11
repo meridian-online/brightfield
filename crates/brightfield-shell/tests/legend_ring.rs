@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::key_down;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::LEGEND_ROW;
@@ -37,16 +38,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

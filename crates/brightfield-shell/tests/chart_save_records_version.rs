@@ -28,6 +28,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::housing;
 use brightfield_protocol::chart_history::{HistoryKind, LocalHistory};
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::design::Mode;
@@ -41,11 +42,6 @@ const CHART_FILE: &str = "california_housing_sample.yaml";
 
 /// The banner's headline when a Save kept the chart and no version of it.
 const NOT_RECORDED: &str = "No version of this chart was recorded";
-
-/// The committed table the window is opened over.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

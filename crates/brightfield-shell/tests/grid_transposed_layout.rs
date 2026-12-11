@@ -13,17 +13,11 @@
 //! raster, so the layout, the pane split and the gesture routing are the ones
 //! the window runs. The pixels are `tests/dashboard_baseline.rs`'s half.
 
+use crate::support::harness::housing;
 use brightfield_shell::app::{ChartDoc, GridLayout, LayoutSwitchDrawn};
 use brightfield_shell::column_header::ColumnBandDrawn;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
-
-/// The committed table these windows are opened over — the sample
-/// `tests/canvas_pane_group.rs` and `tests/tile_scale_switch.rs` use.
-fn housing() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/california_housing_sample.csv")
-}
 
 /// The rows the transposed layout draws, in order: the fixture's own columns,
 /// read off its header line.

@@ -2,11 +2,9 @@
 //! opens the same menu, the menu lists the selected node's section and then the
 //! Protocol's, a row performs its verb, and Escape puts the menu away.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::share_menu::{OPEN_A_TILE, SHARE};

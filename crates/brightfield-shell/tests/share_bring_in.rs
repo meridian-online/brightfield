@@ -6,11 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::runner;
 use arc::spec::{HistoryKind, LocalHistory};
 use brightfield_ossie::{Dataset, DatasetMeta, DecidedBy, Model, ModelMeta, Role};
 use brightfield_shell::discovery::{write_model_file, MODEL_FILE};
 use brightfield_shell::own_files;
-use brightfield_shell::run::{Run, Runner};
+use brightfield_shell::run::Run;
 use brightfield_shell::share_protocol::{bring_in, plan, Fate, SEED_LIMIT};
 
 /// The scratch root every test in this file shares, with arc and Brightfield directories pointed
@@ -35,10 +36,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 fn run_protocol(dir: &Path) {

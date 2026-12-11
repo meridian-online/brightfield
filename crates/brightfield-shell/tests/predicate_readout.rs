@@ -52,17 +52,12 @@ use brightfield_sql::emit::{emit_query, emit_rows_query, RowsAudience};
 use brightfield_sql::ir::ScalarValue;
 use brightfield_workbench::Item;
 
-use std::path::{Path, PathBuf};
+use crate::support::harness::{example, screen};
+use std::path::Path;
 
 // ---------------------------------------------------------------------------
 // Fixtures and reads
 // ---------------------------------------------------------------------------
-
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
-}
 
 /// The whole window over `path`, live, with a real DuckDB session behind it.
 fn live_window(path: &Path) -> MeridianApp {
@@ -81,10 +76,6 @@ fn live_window(path: &Path) -> MeridianApp {
 fn spec_of(path: &Path) -> Spec {
     let source = std::fs::read_to_string(path).expect("read the fixture");
     parse_spec(&source, Format::Yaml).expect("parse").spec
-}
-
-fn screen() -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))
 }
 
 fn frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {

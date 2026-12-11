@@ -15,6 +15,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::key_down as key_event;
 use brightfield_shell::app::CHART;
 use brightfield_shell::column_record;
 use brightfield_shell::data_file::{self, OpenOptions};
@@ -137,16 +138,6 @@ fn format_row(attrs: &str, rule: Option<&str>) -> SettingRow {
         .find(|row| row.name == FORMAT_ROW)
         .expect("x has a format row")
         .clone()
-}
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 fn typed(key: egui::Key, letter: &str) -> Vec<egui::Event> {

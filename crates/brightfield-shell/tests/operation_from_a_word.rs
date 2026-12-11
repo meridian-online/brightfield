@@ -5,8 +5,7 @@
 //! Each window runs over a copy of a fixture in a temp folder of its own, with
 //! the `brightfield-shell` binary cargo built for this suite acting as arc.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::collections::HashSet;
 use std::time::Duration;

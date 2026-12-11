@@ -15,6 +15,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::key_down;
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
 use brightfield_shell::data_grid::DATA;
@@ -77,16 +78,6 @@ fn csv() -> String {
         );
     }
     out
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 /// What the frames drawn while a page loaded measured.

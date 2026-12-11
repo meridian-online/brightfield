@@ -19,6 +19,7 @@
 //! with, since a write the list does not report is a write the chart does not
 //! get. The sentence under the cursor is read as the foot builds it.
 
+use crate::support::harness::key_down as key_event;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_shell::shelf::{
@@ -99,16 +100,6 @@ fn scale_row(attrs: &str, drawn: &ScaleSet, channel: ShelfChannel) -> SettingRow
         .find(|r| r.name == SCALE_ROW)
         .unwrap_or_else(|| panic!("{channel:?} has no scale row"))
         .clone()
-}
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 /// A list on x's settings over a plot that writes `attrs`, drawn against

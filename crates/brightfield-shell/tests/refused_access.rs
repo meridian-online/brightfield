@@ -9,8 +9,7 @@
 //! nobody.
 #![cfg(unix)]
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

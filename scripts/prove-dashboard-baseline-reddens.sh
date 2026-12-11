@@ -33,7 +33,7 @@
 #   2. Two of the kinds single_column_kinds() returns swap places in the
 #      registry's declaration order, in chart_kinds.rs. The kinds' slot types
 #      are disjoint, so no tile and no pixel moves in the fixture: of the tests
-#      in the dashboard_baseline binary, the order test is the one that goes red
+#      in dashboard_baseline.rs, the order test is the one that goes red
 #      for this break.
 #
 # Both directions, like the other gate self-tests here. The intact copy must
@@ -69,9 +69,12 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "${HERE}/.." && pwd)
 
-TEST_BINARY=dashboard_baseline
-CHOICE_TEST=each_column_of_the_table_gets_the_tile_its_type_earns
-ORDER_TEST=the_preference_between_applicable_kinds_is_the_registrys_declaration_order
+# The test file is a module of the `gpu` suite's executable, so its tests are
+# named `dashboard_baseline::<test>`.
+TEST_SUITE=gpu
+TEST_FILE=dashboard_baseline
+CHOICE_TEST=${TEST_FILE}::each_column_of_the_table_gets_the_tile_its_type_earns
+ORDER_TEST=${TEST_FILE}::the_preference_between_applicable_kinds_is_the_registrys_declaration_order
 TILE_FILE=crates/brightfield-shell/src/dashboard.rs
 REGISTRY_FILE=crates/brightfield-shell/src/chart_kinds.rs
 
@@ -148,7 +151,7 @@ run_tests() {
   (
     cd "$SRC"
     env -u UPDATE_SNAPSHOTS CARGO_TARGET_DIR="$TARGET" \
-      cargo test --locked -p brightfield-shell --test "$TEST_BINARY" \
+      cargo test --locked -p brightfield-shell --test "$TEST_SUITE" \
       -- --exact "$CHOICE_TEST" "$ORDER_TEST"
   ) > "$out" 2>&1
 }
@@ -220,7 +223,7 @@ else
   echo "proving HEAD ($(git -C "$ROOT" rev-parse --short HEAD))"
 fi
 
-for f in "$TILE_FILE" "$REGISTRY_FILE" "crates/brightfield-shell/tests/${TEST_BINARY}.rs"; do
+for f in "$TILE_FILE" "$REGISTRY_FILE" "crates/brightfield-shell/tests/${TEST_FILE}.rs"; do
   [ -f "$SRC/$f" ] || die "the tree has no ${f}"
 done
 

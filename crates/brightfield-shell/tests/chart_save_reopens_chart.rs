@@ -20,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
@@ -38,11 +39,6 @@ const CHART_FILE: &str = "california_housing_sample.yaml";
 /// The generator never writes it, so it is in the buffer the editor draws only
 /// if the buffer is the chart file's.
 const NOTE: &str = "# the income tile is the one I trust";
-
-/// The committed table the first window is opened over.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

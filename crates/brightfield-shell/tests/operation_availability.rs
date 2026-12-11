@@ -4,8 +4,7 @@
 //! operation is asked for, whether by its key, a palette row, a menu bar item
 //! or a row of a header's menu.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::path::PathBuf;
 

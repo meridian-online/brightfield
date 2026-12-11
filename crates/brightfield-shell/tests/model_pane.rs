@@ -10,10 +10,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::support::harness::{button, press, runner};
 use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::design::Mode;
 use brightfield_shell::model_pane::{ModelPane, ModelView};
-use brightfield_shell::run::{self, Runner};
+use brightfield_shell::run::{self};
 use brightfield_shell::window::{Boot, MeridianApp};
 
 fn scratch() -> &'static Path {
@@ -39,24 +40,10 @@ fn scratch() -> &'static Path {
     })
 }
 
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
 /// The engine's own-files fixture: three tables, and three files it cannot read.
 fn fixture() -> PathBuf {
     scratch();
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../brightfield-engine/tests/data/own_files")
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    }
 }
 
 /// One headless window that opened the fixture folder.
@@ -480,15 +467,6 @@ fn save_model_writes_the_file_and_reruns_only_the_silver_steps() {
             "{} ran again",
             step.name
         );
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

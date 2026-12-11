@@ -21,19 +21,19 @@
 //! - **Pixels** are two baselines per mode: the list at rest and with `inc`
 //!   typed. They are drawn through `egui_kittest`'s wgpu renderer and compared
 //!   under `kittest.toml`'s thresholds. Regenerate them with
-//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
-//!   outline_list`, and read what moved before committing it.
+//!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test gpu
+//!   outline_list::`, and read what moved before committing it.
 //!
 //! The Outline pane itself is driven in `the_outline_pane_*`: with a list open
 //! the pane draws it in place of the plain rows, and with none, or after it is
 //! closed, the pane draws as it did before there was a list.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use crate::support::harness::{housing, near};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
@@ -46,7 +46,7 @@ use brightfield_shell::protocol::{
 };
 use brightfield_shell::shelf::{
     Binding, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListDrawn, ListReport,
-    ListTab, ShelfChannels, QUERY_PLACEHOLDER,
+    ListTab, ShelfChannels, QUERY_PLACEHOLDER, SCALE_ROW,
 };
 use brightfield_shell::text_ink::{self, DrawnText};
 use brightfield_spec::edit::plot_at_path;
@@ -74,10 +74,6 @@ const ORANGE: usize = 5;
 // ---------------------------------------------------------------------------
 // The fixture: the table a data file opens as, and the channels the tile takes.
 // ---------------------------------------------------------------------------
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 fn open() -> data_file::OpenedFile {
     let path = housing();
@@ -322,10 +318,6 @@ fn search(list: &mut ColumnList, word: &str) -> Vec<ListReport> {
 
 fn moved(name: &str) -> ListReport {
     ListReport::Moved(name.to_string())
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 0.01
 }
 
 fn categorical(mode: Mode, slot: usize) -> egui::Color32 {
@@ -1658,25 +1650,45 @@ fn stepped_to_log_list(down: usize) -> ColumnList {
 }
 
 /// The scale row stepped to log, the cursor on the row above it: the value in
-/// full ink and the set dot at the trailing edge, with no chips on the row.
+/// full ink and the set dot at the trailing edge, with no chips and no word
+/// *auto* on the row. Read off the painted frame in both themes.
 #[test]
-fn a_scale_row_stepped_to_log_light_matches_its_baseline() {
-    baseline_of(
-        "shelf_settings_scale_log_light",
-        Mode::Light,
-        stepped_to_log_list(0),
-        None,
-    );
-}
-
-#[test]
-fn a_scale_row_stepped_to_log_dark_matches_its_baseline() {
-    baseline_of(
-        "shelf_settings_scale_log_dark",
-        Mode::Dark,
-        stepped_to_log_list(0),
-        None,
-    );
+fn a_scale_row_stepped_to_log_draws_log_in_full_ink_with_a_dot_and_no_chips() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let primary = chrome::colour(meridian_design::semantic(mode.is_dark()).text.primary);
+        let stage = Stage::new(mode);
+        let mut list = stepped_to_log_list(0);
+        assert_ne!(list.setting_cursor().map(|r| r.name), Some(SCALE_ROW));
+        let frame = stage.draw(&mut list);
+        let row = frame
+            .drawn
+            .settings
+            .iter()
+            .find(|r| r.name == SCALE_ROW)
+            .expect("the scale row was drawn");
+        assert_eq!(texts_in(&frame, row.value_rect), ["log"], "{mode:?}");
+        assert!(row.bar.is_none(), "{mode:?}: the cursor is on another row");
+        assert!(row.chips.is_none(), "{mode:?}: chips off the cursor's row");
+        assert!(row.auto_rect.is_none(), "{mode:?}: a set row says auto");
+        let ink = leaves(&frame)
+            .into_iter()
+            .find_map(|s| match s {
+                Shape::Text(t) if (t.pos - row.value_rect.min).length() < 0.5 => {
+                    t.galley.job.sections.first().map(|sec| sec.format.color)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{mode:?}: no text was painted at the value"));
+        assert_eq!(ink, primary, "{mode:?}: the value's ink");
+        let dot = leaves(&frame)
+            .into_iter()
+            .find_map(|s| match s {
+                Shape::Circle(c) if (c.center - row.marker.center()).length() < 0.5 => Some(c.fill),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{mode:?}: nothing round was painted at the marker"));
+        assert_eq!(dot, primary, "{mode:?}: the marker is a filled dot");
+    }
 }
 
 /// The cursor on the scale row, which is set to log: its `←` `→` chips stand at

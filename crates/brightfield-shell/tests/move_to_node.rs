@@ -3,8 +3,7 @@
 //! Protocol's last run, while the spine, the selection, the open places and
 //! the split stay as the analyst left them.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 

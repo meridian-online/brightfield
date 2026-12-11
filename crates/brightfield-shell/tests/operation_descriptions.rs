@@ -7,14 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::runner;
 use brightfield_shell::operation::{
     self, OperationDescription, Parameter, SqlKind, StepRequest, ValueShape,
 };
-use brightfield_shell::run::Runner;
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// The 13 operations a window offers, by arc's long names.
 const LONG_NAMES: [&str; 13] = [

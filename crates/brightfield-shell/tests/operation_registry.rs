@@ -6,11 +6,11 @@
 //! which becomes `arc` under the runner variable, so the operations and their
 //! descriptions here are arc's at the pinned rev.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::collections::BTreeSet;
 
+use crate::support::harness::runner;
 use brightfield_keys::{registry, DispatchContext, KeyPlatform, Situation};
 use brightfield_protocol::silver::FinetypeTransforms;
 use brightfield_shell::menu_bar::{menu_rows, Sheet};
@@ -20,12 +20,7 @@ use brightfield_shell::operation_ui::{
     self, open, Begin, HeaderPart, OperationUi, Stage, Start, OPERATIONS,
 };
 use brightfield_shell::ribbon::{context_commands, ribbon_views, stage_commands};
-use brightfield_shell::run::Runner;
 use operations::OpWindow;
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 fn described(long_name: &str) -> OperationDescription {
     operation::describe(&runner(), long_name)

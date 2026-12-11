@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use crate::support::harness::runner;
 use brightfield_keys::{Altitude, CommandTier, Drives};
 use brightfield_ossie::{DecidedBy, Edit, Grade, Model, Role, Verified};
 use brightfield_render::model_scene::Selection;
@@ -21,7 +22,6 @@ use brightfield_shell::model_pane::{
     self, Dispatched, ModelPane, ModelView, FILE_PAUSE_MS, REDISCOVER_MODEL,
 };
 use brightfield_shell::own_files::OwnProtocol;
-use brightfield_shell::run::Runner;
 
 fn scratch() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -44,10 +44,6 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         root
     })
-}
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 /// The retail extract: eight CSVs, and the model written for them.

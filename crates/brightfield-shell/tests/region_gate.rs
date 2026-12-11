@@ -81,10 +81,7 @@
 //! `a_rail_reopens_at_the_extent_it_was_dragged_to`, and
 //! `a_rail_dragged_past_its_floor_stops_at_the_floor_it_declares`.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/shipped_protocol.rs"]
-mod shipped_protocol;
+use crate::support::shipped_protocol;
 
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;

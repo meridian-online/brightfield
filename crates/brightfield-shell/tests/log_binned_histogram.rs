@@ -34,6 +34,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::example;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_vello_only;
@@ -46,12 +47,6 @@ const STEELBLUE: [i32; 3] = [0x46, 0x82, 0xb4];
 /// Per-channel tolerance: the fill's core and the first ring of its
 /// anti-aliasing. Matches `binned_histogram.rs`, which measures the same ink.
 const MARK_INK_TOL: i32 = 20;
-
-fn example(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(name)
-}
 
 fn scratch() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bf-log-binned-histogram-{}", std::process::id()));

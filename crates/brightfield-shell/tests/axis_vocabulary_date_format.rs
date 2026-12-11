@@ -19,6 +19,7 @@
 //! An asked-for arm is paired with the same spec asking for nothing, and with the
 //! other axis left alone.
 
+use crate::support::harness::said;
 use brightfield_render::text::{draw_text, TextAnchor, LABEL_SIZE};
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 
@@ -180,11 +181,6 @@ fn painted_y(composed: &Composed) -> Vec<String> {
         .collect();
     runs.sort_by(|a, b| a.0.total_cmp(&b.0));
     runs.into_iter().map(|(_, text)| text).collect()
-}
-
-/// What the load said, one line per diagnostic: what the warning banner draws.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 fn strs(items: &[&str]) -> Vec<String> {

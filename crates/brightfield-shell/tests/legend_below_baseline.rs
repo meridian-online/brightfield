@@ -14,10 +14,11 @@
 //! hero by name.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test legend_below_baseline`.
+//! --test gpu legend_below_baseline::`.
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::capture_path as scratch;
 use brightfield_engine::ProfileOutcome;
 use brightfield_shell::capture::capture_png;
 use brightfield_shell::data_file;
@@ -42,12 +43,6 @@ const HERO: &str = "hero";
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/point_map_baseline.csv")
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&dir).ok();
-    dir.join(format!("{name}.capture.png"))
 }
 
 /// The items of the concat at `path` — `root`, then `hconcat[i]` / `vconcat[i]`

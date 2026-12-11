@@ -14,6 +14,7 @@
 //! screen, the band's cells and the window title — or, for Save, the chart
 //! file on disk.
 
+use crate::support::harness::{button, key_down};
 use brightfield_protocol::write_chart_edit;
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
@@ -67,25 +68,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn key_down(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

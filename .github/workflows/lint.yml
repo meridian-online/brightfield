@@ -72,6 +72,12 @@ jobs:
       - name: comment citations — self-test
         run: cargo xtask ci --step comment-citations-selftest
 
+      # brightfield-shell's tests build as a few executables, each listing its
+      # test files, and a file no list names is not compiled and says nothing.
+      # This reads the folder and the lists; it builds nothing.
+      - name: every shell test file is in a suite
+        run: cargo xtask ci --step shell-test-suites
+
       - name: telemetry docs match declared events and properties
         run: cargo xtask ci --step telemetry-docs
 

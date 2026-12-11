@@ -6,8 +6,7 @@
 //! the `brightfield-shell` binary cargo built (`support/agent_protocol.rs` says
 //! how the fetch step is kept off the network).
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

@@ -11,6 +11,7 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::compose;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::design::Mode;
@@ -18,7 +19,7 @@ use brightfield_shell::legend::{
     below_blocks, draw_below, draw_right, kept_labels, step_block_size, BELOW_RAMP_MAX_WIDTH,
     RAMP_HEIGHT,
 };
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::Composed;
 
 /// The band's left edge in the headless context.
 const BAND_LEFT: f32 = 400.0;
@@ -63,11 +64,6 @@ fn under(attrs: &str) -> String {
         "data:\n  t:\n{}vconcat:\n  - plot:\n      - mark: dot\n        data: {{ from: t }}\n        x: x\n        y: y\n        fill: {NAME}\n    name: scatter\n    width: 420\n    height: 300\n{attrs}  - legend: color\n    for: scatter\n",
         rows()
     )
-}
-
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
 }
 
 /// One thing the legend painted.

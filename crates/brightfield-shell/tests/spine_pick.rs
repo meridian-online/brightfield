@@ -11,8 +11,7 @@
 //! steps recorded through arc: `by_age`, which counts the rows by `house_age`,
 //! and `top`, which keeps ten rows.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::cell::RefCell;
 use std::path::Path;

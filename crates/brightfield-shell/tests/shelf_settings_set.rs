@@ -6,6 +6,7 @@
 //! there too. When nothing is set on the chart the list reads *nothing set on
 //! this chart*.
 
+use crate::support::harness::key_down as key_event;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
@@ -72,16 +73,6 @@ fn list_with(channel: ShelfChannel, attrs: &str) -> ColumnList {
     });
     list.set_settings(settings_of(attrs));
     list
-}
-
-fn key_event(key: egui::Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 fn typed(key: egui::Key, text: &str) -> Vec<egui::Event> {

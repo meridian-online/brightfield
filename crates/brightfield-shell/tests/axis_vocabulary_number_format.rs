@@ -18,6 +18,7 @@
 //! default is the text asked for, and an axis that followed the wrong key
 //! would pass a test that set one key on one axis.
 
+use crate::support::harness::said;
 use brightfield_render::text::{draw_text, TextAnchor, LABEL_SIZE};
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
 
@@ -147,11 +148,6 @@ fn painted_y(composed: &Composed) -> Vec<String> {
         .collect();
     runs.sort_by(|a, b| a.0.total_cmp(&b.0));
     runs.into_iter().map(|(_, text)| text).collect()
-}
-
-/// What the load said, one line per diagnostic.
-fn said(composed: &Composed) -> Vec<String> {
-    composed.diagnostics.lines()
 }
 
 fn strs(items: &[&str]) -> Vec<String> {

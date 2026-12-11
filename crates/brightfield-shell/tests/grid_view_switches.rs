@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button, runner};
 use brightfield_engine::RowsView;
 use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
@@ -20,7 +21,6 @@ use brightfield_render::scale::Scale;
 use brightfield_shell::app::{GridLayout, GridScale};
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{NodeView, SpineRole};
-use brightfield_shell::run::Runner;
 use brightfield_shell::spine::SpineState;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
@@ -63,10 +63,6 @@ fn hermetic_home() {
     });
 }
 
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -87,15 +83,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
     }
 }
 

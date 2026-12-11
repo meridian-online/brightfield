@@ -6,8 +6,7 @@
 //! version, made through arc's command line, and marks it as not on this
 //! machine. A Save in Brightfield then joins the log under its own word.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::Path;
 

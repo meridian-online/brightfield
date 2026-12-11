@@ -2,8 +2,7 @@
 //! once, a click brings it back, ⌘W closes the current one but never the last (whose tab offers no close control),
 //! and ⇧⌘] and ⇧⌘[ walk the list.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::places::{CLOSE_PLACE, NEXT_PLACE, PREV_PLACE};
 use brightfield_shell::protocol::NodeView;

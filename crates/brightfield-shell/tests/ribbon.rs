@@ -6,8 +6,7 @@
 //! tab or a contextual tab is drawn without its glyph. The operation forms' icons are checked
 //! where the forms join the ribbon, in `brightfield_shell::ribbon`'s own tests.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::ribbon::{context_groups, stage_groups, Context, Stage};
 use brightfield_keys::{registry, Availability, BindingContext, VerbStatus};

@@ -618,6 +618,13 @@ pub static STEPS: &[Step] = &[
         run: workflow_coverage,
     },
     Step {
+        name: "shell-test-suites",
+        runs: "the command's own reading of brightfield-shell's tests: every file in tests/ is in exactly one suite, so none is left uncompiled",
+        only_in_ci: None,
+        only_at_night: None,
+        run: shell_test_suites,
+    },
+    Step {
         name: "borrowed-benchmarks-selftest",
         runs: "./scripts/check-borrowed-benchmarks-selftest.sh",
         only_in_ci: None,
@@ -871,7 +878,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "test-one-thread",
-        runs: "cargo test --locked --workspace over the one-thread group, -- --test-threads=1; brightfield-shell's own targets only at night",
+        runs: "cargo test --locked --workspace over the one-thread group's unit tests and plain targets, -- --test-threads=1, then cargo nextest run --test-threads 1 over its suites; brightfield-shell's own targets only at night",
         only_in_ci: None,
         only_at_night: None,
         run: test_one_thread,
@@ -913,7 +920,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "managed-edition",
-        runs: "cargo test --locked -p brightfield-shell --features managed-edition --test edition --test grants --test grant_on_open --test refused_access --test child_grants --test beyond_edition --test protocol_archive, then --test grants -- --ignored, at least 1 executed",
+        runs: "cargo nextest run --locked -p brightfield-shell --features managed-edition --test managed, then cargo test --test managed -- --ignored grants::, at least 1 executed",
         only_in_ci: None,
         only_at_night: Some(
             "it runs brightfield-shell's integration tests, which a pull request's gate \
@@ -965,7 +972,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "managed-duckdb-test",
-        runs: "cargo test --locked --features managed-duckdb, -p brightfield-engine --test managed_duckdb --test built_in_extensions and -p brightfield-shell --test managed_duckdb_link",
+        runs: "cargo test --locked --features managed-duckdb, -p brightfield-engine --test managed_duckdb --test built_in_extensions and cargo nextest run -p brightfield-shell --test managed over managed_duckdb_link's tests, at least 1 run",
         only_in_ci: None,
         only_at_night: Some(
             "it links the library the duckdb-managed step builds; the nightly runs it \
@@ -991,15 +998,25 @@ pub static STEPS: &[Step] = &[
                 &format!("cargo {}", engine_args.join(" ")),
                 CARGO_TEST_TIMEOUT,
             )?;
+            // cargo-nextest, since it fails when the filter matches no test:
+            // these tests are compiled only with this feature and run only
+            // here, and `cargo test` with a filter that matched nothing, after
+            // the file was renamed, would pass.
+            require_nextest(c)?;
             let shell_args = [
-                "test",
+                "nextest",
+                "run",
                 "--locked",
+                "--no-tests",
+                "fail",
                 "-p",
                 "brightfield-shell",
                 "--features",
                 "managed-duckdb",
                 "--test",
-                "managed_duckdb_link",
+                "managed",
+                "-E",
+                "test(/^managed_duckdb_link::/)",
             ];
             run_with_timeout(
                 c.cargo(&shell_args),
@@ -1106,19 +1123,7 @@ fn warm_cache(ctx: &Ctx) -> Result<(), String> {
         "--features",
         "managed-edition",
         "--test",
-        "edition",
-        "--test",
-        "grants",
-        "--test",
-        "grant_on_open",
-        "--test",
-        "refused_access",
-        "--test",
-        "child_grants",
-        "--test",
-        "beyond_edition",
-        "--test",
-        "protocol_archive",
+        "managed",
         "--no-run",
     ])
 }
@@ -1163,6 +1168,24 @@ fn workflow_coverage(ctx: &Ctx) -> Result<(), String> {
     }
 }
 
+fn shell_test_suites(ctx: &Ctx) -> Result<(), String> {
+    match crate::suites::check(&ctx.root.join("crates").join(SUITE_PACKAGE)) {
+        Ok(counted) => {
+            println!("{counted}");
+            Ok(())
+        }
+        Err(problems) => {
+            for problem in &problems {
+                report_error("a test file is not in one suite", problem);
+            }
+            Err(format!(
+                "{} problem(s) with brightfield-shell's test suites, listed above",
+                problems.len()
+            ))
+        }
+    }
+}
+
 fn doc(ctx: &Ctx) -> Result<(), String> {
     let args = [
         "doc",
@@ -1203,8 +1226,26 @@ fn cargo_deny(ctx: &Ctx, check: &str) -> Result<(), String> {
     ])
 }
 
-/// This run's test selection, read from `test.yml`, `cargo metadata` and the
-/// shard environment.
+/// The package whose test targets are suites: each one executable, its root
+/// file listing its test files as modules.
+pub(crate) const SUITE_PACKAGE: &str = "brightfield-shell";
+
+/// [`SUITE_PACKAGE`]'s suites, each with the files its root's `mod` lines name.
+fn shell_suites(metadata: &str) -> Result<Vec<shard::Suite>, String> {
+    shard::test_roots(metadata, SUITE_PACKAGE)?
+        .into_iter()
+        .map(|(target, root)| {
+            let text = fs::read_to_string(&root).map_err(|e| format!("cannot read {root}: {e}"))?;
+            Ok(shard::Suite {
+                target,
+                files: shard::suite_files(&text),
+            })
+        })
+        .collect()
+}
+
+/// This run's test selection, read from `test.yml`, `cargo metadata`, the
+/// suites' root files and the shard environment.
 fn selection(ctx: &Ctx) -> Result<shard::Selection, String> {
     let test_yml_path = ctx.root.join(".github/workflows/test.yml");
     let test_yml = fs::read_to_string(&test_yml_path)
@@ -1221,16 +1262,15 @@ fn selection(ctx: &Ctx) -> Result<shard::Selection, String> {
             output.status
         ));
     }
-    let targets = shard::test_targets(&String::from_utf8_lossy(&output.stdout))?;
+    let metadata = String::from_utf8_lossy(&output.stdout);
+    let targets = shard::test_targets(&metadata)?;
+    let suites = shell_suites(&metadata)?;
     let shard = shard::shard_from_env(|var| std::env::var(var).ok())?;
-    let whole = shard::select(&serial, &seconds, &targets, shard.as_ref())?;
+    let whole = shard::select(&serial, &seconds, &targets, &suites, shard.as_ref())?;
     if ctx.whole_suite {
         return Ok(whole);
     }
-    let shell = shard::targets_only_in(
-        &String::from_utf8_lossy(&output.stdout),
-        "brightfield-shell",
-    )?;
+    let shell = shard::targets_only_in(&metadata, SUITE_PACKAGE)?;
     Ok(whole.without(
         &shell,
         "brightfield-shell's own, which the nightly runs; `--step <name> --nightly` runs them here",
@@ -1324,10 +1364,22 @@ fn nextest_version_warning(printed: &str) -> Option<String> {
     })
 }
 
-/// Run `cargo nextest run` over `args`, at the run's test threads: those
-/// `RUST_TEST_THREADS` names when it is set, as cargo test reads it. nextest
-/// takes its count from `--test-threads` or `NEXTEST_TEST_THREADS`.
-fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String> {
+/// The run's share of test threads, `RUST_TEST_THREADS`, as its text and its
+/// number. cargo-nextest does not read the variable, so a step that runs it
+/// passes the share as `--test-threads`.
+fn test_threads() -> Option<(String, usize)> {
+    std::env::var("RUST_TEST_THREADS").ok().and_then(|value| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .map(|n| (value, n))
+    })
+}
+
+/// Stop with the command that installs cargo-nextest when it is absent, and
+/// warn when another release than the step expects is installed.
+fn require_nextest(ctx: &Ctx) -> Result<(), String> {
     let version = ctx
         .cargo(&["nextest", "--version"])
         .stderr(Stdio::null())
@@ -1343,18 +1395,37 @@ fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String
     if let Some(warning) = nextest_version_warning(&version) {
         println!("{warning}");
     }
-    let threads = std::env::var("RUST_TEST_THREADS").ok().and_then(|value| {
-        value
-            .parse::<usize>()
-            .ok()
-            .filter(|&n| n > 0)
-            .map(|n| (value, n))
-    });
+    Ok(())
+}
+
+/// Run `cargo nextest run` over `args`, at the run's test threads: those
+/// `RUST_TEST_THREADS` names when it is set, as cargo test reads it. nextest
+/// takes its count from `--test-threads` or `NEXTEST_TEST_THREADS`.
+///
+/// `filter` is a filter expression that narrows the targets `args` names, for
+/// a shard holding part of a suite. `one_at_a_time` runs one test at a time
+/// whatever the run's test threads, for the tests that share the GPU.
+fn cargo_nextest(
+    ctx: &Ctx,
+    engine: &Path,
+    args: &[String],
+    filter: Option<&str>,
+    one_at_a_time: bool,
+) -> Result<(), String> {
+    require_nextest(ctx)?;
+    let threads = if one_at_a_time {
+        Some(("1".to_owned(), 1))
+    } else {
+        test_threads()
+    };
     let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
     if hosted() {
         all.push("--no-fail-fast");
     }
     all.extend(args.iter().map(String::as_str));
+    if let Some(filter) = filter {
+        all.extend(["-E", filter]);
+    }
     if let Some((text, _)) = &threads {
         all.extend(["--test-threads", text]);
     }
@@ -1536,14 +1607,39 @@ fn test_one_thread(ctx: &Ctx) -> Result<(), String> {
     for line in &part.report {
         println!("{line}");
     }
-    let args = part.cargo_args();
-    if args.is_empty() {
+    // The unit tests and any one-thread target that is not a suite run as
+    // threads of one process each, one thread at a time. A suite's files were
+    // written as executables of their own, so cargo-nextest runs the suite,
+    // each test in a process of its own, one at a time.
+    let plain = part.only(false).cargo_args();
+    let suites = part.only(true);
+    let suite_args = suites.cargo_args();
+    if plain.is_empty() && suite_args.is_empty() {
         println!("no target was planned for this shard");
         return Ok(());
     }
     screen_lock::check_unlocked("test-one-thread")?;
     let engine = pinned_duckdb(ctx)?;
-    cargo_test(ctx, &engine, &args, true)
+    // A hosted run goes on to the suites after a failing cargo test run, as
+    // its `--no-fail-fast` does within each, and reports both failures.
+    let mut failed = None;
+    if !plain.is_empty() {
+        if let Err(error) = cargo_test(ctx, &engine, &plain, true) {
+            if !hosted() {
+                return Err(error);
+            }
+            failed = Some(error);
+        }
+    }
+    if !suite_args.is_empty() {
+        let filter = suites.filter();
+        let ran = cargo_nextest(ctx, &engine, &suite_args, filter.as_deref(), true);
+        failed = match (failed, ran) {
+            (Some(first), Err(second)) => Some(format!("{first}; {second}")),
+            (first, ran) => first.or(ran.err()),
+        };
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 fn test_default(ctx: &Ctx) -> Result<(), String> {
@@ -1572,7 +1668,8 @@ fn test_default(ctx: &Ctx) -> Result<(), String> {
     // its `--no-fail-fast` does within each, and reports both failures.
     let mut failed = None;
     if !args.is_empty() {
-        if let Err(error) = cargo_nextest(ctx, &engine, &args) {
+        let filter = part.filter();
+        if let Err(error) = cargo_nextest(ctx, &engine, &args, filter.as_deref(), false) {
             if !hosted() {
                 return Err(error);
             }
@@ -1816,34 +1913,24 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         return Ok(());
     }
     screen_lock::check_unlocked("managed-edition")?;
+    require_nextest(ctx)?;
+    // The managed edition's build of the `managed` suite, whose files are the
+    // ones the feature changes. cargo-nextest runs it, each test in a process
+    // of its own, as each file's tests had when a file was an executable.
     let feature = [
-        "test",
         "--locked",
         "-p",
         "brightfield-shell",
         "--features",
         "managed-edition",
+        "--test",
+        "managed",
     ];
-    let suite: Vec<&str> = feature
-        .iter()
-        .copied()
-        .chain([
-            "--test",
-            "edition",
-            "--test",
-            "grants",
-            "--test",
-            "grant_on_open",
-            "--test",
-            "refused_access",
-            "--test",
-            "child_grants",
-            "--test",
-            "beyond_edition",
-            "--test",
-            "protocol_archive",
-        ])
-        .collect();
+    let threads = test_threads();
+    let mut suite: Vec<&str> = ["nextest", "run"].into_iter().chain(feature).collect();
+    if let Some((text, _)) = &threads {
+        suite.extend(["--test-threads", text]);
+    }
     run_monitored(
         ctx.cargo(&suite),
         &format!("cargo {}", suite.join(" ")),
@@ -1861,10 +1948,13 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
     let log_err = log
         .try_clone()
         .map_err(|e| format!("cannot reopen {}: {e}", log_path.display()))?;
-    let ignored: Vec<&str> = feature
-        .iter()
-        .copied()
-        .chain(["--test", "grants", "--", "--ignored", "--test-threads=1"])
+    // `grants::` is every ignored test of `tests/grants.rs`. libtest matches
+    // it anywhere in a name, so an ignored test of `child_grants` would run
+    // here too; it has none.
+    let ignored: Vec<&str> = ["test"]
+        .into_iter()
+        .chain(feature)
+        .chain(["--", "--ignored", "--test-threads=1", "grants::"])
         .collect();
     let mut ignored_cmd = ctx.cargo(&ignored);
     ignored_cmd.stdout(log).stderr(log_err);

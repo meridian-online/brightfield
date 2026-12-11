@@ -34,6 +34,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::housing;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
 use brightfield_spec::layout::{PlotAxis, ScaleType};
@@ -51,10 +52,6 @@ const CHART_BANNER: &str = "Could not save this chart";
 
 /// The banner's headline when the Protocol could not be written.
 const PROTOCOL_BANNER: &str = "Could not save this Protocol";
-
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);

@@ -11,8 +11,7 @@
 //! Every assertion reads what a frame drew or what the window says it holds:
 //! the band's cells, the text on the screen, the window title.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::Path;
 

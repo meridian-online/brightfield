@@ -23,6 +23,7 @@
 //! pixels are baselines in `outline_list.rs` and `shelf_fallback.rs`, beside the
 //! columns state they sit behind.
 
+use crate::support::harness::near;
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
     Binding, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListDrawn, ListReport,
@@ -296,10 +297,6 @@ fn search(list: &mut ColumnList, word: &str) {
         };
         list.feed_events(&typed(key, &ch.to_string()));
     }
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 0.01
 }
 
 fn categorical(mode: Mode, slot: usize) -> egui::Color32 {

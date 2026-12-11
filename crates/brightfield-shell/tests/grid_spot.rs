@@ -8,6 +8,7 @@
 //! drawn frame of the housing sample: where the table's header landed and what
 //! the ledger strip names.
 
+use crate::support::harness::button;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
@@ -221,15 +222,6 @@ impl Window {
             .iter()
             .map(|p| p.name)
             .collect()
-    }
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
     }
 }
 

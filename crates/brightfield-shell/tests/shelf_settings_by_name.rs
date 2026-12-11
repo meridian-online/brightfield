@@ -24,6 +24,7 @@
 //!   a target that draws through the wgpu renderer has to be one of the
 //!   workflow's serial targets and this one is not.
 
+use crate::support::harness::near;
 use brightfield_render::axis::tick_count_applies;
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::Projection;
@@ -716,10 +717,6 @@ fn the_values_stand_in_one_column_whichever_rows_a_query_leaves() {
         row.value_rect.left() > row.name_rect.right(),
         "reverse's value follows its name"
     );
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 0.01
 }
 
 // ---------------------------------------------------------------------------

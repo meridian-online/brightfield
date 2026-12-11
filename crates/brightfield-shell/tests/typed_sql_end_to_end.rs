@@ -12,11 +12,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{press, runner};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{SpineMarker, SpineRole};
-use brightfield_shell::run::{self, Runner};
+use brightfield_shell::run::{self};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -53,10 +54,6 @@ const WIDE: [&str; 5] = [
 /// How long a run may take before the test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
 
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);
 
@@ -78,16 +75,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
     }
 }
 

@@ -21,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::support::harness::button as button_at;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{RowsAudience, SqlPredicate};
 use brightfield_protocol::layout::Flow;
@@ -209,16 +210,6 @@ impl Window {
         ]]);
         self.run(vec![vec![button_at(pos, false)]]);
         self.settle();
-    }
-}
-
-/// A primary-button press or release at `pos`.
-fn button_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
     }
 }
 

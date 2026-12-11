@@ -9,17 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::support::harness::{collect_text, press, runner};
 use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::compose_spec_in_mode;
-use brightfield_shell::run::Runner;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own. The window over it hands back a
 /// [`Removed`] for it, so the directory lasts as long as that does, though the
@@ -50,18 +46,6 @@ impl Drop for Removed {
     }
 }
 
-fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-    match shape {
-        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_text(shape, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// The filled rects of `shape`, with their fill.
 fn collect_rects(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
     match shape {
@@ -72,16 +56,6 @@ fn collect_rects(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>
             }
         }
         _ => {}
-    }
-}
-
-fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
     }
 }
 

@@ -10,10 +10,11 @@
 //!
 //! The specs carry their data inline, so the run needs no file beside it.
 
+use crate::support::harness::{compose, painted};
 use brightfield_engine::coordinator::Interaction;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, SequentialScheme};
-use brightfield_shell::pipeline::{compose_spec_str, Composed, LiveDashboard};
+use brightfield_shell::pipeline::{Composed, LiveDashboard};
 use brightfield_spec::layout::DRAWN_COLOUR_SCHEMES;
 use brightfield_spec::SpecValue;
 
@@ -41,22 +42,12 @@ fn spec(params: &str, attrs: &str) -> String {
     )
 }
 
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
-
 /// The stops of the plot's fill scale, when it is a ramp.
 fn fill_stops(composed: &Composed) -> Option<Vec<[f32; 4]>> {
     match composed.plots[0].scales.get(Channel::Fill) {
         Some(Scale::Sequential { stops, .. }) => Some(stops.clone()),
         _ => None,
     }
-}
-
-/// The colour words the whole composed scene paints.
-fn painted(composed: &Composed) -> Vec<u32> {
-    composed.scene.encoding().draw_data.to_vec()
 }
 
 /// What the page is told about the key, as it words it.

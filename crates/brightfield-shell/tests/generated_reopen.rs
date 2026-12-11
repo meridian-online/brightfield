@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::support::harness::{button, runner};
 use brightfield_engine::RowsView;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::data_grid::{
@@ -34,10 +35,6 @@ const SORT_STEP: &str = "california_housing_sorted_by_median_income";
 
 /// How long a run may take before the test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);
@@ -81,15 +78,6 @@ fn press(key: egui::Key) -> egui::Event {
         physical_key: None,
         pressed: true,
         repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
         modifiers: egui::Modifiers::NONE,
     }
 }

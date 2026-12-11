@@ -15,10 +15,11 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::{about, compose, painted};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, SequentialScheme};
 use brightfield_shell::legend::{ramp_strip_colours, LegendEntry, LegendSpec};
-use brightfield_shell::pipeline::{compose_spec_sampled, compose_spec_str, Composed};
+use brightfield_shell::pipeline::{compose_spec_sampled, Composed};
 use brightfield_sql::ir::SampleRate;
 use kurbo::{Affine, Circle};
 use meridian_design::colour::Rgba;
@@ -60,11 +61,6 @@ fn spec_by_string(groups: &[&str], attrs: &str) -> String {
     )
 }
 
-fn compose(source: &str) -> Composed {
-    compose_spec_str(source, None)
-        .unwrap_or_else(|e| panic!("the spec must compose: {e}\n{source}"))
-}
-
 /// A colour as the scene encodes it, by drawing one circle in it.
 fn packed(colour: [f32; 4]) -> u32 {
     let mut scene = Scene::new();
@@ -80,11 +76,6 @@ fn packed(colour: [f32; 4]) -> u32 {
     words[0]
 }
 
-/// The colour words the whole composed scene paints.
-fn painted(composed: &Composed) -> Vec<u32> {
-    composed.scene.encoding().draw_data.to_vec()
-}
-
 /// How many times the scene paints `colour`.
 fn points_in(composed: &Composed, colour: [f32; 4]) -> usize {
     let word = packed(colour);
@@ -93,17 +84,6 @@ fn points_in(composed: &Composed, colour: [f32; 4]) -> usize {
 
 fn rgba(c: Rgba) -> [f32; 4] {
     [c.r, c.g, c.b, c.a]
-}
-
-/// What the page is told about `key`, as it words it.
-fn about(composed: &Composed, key: &str) -> Vec<String> {
-    composed
-        .diagnostics
-        .diagnostics
-        .iter()
-        .filter(|d| d.wire_name == key)
-        .map(ToString::to_string)
-        .collect()
 }
 
 /// The design system's blue-red ramp with the light midpoint, pole to pole.

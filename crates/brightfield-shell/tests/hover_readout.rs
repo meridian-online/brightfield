@@ -23,6 +23,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::{button, housing};
 use brightfield_engine::{RowsAudience, RowsView};
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::{GridLayout, HoverReadout};
@@ -36,14 +37,6 @@ use egui_kittest::kittest::Queryable;
 // ---------------------------------------------------------------------------
 // Fixtures and window plumbing.
 // ---------------------------------------------------------------------------
-
-/// The table the first screen opens: nine columns, a coordinate pair among
-/// them, so the generator draws a point map as the hero and stacks the rest.
-///
-/// The same committed sample `canvas_pane_group.rs` uses.
-fn housing() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
-}
 
 /// The window every case here is laid out in — the size the map-pane work was
 /// drawn at.
@@ -169,16 +162,6 @@ fn frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {
         ..Default::default()
     };
     let _ = ctx.run_ui(input, |ui| app.draw(ui));
-}
-
-/// A pointer button event.
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
 }
 
 /// Three settling frames — egui stores a resizable panel's reported size and

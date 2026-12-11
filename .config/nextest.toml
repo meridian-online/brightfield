@@ -11,7 +11,7 @@
 slow-timeout = { period = "120s", terminate-after = 6 }
 
 [[profile.default.overrides]]
-filter = 'binary(menu_commands) | binary(keys_answered)'
+filter = 'binary(shell) & test(/^(menu_commands|keys_answered)::/)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 
 # `typed_sql_reads` times the UI thread against a 50 ms budget, and a test
@@ -20,5 +20,5 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 # file's other tests off it; under nextest each test is a process, so the
 # test takes every test thread instead and runs with nothing beside it.
 [[profile.default.overrides]]
-filter = 'binary(typed_sql_reads) & test(=the_ui_thread_is_not_held_by_a_slow_statement)'
+filter = 'binary(shell) & test(=typed_sql_reads::the_ui_thread_is_not_held_by_a_slow_statement)'
 threads-required = "num-test-threads"

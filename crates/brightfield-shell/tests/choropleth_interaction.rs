@@ -8,11 +8,11 @@
 //! choropleth was chosen as the Chart editor chooses one. The page is that
 //! choropleth beside a ranked bar of the same column.
 
-#[path = "support/orders_protocol.rs"]
-mod orders_protocol;
+use crate::support::orders_protocol;
 
 use std::path::Path;
 
+use crate::support::harness::button;
 use brightfield_engine::SqlPredicate;
 use brightfield_render::scale::Scale;
 use brightfield_shell::chart_kinds::choose_choropleth;
@@ -211,15 +211,6 @@ impl Window {
             Some(Scale::Band { categories, .. }) => categories.clone(),
             _ => Vec::new(),
         }
-    }
-}
-
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
     }
 }
 

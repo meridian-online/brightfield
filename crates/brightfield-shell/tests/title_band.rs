@@ -6,9 +6,9 @@
 //! which says what the Protocol's runs have done. A run under way, and the runs that land, are
 //! driven in `run_control.rs`, which has a runner to give a window.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
+use crate::support::harness::button;
 use brightfield_keys::{keys_label, Availability, KeyPlatform};
 use brightfield_shell::menu_bar::MenuHost;
 use brightfield_shell::window::{ACTIVITY_CONTROL_NAME, RUN_LABEL, RUN_PROTOCOL};
@@ -28,15 +28,6 @@ fn on_the_stretch(win: &Window) -> egui::Pos2 {
         .expect("the title band drew the Protocol's place");
     let name = place.name.expect("the name fits a wide window");
     egui::pos2(name.left() - 24.0, band.center().y)
-}
-
-fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 fn started_a_drag(win: &Window) -> bool {

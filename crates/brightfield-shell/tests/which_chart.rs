@@ -8,8 +8,7 @@
 //! drawn beside the rows of the table it reads, over the rows of every table it
 //! reads: the held table's, and the others' from the Protocol's last run.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_engine::RowsAudience;
 use brightfield_keys::activity::{NEW_CHART, SHOW_CHART};
