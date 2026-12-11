@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-use arc::spec::{LOG_FILENAME, MANIFEST_FILENAME};
+use arc::spec::{MANIFEST_FILENAME, VERSIONS_FILENAME};
 use brightfield_protocol::HistoryStore;
 
 use crate::discovery::MODEL_FILE;
@@ -964,7 +964,7 @@ fn collect_archive_entries(
     }
 
     // 4. `report.md`, `.sources.json`, `model.ossie.yaml`, and the provenance log.
-    for file in [REPORT_FILE, SOURCES_FILE, MODEL_FILE, LOG_FILENAME] {
+    for file in [REPORT_FILE, SOURCES_FILE, MODEL_FILE, VERSIONS_FILENAME] {
         let path = canonical_dir.join(file);
         if std::fs::symlink_metadata(&path).is_ok() {
             add_inside_file(canonical_dir, Path::new(file), &path, excluded, entries)?;

@@ -1,7 +1,7 @@
 //! A chart file's versions joined with its Protocol's version log: who made
 //! each version, and whether its text is on this machine.
 //!
-//! The log (`arcform-log.txt`) travels with the Protocol's folder and the
+//! The log (`protocol-versions.jsonl`) travels with the Protocol's folder and the
 //! store's snapshots do not, so the list is the union of the two. The store is
 //! pointed at a temporary folder, so no test reads or writes the home
 //! directory.
@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arc::spec::{LOG_FILENAME, MANIFEST_FILENAME};
+use arc::spec::{MANIFEST_FILENAME, VERSIONS_FILENAME};
 use brightfield_protocol::chart_history::{HistoryKind, HistoryWay, LocalHistory, Who};
 use brightfield_protocol::{ChartVersions, HistoryStore, VersionChange};
 
@@ -54,7 +54,7 @@ impl Protocol {
     }
 
     fn log(&self) -> PathBuf {
-        self.dir.join(LOG_FILENAME)
+        self.dir.join(VERSIONS_FILENAME)
     }
 }
 

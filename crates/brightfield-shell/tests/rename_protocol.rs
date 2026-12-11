@@ -1200,7 +1200,7 @@ fn a_copy_that_fails_is_taken_away_and_the_original_is_untouched() {
     let to = scratch().join("elsewhere").join("copy_fails_volume");
     std::fs::create_dir_all(&to).expect("the new parent");
     let before = walk(&old);
-    let unreadable = old.join("arcform-log.txt");
+    let unreadable = old.join(arc::spec::VERSIONS_FILENAME);
     let unreadable = if unreadable.is_file() {
         unreadable
     } else {

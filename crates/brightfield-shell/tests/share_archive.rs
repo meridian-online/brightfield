@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use arc::spec::{LOG_FILENAME, MANIFEST_FILENAME};
+use arc::spec::{MANIFEST_FILENAME, VERSIONS_FILENAME};
 use brightfield_shell::discovery::MODEL_FILE;
 use brightfield_shell::protocol_archive::{self, Limits};
 
@@ -219,7 +219,7 @@ fn an_archive_holds_only_what_the_allow_list_names() {
     );
     write_file(&src.join(MODEL_FILE), b"name: quarterly\ndatasets: []\n");
     write_file(
-        &src.join(LOG_FILENAME),
+        &src.join(VERSIONS_FILENAME),
         b"{\"ts\":\"2026-12-01T00:00:00Z\",\"event\":\"init\"}\n",
     );
 
@@ -265,7 +265,7 @@ steps:
         "quarterly/packages/measures/datapackage.json",
         "quarterly/.sources.json",
         "quarterly/model.ossie.yaml",
-        &format!("quarterly/{LOG_FILENAME}"),
+        &format!("quarterly/{VERSIONS_FILENAME}"),
         "quarterly/data/measures.csv",
         &format!("quarterly/{RESULTS_DIR}/measures.parquet"),
     ]

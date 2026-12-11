@@ -62,7 +62,8 @@ fn a_recorded_step_is_logged_as_brightfield() {
     )
     .expect("arc records the statement");
 
-    let log = std::fs::read_to_string(folder.join("arcform-log.txt")).expect("arc wrote its log");
+    let log = std::fs::read_to_string(folder.join(arc::spec::VERSIONS_FILENAME))
+        .expect("arc wrote its log");
     let last = log.lines().last().expect("the log has a line");
     assert!(last.contains("\"interface\":\"brightfield\""), "{last}");
     assert!(last.contains("\"step\":\"one\""), "{last}");

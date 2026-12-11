@@ -60,7 +60,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use arc::spec::{read_log, LogLine, HISTORY_MAX_ENTRIES, MANIFEST_FILENAME};
+use arc::spec::{read_versions, VersionLine, HISTORY_MAX_ENTRIES, MANIFEST_FILENAME};
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_spec::{
     parse_spec, serialise_value, Component, Format, Mark, PlotNode, Spec, SpecValue,
@@ -715,11 +715,11 @@ impl HistoryStore {
 /// here, each beside the arc function it copies, and
 /// `arc_s_own_records_are_found_under_the_same_file` in the crate's
 /// `chart_history` tests fails if they drift.
-fn logged_for(file: &Path) -> Vec<LogLine> {
+fn logged_for(file: &Path) -> Vec<VersionLine> {
     let Some((folder, inside)) = log_place(file) else {
         return Vec::new();
     };
-    let Ok(lines) = read_log(&folder) else {
+    let Ok(lines) = read_versions(&folder) else {
         return Vec::new();
     };
     let mut seen = std::collections::HashSet::new();

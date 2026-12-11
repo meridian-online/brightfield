@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "arcform"
 version = "0.2.0"
-source = "git+https://github.com/meridian-online/arcform?rev=ae6bb3bfc74085de0e4711c0570f648b06650eb9#ae6bb3bfc74085de0e4711c0570f648b06650eb9"
+source = "git+https://github.com/meridian-online/arcform?rev=5b248c780fe4000e2699cafbd93e51097e7824df#5b248c780fe4000e2699cafbd93e51097e7824df"
 dependencies = [
  "base64 0.22.1",
  "brush-builtins",

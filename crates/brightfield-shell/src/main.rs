@@ -37,8 +37,9 @@
 //! network-denying sandbox and trusts the exit code, which is only 0 once the
 //! PNG is actually on disk.
 //!
-//! `--version` prints the crate version and `--help` prints usage; both answer
-//! on stdout and exit 0 *before* any window, layout read or file boot happens.
+//! `--version` prints the crate version together with the embedded `arc`
+//! version and commit, and `--help` prints usage; both answer on stdout and
+//! exit 0 *before* any window, layout read or file boot happens.
 //!
 //! Usage: `brightfield-shell [FILE] [--theme light|dark] [--shot-out PATH]
 //!         [--shot-after N] [--force-sample N] [--flow vertical|horizontal]
@@ -100,7 +101,8 @@ struct Args {
 enum Invocation {
     /// Open the live window with these settings.
     Run(Args),
-    /// `--version`: print the crate version to stdout and exit 0. No window.
+    /// `--version`: print the crate version and embedded `arc` version/commit to
+    /// stdout and exit 0. No window.
     Version,
     /// `--help`: print usage to stdout and exit 0. No window.
     Help,
@@ -163,7 +165,8 @@ Options:
                                   binary links, 1 it did not run or is another
                                   version, 2 there is none.
   -h, --help                      Print this help and exit.
-  -V, --version                   Print the version and exit.
+  -V, --version                   Print the version and embedded arc commit,
+                                  then exit.
 
 Exports (no window; <PROTOCOL> is a Protocol folder or its arcform.yaml, and
 <PANEL> is x, x.yaml or panels/x.yaml; each written path is printed, and the
@@ -1191,6 +1194,32 @@ fn nothing_was_acquired_into_the_cold_home() -> i32 {
     0
 }
 
+/// Format `--version`: Brightfield's own crate version, followed on the next
+/// line by the embedded `arc` runner's `--version` line (which carries the
+/// pinned commit).
+///
+/// Under Rosetta, `RUNNER_ENV` refuses by design while `--version` itself must
+/// still exit 0 (`version_and_help_still_succeed_under_rosetta` in
+/// `tests/rosetta_refusal.rs`), so the embedded runner is not spawned there.
+fn version_output() -> String {
+    let mut out = format!("brightfield {}", env!("CARGO_PKG_VERSION"));
+    if !brightfield_shell::rosetta::is_translated_intel_build() {
+        match brightfield_shell::run::Runner::this_binary()
+            .ok_or_else(|| "cannot locate this executable".to_string())
+            .and_then(|runner| brightfield_shell::run::embedded_arc_version(&runner))
+        {
+            Ok(arc) => {
+                out.push('\n');
+                out.push_str(&arc);
+            }
+            Err(e) => {
+                eprintln!("warning: could not read embedded arc version: {e}");
+            }
+        }
+    }
+    out
+}
+
 fn main() -> Result<(), String> {
     // Before anything reads the arguments: a child started by the ledger
     // strip's Run control is `arc`, not a window, and `run` is its argument
@@ -1209,7 +1238,7 @@ fn main() -> Result<(), String> {
     // `run_native` — is reached for a `--version` or `--help` invocation.
     let args = match parse_args()? {
         Invocation::Version => {
-            println!("brightfield {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", version_output());
             return Ok(());
         }
         Invocation::Help => {
