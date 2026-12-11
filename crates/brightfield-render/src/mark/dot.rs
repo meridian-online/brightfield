@@ -13,7 +13,8 @@ use crate::scale::{
 
 use super::{
     apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_colour,
-    resolve_position, HighlightState, MarkOpacity, MarkRenderer, Projection, DOT_RADIUS,
+    resolve_position, HighlightState, Interpolation, MarkOpacity, MarkRenderer, Projection,
+    DOT_RADIUS,
 };
 
 /// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
@@ -75,7 +76,6 @@ impl<'a> DotRadius<'a> {
 /// has no work to do on a projected axis. `None` means the row does not draw —
 /// either a coordinate is missing, or the projection has no position for it (see
 /// [`Projection::project`]).
-#[allow(clippy::too_many_arguments)]
 fn dot_position(
     projection: Option<Projection>,
     x_scale: &Scale,
@@ -445,8 +445,7 @@ impl MarkRenderer for DotRenderer {
         batch: &RecordBatch,
         channel_map: &ChannelMap,
         scales: &ScaleSet,
-        prev_positions: &[(f64, f64)],
-        t: f64,
+        interpolation: Interpolation<'_>,
         highlight: Option<&HighlightState>,
     ) {
         let x_col = match channel_map.get(Channel::X) {
@@ -494,9 +493,9 @@ impl MarkRenderer for DotRenderer {
             };
 
             // Lerp from prev to current
-            let (px, py) = if let Some(&(prev_x, prev_y)) = prev_positions.get(i) {
-                let x = prev_x + (target_px - prev_x) * t;
-                let y = prev_y + (target_py - prev_y) * t;
+            let (px, py) = if let Some(&(prev_x, prev_y)) = interpolation.prev_positions.get(i) {
+                let x = prev_x + (target_px - prev_x) * interpolation.t;
+                let y = prev_y + (target_py - prev_y) * interpolation.t;
                 (x, y)
             } else {
                 (target_px, target_py)
@@ -525,7 +524,7 @@ mod tests {
     use crate::channel::{Channel, ChannelMap};
     use crate::scale::{infer_scales, ColourScale, Scale, ScaleSet, SequentialScheme};
 
-    use super::super::{HighlightState, HighlightStyle};
+    use super::super::{HighlightState, HighlightStyle, Interpolation};
     use super::{DotRenderer, MarkRenderer};
 
     #[test]
@@ -782,7 +781,17 @@ mod tests {
 
         let mut scene = Scene::new();
         let renderer = DotRenderer::default();
-        renderer.render_interpolated(&mut scene, &batch, &cm, &scales, &prev_positions, 0.0, None);
+        renderer.render_interpolated(
+            &mut scene,
+            &batch,
+            &cm,
+            &scales,
+            Interpolation {
+                prev_positions: &prev_positions,
+                t: 0.0,
+            },
+            None,
+        );
 
         let encoding = scene.encoding();
         assert!(
@@ -816,7 +825,17 @@ mod tests {
 
         let mut scene = Scene::new();
         let renderer = DotRenderer::default();
-        renderer.render_interpolated(&mut scene, &batch, &cm, &scales, &prev_positions, 1.0, None);
+        renderer.render_interpolated(
+            &mut scene,
+            &batch,
+            &cm,
+            &scales,
+            Interpolation {
+                prev_positions: &prev_positions,
+                t: 1.0,
+            },
+            None,
+        );
 
         let encoding = scene.encoding();
         assert!(

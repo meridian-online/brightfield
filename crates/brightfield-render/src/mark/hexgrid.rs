@@ -519,20 +519,27 @@ mod tests {
     /// a mesh centre — in PIXELS, tolerance 1e-6. This is the probe whose absence
     /// let the pitch/phase drift ship; the earlier mesh-only pitch self-check
     /// never touched hexbin output.
-    /// The probe body: build a faithful hexbin batch for `(w, h, binWidth, raw
-    /// extent)`, run it through the real render pipeline, and assert every hexbin
-    /// centre coincides with a mesh centre in pixels (1e-6).
-    #[allow(clippy::too_many_arguments)]
-    fn assert_hexbin_mesh_coincides(
+    struct HexbinMeshCase {
         w: f64,
         h: f64,
         b: f64,
-        raw_x0: f64,
-        raw_x1: f64,
-        raw_y0: f64,
-        raw_y1: f64,
+        raw_x: (f64, f64),
+        raw_y: (f64, f64),
         zoom: Option<(f64, f64, f64, f64)>,
-    ) {
+    }
+
+    /// The probe body: build a faithful hexbin batch for `(w, h, binWidth, raw
+    /// extent)`, run it through the real render pipeline, and assert every hexbin
+    /// centre coincides with a mesh centre in pixels (1e-6).
+    fn assert_hexbin_mesh_coincides(case: HexbinMeshCase) {
+        let HexbinMeshCase {
+            w,
+            h,
+            b,
+            raw_x: (raw_x0, raw_x1),
+            raw_y: (raw_y0, raw_y1),
+            zoom,
+        } = case;
         let x_range = (40.0, 40.0 + w);
         let y_range = (20.0 + h, 20.0); // inverted, as the render pipeline builds it
         let (centres, dx_data, dy_data) =
@@ -633,12 +640,26 @@ mod tests {
     #[test]
     fn lattice_pitch_matches_hexbin_geometry() {
         // (a) Default binWidth, ISOTROPIC data-per-pixel (both axes ≈ 0.02).
-        assert_hexbin_mesh_coincides(460.0, 370.0, 20.0, 0.0, 9.2, 0.0, 7.4, None);
+        assert_hexbin_mesh_coincides(HexbinMeshCase {
+            w: 460.0,
+            h: 370.0,
+            b: 20.0,
+            raw_x: (0.0, 9.2),
+            raw_y: (0.0, 7.4),
+            zoom: None,
+        });
         // (b) NON-default binWidth (30) on an ANISOTROPIC domain: x maps
         // 50 units over 500 px (0.10/px), y maps 6 units over 300 px (0.02/px) —
         // a 5× axis-ratio difference. This exercises binWidth plumbing and
         // independent per-axis scaling; a bug in either would break 1e-6.
-        assert_hexbin_mesh_coincides(500.0, 300.0, 30.0, 0.0, 50.0, 0.0, 6.0, None);
+        assert_hexbin_mesh_coincides(HexbinMeshCase {
+            w: 500.0,
+            h: 300.0,
+            b: 30.0,
+            raw_x: (0.0, 50.0),
+            raw_y: (0.0, 6.0),
+            zoom: None,
+        });
     }
 
     /// Over a zoomed frame the plot's domains are the reader's, not the
@@ -647,26 +668,22 @@ mod tests {
     /// the domains.
     #[test]
     fn a_zoomed_hexbin_keeps_its_mesh_on_lattice() {
-        assert_hexbin_mesh_coincides(
-            460.0,
-            370.0,
-            20.0,
-            0.0,
-            9.2,
-            0.0,
-            7.4,
-            Some((2.0, 4.5, 1.0, 3.0)),
-        );
-        assert_hexbin_mesh_coincides(
-            500.0,
-            300.0,
-            30.0,
-            0.0,
-            50.0,
-            0.0,
-            6.0,
-            Some((10.0, 20.0, 2.5, 4.0)),
-        );
+        assert_hexbin_mesh_coincides(HexbinMeshCase {
+            w: 460.0,
+            h: 370.0,
+            b: 20.0,
+            raw_x: (0.0, 9.2),
+            raw_y: (0.0, 7.4),
+            zoom: Some((2.0, 4.5, 1.0, 3.0)),
+        });
+        assert_hexbin_mesh_coincides(HexbinMeshCase {
+            w: 500.0,
+            h: 300.0,
+            b: 30.0,
+            raw_x: (0.0, 50.0),
+            raw_y: (0.0, 6.0),
+            zoom: Some((10.0, 20.0, 2.5, 4.0)),
+        });
     }
 
     /// a DATALESS hexgrid renders headlessly with NO data-driven

@@ -437,7 +437,9 @@ mod tests {
     use crate::scale::{infer_scales, Scale, ScaleSet};
     use crate::text::TextAnchor;
 
-    use super::super::{deemphasise, HighlightState, HighlightStyle, SELECTED_COUNT_COLUMN};
+    use super::super::{
+        deemphasise, HighlightState, HighlightStyle, Interpolation, SELECTED_COUNT_COLUMN,
+    };
     use super::{
         bar_label, label_sits_on_deemphasised_fill, place_bar_label, BarAxis, BarRenderer,
         MarkRenderer,
@@ -1003,7 +1005,17 @@ mod tests {
         let mut scene = Scene::new();
         let renderer = BarRenderer { axis: BarAxis::Y };
         // Default impl should forward to render()
-        renderer.render_interpolated(&mut scene, &batch, &cm, &scales, &prev_positions, 0.5, None);
+        renderer.render_interpolated(
+            &mut scene,
+            &batch,
+            &cm,
+            &scales,
+            Interpolation {
+                prev_positions: &prev_positions,
+                t: 0.5,
+            },
+            None,
+        );
 
         let encoding = scene.encoding();
         assert!(

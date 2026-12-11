@@ -325,6 +325,16 @@ pub fn names_plot_background(s: &str) -> bool {
     compact == "var(--plot-background)"
 }
 
+/// Interpolation state for an animated mark frame: the previous frame's pixel
+/// positions and the blend factor (`0.0` = previous, `1.0` = current).
+#[derive(Clone, Copy, Debug)]
+pub struct Interpolation<'a> {
+    /// Pixel `(x, y)` pairs from the previous frame.
+    pub prev_positions: &'a [(f64, f64)],
+    /// Interpolation factor (`0.0` = previous, `1.0` = current).
+    pub t: f64,
+}
+
 /// Trait for per-mark-family rendering.
 ///
 /// Each implementation produces Vello scene fragments from Arrow data
@@ -377,24 +387,17 @@ pub trait MarkRenderer {
 
     /// Render with interpolation between previous and current positions.
     ///
-    /// `prev_positions` are pixel (x, y) pairs from the previous frame.
-    /// `t` is the interpolation factor (0.0 = prev, 1.0 = current).
-    /// Default implementation forwards to `render()`, ignoring interpolation.
-    ///
-    /// 8 arguments against clippy's threshold of 7. Every one is a distinct
-    /// input the renderer needs, and the two extra over `render` are precisely
-    /// what "interpolated" means (`prev_positions` and `t`). Bundling them into
-    /// a context struct would change every implementor and every call site of a
-    /// public trait to satisfy an arbitrary count.
-    #[allow(clippy::too_many_arguments)]
+    /// `interpolation.prev_positions` are pixel `(x, y)` pairs from the previous
+    /// frame and `interpolation.t` is the blend factor (`0.0` = prev, `1.0` =
+    /// current). Default implementation forwards to `render()`, ignoring
+    /// interpolation.
     fn render_interpolated(
         &self,
         scene: &mut Scene,
         batch: &RecordBatch,
         channel_map: &ChannelMap,
         scales: &ScaleSet,
-        _prev_positions: &[(f64, f64)],
-        _t: f64,
+        _interpolation: Interpolation<'_>,
         highlight: Option<&HighlightState>,
     ) {
         self.render(scene, batch, channel_map, scales, highlight);
@@ -1347,19 +1350,11 @@ impl MarkRenderer for ColourOverrideRenderer {
         batch: &RecordBatch,
         channel_map: &ChannelMap,
         scales: &ScaleSet,
-        prev_positions: &[(f64, f64)],
-        t: f64,
+        interpolation: Interpolation<'_>,
         highlight: Option<&HighlightState>,
     ) {
-        self.inner.render_interpolated(
-            scene,
-            batch,
-            channel_map,
-            scales,
-            prev_positions,
-            t,
-            highlight,
-        );
+        self.inner
+            .render_interpolated(scene, batch, channel_map, scales, interpolation, highlight);
     }
 
     fn zero_baseline_channel(&self) -> Option<Channel> {
