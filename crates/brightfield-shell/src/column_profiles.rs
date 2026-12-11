@@ -405,9 +405,7 @@ impl ColumnProfiles {
                         &root,
                         &chain,
                         &table,
-                        brightfield_engine::PREVIEW_FILE_LIMIT_BYTES,
-                        brightfield_engine::PREVIEW_DEADLINE,
-                        &stopped,
+                        brightfield_engine::PreviewBounds::new(&stopped),
                     )
                     .map(|(_, columns)| {
                         let profiles: Vec<ColumnProfile> = columns

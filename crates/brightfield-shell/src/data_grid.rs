@@ -2878,9 +2878,11 @@ fn read_preview(
         &request.root_table,
         &request.chain,
         PREVIEW_ROWS,
-        limit,
-        brightfield_engine::PREVIEW_DEADLINE,
-        stop,
+        brightfield_engine::PreviewBounds {
+            file_limit_bytes: limit,
+            deadline: brightfield_engine::PREVIEW_DEADLINE,
+            stop,
+        },
     )?;
     Ok(page_of(&batches, &request.shown))
 }

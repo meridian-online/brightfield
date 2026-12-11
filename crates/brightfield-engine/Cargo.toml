@@ -54,7 +54,7 @@ tempfile = "3"
 # workspace's whole table or carries its own, never both. The one difference is
 # `unsafe_code`, `deny` here and `forbid` in the workspace, because `forbid` cannot
 # be relaxed by the `#[allow(unsafe_code)]` on the one function that calls DuckDB's
-# C API (`condition_statement_count` in `src/lib.rs`).
+# C API (`probe_statement_count` in `src/sql_gate.rs`).
 [lints.rust]
 unused_must_use = "warn"
 missing_docs = "allow"
