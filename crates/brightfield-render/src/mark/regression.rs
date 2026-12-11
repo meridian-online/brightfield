@@ -9,8 +9,8 @@ use crate::channel::{Channel, ChannelMap};
 use crate::scale::{merge_linear_scale, ScaleSet};
 
 use super::{
-    column_as_f64, column_extent, dash_polyline, resolve_stroke_colour, HighlightState,
-    MarkOpacity, MarkRenderer, BAND_ALPHA, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP, LINE_STROKE_WIDTH,
+    column_as_f64, dash_polyline, resolve_stroke_colour, HighlightState, MarkOpacity, MarkRenderer,
+    BAND_ALPHA, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP, LINE_STROKE_WIDTH,
 };
 
 /// Two-tailed Student-t critical value for confidence level `ci` and sample
@@ -359,6 +359,17 @@ impl MarkRenderer for RegressionRenderer {
             merge_linear_scale(scales, Channel::Y, min, max, y_range);
         }
     }
+}
+
+/// Min of `min_col` and max of `max_col` across all rows (the regression batch
+/// has one row, or one per stroke group). `None` if either column is absent or
+/// entirely null.
+fn column_extent(batch: &RecordBatch, min_col: &str, max_col: &str) -> Option<(f64, f64)> {
+    let mins = column_as_f64(batch, min_col)?;
+    let maxs = column_as_f64(batch, max_col)?;
+    let lo = mins.into_iter().flatten().fold(f64::INFINITY, f64::min);
+    let hi = maxs.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max);
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
 #[cfg(test)]

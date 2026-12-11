@@ -510,15 +510,8 @@ mod tests {
         (out, dx_data, dy_data)
     }
 
-    /// F1 alignment probe — the reinstated one. A sibling hexbin
-    /// overlays the hexgrid mesh EXACTLY on-lattice. Map a faithful hexbin
-    /// batch's centres through the REAL render pipeline (`infer_scales` +
-    /// `HexbinRenderer::augment_scales`, which now widens RAW-anchored from the
-    /// in-band `__bf_hex_x0/x1/y0/y1` extent), then generate the `HexgridRenderer`
-    /// mesh at the same `binWidth` and assert every hexbin centre coincides with
-    /// a mesh centre — in PIXELS, tolerance 1e-6. This is the probe whose absence
-    /// let the pitch/phase drift ship; the earlier mesh-only pitch self-check
-    /// never touched hexbin output.
+    /// One case for the hexbin/mesh alignment probe: viewport size, `binWidth`,
+    /// raw data extent, and an optional zoom window.
     struct HexbinMeshCase {
         w: f64,
         h: f64,
@@ -528,6 +521,16 @@ mod tests {
         zoom: Option<(f64, f64, f64, f64)>,
     }
 
+    /// F1 alignment probe — the reinstated one. A sibling hexbin
+    /// overlays the hexgrid mesh EXACTLY on-lattice. Map a faithful hexbin
+    /// batch's centres through the REAL render pipeline (`infer_scales` +
+    /// `HexbinRenderer::augment_scales`, which now widens RAW-anchored from the
+    /// in-band `__bf_hex_x0/x1/y0/y1` extent), then generate the `HexgridRenderer`
+    /// mesh at the same `binWidth` and assert every hexbin centre coincides with
+    /// a mesh centre — in PIXELS, tolerance 1e-6. This is the probe whose absence
+    /// let the pitch/phase drift ship; the earlier mesh-only pitch self-check
+    /// never touched hexbin output.
+    ///
     /// The probe body: build a faithful hexbin batch for `(w, h, binWidth, raw
     /// extent)`, run it through the real render pipeline, and assert every hexbin
     /// centre coincides with a mesh centre in pixels (1e-6).

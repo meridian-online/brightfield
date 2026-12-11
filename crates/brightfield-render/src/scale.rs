@@ -1,8 +1,8 @@
-//! Scale types and inference — mapping data domains to pixel ranges.
+//! Scale types, `ScaleSet`, math helpers, and child modules for anchoring,
+//! colour schemes, scale inference, and domain pinning.
 //!
-//! Supports linear (numeric), band (categorical), and time (timestamp) scales.
-//! Scale inference examines Arrow column types to determine the appropriate
-//! scale type for each encoding channel.
+//! Supports linear, log, symlog, sqrt, band, time, categorical colour,
+//! sequential, diverging, quantized, and quantile scales.
 
 use std::borrow::Cow;
 use std::collections::HashMap;

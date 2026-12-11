@@ -1,7 +1,8 @@
-//! MarkRenderer trait and implementations for dot, bar, and line marks.
+//! `MarkRenderer` trait, highlight and opacity helpers, renderer registry, and
+//! child modules for each mark kind.
 //!
-//! Each renderer consumes a RecordBatch + ChannelMap + ScaleSet and produces
-//! Vello scene fragments (fill/stroke operations).
+//! Each renderer consumes a `RecordBatch` + `ChannelMap` + `ScaleSet` and
+//! produces Vello scene fragments (fill/stroke operations).
 
 use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
@@ -1041,17 +1042,6 @@ fn inset_rect(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64) -> Option<Rect> {
         return None;
     }
     Some(Rect::new(left, top, right, bottom))
-}
-
-/// Min of `min_col` and max of `max_col` across all rows (the regression batch
-/// has one row, or one per stroke group). `None` if either column is absent or
-/// entirely null.
-fn column_extent(batch: &RecordBatch, min_col: &str, max_col: &str) -> Option<(f64, f64)> {
-    let mins = column_as_f64(batch, min_col)?;
-    let maxs = column_as_f64(batch, max_col)?;
-    let lo = mins.into_iter().flatten().fold(f64::INFINITY, f64::min);
-    let hi = maxs.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max);
-    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
 /// Resolve stroke colour for regression — checks `stroke` channel value first,
