@@ -2572,6 +2572,14 @@ impl MeridianApp {
         self.runner = runner;
     }
 
+    /// Pre-populate the operation-description cache (for headless test
+    /// harnesses that open many windows against the same pinned runner).
+    #[must_use]
+    pub fn with_descriptions(mut self, descriptions: crate::operation::Descriptions) -> Self {
+        self.descriptions = Some(descriptions);
+        self
+    }
+
     /// Give this window the store each Save of the chart records a version in.
     ///
     /// `main` passes [`brightfield_protocol::HistoryStore::Arcform`], arcform's

@@ -344,6 +344,55 @@ impl MeridianApp {
         }
     }
 
+    /// Adopt an already-built own-files Protocol into the window without running `arc` again: one
+    /// table opens on its dashboard and grid (reusing `.grid/<table>.parquet` and any
+    /// `countries.backdrop.parquet` already written beside it), and several tables open on the
+    /// model pane with its written model (and no background discovery pass).
+    ///
+    /// # Errors
+    ///
+    /// The reason when a single-table Protocol's grid copy or chart fails to open, or when a
+    /// multi-table Protocol has no runner configured.
+    pub fn adopt_own_protocol(
+        &mut self,
+        ctx: &egui::Context,
+        protocol: crate::own_files::OwnProtocol,
+    ) -> Result<(), String> {
+        match protocol.sources.tables.as_slice() {
+            [] => Err(format!("{}: holds no tables", protocol.dir.display())),
+            [table] => {
+                let rows = crate::own_files::grid_copy_path(&protocol, &table.name);
+                let opened = if rows.is_file() {
+                    let backdrop = protocol
+                        .dir
+                        .join(crate::model_inspector::GRID_DIR)
+                        .join("countries.backdrop.parquet");
+                    let options = crate::data_file::OpenOptions {
+                        countries: backdrop.is_file().then_some(backdrop),
+                        ..crate::data_file::OpenOptions::default()
+                    };
+                    let (mut opened, _) =
+                        crate::data_file::open_traced(&rows.to_string_lossy(), &options)?;
+                    opened.protocol.dir.clone_from(&protocol.dir);
+                    opened
+                } else {
+                    crate::data_file::open_one_table(&protocol)?
+                };
+                let read = Boot::of_one_source(opened, protocol, None)?;
+                self.adopt_one_source_boot(ctx, read, OneSourceOpenKind::New);
+                Ok(())
+            }
+            _ => {
+                let runner = self
+                    .runner
+                    .clone()
+                    .ok_or_else(|| "no runner configured".to_string())?;
+                self.open_model_pane_with(ctx, protocol, runner, false, true);
+                Ok(())
+            }
+        }
+    }
+
     /// **Put the table of the last step recorded over the Protocol's table in the grid**,
     /// selected on the spine. A Protocol opened again shows the dashboard over its loaded table
     /// otherwise, which reads none of the steps recorded since, so a column renamed or a row
