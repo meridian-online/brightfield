@@ -1,4 +1,5 @@
-//! Entry points and the Value → typed-AST walker.
+//! Parse entry points, lifting helpers, and re-exports; the `Value` to
+//! typed-AST walker lives in `walk.rs`.
 //!
 //! Parsing is two-stage:
 //!

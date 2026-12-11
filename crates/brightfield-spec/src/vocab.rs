@@ -769,7 +769,7 @@ const CSS_COLOUR_KEYWORDS: &[(&str, Option<[u8; 3]>)] = &[
 ///
 /// It decides two things. A rect binding a colour CONSTANT carries no groups, so
 /// its `bin` + `count` is a plain histogram and can be lifted (see
-/// `parse::binned_histogram` for why a grouped one may not be); and
+/// `parse::transforms::binned_histogram` for why a grouped one may not be); and
 /// `brightfield_render::channel::ChannelMap::from_mark` binds such a string as
 /// the mark's constant ink instead of as a column name. Unrecognised ⇒ treated
 /// as a column, which is the safe direction: the spec keeps its
