@@ -285,15 +285,17 @@ impl MeridianApp {
                 // relative path — and the next launch starts in another.
                 let id = remembered_id(&path.to_string_lossy());
                 self.open_doc_id = Some(id.clone());
-                self.layout.live_mut().remember(
-                    &id,
-                    &name,
-                    run,
-                    self.grid_layout,
-                    self.grid_sort,
-                    self.grid_scale,
-                    now_secs(),
-                );
+                self.layout
+                    .live_mut()
+                    .remember(brightfield_workbench::Recent {
+                        id,
+                        name,
+                        run,
+                        grid_layout: self.grid_layout,
+                        grid_sort: self.grid_sort,
+                        grid_scale: self.grid_scale,
+                        opened_at: now_secs(),
+                    });
                 self.save_chart_beside_protocol(&source);
                 recorded.map(|_| path).map_err(Refused::Recording)
             });

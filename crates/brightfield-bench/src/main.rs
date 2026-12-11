@@ -631,11 +631,13 @@ fn timed_frames(
     )?;
     let interaction = frames::frames_interaction(
         spec_path,
-        def.drag,
-        def.brush_column,
-        def.brush_domain,
-        &b.selection,
-        &b.parent_plot,
+        frames::InteractionDrag {
+            drag: def.drag,
+            brush_column: def.brush_column,
+            brush_domain: def.brush_domain,
+            selection: &b.selection,
+            contributor: &b.parent_plot,
+        },
         FRAME_SCALE,
         args.warmup_frames,
         args.measured_frames,
