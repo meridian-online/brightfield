@@ -1364,6 +1364,19 @@ fn nextest_version_warning(printed: &str) -> Option<String> {
     })
 }
 
+/// The run's share of test threads, `RUST_TEST_THREADS`, as its text and its
+/// number. cargo-nextest does not read the variable, so a step that runs it
+/// passes the share as `--test-threads`.
+fn test_threads() -> Option<(String, usize)> {
+    std::env::var("RUST_TEST_THREADS").ok().and_then(|value| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .map(|n| (value, n))
+    })
+}
+
 /// Stop with the command that installs cargo-nextest when it is absent, and
 /// warn when another release than the step expects is installed.
 fn require_nextest(ctx: &Ctx) -> Result<(), String> {
@@ -1403,13 +1416,7 @@ fn cargo_nextest(
     let threads = if one_at_a_time {
         Some(("1".to_owned(), 1))
     } else {
-        std::env::var("RUST_TEST_THREADS").ok().and_then(|value| {
-            value
-                .parse::<usize>()
-                .ok()
-                .filter(|&n| n > 0)
-                .map(|n| (value, n))
-        })
+        test_threads()
     };
     let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
     if hosted() {
@@ -1919,7 +1926,11 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         "--test",
         "managed",
     ];
-    let suite: Vec<&str> = ["nextest", "run"].into_iter().chain(feature).collect();
+    let threads = test_threads();
+    let mut suite: Vec<&str> = ["nextest", "run"].into_iter().chain(feature).collect();
+    if let Some((text, _)) = &threads {
+        suite.extend(["--test-threads", text]);
+    }
     run_monitored(
         ctx.cargo(&suite),
         &format!("cargo {}", suite.join(" ")),
