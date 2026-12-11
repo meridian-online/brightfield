@@ -1210,6 +1210,20 @@ pub struct SpineRow {
     pub shown: Option<String>,
 }
 
+/// Core identity and display fields for constructing a [`SpineRow`] before
+/// run state, output, timing, fold, and lane geometry are attached.
+struct PlainSpineRow {
+    label: String,
+    kind: String,
+    depth: u8,
+    marker: SpineMarker,
+    role: SpineRole,
+    selected: bool,
+    id: Option<AssetId>,
+    view: Option<NodeView>,
+    struck: bool,
+}
+
 impl SpineRow {
     /// The words the list draws for the row's name.
     #[must_use]
@@ -1219,28 +1233,17 @@ impl SpineRow {
 
     /// A row with no state, output, timing, fold or lanes, which the spine
     /// fills in afterwards where they apply.
-    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
-    fn plain(
-        label: String,
-        kind: String,
-        depth: u8,
-        marker: SpineMarker,
-        role: SpineRole,
-        selected: bool,
-        id: Option<AssetId>,
-        view: Option<NodeView>,
-        struck: bool,
-    ) -> Self {
+    fn plain(row: PlainSpineRow) -> Self {
         Self {
-            label,
-            kind,
-            depth,
-            marker,
-            role,
-            selected,
-            id,
-            view,
-            struck,
+            label: row.label,
+            kind: row.kind,
+            depth: row.depth,
+            marker: row.marker,
+            role: row.role,
+            selected: row.selected,
+            id: row.id,
+            view: row.view,
+            struck: row.struck,
             state: None,
             output: None,
             timing: None,
@@ -1375,36 +1378,36 @@ struct SpineUnit {
 
 /// The model step's row: the joins the model makes, counted.
 pub(crate) fn model_step_row(joins: usize) -> SpineRow {
-    let mut row = SpineRow::plain(
-        MODEL_STEP.to_string(),
-        format!("model \u{b7} {}", counted(joins, "join")),
-        0,
+    let mut row = SpineRow::plain(PlainSpineRow {
+        label: MODEL_STEP.to_string(),
+        kind: format!("model \u{b7} {}", counted(joins, "join")),
+        depth: 0,
         // The model is in its file from the moment a join is made, so it is
         // drawn as a thing that is there.
-        SpineMarker::Filled,
-        SpineRole::Model,
-        false,
-        None,
-        None,
-        false,
-    );
+        marker: SpineMarker::Filled,
+        role: SpineRole::Model,
+        selected: false,
+        id: None,
+        view: None,
+        struck: false,
+    });
     row.output = Some(counted(joins, "join"));
     row
 }
 
 /// The heading over the sources with no join: how many there are.
 fn unjoined_row(sources: usize) -> SpineRow {
-    SpineRow::plain(
-        caption(&[UNJOINED_HEADING, &counted(sources, "source")]),
-        String::new(),
-        0,
-        SpineMarker::None,
-        SpineRole::Unjoined,
-        false,
-        None,
-        None,
-        false,
-    )
+    SpineRow::plain(PlainSpineRow {
+        label: caption(&[UNJOINED_HEADING, &counted(sources, "source")]),
+        kind: String::new(),
+        depth: 0,
+        marker: SpineMarker::None,
+        role: SpineRole::Unjoined,
+        selected: false,
+        id: None,
+        view: None,
+        struck: false,
+    })
 }
 
 /// The tables `joins` joins, in the order the spine leads with them: breadth
@@ -3135,17 +3138,17 @@ impl ProtocolModel {
             Some(StepKind::Measure) => "measure",
             _ => seam_kind_word(graph, step),
         };
-        let mut step_row = SpineRow::plain(
-            step.clone(),
-            format!("{kind_word} \u{b7} {word}"),
-            0,
+        let mut step_row = SpineRow::plain(PlainSpineRow {
+            label: step.clone(),
+            kind: format!("{kind_word} \u{b7} {word}"),
+            depth: 0,
             marker,
-            SpineRole::Step,
-            false,
-            None,
-            None,
+            role: SpineRole::Step,
+            selected: false,
+            id: None,
+            view: None,
             struck,
-        );
+        });
         step_row.state = Some(state);
         step_row.marks = self
             .marks
@@ -3263,17 +3266,17 @@ impl ProtocolModel {
                 None => (kind_label(row.kind).to_string(), SpineMarker::Hollow),
             };
             let at = rows.len();
-            let mut asset_row = SpineRow::plain(
-                row.label.clone(),
+            let mut asset_row = SpineRow::plain(PlainSpineRow {
+                label: row.label.clone(),
                 kind,
-                0,
+                depth: 0,
                 marker,
-                SpineRole::Asset,
-                row.selected,
-                Some(row.id.clone()),
-                None,
+                role: SpineRole::Asset,
+                selected: row.selected,
+                id: Some(row.id.clone()),
+                view: None,
                 struck,
-            );
+            });
             if row.kind == AssetKind::File {
                 asset_row.shown = file_row_shown(&row.label);
             }
@@ -3295,17 +3298,17 @@ impl ProtocolModel {
             rows.push(asset_row);
             if has_views {
                 rows.extend(NodeView::ALL.map(|view| {
-                    SpineRow::plain(
-                        view.label().to_string(),
-                        "view".to_string(),
-                        1,
-                        SpineMarker::None,
-                        SpineRole::View,
-                        false,
-                        Some(row.id.clone()),
-                        Some(view),
-                        false,
-                    )
+                    SpineRow::plain(PlainSpineRow {
+                        label: view.label().to_string(),
+                        kind: "view".to_string(),
+                        depth: 1,
+                        marker: SpineMarker::None,
+                        role: SpineRole::View,
+                        selected: false,
+                        id: Some(row.id.clone()),
+                        view: Some(view),
+                        struck: false,
+                    })
                 }));
             }
             units.push(SpineUnit {
