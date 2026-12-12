@@ -215,3 +215,57 @@ fn the_order_is_typed_over_several_columns_and_names_no_step_by_it() {
     assert_eq!(kept.len(), 1, "{:?}", win.said());
     assert_eq!(kept[0].name, format!("{}_first_10", win.table()));
 }
+
+#[test]
+fn limit_rows_exposes_offset_for_slicing_and_skip_only_mode() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    limit_with_key(&mut win, "median_house_value");
+
+    let mut sorted = fixture_values(&win, "median_house_value");
+    sorted.sort_by(|a, b| b.total_cmp(a));
+
+    // Focus the Skip (offset) field and step it to skip 2 rows: LIMIT 10 OFFSET 2.
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::limit_rows::offset_id());
+    });
+    win.run(Vec::new());
+    win.key(egui::Key::ArrowUp);
+    win.key(egui::Key::ArrowUp);
+    win.settle_reads();
+    assert_eq!(win.making().unwrap().value("offset"), Some("2"));
+    assert_eq!(preview_rows(&win), 10, "{:?}", win.said());
+    assert_eq!(number(&win, 0, "median_house_value"), sorted[2]);
+
+    // Clearing count while offset is set switches to skip-only mode (OFFSET 2).
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::limit_rows::count_id());
+    });
+    win.run(Vec::new());
+    type_count(&mut win, "");
+    win.settle_reads();
+    assert_eq!(win.making().unwrap().value("count"), Some(""));
+    assert_eq!(win.making().unwrap().value("offset"), Some("2"));
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(number(&win, 0, "median_house_value"), sorted[2]);
+
+    win.key(egui::Key::Enter);
+    let kept = win.kept();
+    assert_eq!(kept.len(), 1, "{:?}", win.said());
+    assert_eq!(
+        kept[0].name,
+        format!("{}_skip_2", win.table()),
+        "skip-only limit-rows should be named with skip_<offset>"
+    );
+    assert!(
+        kept[0].statement.contains("OFFSET 2") && !kept[0].statement.contains("LIMIT "),
+        "skip-only limit-rows should emit OFFSET without LIMIT:\n{}",
+        kept[0].statement
+    );
+
+    win.save().expect("save records skip-only limit-rows");
+    assert!(
+        win.manifest_steps().iter().any(|s| s == &kept[0].name),
+        "{:?}",
+        win.manifest_steps()
+    );
+}

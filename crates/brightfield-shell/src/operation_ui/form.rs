@@ -251,7 +251,12 @@ pub(super) fn column_checklist(
             for column in columns {
                 let on = list_contains(selected, column);
                 let row = list_row(ui, ListRow::new(RowHeight::Dense).selected(on), |ui, _| {
-                    ui.label(egui::RichText::new(column).font(ui_font()).color(primary));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(column).font(ui_font()).color(primary),
+                        )
+                        .selectable(false),
+                    );
                 });
                 if row.clicked() {
                     clicked = Some(column.clone());
@@ -287,10 +292,13 @@ pub(super) fn column_single_select(
                     ui,
                     ListRow::new(RowHeight::Dense).selected(is_none),
                     |ui, _| {
-                        ui.label(
-                            egui::RichText::new(none_text)
-                                .font(ui_font())
-                                .color(secondary),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(none_text)
+                                    .font(ui_font())
+                                    .color(secondary),
+                            )
+                            .selectable(false),
                         );
                     },
                 );
@@ -301,7 +309,12 @@ pub(super) fn column_single_select(
             for column in columns {
                 let on = current.is_some_and(|c| c.eq_ignore_ascii_case(column));
                 let row = list_row(ui, ListRow::new(RowHeight::Dense).selected(on), |ui, _| {
-                    ui.label(egui::RichText::new(column).font(ui_font()).color(primary));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(column).font(ui_font()).color(primary),
+                        )
+                        .selectable(false),
+                    );
                 });
                 if row.clicked() && !on {
                     picked = Some(Some(column.clone()));

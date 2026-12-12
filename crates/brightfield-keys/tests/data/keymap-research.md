@@ -224,6 +224,11 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `normalise-table` | `shift-n` | 1 / 4 / 2 | `N` = normalise; "Gather rows into columns" on a header's menu does the same |
 | `split-table` | `shift-s` | 2 / 4 / 2 | `S` = split; "Split a table" on a header's menu does the same |
 | `correlate-columns` | `shift-k` | 2 / 4 / 2 | `K` = correlation; bare `k` moves the cursor up, `shift-c` is `add-check`, and "Measure correlation" on a header's menu does the same |
+| `sample-rows` | `shift-y` | 2 / 3 / 2 | `Y` = sample; `shift-s` is `split-table`, `shift-r` is `rename-column`, and "Sample rows" on a header's menu does the same |
+| `number-rows` | `shift-i` | 2 / 4 / 2 | `I` = index / row number; `shift-n` is `normalise-table`, and "Number or rank rows" on a header's menu does the same |
+| `fill-rows` | `shift-d` | 2 / 4 / 2 | `D` = fill down; `f` is `fill-nulls`, `shift-f` is `summarise-rows`, and "Fill down or up" on a header's menu does the same |
+| `expand-rows` | `shift-v` | 2 / 3 / 2 | `V` = vertical expand into rows; `shift-e` is `patch-rows`, `shift-x` is `transpose-table`, and "Split a list into rows" on a header's menu does the same |
+| `patch-rows` | `shift-e` | 2 / 5 / 3 | `E` = edit cells by hand; shifted to stay beside the grid operation family, and "Edit cells by hand" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

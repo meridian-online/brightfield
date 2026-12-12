@@ -1349,6 +1349,64 @@ fn refusal(msg: &str, bytes: u64) -> PreviewRefusal {
     PreviewRefusal::Engine(msg.to_string())
 }
 
+/// Materialise a patch table from `setup_sql` on a fresh in-memory DuckDB
+/// connection and write it atomically to `output_path` as a typed Parquet file.
+///
+/// Running `setup_sql` in DuckDB guarantees the saved patch file carries the
+/// exact column types and values previewed in the window, including typed
+/// `NULL` columns and string values with leading zeroes.
+///
+/// # Errors
+///
+/// Returns an error message if the directory cannot be created, DuckDB refuses
+/// `setup_sql` or the Parquet copy, or the file cannot be moved into place.
+pub fn write_patch_parquet(
+    setup_sql: &str,
+    table_name: &str,
+    output_path: &Path,
+) -> Result<(), String> {
+    let conn = Connection::open_in_memory().map_err(|e| format!("could not open DuckDB: {e}"))?;
+    conn.execute_batch(setup_sql)
+        .map_err(|e| format!("could not build patch table {table_name}: {e}"))?;
+    match made_its_table(&conn, table_name) {
+        Ok(()) => {}
+        Err(None) => return Err(format!("patch setup did not create table {table_name}")),
+        Err(Some(e)) => return Err(format!("could not verify patch table {table_name}: {e}")),
+    }
+    let parent = output_path.parent().ok_or_else(|| {
+        format!(
+            "patch output path {} has no parent directory",
+            output_path.display()
+        )
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = parent.join(format!(".patch-{}-{nanos}.tmp.parquet", std::process::id()));
+    let escaped = tmp.to_string_lossy().replace('\'', "''");
+    let copy_sql = format!(
+        "COPY {} TO '{escaped}' (FORMAT PARQUET);",
+        quote(table_name)
+    );
+    if let Err(e) = conn.execute_batch(&copy_sql) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "could not write patch file {}: {e}",
+            output_path.display()
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp, output_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "could not move patch file to {}: {e}",
+            output_path.display()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1367,5 +1425,38 @@ mod tests {
     fn another_failure_keeps_duckdbs_words() {
         let msg = "Binder Error: Referenced column \"nope\" not found";
         assert_eq!(refusal(msg, 1), PreviewRefusal::Engine(msg.to_string()));
+    }
+
+    #[test]
+    fn write_patch_parquet_preserves_column_types_including_all_null_integers() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("bf-patch-parquet-{}-{nanos}", std::process::id()));
+        let out = dir.join("patches/items_patch.parquet");
+        let sql = "CREATE OR REPLACE TABLE \"items_patch\" AS \
+            SELECT CAST('007' AS VARCHAR) AS \"code\", \
+                   CAST(NULL AS BIGINT) AS \"qty\", \
+                   CAST('replace' AS VARCHAR) AS \"__arc_action\";";
+        write_patch_parquet(sql, "items_patch", &out).expect("patch writes");
+        assert!(out.is_file());
+
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let escaped = out.to_string_lossy().replace('\'', "''");
+        let (code, qty, action, qty_type): (String, Option<i64>, String, String) = conn
+            .query_row(
+                &format!(
+                    "SELECT code, qty, __arc_action, typeof(qty) FROM read_parquet('{escaped}')"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .expect("parquet reads back");
+        assert_eq!(code, "007");
+        assert_eq!(qty, None);
+        assert_eq!(action, "replace");
+        assert_eq!(qty_type, "BIGINT");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -167,6 +167,27 @@ pub struct CheckStep {
     pub severity: crate::generated::CheckSeverity,
 }
 
+/// What a kept `patch-rows` step created from grid editing carries beyond its
+/// `StepRequest` and arc model: the companion `read-file` step name, relative
+/// patch path under `patches/`, DuckDB SQL constructing the patch table in
+/// memory (for previews before Save and Parquet export at Save), and the
+/// staged edits so reopening the kept step for correction restores them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchStep {
+    /// Step and table name for the `read-file` step loading the patch file.
+    pub patch_table: String,
+    /// Protocol-relative path written at Save (`patches/<patch_table>.parquet`).
+    pub patch_rel_path: String,
+    /// DuckDB SQL constructing `patch_table` in memory.
+    pub setup_sql: String,
+    /// Key column(s) identifying rows, restored when correcting the kept step.
+    pub keys: Vec<String>,
+    /// Staged grid edits, restored when correcting the kept step.
+    pub edits: Vec<crate::operation_ui::patch_rows::RowEdit>,
+    /// DuckDB storage type per column captured from the base table's schema.
+    pub column_types: std::collections::BTreeMap<String, String>,
+}
+
 /// **A statement kept from the palette and not yet saved**: a step of the
 /// Protocol that no file records, with the tables it reads and, once counted,
 /// the rows its table holds.
@@ -187,6 +208,10 @@ pub struct TypedStep {
     /// Present for a kept `check:` step: Save writes its SQL file and appends
     /// the `check:` step to `arcform.yaml` through arc.
     pub check: Option<CheckStep>,
+    /// Present for a kept `patch-rows` step built from inline grid editing:
+    /// Save writes its Parquet file under `patches/`, records its `read-file`
+    /// step, and then records the `patch-rows` step through arc.
+    pub patch: Option<PatchStep>,
 }
 
 impl TypedStep {
@@ -206,12 +231,28 @@ impl TypedStep {
         } else {
             StepEffect::Sql
         };
+        let on = self.reads.first().cloned().unwrap_or_default();
+        // Before Save, the patch file's `read-file` step is not yet in the
+        // manifest, so preview runs `setup_sql` ahead of arc's model and the
+        // unsaved step lists its base table in `reads`.
+        let (reads, argument) = if let Some(patch) = &self.patch {
+            (
+                if on.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![on.clone()]
+                },
+                format!("{}\n{}", patch.setup_sql, self.statement),
+            )
+        } else {
+            (self.reads.clone(), self.statement.clone())
+        };
         GeneratedStep {
             name: self.name.clone(),
             effect,
-            on: self.reads.first().cloned().unwrap_or_default(),
-            reads: self.reads.clone(),
-            argument: self.statement.clone(),
+            on,
+            reads,
+            argument,
         }
     }
 }
@@ -240,6 +281,10 @@ pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
 /// statement that opens with `FROM`
 /// (`a_from_first_statement_still_makes_a_node` in `tests/typed_sql_nodes.rs`).
 pub(crate) fn lineage_model(step: &TypedStep) -> String {
+    if step.patch.is_some() {
+        let on = step.reads.first().cloned().into_iter().collect::<Vec<_>>();
+        return lineage_model_of(&step.name, &on);
+    }
     lineage_model_of(&step.name, &step.reads)
 }
 

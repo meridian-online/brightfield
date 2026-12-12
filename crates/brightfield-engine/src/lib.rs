@@ -53,9 +53,9 @@ pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
 pub use preview::{
     preview_first_page, preview_first_page_stoppable, preview_first_page_with_limit,
-    preview_first_page_within, preview_profile_stoppable, preview_row_count_stoppable, FileReader,
-    PreviewBounds, PreviewOp, PreviewRefusal, PreviewStop, WarmPage, WarmPreview, PREVIEW_DEADLINE,
-    PREVIEW_FILE_LIMIT_BYTES,
+    preview_first_page_within, preview_profile_stoppable, preview_row_count_stoppable,
+    write_patch_parquet, FileReader, PreviewBounds, PreviewOp, PreviewRefusal, PreviewStop,
+    WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
     Bars, ColumnMoments, ColumnProfile, Distribution, ProfileOutcome, ScanTally, SourceProfile,

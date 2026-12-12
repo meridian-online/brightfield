@@ -216,7 +216,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "u" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::U)),
         "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
         // The model pane's view keys.
-        "v" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)),
+        "v" => ctx.input_mut(|i| consume_unshifted(i, Key::V)),
         "1" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num1)),
         "2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num2)),
         "3" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num3)),
@@ -238,14 +238,18 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-r" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::R)),
         // The grid's keys that start an operation.
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
+        "shift-e" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)),
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),
         "shift-g" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::G)),
+        "shift-i" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::I)),
         "shift-u" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)),
         "shift-l" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::L)),
         "shift-m" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::M)),
         "shift-n" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::N)),
         "shift-p" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::P)),
         "shift-s" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::S)),
+        "shift-v" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::V)),
+        "shift-y" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Y)),
         // egui 0.35 has no key for `&`, so it is read from the text the keystroke makes,
         // whichever key a layout puts it on.
         "&" => ctx.input_mut(|i| {
