@@ -787,14 +787,16 @@ impl MeridianApp {
                 None => {
                     let sample_rows = self.sample_grid_rows_for_patch(&front.columns);
                     let state = operation_ui::patch_rows::PatchState::new(
-                        &front.table,
-                        &front.columns,
-                        column.as_deref(),
-                        &sample_rows,
-                        &front.facts,
-                        column_types,
-                        &taken,
-                        other_tables,
+                        operation_ui::patch_rows::PatchSeed {
+                            table: &front.table,
+                            columns: &front.columns,
+                            cursor_column: column.as_deref(),
+                            sample_rows: &sample_rows,
+                            facts: &front.facts,
+                            column_types,
+                            taken_tables: &taken,
+                            other_tables,
+                        },
                     );
                     state.sync_draft(&mut draft, &front.columns);
                     Some(state)

@@ -423,26 +423,41 @@ fn row_get<'a>(row: &'a BTreeMap<String, Option<String>>, column: &str) -> Optio
         .and_then(|(_, v)| v.as_deref())
 }
 
+/// Inputs needed to seed a fresh [`PatchState`] editing session.
+pub struct PatchSeed<'a> {
+    /// Name of the base table being patched.
+    pub table: &'a str,
+    /// Column names of the base table in display order.
+    pub columns: &'a [String],
+    /// Column under the grid cursor when `patch-rows` started, if any.
+    pub cursor_column: Option<&'a str>,
+    /// Sample rows from the visible grid for key-column heuristics.
+    pub sample_rows: &'a [BTreeMap<String, Option<String>>],
+    /// Profiled column facts when the base table is the loaded root table.
+    pub facts: &'a [ColumnFacts],
+    /// DuckDB storage types captured from the base table's schema.
+    pub column_types: BTreeMap<String, String>,
+    /// Table and step names already taken in the Protocol or `patches/`.
+    pub taken_tables: &'a BTreeSet<String>,
+    /// Other tables in the Protocol selectable in `ExistingTable` mode.
+    pub other_tables: Vec<(String, Option<Vec<String>>)>,
+}
+
 impl PatchState {
-    /// Initialise a fresh patch editing session for `table`.
+    /// Initialise a fresh patch editing session from `seed`.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        table: &str,
-        columns: &[String],
-        cursor_column: Option<&str>,
-        sample_rows: &[BTreeMap<String, Option<String>>],
-        facts: &[ColumnFacts],
-        column_types: BTreeMap<String, String>,
-        taken_tables: &BTreeSet<String>,
-        other_tables: Vec<(String, Option<Vec<String>>)>,
-    ) -> Self {
-        let patch_table = free_patch_table_name(table, taken_tables);
+    pub fn new(seed: PatchSeed<'_>) -> Self {
+        let patch_table = free_patch_table_name(seed.table, seed.taken_tables);
         let patch_rel_path = format!("patches/{patch_table}.parquet");
-        let keys = propose_key_column(columns, cursor_column, sample_rows, facts)
-            .into_iter()
-            .collect();
-        let existing_table = other_tables.first().map(|(name, _)| name.clone());
+        let keys = propose_key_column(
+            seed.columns,
+            seed.cursor_column,
+            seed.sample_rows,
+            seed.facts,
+        )
+        .into_iter()
+        .collect();
+        let existing_table = seed.other_tables.first().map(|(name, _)| name.clone());
         Self {
             mode: PatchMode::Grid,
             patch_table,
@@ -452,13 +467,13 @@ impl PatchState {
             selected_cell: None,
             inline_edit: None,
             inserting: None,
-            other_tables,
+            other_tables: seed.other_tables,
             existing_table,
             notice: None,
             key_uniqueness_error: None,
             verified_unique_keys: None,
             confirm_discard: false,
-            column_types,
+            column_types: seed.column_types,
             preview_rows_at_rev: None,
             cell_value_was_focused: false,
             inline_was_focused: false,
@@ -1944,20 +1959,20 @@ mod tests {
             test_fact("house_age", "BIGINT"),
             test_fact("rooms", "BIGINT"),
         ];
-        let mut state = PatchState::new(
-            "with_nulls",
-            &cols,
-            Some("city"),
-            &[row(&[
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &cols,
+            cursor_column: Some("city"),
+            sample_rows: &[row(&[
                 ("city", Some("Alameda")),
                 ("house_age", Some("28")),
                 ("rooms", Some("5")),
             ])],
-            &[],
-            BTreeMap::new(),
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         assert_eq!(state.patch_table, "with_nulls_patch");
         assert_eq!(state.patch_rel_path, "patches/with_nulls_patch.parquet");
         assert_eq!(state.keys, vec!["city"]);
@@ -2042,20 +2057,20 @@ mod tests {
             "house_age".to_string(),
             "income".to_string(),
         ];
-        let mut state = PatchState::new(
-            "with_nulls",
-            &cols,
-            Some("city"),
-            &[row(&[
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &cols,
+            cursor_column: Some("city"),
+            sample_rows: &[row(&[
                 ("city", Some("Alameda")),
                 ("house_age", Some("28")),
                 ("income", Some("4.5")),
             ])],
-            &[],
-            BTreeMap::new(),
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         state
             .insert_row(row(&[
                 ("city", Some("Napa")),
@@ -2115,16 +2130,16 @@ mod tests {
                 ]),
             ),
         ];
-        let mut state = PatchState::new(
-            "with_nulls",
-            &base_cols,
-            Some("city"),
-            &[],
-            &[],
-            BTreeMap::new(),
-            &BTreeSet::new(),
-            other,
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &base_cols,
+            cursor_column: Some("city"),
+            sample_rows: &[],
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: other,
+        });
         let mut draft = Draft::empty("patch-rows");
         draft.on = Some("with_nulls".to_string());
         state.sync_draft(&mut draft, &base_cols);
@@ -2160,16 +2175,16 @@ mod tests {
         col_types.insert("order".to_string(), "BIGINT".to_string());
         col_types.insert("house_age".to_string(), "BIGINT".to_string());
 
-        let mut state = PatchState::new(
-            "hidden_city",
-            &cols,
-            Some("order"),
-            &[row(&[("order", Some("1")), ("house_age", Some("28"))])],
-            &[],
-            col_types,
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "hidden_city",
+            columns: &cols,
+            cursor_column: Some("order"),
+            sample_rows: &[row(&[("order", Some("1")), ("house_age", Some("28"))])],
+            facts: &[],
+            column_types: col_types,
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         state
             .commit_cell_edit(
                 &row(&[("order", Some("1")), ("house_age", Some("28"))]),
@@ -2194,16 +2209,16 @@ mod tests {
         let cols = vec!["city".to_string(), "house_age".to_string()];
         let row_with_null = row(&[("city", Some("Berkeley")), ("house_age", None)]);
         let row_with_val = row(&[("city", Some("Alameda")), ("house_age", Some("28"))]);
-        let mut state = PatchState::new(
-            "with_nulls",
-            &cols,
-            Some("city"),
-            &[row_with_val.clone(), row_with_null.clone()],
-            &[],
-            BTreeMap::new(),
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &cols,
+            cursor_column: Some("city"),
+            sample_rows: &[row_with_val.clone(), row_with_null.clone()],
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         // Empty text committed on a NULL cell (e.g. double-click + Enter) stages nothing.
         state
             .commit_cell_edit(&row_with_null, "house_age", Some(String::new()))
@@ -2269,16 +2284,16 @@ mod tests {
     #[test]
     fn unread_preview_does_not_verify_keys_and_sets_error() {
         let cols = vec!["id".to_string(), "val".to_string()];
-        let mut state = PatchState::new(
-            "big_table",
-            &cols,
-            Some("id"),
-            &[],
-            &[],
-            BTreeMap::new(),
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "big_table",
+            columns: &cols,
+            cursor_column: Some("id"),
+            sample_rows: &[],
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         state.apply_preview_answer(Some("big_table"), 0, Some("preview took too long"), true);
         assert!(state.verified_unique_keys.is_none());
         assert!(state.key_uniqueness_error.is_some());
@@ -2299,16 +2314,16 @@ mod tests {
         col_types.insert("id".to_string(), "BIGINT".to_string());
         col_types.insert("tags".to_string(), "LIST".to_string());
         col_types.insert("meta".to_string(), "STRUCT".to_string());
-        let mut state = PatchState::new(
-            "nested_step",
-            &cols,
-            Some("id"),
-            &[],
-            &[],
-            col_types,
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "nested_step",
+            columns: &cols,
+            cursor_column: Some("id"),
+            sample_rows: &[],
+            facts: &[],
+            column_types: col_types,
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         state
             .insert_row(row(&[("id", Some("1")), ("tags", None), ("meta", None)]))
             .expect("insert");
@@ -2342,16 +2357,16 @@ mod tests {
             ("house_age", Some("28")),
             ("city", Some("Alameda")),
         ]);
-        let mut state = PatchState::new(
-            "with_nulls",
-            &cols,
-            Some("id"),
-            std::slice::from_ref(&r),
-            &[],
-            col_types,
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &cols,
+            cursor_column: Some("id"),
+            sample_rows: std::slice::from_ref(&r),
+            facts: &[],
+            column_types: col_types,
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
 
         // Clearing a BIGINT cell stages a Replace with NULL (not CAST('' AS BIGINT)).
         state
@@ -2389,16 +2404,16 @@ mod tests {
             ("house_age", None),
             ("rooms", Some("5")),
         ]);
-        let mut state = PatchState::new(
-            "with_nulls",
-            &cols,
-            Some("city"),
-            std::slice::from_ref(&r),
-            &[],
-            BTreeMap::new(),
-            &BTreeSet::new(),
-            Vec::new(),
-        );
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &cols,
+            cursor_column: Some("city"),
+            sample_rows: std::slice::from_ref(&r),
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
         state
             .commit_cell_edit(&r, "rooms", Some("7".to_string()))
             .expect("stage edit");
