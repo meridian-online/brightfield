@@ -522,34 +522,51 @@ impl PatchState {
     }
 
     /// Restore an `ExistingTable` patch session when correcting a kept
-    /// `patch-rows` step that reads another table in the Protocol.
+    /// `patch-rows` step that reads another table in the Protocol. Seeds `keys`
+    /// from `draft_keys` (or a proposed column from `seed`) so switching to
+    /// Grid mode starts with a usable key.
     #[must_use]
     pub fn from_existing_table(
-        table: &str,
+        seed: PatchSeed<'_>,
         existing_table: Option<String>,
-        column_types: BTreeMap<String, String>,
-        taken_tables: &BTreeSet<String>,
-        other_tables: Vec<(String, Option<Vec<String>>)>,
+        draft_keys: &str,
     ) -> Self {
-        let patch_table = free_patch_table_name(table, taken_tables);
+        let patch_table = free_patch_table_name(seed.table, seed.taken_tables);
         let patch_rel_path = format!("patches/{patch_table}.parquet");
-        let chosen = existing_table.or_else(|| other_tables.first().map(|(name, _)| name.clone()));
+        let chosen =
+            existing_table.or_else(|| seed.other_tables.first().map(|(name, _)| name.clone()));
+        let valid_keys: Vec<String> = parse_column_list(draft_keys)
+            .into_iter()
+            .filter(|k| list_contains(seed.columns, k))
+            .collect();
+        let keys = if valid_keys.is_empty() {
+            propose_key_column(
+                seed.columns,
+                seed.cursor_column,
+                seed.sample_rows,
+                seed.facts,
+            )
+            .into_iter()
+            .collect()
+        } else {
+            valid_keys
+        };
         Self {
             mode: PatchMode::ExistingTable,
             patch_table,
             patch_rel_path,
-            keys: Vec::new(),
+            keys,
             edits: Vec::new(),
             selected_cell: None,
             inline_edit: None,
             inserting: None,
-            other_tables,
+            other_tables: seed.other_tables,
             existing_table: chosen,
             notice: None,
             key_uniqueness_error: None,
             verified_unique_keys: None,
             confirm_discard: false,
-            column_types,
+            column_types: seed.column_types,
             preview_rows_at_rev: None,
             cell_value_was_focused: false,
             inline_was_focused: false,
@@ -1536,6 +1553,9 @@ pub fn draw_form(
                                     Some(text.clone()),
                                 ) {
                                     Ok(()) => {
+                                        if let Some(s) = patch.selected_cell.as_mut() {
+                                            s.synced_value = Some(text.clone());
+                                        }
                                         patch.sync_draft(draft, cx.begin.columns);
                                         changed = true;
                                     }
@@ -1555,6 +1575,7 @@ pub fn draw_form(
                                     Ok(()) => {
                                         if let Some(s) = patch.selected_cell.as_mut() {
                                             s.editor_text.clear();
+                                            s.synced_value = None;
                                         }
                                         patch.sync_draft(draft, cx.begin.columns);
                                         changed = true;

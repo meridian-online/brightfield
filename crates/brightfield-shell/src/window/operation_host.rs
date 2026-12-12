@@ -260,9 +260,11 @@ pub(super) struct OperationHost {
     /// draft, so switching to an existing patch table reopens the warm
     /// connection over both tables.
     patch_reads_tables: Vec<String>,
-    /// True after Cmd+Enter committed a pending `patch-rows` cell edit and
-    /// asked the worker to refresh; completes `keep_making` once the read answers.
-    pending_patch_keep: bool,
+    /// Armed `PatchState::revision` after Cmd+Enter / Keep edits committed a
+    /// pending `patch-rows` cell edit and asked the worker to refresh; completes
+    /// `keep_making` once the read answers at that same revision, and disarms if
+    /// another edit changes `revision` in the meantime.
+    pending_patch_keep: Option<u64>,
     /// Whether the latest `DraftReads` request carried `patch-rows`'s
     /// full-table key-uniqueness guard in `PatchMode::Grid`.
     patch_guard_sent: bool,
@@ -285,7 +287,7 @@ impl OperationHost {
             check_answers: 0,
             check_began_over: None,
             patch_reads_tables: Vec::new(),
-            pending_patch_keep: false,
+            pending_patch_keep: None,
             patch_guard_sent: false,
         }
     }
@@ -775,12 +777,20 @@ impl MeridianApp {
                             .iter()
                             .find(|(role, _)| role == "patch")
                             .map(|(_, table)| table.clone());
+                        let draft_keys = draft.value("keys").unwrap_or_default().to_string();
                         Some(operation_ui::patch_rows::PatchState::from_existing_table(
-                            base_table,
+                            operation_ui::patch_rows::PatchSeed {
+                                table: base_table,
+                                columns: &front.columns,
+                                cursor_column: column.as_deref(),
+                                sample_rows: &[],
+                                facts: &front.facts,
+                                column_types,
+                                taken_tables: &taken,
+                                other_tables,
+                            },
                             existing_table,
-                            column_types,
-                            &taken,
-                            other_tables,
+                            &draft_keys,
                         ))
                     }
                 },
@@ -1109,7 +1119,7 @@ impl MeridianApp {
         self.operation.in_grid = None;
         self.operation.began_over = None;
         self.operation.patch_reads_tables.clear();
-        self.operation.pending_patch_keep = false;
+        self.operation.pending_patch_keep = None;
         self.operation.patch_guard_sent = false;
         self.typed_in_grid = None;
         self.restore_rail_after_ask();
@@ -1559,14 +1569,21 @@ impl MeridianApp {
                 }
             }
         }
-        if self.operation.pending_patch_keep {
-            if current.is_some() {
-                self.operation.pending_patch_keep = false;
+        if let Some(armed_rev) = self.operation.pending_patch_keep {
+            let current_rev = self
+                .charts
+                .doc
+                .making()
+                .and_then(|m| m.patch.as_ref())
+                .map(|p| p.revision);
+            if current_rev != Some(armed_rev) {
+                self.operation.pending_patch_keep = None;
+            } else if current.is_some() {
+                self.operation.pending_patch_keep = None;
                 self.keep_making(ctx);
                 return;
-            }
-            if refusal.is_some() {
-                self.operation.pending_patch_keep = false;
+            } else if refusal.is_some() {
+                self.operation.pending_patch_keep = None;
             }
         }
         // A correction of a step kept at once is kept on Enter, from its form.
@@ -2744,9 +2761,14 @@ impl MeridianApp {
                 .as_ref()
                 .is_some_and(|r| r.current().is_none() && r.refusal().is_none());
             if revision_changed || waiting {
-                self.operation.pending_patch_keep = true;
+                self.operation.pending_patch_keep = self
+                    .charts
+                    .doc
+                    .making()
+                    .and_then(|m| m.patch.as_ref())
+                    .map(|p| p.revision);
             } else {
-                self.operation.pending_patch_keep = false;
+                self.operation.pending_patch_keep = None;
                 self.keep_making(ctx);
             }
         }

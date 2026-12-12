@@ -162,11 +162,21 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
             .is_some_and(|p| p.inline_edit.is_some()),
         "double-click on grid cell must open inline editor"
     );
+    replace_focused_text(&mut win, "123");
     win.key(egui::Key::Escape);
     assert!(
         win.making().is_some(),
         "Esc inside inline cell editor must cancel only the cell edit, not drop patch-rows"
     );
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_none() && p.edits.len() == 1),
+        "Esc must close inline editor without staging the cancelled text"
+    );
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("99"));
 
     double_click_cell_text(&mut win, "99");
     assert!(win
@@ -756,6 +766,38 @@ fn patch_rows_cmd_enter_commits_and_keeps_and_esc_confirms_discard() {
         win3.grid_cell(0, "house_age").as_deref(),
         Some("50"),
         "Enter in Selected Cell must commit 50, not the closed inline editor's text"
+    );
+
+    // 5. Set null on a VARCHAR column followed immediately by Keep edits (before
+    // the preview refreshes) must keep CAST(NULL AS VARCHAR), not empty string `''`.
+    let mut win4 = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win4, "city");
+    assert_eq!(win4.grid_cell(0, "city").as_deref(), Some("Alameda"));
+    win4.app.chart_doc().hold_preview_reads(true);
+    win4.click_text("Set null");
+    win4.click_text("Keep edits");
+    win4.app.chart_doc().hold_preview_reads(false);
+    for _ in 0..600 {
+        if !win4.kept().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win4.run(Vec::new());
+    }
+    let kept4 = win4.kept();
+    assert_eq!(kept4.len(), 1, "{:?}", win4.said());
+    let kept_patch4 = kept4[0].patch.as_ref().expect("kept PatchStep 4");
+    assert!(
+        kept_patch4
+            .setup_sql
+            .contains("CAST(NULL AS VARCHAR) AS \"city\""),
+        "Set null + immediate Keep must keep NULL, not empty string: {}",
+        kept_patch4.setup_sql
+    );
+    assert!(
+        !kept_patch4.setup_sql.contains("CAST('' AS VARCHAR)"),
+        "Set null + immediate Keep must not overwrite NULL with '': {}",
+        kept_patch4.setup_sql
     );
 }
 

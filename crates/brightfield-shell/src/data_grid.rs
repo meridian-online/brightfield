@@ -667,6 +667,8 @@ pub struct CursorDrawn {
     /// The cursor cell's rect and the stroke its ring was drawn in, or `None`
     /// where the cell was not among the cells drawn this frame.
     pub ring: Option<(egui::Rect, egui::Stroke)>,
+    /// The clip rect `egui_table` gave the cursor's cell, or `None` when not drawn.
+    pub ring_clip: Option<egui::Rect>,
     /// The strip along the foot of the cursor column's header and the fill it
     /// was drawn in, or `None` where that header was not drawn.
     pub header_foot: Option<(egui::Rect, egui::Color32)>,
@@ -859,6 +861,7 @@ pub fn show_table_sized(
                 column: None,
                 value: None,
                 ring: None,
+                ring_clip: None,
                 header_foot: None,
                 column_ground: Vec::new(),
                 ground: cursor_ground(mode),
@@ -1216,6 +1219,7 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
                 .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
             if let Some(drawn) = self.drawn.cursor.as_mut() {
                 drawn.ring = Some((rect, stroke));
+                drawn.ring_clip = Some(ui.clip_rect());
             }
         }
     }
@@ -3751,19 +3755,23 @@ fn patch_grid_pass_values(
         patch.inline_was_focused = false;
         return;
     };
-    let ring = drawn
-        .cursor
-        .as_ref()
-        .filter(|c| c.at == inline_pos)
-        .and_then(|c| c.ring);
+    let cursor_drawn = drawn.cursor.as_ref().filter(|c| c.at == inline_pos);
+    let ring = cursor_drawn.and_then(|c| c.ring);
+    let ring_clip = cursor_drawn.and_then(|c| c.ring_clip);
     if just_opened && ring.is_none() {
         // Double-clicking a cell outside the previous cursor moves the cursor
         // onto it; the ring (and inline editor rect) draws on the next frame.
         return;
     }
-    if cursor != Some(inline_pos) || ring.is_none() {
-        // Cursor left the edited cell (or scrolled it out of view): close the
-        // inline editor so no hidden widget remains open to capture Enter/Esc.
+    let fully_visible = match (ring, ring_clip) {
+        (Some((rect, _)), Some(clip)) => clip.contains_rect(rect.shrink(CLIP_SLACK)),
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if cursor != Some(inline_pos) || !fully_visible {
+        // Cursor left the edited cell or the cell is clipped by the sticky
+        // header / viewport edge: close the inline editor so no clipped or
+        // hidden widget draws over neighbouring chrome or captures Enter/Esc.
         let prev_rev = patch.revision;
         patch.commit_inline_edit();
         if patch.revision != prev_rev {
@@ -3792,6 +3800,9 @@ fn patch_grid_pass_values(
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .show(ui.ctx(), |ui| {
+            if let Some(clip) = ring_clip {
+                ui.set_clip_rect(clip);
+            }
             egui::Frame::NONE.fill(bg).stroke(stroke).show(ui, |ui| {
                 ui.set_min_size(rect.size());
                 ui.set_max_size(rect.size());
