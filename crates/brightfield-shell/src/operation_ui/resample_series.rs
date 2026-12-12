@@ -123,8 +123,9 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     }
     // Prefer a genuine DuckDB DATE/TIMESTAMP storage column for `bucket` mode;
     // FineType `datetime.*` labels (such as `datetime.component.year` BIGINT or
-    // VARCHAR date text) and time-like names are used only as fallback hints
-    // for `time_column` in `difference` mode.
+    // VARCHAR date text) and time-like names act as fallback hints for
+    // `time_column` in `difference` mode
+    // (`datetime_label_on_non_temporal_storage_does_not_open_bucket_mode`).
     let temporal_col = b.columns.iter().find(|c| is_temporal_column(b, c)).cloned();
     let time_col = temporal_col
         .clone()
@@ -721,8 +722,9 @@ mod tests {
         assert_eq!(draft.value("mode"), None);
         assert_eq!(draft.value("interval"), Some("1 day"));
 
-        // With only a BIGINT `year` labelled `datetime.component.year`, `year`
-        // is picked as `time_column` and the form opens in `difference` mode.
+        // Without a DATE/TIMESTAMP column, a BIGINT `year` labelled
+        // `datetime.component.year` is picked as `time_column` and the form
+        // opens in `difference` mode.
         let cols_no_date: Vec<String> = ["year", "revenue"]
             .iter()
             .map(|c| (*c).to_string())

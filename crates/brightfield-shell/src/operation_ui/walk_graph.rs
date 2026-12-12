@@ -82,8 +82,9 @@ fn pick_edge_columns(b: &Begin<'_>) -> (String, String) {
 }
 
 fn pick_hierarchy_columns(b: &Begin<'_>) -> (String, String) {
-    // Pick the parent column first so `parent_id` or `manager_id` is never
-    // captured by `looks_like_id` (which matches `*_id`).
+    // Pick the parent column first so `parent_id` or `manager_id` is not
+    // captured by `looks_like_id` (which matches `*_id`)
+    // (`hierarchy_columns_do_not_swap_when_parent_id_precedes_node_id`).
     let parent_by_name = b.columns.iter().find(|c| looks_like_parent(c)).cloned();
     let id = b
         .columns

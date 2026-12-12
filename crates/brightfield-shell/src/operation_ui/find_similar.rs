@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(draft.value("other_columns"), Some("house_age, size"));
 
         // When candidate lacks enough non-ID numeric columns (e.g. `city` is
-        // VARCHAR and only one feature exists), leave `other_columns` empty for
+        // VARCHAR and a single feature exists), leave `other_columns` empty for
         // the analyst to pick rather than inserting `city` or an ID column.
         let too_few: Vec<String> = ["city", "house_age"]
             .iter()
