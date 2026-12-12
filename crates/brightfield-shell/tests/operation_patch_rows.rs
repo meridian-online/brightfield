@@ -984,8 +984,36 @@ fn patch_rows_partly_visible_cell_keeps_inline_editor_open() {
     win.settle();
     assert_eq!(win.grid_cell(0, "val").as_deref(), Some("val_edited"));
 
-    // Reopen inline edit on `val_edited`, then scroll wholly past row 0 and
-    // verify the inline editor closes once the cell leaves the viewport.
+    // Reopen inline edit on `val_edited`, verify a click in the sticky header
+    // strip directly above the clipped cell is not swallowed by a Foreground
+    // Area (the header sits at `y < row0_after.min.y` where the unclipped cell
+    // rect extends), and verify scrolling wholly past row 0 closes the editor.
+    double_click_cell_text(&mut win, "val_edited");
+    assert!(win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.inline_edit.is_some()));
+
+    let hidden_header_spot = egui::pos2(row0_after.center().x, row0_after.min.y - 4.0);
+    assert_ne!(
+        win.ctx
+            .layer_id_at(hidden_header_spot)
+            .map(|layer| layer.order),
+        Some(egui::Order::Foreground),
+        "inline editor must not register a Foreground hit layer over the sticky header"
+    );
+    win.click(hidden_header_spot);
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_none()),
+        "clicking the sticky header above the clipped cell must unfocus and close the inline editor"
+    );
+
     double_click_cell_text(&mut win, "val_edited");
     assert!(win
         .app
@@ -1105,5 +1133,124 @@ fn patch_rows_from_table_previews_keeps_and_saves() {
         run_out.succeeded,
         "arc run failed on from-table patch Protocol:\nstdout: {}\nstderr: {}",
         run_out.stdout, run_out.stderr
+    );
+}
+
+#[test]
+fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pending_insert() {
+    let csv = "id,val\n1,alpha\n2,beta\n3,gamma\n";
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), csv).expect("write 3-row fixture");
+    });
+    start_with_key(&mut win, "val");
+
+    // Stage 1 Insert (`4, ins`) so the 4-row preview has rows:
+    // 0: alpha, 1: beta, 2: gamma, 3: ins.
+    win.click_text("+ Insert row");
+    win.settle();
+    for (col, val) in [("id", "4"), ("val", "ins")] {
+        win.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win.run(Vec::new());
+        win.type_text(val);
+    }
+    win.click_text("Add row");
+    win.settle_reads();
+    win.settle();
+    assert_eq!(preview_rows(&win), 4);
+
+    // Hold preview reads, delete row 0 (`alpha`), and double-click base row 2
+    // (`gamma`) while the grid is still showing the stale 4-row preview.
+    win.app.chart_doc().hold_preview_reads(true);
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 1 });
+    win.settle();
+    win.click_text("Delete row");
+    win.settle();
+
+    double_click_cell_text(&mut win, "gamma");
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .and_then(|p| p.inline_edit.as_ref())
+            .is_some_and(|inline| inline.target_insert.is_none()),
+        "inline editor opened on base row 2 must capture base-row identity"
+    );
+
+    // Release preview reads: preview shrinks to 3 rows (`0: beta`, `1: gamma`,
+    // `2: ins`), so row index 2 now holds the staged Insert. Committing the
+    // open inline edit must still update base row 3 (`gamma`) and leave the
+    // staged Insert (`4, ins`) untouched.
+    win.app.chart_doc().hold_preview_reads(false);
+    win.settle_reads();
+    replace_focused_text(&mut win, "gamma_edited");
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    win.settle();
+
+    let edits = win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .map(|p| p.edits.clone())
+        .expect("patch edits");
+    let insert_val = edits
+        .iter()
+        .find(|e| e.action == brightfield_shell::operation_ui::patch_rows::RowEditAction::Insert)
+        .and_then(|e| e.changes.get("val").and_then(|v| v.as_deref()));
+    assert_eq!(
+        insert_val,
+        Some("ins"),
+        "staged Insert must stay unchanged after base-row inline edit across refresh: {edits:?}"
+    );
+    let gamma_update = edits.iter().find(|e| {
+        e.action == brightfield_shell::operation_ui::patch_rows::RowEditAction::Update
+            && e.base_row.get("id").and_then(|v| v.as_deref()) == Some("3")
+    });
+    assert_eq!(
+        gamma_update.and_then(|e| e.changes.get("val").and_then(|v| v.as_deref())),
+        Some("gamma_edited"),
+        "base row 3 must receive the inline edit: {edits:?}"
+    );
+
+    // Filling `+ Insert row` without clicking Add row must block Keep edits
+    // with a calm notice and preserve the typed insert fields.
+    win.click_text("+ Insert row");
+    win.settle();
+    for (col, val) in [("id", "5"), ("val", "pending_row")] {
+        win.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win.run(Vec::new());
+        win.type_text(val);
+    }
+    win.click_text("Keep edits");
+    assert!(
+        win.making().is_some(),
+        "Keep edits must stay open when + Insert row has unadded values"
+    );
+    assert!(win.kept().is_empty());
+    assert!(
+        win.said()
+            .is_some_and(|s| s.contains("Add or cancel the new row first")),
+        "expected pending-insert notice: {:?}",
+        win.said()
+    );
+    let pending_val = win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .and_then(|p| p.inserting.as_ref())
+        .and_then(|f| f.get("val"))
+        .cloned();
+    assert_eq!(
+        pending_val.as_deref(),
+        Some("pending_row"),
+        "refused Keep must preserve typed new-row fields"
     );
 }

@@ -3801,6 +3801,7 @@ fn patch_grid_pass_values(
     let Some(inline) = patch.inline_edit.as_mut() else {
         return;
     };
+    let area_rect = ring_clip.map_or(rect, |clip| rect.intersect(clip));
     let sem = semantic(mode.is_dark());
     let bg = chrome::colour(sem.surfaces.raised);
     let fg = chrome::colour(sem.text.primary);
@@ -3808,34 +3809,33 @@ fn patch_grid_pass_values(
     let id = crate::operation_ui::patch_rows::inline_cell_id();
     let mut still_focused = false;
     let mut should_close = false;
-    egui::Area::new(id.with("area"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(rect.min)
-        .show(ui.ctx(), |ui| {
-            if let Some(clip) = ring_clip {
-                ui.set_clip_rect(clip);
+    // Draw directly in the grid's own layer clipped to `area_rect` rather than
+    // in a Foreground `Area`, so both painting and `TextEdit`'s hit rect stay
+    // strictly inside the visible portion of the cell and never swallow clicks
+    // on the sticky header or neighbouring rails.
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(area_rect);
+        egui::Frame::NONE.fill(bg).stroke(stroke).show(ui, |ui| {
+            ui.set_min_size(rect.size());
+            ui.set_max_size(rect.size());
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut inline.text)
+                    .id(id)
+                    .font(cell_font())
+                    .text_color(fg)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(rect.width()),
+            );
+            if std::mem::take(&mut inline.needs_focus) {
+                resp.request_focus();
+                still_focused = true;
+            } else if resp.has_focus() {
+                still_focused = true;
+            } else {
+                should_close = true;
             }
-            egui::Frame::NONE.fill(bg).stroke(stroke).show(ui, |ui| {
-                ui.set_min_size(rect.size());
-                ui.set_max_size(rect.size());
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut inline.text)
-                        .id(id)
-                        .font(cell_font())
-                        .text_color(fg)
-                        .frame(egui::Frame::NONE)
-                        .desired_width(rect.width()),
-                );
-                if std::mem::take(&mut inline.needs_focus) {
-                    resp.request_focus();
-                    still_focused = true;
-                } else if resp.has_focus() {
-                    still_focused = true;
-                } else {
-                    should_close = true;
-                }
-            });
         });
+    });
     if should_close {
         // Focus moved to another widget (such as Selected Cell or an insert
         // field): commit any changed text and close the inline editor so

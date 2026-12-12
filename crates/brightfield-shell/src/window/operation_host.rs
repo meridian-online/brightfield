@@ -2694,14 +2694,31 @@ impl MeridianApp {
     /// the updated draft to the worker and arms `pending_patch_keep` so Keep
     /// completes once the preview answers.
     fn commit_pending_patch_and_keep(&mut self, ctx: &egui::Context) {
-        let Some((cols, has_inline)) = self.charts.doc.making().and_then(|m| {
-            m.patch
-                .as_ref()
-                .map(|p| (m.with.columns.clone(), p.inline_edit.is_some()))
+        let Some((cols, has_inline, has_pending_insert)) = self.charts.doc.making().and_then(|m| {
+            m.patch.as_ref().map(|p| {
+                let pending_insert = p.mode == operation_ui::patch_rows::PatchMode::Grid
+                    && p.inserting
+                        .as_ref()
+                        .is_some_and(|fields| fields.values().any(|v| !v.trim().is_empty()));
+                (
+                    m.with.columns.clone(),
+                    p.inline_edit.is_some(),
+                    pending_insert,
+                )
+            })
         }) else {
             self.keep_making(ctx);
             return;
         };
+        if has_pending_insert {
+            const MSG: &str = "Add or cancel the new row first.";
+            if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
+                patch.notice = Some(MSG.to_string());
+            }
+            self.say_operation(ctx, MSG.to_string());
+            ctx.request_repaint();
+            return;
+        }
         let mut commit_failed = false;
         let mut revision_changed = false;
         if has_inline {

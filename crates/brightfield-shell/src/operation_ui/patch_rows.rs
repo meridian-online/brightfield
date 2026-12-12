@@ -136,6 +136,11 @@ pub struct InlineCellEdit {
     pub column: String,
     /// Stored values of every column in this row at the moment editing began.
     pub row_values: BTreeMap<String, Option<String>>,
+    /// Staged `Insert` index in `PatchState::edits` if this cell belonged to a
+    /// staged insert when editing began, or `None` for a base row. Captured at
+    /// open time so a preview refresh that shifts row indices while the editor
+    /// is open cannot redirect the commit onto a different row.
+    pub target_insert: Option<usize>,
     /// Current text buffer.
     pub text: String,
     /// Request keyboard focus on the first frame this editor draws.
@@ -737,11 +742,8 @@ impl PatchState {
         let Some(column) = columns.get(cell.col).cloned() else {
             return;
         };
-        if self.is_key(&column)
-            && self
-                .resolve_insert_index(Some(cell.row), &row_values)
-                .is_none()
-        {
+        let target_insert = self.resolve_insert_index(Some(cell.row), &row_values);
+        if self.is_key(&column) && target_insert.is_none() {
             self.notice = Some(format!(
                 "{column} is a key column: uncheck it under Key columns to edit it."
             ));
@@ -756,24 +758,45 @@ impl PatchState {
             col: cell.col,
             column,
             row_values,
+            target_insert,
             text,
             needs_focus: true,
         });
     }
 
-    /// Commit the open inline cell edit into `self.edits`. Returns `true` if an
-    /// inline edit was open (and handled).
+    /// Commit the open inline cell edit into `self.edits` using the row
+    /// identity captured when the editor opened. Returns `true` if an inline
+    /// edit was open (and handled).
     pub fn commit_inline_edit(&mut self) -> bool {
         self.inline_was_focused = false;
         let Some(inline) = self.inline_edit.take() else {
             return false;
         };
-        if let Err(why) = self.commit_cell_edit_at(
-            Some(inline.row),
-            &inline.row_values,
-            &inline.column,
-            Some(inline.text),
-        ) {
+        let res = match inline.target_insert {
+            Some(insert_idx) => {
+                if self
+                    .edits
+                    .get(insert_idx)
+                    .is_some_and(|e| e.action == RowEditAction::Insert)
+                {
+                    self.commit_cell_edit_resolved(
+                        Some(insert_idx),
+                        &inline.row_values,
+                        &inline.column,
+                        Some(inline.text),
+                    )
+                } else {
+                    Ok(())
+                }
+            }
+            None => self.commit_cell_edit_resolved(
+                None,
+                &inline.row_values,
+                &inline.column,
+                Some(inline.text),
+            ),
+        };
+        if let Err(why) = res {
             self.notice = Some(why);
         }
         true
@@ -812,6 +835,17 @@ impl PatchState {
         column: &str,
         new_value: Option<String>,
     ) -> Result<(), String> {
+        let target_insert = self.resolve_insert_index(row, row_values);
+        self.commit_cell_edit_resolved(target_insert, row_values, column, new_value)
+    }
+
+    fn commit_cell_edit_resolved(
+        &mut self,
+        target_insert: Option<usize>,
+        row_values: &BTreeMap<String, Option<String>>,
+        column: &str,
+        new_value: Option<String>,
+    ) -> Result<(), String> {
         let new_value = if new_value.as_deref() == Some("") {
             let col_ty = storage_for(column, &[], &self.column_types);
             if col_ty.as_deref().is_some_and(|ty| !is_string_storage(ty)) {
@@ -827,7 +861,7 @@ impl PatchState {
             (Some(a), Some(b)) => a == b,
             _ => false,
         };
-        if let Some(insert_idx) = self.resolve_insert_index(row, row_values) {
+        if let Some(insert_idx) = target_insert {
             let rendered_orig = row_get(row_values, column);
             let staged_orig = row_get(&self.edits[insert_idx].changes, column);
             if is_noop(rendered_orig, new_value.as_deref())
@@ -928,6 +962,7 @@ impl PatchState {
     ) -> Result<(), String> {
         if let Some(insert_idx) = self.resolve_insert_index(row, row_values) {
             self.edits.remove(insert_idx);
+            self.inline_edit = None;
             self.notice = None;
             self.confirm_discard = false;
             self.revision += 1;
@@ -984,6 +1019,7 @@ impl PatchState {
     pub fn remove_edit(&mut self, index: usize) {
         if index < self.edits.len() {
             self.edits.remove(index);
+            self.inline_edit = None;
             self.notice = None;
             self.confirm_discard = false;
             self.revision += 1;
@@ -994,6 +1030,7 @@ impl PatchState {
     pub fn clear_edits(&mut self) {
         if !self.edits.is_empty() {
             self.edits.clear();
+            self.inline_edit = None;
             self.notice = None;
             self.confirm_discard = false;
             self.revision += 1;
