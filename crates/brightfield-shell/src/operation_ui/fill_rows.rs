@@ -116,7 +116,7 @@ static UI: OperationUi = OperationUi {
     long_name: "fill-rows",
     verb: "fill-rows",
     stage: Stage::Shape,
-    icon: "arrow-down",
+    icon: "copy",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
     begin,
     keeps: Keeps::OnEnter,

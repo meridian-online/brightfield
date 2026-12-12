@@ -355,7 +355,7 @@ static UI: OperationUi = OperationUi {
     long_name: "sample-rows",
     verb: "sample-rows",
     stage: Stage::Shape,
-    icon: "dice",
+    icon: "percentage",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
     begin,
     keeps: Keeps::OnEnter,

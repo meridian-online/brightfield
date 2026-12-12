@@ -1878,7 +1878,7 @@ static UI: OperationUi = OperationUi {
     long_name: "patch-rows",
     verb: "patch-rows",
     stage: Stage::Shape,
-    icon: "edit",
+    icon: "cursor-text",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
     begin,
     keeps: Keeps::OnEnter,

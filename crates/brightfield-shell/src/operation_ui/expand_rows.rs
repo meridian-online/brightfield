@@ -322,7 +322,7 @@ static UI: OperationUi = OperationUi {
     long_name: "expand-rows",
     verb: "expand-rows",
     stage: Stage::Shape,
-    icon: "arrows-split",
+    icon: "list-details",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
     begin,
     keeps: Keeps::OnEnter,
