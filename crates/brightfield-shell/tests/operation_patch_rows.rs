@@ -254,3 +254,167 @@ fn patch_rows_starts_from_header_menu_and_palette_with_the_same_draft() {
     until_making(&mut win, |win| win.palette("patch-rows"));
     assert_eq!(win.making(), Some(from_key));
 }
+
+#[test]
+fn correcting_a_kept_patch_rows_step_preserves_staged_edits_and_patch_table() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win, "house_age");
+
+    // Stage an edit on row 0 and keep it.
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "99");
+    win.click_text("Apply");
+    win.settle_reads();
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("99"));
+
+    win.click_text("Keep edits");
+    let expected_patch_table = format!("{}_patch", win.table());
+    assert_eq!(win.kept().len(), 1);
+    assert_eq!(
+        win.kept()[0].patch.as_ref().map(|p| p.patch_table.as_str()),
+        Some(expected_patch_table.as_str())
+    );
+    win.wait_for_preview();
+    win.focus_grid();
+
+    // Reopen `patch-rows` over the kept step: it must restore the staged edit
+    // and reuse the same patch table name instead of wiping edits or taking `_2`.
+    until_making(&mut win, |win| win.press("shift-e"));
+    win.settle_reads();
+    win.settle();
+    {
+        let making = win.app.chart_doc().making().expect("reopened patch-rows");
+        let patch = making.patch.as_ref().expect("restored PatchState");
+        assert_eq!(patch.patch_table, expected_patch_table);
+        assert_eq!(patch.edits.len(), 1, "staged edit must survive reopening");
+    }
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("99"));
+
+    // Add a second edit on row 1 (`Berkeley`) and keep again.
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 1, col: 1 });
+    win.settle();
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "55");
+    win.click_text("Apply");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("99"));
+    assert_eq!(win.grid_cell(1, "house_age").as_deref(), Some("55"));
+
+    win.click_text("Keep edits");
+    let kept = win.kept();
+    assert_eq!(kept.len(), 1, "correction replaces kept step in place");
+    let kept_patch = kept[0].patch.as_ref().expect("kept PatchStep");
+    assert_eq!(kept_patch.patch_table, expected_patch_table);
+    assert_eq!(kept_patch.edits.len(), 2);
+
+    win.save().expect("save corrected patch");
+    let run_out = arc_with_args(&runner(), win.dir(), &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run failed on corrected patch Protocol:\nstdout: {}\nstderr: {}",
+        run_out.stdout, run_out.stderr
+    );
+}
+
+#[test]
+fn patch_rows_on_a_kept_step_preserves_numeric_key_and_column_types() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    // Hide `city` first so the kept step is in front (no loaded `ColumnFacts`)
+    // and the unique key column is numeric `order` (`BIGINT`).
+    win.cursor_on("city");
+    for _ in 0..600 {
+        win.press("-");
+        if !reading_description(&win) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    win.settle_reads();
+    assert_eq!(win.kept().len(), 1, "hide-column kept step");
+    win.wait_for_preview();
+    win.focus_grid();
+    let step_name = win.kept()[0].name.clone();
+    // Place cursor on column 0 (`house_age`, since `city` was hidden) on the kept step's grid.
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
+    win.settle();
+    until_making(&mut win, |win| win.press("shift-e"));
+    win.settle_reads();
+    win.settle();
+    let draft = win.making().expect("patch-rows draft on kept step");
+    assert_eq!(draft.on.as_deref(), Some(step_name.as_str()));
+    assert_eq!(draft.value("keys"), Some("order"));
+
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "77");
+    win.click_text("Apply");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("77"));
+
+    win.click_text("Keep edits");
+    let kept = win.kept();
+    assert_eq!(kept.len(), 2, "{:?}", win.said());
+    let kept_patch = kept[1].patch.as_ref().expect("kept PatchStep").clone();
+    assert!(
+        kept_patch
+            .setup_sql
+            .contains("CAST('1' AS BIGINT) AS \"order\""),
+        "numeric key must stay BIGINT on a kept step: {}",
+        kept_patch.setup_sql
+    );
+    assert!(
+        kept_patch
+            .setup_sql
+            .contains("CAST('77' AS BIGINT) AS \"house_age\""),
+        "numeric column must stay BIGINT on a kept step: {}",
+        kept_patch.setup_sql
+    );
+
+    win.save().expect("save patch on kept step");
+    let patch_file = win.dir().join(&kept_patch.patch_rel_path);
+    assert!(patch_file.is_file(), "expected {}", patch_file.display());
+    let batches = brightfield_engine::preview_first_page(
+        &patch_file,
+        brightfield_engine::FileReader::Parquet,
+        "patch_check",
+        &[],
+        10,
+    )
+    .expect("read saved patch parquet");
+    assert!(!batches.is_empty());
+    let schema = batches[0].schema();
+    assert_eq!(
+        schema.field_with_name("order").expect("order").data_type(),
+        &arrow::datatypes::DataType::Int64,
+        "saved Parquet key column must keep Int64/BIGINT type"
+    );
+    assert_eq!(
+        schema
+            .field_with_name("house_age")
+            .expect("house_age")
+            .data_type(),
+        &arrow::datatypes::DataType::Int64,
+        "saved Parquet edited column must keep Int64/BIGINT type"
+    );
+
+    let run_out = arc_with_args(&runner(), win.dir(), &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run failed on kept-step patch Protocol:\nstdout: {}\nstderr: {}",
+        run_out.stdout, run_out.stderr
+    );
+}

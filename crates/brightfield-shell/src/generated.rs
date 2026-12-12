@@ -410,7 +410,8 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// values. What is checked is that it makes the step's own table: after the
 /// header and arc's optional `-- operation:` record line, the line
 /// `CREATE OR REPLACE TABLE "<step_name>" AS` comes next, or follows
-/// `BEGIN TRANSACTION;`, which is where arc's templates put it.
+/// `BEGIN TRANSACTION;` (and any `SELECT CASE WHEN ` guard queries arc emits
+/// ahead of it, as in `patch-rows`), which is where arc's templates put it.
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -433,7 +434,9 @@ pub fn parse_any_generated(
         other => other,
     };
     let makes_it = first_sql == Some(want_create.as_str())
-        || (first_sql == Some("BEGIN TRANSACTION;") && lines.next() == Some(want_create.as_str()));
+        || (first_sql == Some("BEGIN TRANSACTION;")
+            && lines.find(|line| !line.starts_with("SELECT CASE WHEN "))
+                == Some(want_create.as_str()));
     if !makes_it {
         return Err(format!(
             "step {step_name:?} carries the generated header but its model does not make {step_name:?}"

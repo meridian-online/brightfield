@@ -169,8 +169,9 @@ pub struct CheckStep {
 
 /// What a kept `patch-rows` step created from grid editing carries beyond its
 /// `StepRequest` and arc model: the companion `read-file` step name, relative
-/// patch path under `patches/`, and DuckDB SQL constructing the patch table
-/// in memory (for previews before Save and Parquet export at Save).
+/// patch path under `patches/`, DuckDB SQL constructing the patch table in
+/// memory (for previews before Save and Parquet export at Save), and the
+/// staged edits so reopening the kept step for correction restores them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatchStep {
     /// Step and table name for the `read-file` step loading the patch file.
@@ -179,6 +180,12 @@ pub struct PatchStep {
     pub patch_rel_path: String,
     /// DuckDB SQL constructing `patch_table` in memory.
     pub setup_sql: String,
+    /// Key column(s) identifying rows, restored when correcting the kept step.
+    pub keys: Vec<String>,
+    /// Staged grid edits, restored when correcting the kept step.
+    pub edits: Vec<crate::operation_ui::patch_rows::RowEdit>,
+    /// DuckDB storage type per column captured from the base table's schema.
+    pub column_types: std::collections::BTreeMap<String, String>,
 }
 
 /// **A statement kept from the palette and not yet saved**: a step of the

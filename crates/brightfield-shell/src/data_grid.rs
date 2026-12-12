@@ -4140,12 +4140,6 @@ impl Item<ChartDoc> for DataGridItem {
                 cx.take_focus();
                 cx.request_repaint();
             }
-            if let Some(at) = doc.grid_cursor.as_mut() {
-                if drawn.rows > 0 && drawn.columns > 0 {
-                    at.row = at.row.min(drawn.rows - 1);
-                    at.col = at.col.min(drawn.columns - 1);
-                }
-            }
             // A table that has narrowed under the cursor — a brush, a smaller
             // result — keeps the cursor on its last row or column rather than
             // on a cell it no longer has.

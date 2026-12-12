@@ -167,6 +167,8 @@ pub struct PatchState {
     pub existing_table: Option<String>,
     /// Inline status or validation notice inside the form.
     pub notice: Option<String>,
+    /// DuckDB storage type per column captured from the base table's schema.
+    pub column_types: BTreeMap<String, String>,
     /// Monotonically incremented whenever edits, keys, or mode change.
     pub revision: u64,
 }
@@ -243,15 +245,48 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// DuckDB storage type for `column` from `facts`, defaulting to `"VARCHAR"`.
-fn storage_for(column: &str, facts: &[ColumnFacts]) -> String {
-    facts
+/// DuckDB storage type for `column` from `facts` or `column_types`, defaulting
+/// to `"VARCHAR"`.
+fn storage_for(
+    column: &str,
+    facts: &[ColumnFacts],
+    column_types: &BTreeMap<String, String>,
+) -> String {
+    if let Some(storage) = facts
         .iter()
         .find(|f| f.column.eq_ignore_ascii_case(column))
         .map(|f| f.storage.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("VARCHAR")
-        .to_string()
+    {
+        return storage.to_string();
+    }
+    if let Some(storage) = column_types
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(column))
+        .map(|(_, v)| v.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return storage.to_string();
+    }
+    "VARCHAR".to_string()
+}
+
+/// Whether a staged insert cell value matches a cell rendered back from DuckDB
+/// (tolerating numeric formatting differences such as `"4"` vs `"4.0"`).
+fn cell_values_match(staged: Option<&str>, rendered: Option<&str>) -> bool {
+    match (staged, rendered) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            if a == b {
+                return true;
+            }
+            if let (Ok(fa), Ok(fb)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                return fa.is_finite() && fb.is_finite() && fa == fb;
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 /// SQL expression producing `value` cast to `storage`.
@@ -294,6 +329,7 @@ impl PatchState {
         columns: &[String],
         cursor_column: Option<&str>,
         sample_rows: &[BTreeMap<String, Option<String>>],
+        column_types: BTreeMap<String, String>,
         taken_tables: &BTreeSet<String>,
         other_tables: Vec<(String, Option<Vec<String>>)>,
     ) -> Self {
@@ -315,8 +351,95 @@ impl PatchState {
             other_tables,
             existing_table,
             notice: None,
+            column_types,
             revision: 0,
         }
+    }
+
+    /// Restore a grid-editing session from a kept, unsaved [`crate::typed_sql::PatchStep`]
+    /// so correcting the step preserves staged edits, keys, and patch table name.
+    #[must_use]
+    pub fn from_kept(
+        kept: &crate::typed_sql::PatchStep,
+        fallback_types: BTreeMap<String, String>,
+        other_tables: Vec<(String, Option<Vec<String>>)>,
+    ) -> Self {
+        let mut column_types = kept.column_types.clone();
+        for (col, ty) in fallback_types {
+            if !ty.trim().is_empty() {
+                column_types.insert(col, ty);
+            }
+        }
+        let existing_table = other_tables.first().map(|(name, _)| name.clone());
+        Self {
+            mode: PatchMode::Grid,
+            patch_table: kept.patch_table.clone(),
+            patch_rel_path: kept.patch_rel_path.clone(),
+            keys: kept.keys.clone(),
+            edits: kept.edits.clone(),
+            selected_cell: None,
+            inline_edit: None,
+            inserting: None,
+            other_tables,
+            existing_table,
+            notice: None,
+            column_types,
+            revision: 0,
+        }
+    }
+
+    /// Restore an `ExistingTable` patch session when correcting a kept
+    /// `patch-rows` step that reads another table in the Protocol.
+    #[must_use]
+    pub fn from_existing_table(
+        table: &str,
+        existing_table: Option<String>,
+        column_types: BTreeMap<String, String>,
+        taken_tables: &BTreeSet<String>,
+        other_tables: Vec<(String, Option<Vec<String>>)>,
+    ) -> Self {
+        let patch_table = free_patch_table_name(table, taken_tables);
+        let patch_rel_path = format!("patches/{patch_table}.parquet");
+        let chosen = existing_table.or_else(|| other_tables.first().map(|(name, _)| name.clone()));
+        Self {
+            mode: PatchMode::ExistingTable,
+            patch_table,
+            patch_rel_path,
+            keys: Vec::new(),
+            edits: Vec::new(),
+            selected_cell: None,
+            inline_edit: None,
+            inserting: None,
+            other_tables,
+            existing_table: chosen,
+            notice: None,
+            column_types,
+            revision: 0,
+        }
+    }
+
+    /// Index in `self.edits` of a staged `Insert` whose values match
+    /// `row_values`, when the grid cursor is on a newly inserted row.
+    #[must_use]
+    pub fn find_matching_insert(
+        &self,
+        row_values: &BTreeMap<String, Option<String>>,
+    ) -> Option<usize> {
+        if row_values.is_empty() {
+            return None;
+        }
+        self.edits.iter().enumerate().rev().find_map(|(idx, edit)| {
+            if edit.action != RowEditAction::Insert {
+                return None;
+            }
+            let row_matches = row_values.iter().all(|(col, rendered)| {
+                cell_values_match(row_get(&edit.changes, col), rendered.as_deref())
+            });
+            let staged_matches = edit.changes.iter().all(|(col, staged)| {
+                cell_values_match(staged.as_deref(), row_get(row_values, col))
+            });
+            (row_matches && staged_matches).then_some(idx)
+        })
     }
 
     /// Whether `column` is currently one of the key columns.
@@ -408,7 +531,7 @@ impl PatchState {
         let Some(column) = columns.get(cell.col).cloned() else {
             return;
         };
-        if self.is_key(&column) {
+        if self.is_key(&column) && self.find_matching_insert(&row_values).is_none() {
             self.notice = Some(format!(
                 "{column} is a key column: uncheck it under Key columns to edit it."
             ));
@@ -448,13 +571,33 @@ impl PatchState {
     }
 
     /// Stage a cell update (`Some(value)`) or explicit null (`None`) on the
-    /// row described by `row_values`.
+    /// row described by `row_values`. Editing a cell on a staged inserted row
+    /// updates that `Insert` directly instead of creating a base-row patch.
     pub fn commit_cell_edit(
         &mut self,
         row_values: &BTreeMap<String, Option<String>>,
         column: &str,
         new_value: Option<String>,
     ) -> Result<(), String> {
+        if let Some(insert_idx) = self.find_matching_insert(row_values) {
+            let mut next_changes = self.edits[insert_idx].changes.clone();
+            let existing_key = next_changes
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(column))
+                .cloned()
+                .unwrap_or_else(|| column.to_string());
+            next_changes.insert(existing_key, new_value);
+            if next_changes.values().all(Option::is_none) {
+                return Err(
+                    "An inserted row needs at least one non-null value; delete the row instead."
+                        .to_string(),
+                );
+            }
+            self.edits[insert_idx].changes = next_changes;
+            self.notice = None;
+            self.revision += 1;
+            return Ok(());
+        }
         if self.keys.is_empty() {
             return Err("Choose at least one key column before editing cells.".to_string());
         }
@@ -501,11 +644,19 @@ impl PatchState {
         Ok(())
     }
 
-    /// Stage deletion of the row described by `row_values`.
+    /// Stage deletion of the row described by `row_values`. Deleting a staged
+    /// inserted row removes that `Insert` directly instead of staging a base-row
+    /// `Delete`.
     pub fn delete_row(
         &mut self,
         row_values: &BTreeMap<String, Option<String>>,
     ) -> Result<(), String> {
+        if let Some(insert_idx) = self.find_matching_insert(row_values) {
+            self.edits.remove(insert_idx);
+            self.notice = None;
+            self.revision += 1;
+            return Ok(());
+        }
         if self.keys.is_empty() {
             return Err("Choose at least one key column before deleting rows.".to_string());
         }
@@ -622,6 +773,63 @@ impl PatchState {
         }
     }
 
+    /// Populate sensible `ExistingTable` draft defaults when switching from
+    /// Grid mode or choosing a different patch table: clears `action_column`
+    /// unless the chosen patch table actually carries `__arc_action`, and
+    /// proposes shared `keys` and `columns` when the patch table's schema is
+    /// known.
+    pub fn apply_existing_table_defaults(&self, draft: &mut Draft, base_columns: &[String]) {
+        let patch_cols = self
+            .existing_table
+            .as_deref()
+            .and_then(|chosen| {
+                self.other_tables
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(chosen))
+            })
+            .and_then(|(_, cols)| cols.as_deref());
+
+        let has_action = patch_cols
+            .is_some_and(|cols| cols.iter().any(|c| c.eq_ignore_ascii_case(ACTION_COLUMN)));
+        draft.set(
+            "action_column",
+            if has_action {
+                ACTION_COLUMN.to_string()
+            } else {
+                String::new()
+            },
+        );
+
+        if let Some(patch_cols) = patch_cols {
+            let shared: Vec<String> = base_columns
+                .iter()
+                .filter(|col| {
+                    !col.eq_ignore_ascii_case(ACTION_COLUMN)
+                        && patch_cols.iter().any(|p| p.eq_ignore_ascii_case(col))
+                })
+                .cloned()
+                .collect();
+            if !shared.is_empty() {
+                let current_keys = parse_column_list(draft.value("keys").unwrap_or_default());
+                let kept_keys: Vec<String> = current_keys
+                    .into_iter()
+                    .filter(|k| list_contains(&shared, k))
+                    .collect();
+                let keys = if kept_keys.is_empty() {
+                    propose_key_column(&shared, None, &[]).into_iter().collect()
+                } else {
+                    kept_keys
+                };
+                let update_cols: Vec<String> = shared
+                    .into_iter()
+                    .filter(|col| !list_contains(&keys, col))
+                    .collect();
+                draft.set("keys", format_column_list(&keys));
+                draft.set("columns", format_column_list(&update_cols));
+            }
+        }
+    }
+
     /// DuckDB SQL statement creating `self.patch_table` in memory with the
     /// exact schema and typed values of all staged edits.
     #[must_use]
@@ -649,7 +857,7 @@ impl PatchState {
             let mut select_items: Vec<String> = schema_cols
                 .iter()
                 .map(|col| {
-                    let ty = storage_for(col, facts);
+                    let ty = storage_for(col, facts, &self.column_types);
                     format!("CAST(NULL AS {ty}) AS {}", quote_ident(col))
                 })
                 .collect();
@@ -667,7 +875,7 @@ impl PatchState {
         for edit in &self.edits {
             let mut items = Vec::with_capacity(schema_cols.len() + 1);
             for col in &schema_cols {
-                let ty = storage_for(col, facts);
+                let ty = storage_for(col, facts, &self.column_types);
                 let val: Option<&str> = match edit.action {
                     RowEditAction::Insert => row_get(&edit.changes, col),
                     RowEditAction::Delete => {
@@ -787,9 +995,31 @@ pub fn draw_form(
     let mut changed = false;
     let mut event = FormEvent::None;
 
+    let keep_label = match patch.mode {
+        PatchMode::Grid => "Keep edits",
+        PatchMode::ExistingTable => "Keep patch",
+    };
+    ui.add_space(spacing::SPACE_1);
+    ui.horizontal(|ui| {
+        if ui
+            .button(egui::RichText::new(keep_label).font(font.clone()))
+            .clicked()
+        {
+            event = FormEvent::Keep;
+        }
+        if ui
+            .button(egui::RichText::new("Cancel").font(font.clone()))
+            .clicked()
+        {
+            event = FormEvent::Cancel;
+        }
+    });
+    if patch.mode == PatchMode::Grid {
+        ui.add_space(spacing::SPACE_1);
+    }
+
     scroll_form(ui, "patch-rows-form", |ui| {
         if !patch.other_tables.is_empty() {
-            ui.add_space(spacing::SPACE_2);
             caption(ui, cx, "SOURCE");
             if let Some(chosen) = choice_row(ui, &PatchMode::OPTIONS, patch.mode.as_str()) {
                 patch.mode = match chosen {
@@ -801,27 +1031,16 @@ pub fn draw_form(
                 patch.notice = None;
                 patch.revision += 1;
                 patch.sync_draft(draft, cx.begin.columns);
+                if patch.mode == PatchMode::ExistingTable {
+                    patch.apply_existing_table_defaults(draft, cx.begin.columns);
+                }
                 changed = true;
             }
         }
 
         match patch.mode {
             PatchMode::Grid => {
-                ui.add_space(spacing::SPACE_3);
-                caption(ui, cx, "KEY COLUMNS (MATCH ROWS BY)");
-                if let Some(clicked) =
-                    column_checklist(ui, cx, "patch-rows-keys", cx.begin.columns, &patch.keys)
-                {
-                    patch.toggle_key(&clicked, cx.begin.columns);
-                    patch.sync_draft(draft, cx.begin.columns);
-                    changed = true;
-                }
-                if patch.keys.is_empty() {
-                    ui.add_space(spacing::SPACE_1);
-                    note(ui, cx, "Select at least one key column.");
-                }
-
-                ui.add_space(spacing::SPACE_3);
+                ui.add_space(spacing::SPACE_2);
                 caption(ui, cx, "SELECTED CELL");
                 if let Some(sel) = patch.selected_cell.clone() {
                     let row_num = sel.row + 1;
@@ -830,12 +1049,13 @@ pub fn draw_form(
                             .font(font.clone())
                             .color(primary),
                     );
-                    if patch.is_key(&sel.column) {
+                    let is_inserted = patch.find_matching_insert(&sel.row_values).is_some();
+                    if patch.is_key(&sel.column) && !is_inserted {
                         note(
                             ui,
                             cx,
                             &format!(
-                                "{} is a key column (uncheck it above to edit it).",
+                                "{} is a key column (uncheck it below to edit it).",
                                 sel.column
                             ),
                         );
@@ -1059,22 +1279,20 @@ pub fn draw_form(
                 }
 
                 ui.add_space(spacing::SPACE_3);
-                note(ui, cx, &format!("Saves as {}", patch.patch_rel_path));
+                caption(ui, cx, "KEY COLUMNS (MATCH ROWS BY)");
+                if let Some(clicked) =
+                    column_checklist(ui, cx, "patch-rows-keys", cx.begin.columns, &patch.keys)
+                {
+                    patch.toggle_key(&clicked, cx.begin.columns);
+                    patch.sync_draft(draft, cx.begin.columns);
+                    changed = true;
+                }
+                if patch.keys.is_empty() {
+                    ui.add_space(spacing::SPACE_1);
+                    note(ui, cx, "Select at least one key column.");
+                }
                 ui.add_space(spacing::SPACE_2);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(egui::RichText::new("Keep edits").font(font.clone()))
-                        .clicked()
-                    {
-                        event = FormEvent::Keep;
-                    }
-                    if ui
-                        .button(egui::RichText::new("Cancel").font(font.clone()))
-                        .clicked()
-                    {
-                        event = FormEvent::Cancel;
-                    }
-                });
+                note(ui, cx, &format!("Saves as {}", patch.patch_rel_path));
             }
             PatchMode::ExistingTable => {
                 ui.add_space(spacing::SPACE_3);
@@ -1102,6 +1320,7 @@ pub fn draw_form(
                                 patch.existing_table = Some(name.clone());
                                 patch.revision += 1;
                                 patch.sync_draft(draft, cx.begin.columns);
+                                patch.apply_existing_table_defaults(draft, cx.begin.columns);
                                 changed = true;
                             }
                         }
@@ -1149,22 +1368,6 @@ pub fn draw_form(
                     draft.set("action_column", text);
                     changed = true;
                 }
-
-                ui.add_space(spacing::SPACE_2);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(egui::RichText::new("Keep patch").font(font.clone()))
-                        .clicked()
-                    {
-                        event = FormEvent::Keep;
-                    }
-                    if ui
-                        .button(egui::RichText::new("Cancel").font(font.clone()))
-                        .clicked()
-                    {
-                        event = FormEvent::Cancel;
-                    }
-                });
             }
         }
     });
@@ -1276,6 +1479,7 @@ mod tests {
                 ("house_age", Some("28")),
                 ("rooms", Some("5")),
             ])],
+            BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),
         );
@@ -1353,6 +1557,157 @@ mod tests {
         assert_eq!(
             free_patch_table_name("with_nulls", &taken),
             "with_nulls_patch_3"
+        );
+    }
+
+    #[test]
+    fn editing_and_deleting_an_inserted_row_modifies_or_removes_the_insert() {
+        let cols = vec![
+            "city".to_string(),
+            "house_age".to_string(),
+            "income".to_string(),
+        ];
+        let mut state = PatchState::new(
+            "with_nulls",
+            &cols,
+            Some("city"),
+            &[row(&[
+                ("city", Some("Alameda")),
+                ("house_age", Some("28")),
+                ("income", Some("4.5")),
+            ])],
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        state
+            .insert_row(row(&[
+                ("city", Some("Napa")),
+                ("house_age", Some("15")),
+                ("income", Some("4")),
+            ]))
+            .expect("insert");
+
+        // Preview grid may format DOUBLE `4` as `4.0`.
+        let rendered_insert = row(&[
+            ("city", Some("Napa")),
+            ("house_age", Some("15")),
+            ("income", Some("4.0")),
+        ]);
+        assert_eq!(state.find_matching_insert(&rendered_insert), Some(0));
+
+        // Editing a cell (even the key column) on an inserted row mutates the Insert.
+        state
+            .commit_cell_edit(&rendered_insert, "city", Some("Napa Valley".to_string()))
+            .expect("edit inserted key");
+        assert_eq!(state.edits.len(), 1);
+        assert_eq!(state.edits[0].action, RowEditAction::Insert);
+        assert_eq!(
+            row_get(&state.edits[0].changes, "city"),
+            Some("Napa Valley")
+        );
+
+        let updated_rendered = row(&[
+            ("city", Some("Napa Valley")),
+            ("house_age", Some("15")),
+            ("income", Some("4.0")),
+        ]);
+        state
+            .delete_row(&updated_rendered)
+            .expect("delete inserted row");
+        assert!(state.edits.is_empty(), "deleting an insert removes it");
+    }
+
+    #[test]
+    fn switching_to_existing_table_clears_action_column_and_proposes_shared_columns() {
+        let base_cols = vec![
+            "city".to_string(),
+            "house_age".to_string(),
+            "rooms".to_string(),
+        ];
+        let other = vec![
+            (
+                "plain_corrections".to_string(),
+                Some(vec!["city".to_string(), "house_age".to_string()]),
+            ),
+            (
+                "full_patch".to_string(),
+                Some(vec![
+                    "city".to_string(),
+                    "rooms".to_string(),
+                    ACTION_COLUMN.to_string(),
+                ]),
+            ),
+        ];
+        let mut state = PatchState::new(
+            "with_nulls",
+            &base_cols,
+            Some("city"),
+            &[],
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            other,
+        );
+        let mut draft = Draft::empty("patch-rows");
+        draft.on = Some("with_nulls".to_string());
+        state.sync_draft(&mut draft, &base_cols);
+        assert_eq!(draft.value("action_column"), Some(ACTION_COLUMN));
+
+        // Switching to a plain patch table without `__arc_action` clears action_column
+        // and proposes shared keys + update columns.
+        state.mode = PatchMode::ExistingTable;
+        state.sync_draft(&mut draft, &base_cols);
+        state.apply_existing_table_defaults(&mut draft, &base_cols);
+        assert_eq!(
+            draft.reads,
+            vec![("patch".to_string(), "plain_corrections".to_string())]
+        );
+        assert_eq!(draft.value("action_column"), Some(""));
+        assert_eq!(draft.value("keys"), Some("city"));
+        assert_eq!(draft.value("columns"), Some("house_age"));
+
+        // Selecting a table that carries `__arc_action` restores action_column and
+        // proposes its shared columns.
+        state.existing_table = Some("full_patch".to_string());
+        state.sync_draft(&mut draft, &base_cols);
+        state.apply_existing_table_defaults(&mut draft, &base_cols);
+        assert_eq!(draft.value("action_column"), Some(ACTION_COLUMN));
+        assert_eq!(draft.value("keys"), Some("city"));
+        assert_eq!(draft.value("columns"), Some("rooms"));
+    }
+
+    #[test]
+    fn setup_sql_uses_column_types_when_facts_are_empty() {
+        let cols = vec!["order".to_string(), "house_age".to_string()];
+        let mut col_types = BTreeMap::new();
+        col_types.insert("order".to_string(), "BIGINT".to_string());
+        col_types.insert("house_age".to_string(), "BIGINT".to_string());
+
+        let mut state = PatchState::new(
+            "hidden_city",
+            &cols,
+            Some("order"),
+            &[row(&[("order", Some("1")), ("house_age", Some("28"))])],
+            col_types,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        state
+            .commit_cell_edit(
+                &row(&[("order", Some("1")), ("house_age", Some("28"))]),
+                "house_age",
+                Some("31".to_string()),
+            )
+            .expect("edit");
+
+        let sql = state.setup_sql(&cols, &[]);
+        assert!(
+            sql.contains("CAST('1' AS BIGINT) AS \"order\""),
+            "numeric key must stay BIGINT without ColumnFacts: {sql}"
+        );
+        assert!(
+            sql.contains("CAST('31' AS BIGINT) AS \"house_age\""),
+            "numeric column must stay BIGINT without ColumnFacts: {sql}"
         );
     }
 }

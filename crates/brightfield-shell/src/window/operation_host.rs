@@ -739,23 +739,57 @@ impl MeridianApp {
         };
         let patch = if spec.long_name == "patch-rows" {
             let taken = self.taken_table_names();
+            let base_table = draft.on.as_deref().unwrap_or(&front.table);
             let other_tables: Vec<(String, Option<Vec<String>>)> = cx
                 .tables
                 .iter()
-                .filter(|(t, _)| !t.eq_ignore_ascii_case(&front.table))
+                .filter(|(t, _)| {
+                    !t.eq_ignore_ascii_case(&front.table) && !t.eq_ignore_ascii_case(base_table)
+                })
                 .cloned()
                 .collect();
-            let sample_rows = self.sample_grid_rows_for_patch(&front.columns);
-            let state = operation_ui::patch_rows::PatchState::new(
-                &front.table,
-                &front.columns,
-                column.as_deref(),
-                &sample_rows,
-                &taken,
-                other_tables,
-            );
-            state.sync_draft(&mut draft, &front.columns);
-            Some(state)
+            let column_types = self.column_storage_types_for_patch(&front);
+            match corrects.as_ref() {
+                Some(step) => match &step.patch {
+                    Some(kept_patch) => {
+                        let state = operation_ui::patch_rows::PatchState::from_kept(
+                            kept_patch,
+                            column_types,
+                            other_tables,
+                        );
+                        state.sync_draft(&mut draft, &front.columns);
+                        Some(state)
+                    }
+                    None => {
+                        let existing_table = draft
+                            .reads
+                            .iter()
+                            .find(|(role, _)| role == "patch")
+                            .map(|(_, table)| table.clone());
+                        Some(operation_ui::patch_rows::PatchState::from_existing_table(
+                            base_table,
+                            existing_table,
+                            column_types,
+                            &taken,
+                            other_tables,
+                        ))
+                    }
+                },
+                None => {
+                    let sample_rows = self.sample_grid_rows_for_patch(&front.columns);
+                    let state = operation_ui::patch_rows::PatchState::new(
+                        &front.table,
+                        &front.columns,
+                        column.as_deref(),
+                        &sample_rows,
+                        column_types,
+                        &taken,
+                        other_tables,
+                    );
+                    state.sync_draft(&mut draft, &front.columns);
+                    Some(state)
+                }
+            }
         } else {
             None
         };
@@ -804,6 +838,69 @@ impl MeridianApp {
             }
         }
         taken
+    }
+
+    /// DuckDB storage types for the table in front, read from `front.facts`
+    /// when loaded or from the drawn preview page's Arrow schema when patching
+    /// a kept or recorded step table.
+    fn column_storage_types_for_patch(&mut self, front: &InFront) -> BTreeMap<String, String> {
+        let mut types = BTreeMap::new();
+        for fact in &front.facts {
+            let storage = fact.storage.trim();
+            if !storage.is_empty() {
+                types.insert(fact.column.clone(), storage.to_string());
+            }
+        }
+        if let Some(page) = self
+            .charts
+            .doc
+            .grid_preview()
+            .and_then(crate::data_grid::GridPreview::page)
+        {
+            for col in &page.columns {
+                if let Some(storage) = col
+                    .storage
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    types
+                        .entry(col.name.clone())
+                        .or_insert_with(|| storage.to_string());
+                }
+            }
+        }
+        if types.len() < front.columns.len() {
+            let mark = self
+                .charts
+                .doc
+                .live_dashboard()
+                .map_or(0, crate::pipeline::LiveDashboard::rows_mark);
+            let view = self.charts.doc.grid_read_view().clone();
+            if let Some(coordinator) = self.charts.doc.live_coordinator() {
+                if let Ok(page) = crate::data_grid::fetch_page(
+                    coordinator.session(),
+                    mark,
+                    0..1,
+                    brightfield_engine::RowsAudience::Reader,
+                    &view,
+                ) {
+                    for col in &page.columns {
+                        if let Some(storage) = col
+                            .storage
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            types
+                                .entry(col.name.clone())
+                                .or_insert_with(|| storage.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        types
     }
 
     /// Sample up to 64 rows from the currently held grid (preview page or live
@@ -1039,6 +1136,9 @@ impl MeridianApp {
                 patch_table: p.patch_table.clone(),
                 patch_rel_path: p.patch_rel_path.clone(),
                 setup_sql: p.setup_sql(&making.with.columns, &making.with.facts),
+                keys: p.keys.clone(),
+                edits: p.edits.clone(),
+                column_types: p.column_types.clone(),
             });
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
@@ -1359,6 +1459,21 @@ impl MeridianApp {
             self.operation.answers += 1;
             let answer = reads.current().cloned();
             if let Some(making) = self.charts.doc.making_mut() {
+                if let (Some(patch), Some(ans)) = (making.patch.as_mut(), answer.as_ref()) {
+                    for col in &ans.page.columns {
+                        if let Some(storage) = col
+                            .storage
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            patch
+                                .column_types
+                                .entry(col.name.clone())
+                                .or_insert_with(|| storage.to_string());
+                        }
+                    }
+                }
                 making.answer = answer;
             }
             ctx.request_repaint();
