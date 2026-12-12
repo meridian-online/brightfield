@@ -827,8 +827,9 @@ impl PatchState {
     }
 
     /// Preview-time DuckDB guard checking that `self.keys` are unique across
-    /// the full `base_table` (so an edit or delete matches one row rather than
-    /// every row sharing a duplicate key).
+    /// the full `base_table` so an edit or delete matches one row
+    /// (`patch_rows_verifies_full_table_key_uniqueness_past_64_rows` in
+    /// `tests/operation_patch_rows.rs`).
     #[must_use]
     pub fn base_key_uniqueness_sql(&self, base_table: &str) -> Option<String> {
         if self.keys.is_empty() || base_table.trim().is_empty() {
