@@ -1,5 +1,5 @@
 //! `correlate-columns` in the window: compute pairwise correlations,
-//! covariances, or a two-column contingency table from `shift-c`, the column
+//! covariances, or a two-column contingency table from `shift-k`, the column
 //! header's menu, or the palette; switch method and layout in the Operation
 //! section; preview live and keep on Enter / Save.
 
@@ -28,7 +28,7 @@ fn until_making(win: &mut OpWindow, mut start: impl FnMut(&mut OpWindow)) {
 
 fn start_with_key(win: &mut OpWindow, column: &str) {
     win.cursor_on(column);
-    until_making(win, |win| win.press("shift-c"));
+    until_making(win, |win| win.press("shift-k"));
     win.settle_reads();
 }
 

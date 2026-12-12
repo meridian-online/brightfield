@@ -344,10 +344,10 @@ fn correlate_columns() -> VerbEntry {
         "correlate-columns",
         "Measure correlation",
         NEEDS_TABLE,
-        "shift-c",
+        "shift-k",
         "Compute pairwise correlations, covariances, or a cross-tabulation",
         (2, 4, 2),
-        "C = correlate; change-join-keys is the model's, in its own context",
+        "K = correlation; bare k moves the cursor up and shift-c is add-check",
     )
 }
 

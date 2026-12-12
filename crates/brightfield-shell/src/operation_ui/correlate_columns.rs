@@ -2,7 +2,7 @@
 //! correlation, sample or population covariance, or a two-column contingency
 //! table, asked in a form in the inspector's Operation section.
 //!
-//! It starts from `shift-c` on a cell, from "Measure correlation" on a column
+//! It starts from `shift-k` on a cell, from "Measure correlation" on a column
 //! header's menu, or from the palette. When the table holds at least two
 //! numeric columns it opens on Pearson correlation over up to four numeric
 //! columns (starting with the cursor's when numeric); on tables with fewer

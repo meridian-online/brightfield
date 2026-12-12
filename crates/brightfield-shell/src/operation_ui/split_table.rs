@@ -77,9 +77,32 @@ fn non_empty(draft: &Draft, key: &str) -> bool {
     draft.value(key).is_some_and(|v| !v.trim().is_empty())
 }
 
-/// Switch `mode`, clearing every argument forbidden in the new mode and
-/// seeding required ones with sensible defaults so the preview stays live.
+fn extracts_branch(draft: &Draft) -> bool {
+    non_empty(draft, "value")
+        || non_empty(draft, "part")
+        || matches!(
+            draft.value("branch").map(str::trim),
+            Some("matching" | "remainder")
+        )
+}
+
+/// Restore a clash-free `split_column` when leaving branch extraction back to
+/// tagging rows on a table that already has a `split` column
+/// (`leaving_branch_extraction_restores_clash_free_split_column`).
+fn restore_clash_free_split_column(draft: &mut Draft, was_extracting: bool, columns: &[String]) {
+    if was_extracting
+        && !extracts_branch(draft)
+        && !non_empty(draft, "split_column")
+        && list_contains(columns, "split")
+    {
+        draft.set("split_column", free_column_name("split", columns));
+    }
+}
+
+/// Switch `mode`, clearing arguments forbidden in the new mode and seeding
+/// required ones with sensible defaults so the preview stays live.
 fn set_mode(draft: &mut Draft, mode: &str, b: &Begin<'_>) {
+    let was_extracting = extracts_branch(draft);
     draft.set("mode", mode.to_string());
     let fallback_col = b
         .column
@@ -138,9 +161,11 @@ fn set_mode(draft: &mut Draft, mode: &str, b: &Begin<'_>) {
         }
         _ => {}
     }
+    restore_clash_free_split_column(draft, was_extracting, b.columns);
 }
 
 fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
+    let was_extracting = extracts_branch(draft);
     let mut changed = false;
     scroll_form(ui, "split-table-form", |ui| {
         ui.add_space(spacing::SPACE_4);
@@ -380,13 +405,8 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             _ => {}
         }
 
-        let extracts_branch = non_empty(draft, "value")
-            || non_empty(draft, "part")
-            || matches!(
-                draft.value("branch").map(str::trim),
-                Some("matching" | "remainder")
-            );
-        if !extracts_branch {
+        if !extracts_branch(draft) {
+            restore_clash_free_split_column(draft, was_extracting, cx.begin.columns);
             ui.add_space(spacing::SPACE_4);
             caption(ui, cx, "TAG COLUMN");
             if let Some(text) = text_field(ui, draft, "split_column", SPLIT_COLUMN_FIELD, "split") {
@@ -481,5 +501,44 @@ mod tests {
         set_mode(&mut draft, "by_key", &b);
         assert_eq!(draft.value("column"), Some("city"));
         assert_eq!(draft.value("condition"), Some(""));
+    }
+
+    #[test]
+    fn leaving_branch_extraction_restores_clash_free_split_column() {
+        let cols: Vec<String> = ["city", "split"].iter().map(|c| (*c).to_string()).collect();
+        let d = desc();
+        let q = |s: &str| s.to_string();
+        let b = Begin {
+            start: Start::Cell,
+            table: Some("housing"),
+            column: Some("city"),
+            columns: &cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        };
+        let mut draft = begin(&b).expect("begins");
+        assert_eq!(draft.value("split_column"), Some("split_2"));
+
+        // Extracting a value clears `split_column`.
+        draft.set("value", "'Alameda'".to_string());
+        draft.set("split_column", String::new());
+        assert!(extracts_branch(&draft));
+
+        // Clearing `value` transitions back to tagging and restores `split_2`.
+        let was_extracting = extracts_branch(&draft);
+        draft.set("value", String::new());
+        restore_clash_free_split_column(&mut draft, was_extracting, &cols);
+        assert_eq!(draft.value("split_column"), Some("split_2"));
+
+        // Switching from a branch-extracting `by_condition` back to `by_key` restores it too.
+        set_mode(&mut draft, "by_condition", &b);
+        draft.set("branch", "matching".to_string());
+        draft.set("split_column", String::new());
+        set_mode(&mut draft, "by_key", &b);
+        assert_eq!(draft.value("split_column"), Some("split_2"));
     }
 }

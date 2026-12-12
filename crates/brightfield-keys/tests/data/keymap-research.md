@@ -222,7 +222,7 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `window-column` | `shift-o` | 2 / 4 / 2 | `O` = `OVER` window; bare `o` sorts rows, and "Calculate across rows" on a header's menu does the same |
 | `normalise-table` | `shift-n` | 1 / 4 / 2 | `N` = normalise; "Gather rows into columns" on a header's menu does the same |
 | `split-table` | `shift-s` | 2 / 4 / 2 | `S` = split; "Split a table" on a header's menu does the same |
-| `correlate-columns` | `shift-c` | 2 / 4 / 2 | `C` = correlate; `change-join-keys` is the model's, in its own context, and "Measure correlation" on a header's menu does the same |
+| `correlate-columns` | `shift-k` | 2 / 4 / 2 | `K` = correlation; bare `k` moves the cursor up, `shift-c` is `add-check`, and "Measure correlation" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

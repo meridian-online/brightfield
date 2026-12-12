@@ -190,7 +190,8 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // The grid's cursor keys: the home row, beside the arrows below.
         "h" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H)),
         "j" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)),
-        "k" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K)),
+        "k" => ctx.input_mut(|i| consume_unshifted(i, Key::K)),
+        "shift-k" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::K)),
         "l" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)),
         // The grid's two keys that open a field of the row at its foot, plus
         // Shift+W to keep a brushed condition as `where`. Bare `w` refuses a
