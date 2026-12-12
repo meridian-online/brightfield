@@ -238,6 +238,14 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `scale-column` | `shift-z` | 2 / 4 / 2 | `Z` = z-score and numeric scaling, and "Rescale a number column" on a header's menu does the same |
 | `map-schema` | `m` | 2 / 3 / 2 | `m` = map schema, paired with `shift-m` (`unpivot-table`); bare `m` refuses a held Shift, and "Fit columns to a layout" on a header's menu does the same |
 | `cluster-values` | `v` | 2 / 4 / 2 | `v` = cluster values, paired with `shift-v` (`expand-rows`); bare `v` refuses a held Shift, and "Merge near-duplicate values" on a header's menu does the same |
+| `join-positional` | `p` | 1 / 4 / 2 | `p` = positional join, paired with `shift-p` (`pivot-table`); bare `p` refuses a held Shift, and "Put tables side by side" on a header's menu does the same |
+| `set-operation` | `n` | 2 / 3 / 2 | `n` = intersection symbol (cap), paired with `shift-n` (`normalise-table`); bare `n` refuses a held Shift, and "Intersect or subtract tables" on a header's menu does the same |
+| `compare-tables` | `d` | 2 / 5 / 3 | `d` = diff / compare tables, paired with `shift-d` (`fill-rows`); bare `d` refuses a held Shift, and "Compare two tables" on a header's menu does the same |
+| `join-range` | `r` | 2 / 4 / 2 | `r` = range / as-of join, paired with `shift-r` (`rename-column`); bare `r` refuses a held Shift, and "Join on a range or nearest time" on a header's menu does the same |
+| `join-fuzzy` | `z` | 2 / 4 / 2 | `z` = fuzzy join, paired with `shift-z` (`scale-column`); bare `z` refuses a held Shift, and "Join on approximate matches" on a header's menu does the same |
+| `group-matches` | `g` | 1 / 4 / 2 | `g` = group matched records, paired with `shift-g` (`rollup-rows`); bare `g` refuses a held Shift, and "Group matched records" on a header's menu does the same |
+| `merge-tables` | `shift-j` | 2 / 3 / 2 | `J` = join-merge / upsert into a table, paired with `j` (`move-cursor-down`); bare `j` refuses a held Shift, and "Merge into a table" on a header's menu does the same |
+| `pick-survivor` | `c` | 1 / 3 / 2 | `c` = collapse group to surviving record, paired with `shift-c` (`add-check`); bare `c` refuses a held Shift, and "Pick a surviving record" on a header's menu does the same |
 | `find-similar` | `[` | 2 / 3 / 2 | `[` = vector literal for similarity search, paired beside `]` (`classify-neighbours`); bare `[` refuses a held Shift, and "Find similar rows" on a header's menu does the same |
 | `find-outliers` | `a` | 2 / 5 / 2 | `a` = anomaly / outlier detection, paired with `shift-a` (`append-rows`); bare `a` refuses a held Shift, and "Find outliers" on a header's menu does the same |
 | `find-itemsets` | `b` | 1 / 4 / 2 | `b` = basket analysis, paired with `shift-b` (`derive-by-example`); bare `b` refuses a held Shift, and "Find items that occur together" on a header's menu does the same |
@@ -247,10 +255,10 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `fit-regression` | `y` | 2 / 5 / 2 | `y` = regress target `y` on `x`, paired with `shift-y` (`sample-rows`); bare `y` refuses a held Shift, and "Fit a regression" on a header's menu does the same |
 | `classify-neighbours` | `]` | 1 / 3 / 2 | `]` = k-nearest-neighbours vector distance, paired beside `[` (`find-similar`); bare `]` refuses a held Shift, picks the `train` table in the spine, and "Classify by nearest neighbours" on a header's menu does the same |
 | `resample-series` | `t` | 2 / 5 / 2 | `t` = time series transform, paired with `shift-t` (`cast-column`); bare `t` refuses a held Shift, and "Resample a time series" on a header's menu does the same |
-| `read-delimited` | `r` | 2 / 4 / 2 | `r` = read delimited file, paired with `shift-r` (`rename-column`); bare `r` refuses a held Shift |
-| `list-files` | `d` | 2 / 4 / 2 | `d` = directory listing, paired with `shift-d` (`fill-rows`); bare `d` refuses a held Shift |
-| `generate-rows` | `g` | 2 / 5 / 2 | `g` = generate rows, paired with `shift-g` (`rollup-rows`); bare `g` refuses a held Shift |
-| `manage-ddl` | `c` | 2 / 4 / 2 | `c` = create or change tables, paired with `shift-c` (`add-check`); bare `c` refuses a held Shift |
+| `read-delimited` | `ctrl-r` | 2 / 4 / 2 | `ctrl-r` = read delimited file; Control avoids every bare and shifted Grid letter |
+| `list-files` | `ctrl-d` | 2 / 4 / 2 | `ctrl-d` = directory listing; Control avoids every bare and shifted Grid letter |
+| `generate-rows` | `ctrl-g` | 2 / 5 / 2 | `ctrl-g` = generate rows; Control avoids every bare and shifted Grid letter |
+| `manage-ddl` | `ctrl-t` | 2 / 4 / 2 | `ctrl-t` = table DDL; Control avoids every bare and shifted Grid letter |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

@@ -429,9 +429,12 @@ pub fn parse_any_generated(
     model_sql: &str,
 ) -> Result<GeneratedStep, String> {
     let model_sql = model_sql.replace("\r\n", "\n");
-    let want_create_as = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
+    let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
+    let want_create_inline = format!("{want_create} ");
     let want_create_def = format!("CREATE OR REPLACE TABLE {} (", quoted(step_name));
-    let matches_create = |line: &str| line == want_create_as || line == want_create_def;
+    let is_target_create = |line: &str| {
+        line == want_create || line.starts_with(&want_create_inline) || line == want_create_def
+    };
     let mut lines = model_sql.lines().skip(1);
     let first_sql = match lines.next() {
         Some(line) if line.starts_with(OPERATION_RECORD) => lines.next(),
@@ -484,7 +487,7 @@ pub fn parse_any_generated(
     }
     let mut idx = 0usize;
     let mut makes_it = false;
-    if all_sql.first().copied().is_some_and(matches_create) {
+    if all_sql.first().copied().is_some_and(is_target_create) {
         makes_it = true;
         idx = 1;
     } else if all_sql.first().is_some_and(|line| {
@@ -513,7 +516,7 @@ pub fn parse_any_generated(
                 idx += 1;
                 continue;
             }
-            if matches_create(all_sql[idx]) {
+            if is_target_create(all_sql[idx]) {
                 makes_it = true;
                 idx += 1;
             }
@@ -2450,6 +2453,11 @@ mod tests {
 
         let drop_before = "-- generated: encode-column on raw\nBEGIN TRANSACTION;\nDROP TABLE raw;\nCREATE OR REPLACE TABLE \"encoded\" AS\nSELECT * FROM raw;\nCOMMIT;\n";
         assert!(parse_generated("encoded", drop_before).is_err());
+
+        let merge = "-- generated: merge-tables on target, incoming\n-- operation: {\"operation\":\"merge-tables\"}\nBEGIN TRANSACTION;\nSELECT CASE WHEN EXISTS (SELECT 1 FROM incoming GROUP BY id HAVING count(*) > 1) THEN error('dup') END;\nCREATE OR REPLACE TABLE \"merged\" AS SELECT * FROM target;\nMERGE INTO \"merged\" AS __arc_target USING incoming AS __arc_source ON __arc_target.id = __arc_source.id WHEN MATCHED THEN UPDATE BY NAME;\nCOMMIT;\n";
+        let step = parse_generated("merged", merge).expect("merge-tables inline CREATE parses");
+        assert_eq!(step.effect, StepEffect::Generated("merge-tables".into()));
+        assert_eq!(step.reads, ["target", "incoming"]);
     }
 
     #[test]

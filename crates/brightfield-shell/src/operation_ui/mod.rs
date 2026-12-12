@@ -40,6 +40,7 @@ pub mod build_features;
 pub mod cast_column;
 pub mod classify_neighbours;
 pub mod cluster_values;
+pub mod compare_tables;
 pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
@@ -56,17 +57,23 @@ pub mod find_similar;
 pub mod fit_regression;
 mod form;
 pub mod generate_rows;
+pub mod group_matches;
 pub mod header;
 pub mod hide_column;
+pub mod join_fuzzy;
+pub mod join_positional;
+pub mod join_range;
 pub mod join_tables;
 pub mod limit_rows;
 pub mod list_files;
 pub mod manage_ddl;
 pub mod map_schema;
+pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
 pub mod patch_rows;
+pub mod pick_survivor;
 pub mod pivot_table;
 pub mod promote_headers;
 pub mod read_delimited;
@@ -80,6 +87,7 @@ pub mod sample_rows;
 pub mod scale_column;
 mod scan;
 pub mod set_column_metadata;
+pub mod set_operation;
 pub mod sort_rows;
 pub mod split_column;
 pub mod split_table;
@@ -521,11 +529,6 @@ impl NameRule {
 /// A slot's reader: the operation's [`OperationUi`], or `None` until built.
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
-/// A slot for an operation arc holds whose window form is not built yet.
-fn unbuilt() -> Option<&'static OperationUi> {
-    None
-}
-
 /// Every operation arc holds with its slot, in the order arc lists them.
 pub const OPERATIONS: [(&str, Slot); 55] = [
     ("filter-rows", filter_rows::ui),
@@ -545,14 +548,14 @@ pub const OPERATIONS: [(&str, Slot); 55] = [
     ("fill-nulls", fill_nulls::ui),
     ("join-tables", join_tables::ui),
     ("append-rows", append_rows::ui),
-    ("join-positional", unbuilt),
-    ("set-operation", unbuilt),
-    ("compare-tables", unbuilt),
-    ("join-range", unbuilt),
-    ("join-fuzzy", unbuilt),
-    ("group-matches", unbuilt),
-    ("merge-tables", unbuilt),
-    ("pick-survivor", unbuilt),
+    ("join-positional", join_positional::ui),
+    ("set-operation", set_operation::ui),
+    ("compare-tables", compare_tables::ui),
+    ("join-range", join_range::ui),
+    ("join-fuzzy", join_fuzzy::ui),
+    ("group-matches", group_matches::ui),
+    ("merge-tables", merge_tables::ui),
+    ("pick-survivor", pick_survivor::ui),
     ("read-file", read_file::ui),
     ("pivot-table", pivot_table::ui),
     ("unpivot-table", unpivot_table::ui),

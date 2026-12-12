@@ -3,7 +3,7 @@
 //! random seed, or inline typed values, asked in a form in the inspector's
 //! Operation section.
 //!
-//! It starts from `g` in the grid, from the Connect ribbon tab, from the
+//! It starts from `ctrl-g` in the grid, from the Connect ribbon tab, from the
 //! Protocol menu, or from the palette. It opens in `series` mode from 1 to 10
 //! so the preview renders at once and Enter keeps the step
 //! (`table_generated_series`).

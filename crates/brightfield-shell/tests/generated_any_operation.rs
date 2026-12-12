@@ -556,3 +556,35 @@ COMMIT;
     .expect_err("tampered patch-rows model must be refused");
     assert!(err.contains("patched"), "{err}");
 }
+
+#[test]
+fn merge_tables_generated_model_with_inline_create_parses_as_generated_step() {
+    use brightfield_shell::generated::parse_any_generated;
+
+    let model = "\
+-- generated: merge-tables on orders, incoming
+-- operation: {\"arguments\":{\"keys\":[\"order_id\"],\"mode\":\"upsert\"},\"on\":\"orders\",\"operation\":\"merge-tables\",\"reads\":{\"other\":\"incoming\"}}
+BEGIN TRANSACTION;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM incoming WHERE order_id IS NOT NULL GROUP BY order_id HAVING count(*) > 1) THEN error('merge-tables: duplicate keys in other') END;
+CREATE OR REPLACE TABLE \"merged\" AS SELECT * FROM orders;
+MERGE INTO \"merged\" AS __arc_target
+USING (SELECT * FROM incoming WHERE order_id IS NOT NULL) AS __arc_source
+  ON __arc_target.order_id = __arc_source.order_id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+COMMIT;
+";
+    let step = parse_any_generated(
+        "merged",
+        "merge-tables",
+        &["orders".to_string(), "incoming".to_string()],
+        model,
+    )
+    .expect("merge-tables model with inline CREATE parses");
+    assert_eq!(
+        step.effect,
+        StepEffect::Generated("merge-tables".to_string())
+    );
+    assert_eq!(step.on, "orders");
+    assert_eq!(step.reads, ["orders", "incoming"]);
+}

@@ -2,7 +2,7 @@
 //! with explicit dialect options or 1-based character slices, asked in a form
 //! in the inspector's Operation section.
 //!
-//! It starts from `r` in the grid, from the Connect ribbon tab, from the
+//! It starts from `ctrl-r` in the grid, from the Connect ribbon tab, from the
 //! Protocol menu, or from the palette. Local non-glob files preview live in
 //! the grid on a fresh bounded connection; URLs, globs, and `~` paths are
 //! validated through arc and run on `Run`.

@@ -159,6 +159,30 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "ctrl-`" => ctx.input_mut(|i| {
             !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::CTRL, Key::Backtick)
         }),
+        "ctrl-r" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::R)
+        }),
+        "ctrl-d" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::D)
+        }),
+        "ctrl-g" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::G)
+        }),
+        "ctrl-t" => ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && !i.modifiers.mac_cmd
+                && i.consume_key(Modifiers::CTRL, Key::T)
+        }),
         // The console's tabs.
         "cmd-shift-l" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
@@ -249,6 +273,8 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
         "g" => ctx.input_mut(|i| consume_unshifted(i, Key::G)),
         "m" => ctx.input_mut(|i| consume_unshifted(i, Key::M)),
+        "n" => ctx.input_mut(|i| consume_unshifted(i, Key::N)),
+        "p" => ctx.input_mut(|i| consume_unshifted(i, Key::P)),
         "q" => ctx.input_mut(|i| consume_unshifted(i, Key::Q)),
         "s" => ctx.input_mut(|i| consume_unshifted(i, Key::S)),
         "t" => ctx.input_mut(|i| consume_unshifted(i, Key::T)),
@@ -259,6 +285,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),
         "shift-g" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::G)),
         "shift-i" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::I)),
+        "shift-j" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::J)),
         "shift-u" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)),
         "shift-l" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::L)),
         "shift-m" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::M)),

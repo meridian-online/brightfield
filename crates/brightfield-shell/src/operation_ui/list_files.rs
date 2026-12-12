@@ -2,7 +2,7 @@
 //! size, modification timestamp, and optional raw bytes, asked in a form in the
 //! inspector's Operation section.
 //!
-//! It starts from `d` in the grid, from the Connect ribbon tab, from the
+//! It starts from `ctrl-d` in the grid, from the Connect ribbon tab, from the
 //! Protocol menu, or from the palette. It opens with `path = "*"` so the grid
 //! previews files in the Protocol folder at once and Enter keeps the step
 //! (`table_files`).

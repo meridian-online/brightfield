@@ -27,7 +27,7 @@ fn until_making(win: &mut OpWindow, mut start: impl FnMut(&mut OpWindow)) {
 
 fn start_with_key(win: &mut OpWindow) {
     win.cursor_on("city");
-    until_making(win, |win| win.press("d"));
+    until_making(win, |win| win.press("ctrl-d"));
     win.settle_reads();
 }
 
