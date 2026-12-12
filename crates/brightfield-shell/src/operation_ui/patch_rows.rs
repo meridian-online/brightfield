@@ -1231,7 +1231,27 @@ impl PatchState {
         let patch_ident = quote_ident(&self.patch_table);
         let patched = self.patched_columns(table_columns);
         let schema_cols: Vec<String> = if self.has_inserts() {
-            table_columns.to_vec()
+            table_columns
+                .iter()
+                .filter(|col| {
+                    if self.is_key(col)
+                        || list_contains(&patched, col)
+                        || storage_for(col, facts, &self.column_types).is_some()
+                    {
+                        return true;
+                    }
+                    // Omit uncastable nested columns (`LIST`/`STRUCT`/`MAP`)
+                    // when no staged insert carries a value for them; arc's
+                    // `UNION ALL BY NAME` fills omitted columns with a properly
+                    // typed NULL instead of DuckDB typing bare NULL as INTEGER
+                    // (`setup_sql_avoids_invalid_cast_for_incomplete_nested_types`).
+                    self.edits.iter().any(|edit| {
+                        edit.action == RowEditAction::Insert
+                            && row_get(&edit.changes, col).is_some()
+                    })
+                })
+                .cloned()
+                .collect()
         } else {
             let mut cols = self.keys.clone();
             for col in &patched {
@@ -2329,8 +2349,14 @@ mod tests {
             .expect("insert");
         let sql = state.setup_sql(&cols, &[]);
         assert!(sql.contains("CAST('1' AS BIGINT) AS \"id\""), "{sql}");
-        assert!(sql.contains("NULL AS \"tags\""), "{sql}");
-        assert!(sql.contains("NULL AS \"meta\""), "{sql}");
+        assert!(
+            !sql.contains("\"tags\""),
+            "uncastable NULL nested column must be omitted for UNION ALL BY NAME: {sql}"
+        );
+        assert!(
+            !sql.contains("\"meta\""),
+            "uncastable NULL nested column must be omitted for UNION ALL BY NAME: {sql}"
+        );
         assert!(
             !sql.contains("AS LIST"),
             "must not emit CAST(... AS LIST): {sql}"

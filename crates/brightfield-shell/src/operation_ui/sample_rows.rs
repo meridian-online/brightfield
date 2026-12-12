@@ -114,6 +114,7 @@ fn toggle_stratify(current: &str, column: &str, b: &Begin<'_>) -> String {
 }
 
 fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
+    let prev_mode = SampleMode::from_draft(draft);
     match to {
         "rows" => {
             draft.form_mode = Some("rows");
@@ -129,7 +130,10 @@ fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
         }
         "percent" => {
             draft.form_mode = Some("percent");
-            if draft.value("percent").is_none_or(|v| v.trim().is_empty()) {
+            if draft.value("percent").is_none_or(|v| v.trim().is_empty())
+                || (prev_mode == SampleMode::Split
+                    && draft.value("percent") == Some(DEFAULT_TRAIN_PERCENT))
+            {
                 draft.set("percent", DEFAULT_PERCENT.to_string());
             }
             draft.set("count", String::new());
@@ -434,7 +438,10 @@ mod tests {
         draft.set("split_column", String::new());
         assert_eq!(SampleMode::from_draft(&draft), SampleMode::Split);
 
+        // Switching from split back to percent resets the default train share (80)
+        // to the percent default (10), while clearing percent mid-edit keeps Percent mode.
         switch_mode(&mut draft, "percent", &b);
+        assert_eq!(draft.value("percent"), Some("10"));
         draft.set("percent", String::new());
         assert_eq!(SampleMode::from_draft(&draft), SampleMode::Percent);
         assert!(
