@@ -98,7 +98,7 @@ pub enum FileReader {
 }
 
 impl FileReader {
-    /// The reader for `path`'s extension, or `None` for one none of these reads.
+    /// The reader for `path`'s extension, or `None` for an unsupported extension.
     #[must_use]
     pub fn for_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
