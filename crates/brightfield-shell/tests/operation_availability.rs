@@ -41,7 +41,12 @@ fn each_operations_declared_needs_match_what_arc_says_it_reads() {
         );
         let role = |name: &str| description.reads.iter().find(|r| r.name == name);
         let table = role("table").is_some_and(|r| r.required);
-        let other = role("other").filter(|r| r.required);
+        // `patch-rows` reads a required `patch` table that the window can
+        // synthesise from inline grid edits, so it does not require another
+        // table to already exist in the Protocol.
+        let other = description.reads.iter().find(|r| {
+            r.kind == "table" && !matches!(r.name.as_str(), "table" | "patch") && r.required
+        });
         // Filter and sort ask at the cursor's cell, which is a table's rows.
         assert_eq!(
             has(Need::Selected(Selected::GridRows)) || has(Need::Selected(Selected::GridCell)),
