@@ -603,6 +603,68 @@ fn build_features() -> VerbEntry {
     )
 }
 
+// ---- walk-graph ----
+const WALK_GRAPH_BUILT: bool = true;
+fn walk_graph() -> VerbEntry {
+    entry(
+        "walk-graph",
+        "Analyse a network",
+        NEEDS_TABLE,
+        "u",
+        "Walk edges or parent-child hierarchies for reachability, paths, closure, rollup, or degree",
+        (1, 3, 2),
+        "u = graph node u -> v traversal, paired with shift-u (dedupe-rows)",
+    )
+}
+
+// ---- fit-regression ----
+const FIT_REGRESSION_BUILT: bool = true;
+fn fit_regression() -> VerbEntry {
+    entry(
+        "fit-regression",
+        "Fit a regression",
+        NEEDS_TABLE,
+        "y",
+        "Fit an ordinary least-squares linear regression and return fit summary or predicted rows",
+        (2, 5, 2),
+        "y = regress target y on x, paired with shift-y (sample-rows)",
+    )
+}
+
+// ---- classify-neighbours ----
+const CLASSIFY_NEIGHBOURS_BUILT: bool = true;
+const NEEDS_CLASSIFY_NEIGHBOURS: &[Requirement] = &[
+    SOURCE,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+fn classify_neighbours() -> VerbEntry {
+    entry(
+        "classify-neighbours",
+        "Classify by nearest neighbours",
+        NEEDS_CLASSIFY_NEIGHBOURS,
+        "]",
+        "Classify or predict each row from its k nearest labelled neighbours in a training table",
+        (1, 3, 2),
+        "] = k-nearest-neighbours vector distance, paired beside [ (find-similar)",
+    )
+}
+
+// ---- resample-series ----
+const RESAMPLE_SERIES_BUILT: bool = true;
+fn resample_series() -> VerbEntry {
+    entry(
+        "resample-series",
+        "Resample a time series",
+        NEEDS_TABLE,
+        "t",
+        "Bucket a time series, fill missing periods, difference, decompose, or compute autocorrelation",
+        (2, 5, 2),
+        "t = time series transform, paired with shift-t (cast-column)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -645,6 +707,10 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (FIND_ITEMSETS_BUILT, find_itemsets()),
         (EVALUATE_MODEL_BUILT, evaluate_model()),
         (BUILD_FEATURES_BUILT, build_features()),
+        (WALK_GRAPH_BUILT, walk_graph()),
+        (FIT_REGRESSION_BUILT, fit_regression()),
+        (CLASSIFY_NEIGHBOURS_BUILT, classify_neighbours()),
+        (RESAMPLE_SERIES_BUILT, resample_series()),
     ]
 }
 
@@ -664,8 +730,17 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "join-tables" | "append-rows" | "find-similar" | "find-outliers" | "find-itemsets"
-        | "evaluate-model" | "build-features" => Some(Stage::Model),
+        "join-tables"
+        | "append-rows"
+        | "find-similar"
+        | "find-outliers"
+        | "find-itemsets"
+        | "evaluate-model"
+        | "build-features"
+        | "walk-graph"
+        | "fit-regression"
+        | "classify-neighbours"
+        | "resample-series" => Some(Stage::Model),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -788,6 +863,10 @@ mod tests {
             "find-itemsets",
             "evaluate-model",
             "build-features",
+            "walk-graph",
+            "fit-regression",
+            "classify-neighbours",
+            "resample-series",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

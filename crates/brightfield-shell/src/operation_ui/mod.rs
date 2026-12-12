@@ -38,6 +38,7 @@ use crate::operation::{OperationDescription, StepRequest};
 pub mod append_rows;
 pub mod build_features;
 pub mod cast_column;
+pub mod classify_neighbours;
 pub mod cluster_values;
 pub mod correlate_columns;
 pub mod dedupe_rows;
@@ -52,6 +53,7 @@ pub mod filter_rows;
 pub mod find_itemsets;
 pub mod find_outliers;
 pub mod find_similar;
+pub mod fit_regression;
 mod form;
 pub mod header;
 pub mod hide_column;
@@ -68,6 +70,7 @@ pub mod read_file;
 pub mod reads;
 pub mod rename_column;
 pub mod reorder_columns;
+pub mod resample_series;
 pub mod rollup_rows;
 pub mod sample_rows;
 pub mod scale_column;
@@ -79,6 +82,7 @@ pub mod split_table;
 pub mod summarise_rows;
 pub mod transpose_table;
 pub mod unpivot_table;
+pub mod walk_graph;
 pub mod window_column;
 
 pub use reads::DraftAnswer;
@@ -567,10 +571,10 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("find-itemsets", find_itemsets::ui),
     ("evaluate-model", evaluate_model::ui),
     ("build-features", build_features::ui),
-    ("walk-graph", unbuilt),
-    ("fit-regression", unbuilt),
-    ("classify-neighbours", unbuilt),
-    ("resample-series", unbuilt),
+    ("walk-graph", walk_graph::ui),
+    ("fit-regression", fit_regression::ui),
+    ("classify-neighbours", classify_neighbours::ui),
+    ("resample-series", resample_series::ui),
 ];
 
 /// The built operation arc calls `long_name`.
