@@ -542,3 +542,35 @@ fn a_table_four_reads_in_a_row_did_not_ask_for_is_dropped() {
     let why = engine(refused);
     assert!(why.contains("Table with name g does not exist"), "{why}");
 }
+
+#[test]
+fn redrafting_a_step_that_previously_made_a_view_drops_the_view_cleanly() {
+    let dir = TempDir::new("warm-view-redraft");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let mut warm = open(&data, &[]);
+    let stop = PreviewStop::default();
+    let first = warm
+        .read(
+            "d",
+            Some("t"),
+            &PreviewOp::Model(
+                "CREATE OR REPLACE VIEW \"d\" AS SELECT a FROM t WHERE a = 1;".to_owned(),
+            ),
+            10,
+            &stop,
+        )
+        .expect("first draft makes a view");
+    assert_eq!(first.rows, 1);
+    let second = warm
+        .read(
+            "d",
+            Some("t"),
+            &PreviewOp::Model(
+                "CREATE OR REPLACE TABLE \"d\" AS SELECT a FROM t WHERE a = 2;".to_owned(),
+            ),
+            10,
+            &stop,
+        )
+        .expect("redrafting over a prior view drops the view and makes the table");
+    assert_eq!(second.rows, 1);
+}

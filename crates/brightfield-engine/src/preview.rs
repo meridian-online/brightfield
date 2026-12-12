@@ -640,6 +640,13 @@ fn load_and_shut(
             }
             PreviewOp::ReadDelimited { path, model } => {
                 size_within(path, file_limit_bytes)?;
+                validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    &["read_csv", "read_text"],
+                    Some(path),
+                )?;
                 conn.execute_batch(model).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -647,6 +654,7 @@ fn load_and_shut(
                 })?;
             }
             PreviewOp::ListFiles { model } => {
+                validate_local_file_model(conn, name, model, &["read_blob"], None)?;
                 conn.execute_batch(model).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -1289,11 +1297,18 @@ pub fn preview_local_model_stoppable(
     ))
     .map_err(&refused)?;
     match op {
-        PreviewOp::ReadDelimited { model, .. } | PreviewOp::ListFiles { model } => {
+        PreviewOp::ReadDelimited { path, model } => {
+            validate_local_file_model(&conn, name, model, &["read_csv", "read_text"], Some(path))?;
+            conn.execute_batch(model).map_err(&refused)?;
+        }
+        PreviewOp::ListFiles { model } => {
+            validate_local_file_model(&conn, name, model, &["read_blob"], None)?;
             conn.execute_batch(model).map_err(&refused)?;
         }
         _ => unreachable!(),
     }
+    conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")
+        .map_err(&refused)?;
     made_its_table(&conn, name).map_err(|e| match e {
         Some(e) => refused(e),
         None => PreviewRefusal::Engine(no_table_of_its_name(name)),
@@ -1404,6 +1419,231 @@ fn warm_page_of(
         rows_in,
         missing,
     })
+}
+
+/// Verify that a pre-shut local acquisition model (`read-delimited` or
+/// `list-files`) is strictly `CREATE OR REPLACE TABLE "<name>" AS` followed by
+/// one read-only `SELECT` whose sole external table function is in
+/// `allowed_funcs` (reading `expected_path` when supplied), with no other base
+/// table, side-effect statement, or unexpected external-access function call
+/// (`a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file`
+/// in `tests/preview_model.rs`).
+fn validate_local_file_model(
+    conn: &Connection,
+    step_name: &str,
+    model: &str,
+    allowed_funcs: &[&str],
+    expected_path: Option<&Path>,
+) -> Result<(), PreviewRefusal> {
+    let normalised = model.replace("\r\n", "\n");
+    let mut lines = normalised.lines().peekable();
+    while lines.peek().is_some_and(|l| {
+        let t = l.trim();
+        t.is_empty() || t.starts_with("--")
+    }) {
+        lines.next();
+    }
+    let want_create = format!("CREATE OR REPLACE TABLE {} AS", quote(step_name));
+    let Some(first) = lines.next() else {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model is empty"
+        )));
+    };
+    if first.trim() != want_create {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model must open with `{want_create}`"
+        )));
+    }
+    let query: String = lines.collect::<Vec<_>>().join("\n");
+    crate::read_only_statement(&query).map_err(|why| {
+        PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model is refused before running: {why}"
+        ))
+    })?;
+    let tree = crate::sql_gate::serialized_sql(conn, &query)
+        .map_err(|why| PreviewRefusal::Engine(format!("{step_name}: {why}")))?;
+
+    let mut ctes = std::collections::BTreeSet::new();
+    collect_ctes(&tree, &mut ctes);
+    let mut table_funcs: Vec<(String, Option<String>)> = Vec::new();
+    let mut unexpected_tables: Vec<String> = Vec::new();
+    let mut forbidden_funcs: Vec<String> = Vec::new();
+    inspect_local_ast(
+        &tree,
+        &ctes,
+        allowed_funcs,
+        &mut table_funcs,
+        &mut unexpected_tables,
+        &mut forbidden_funcs,
+    );
+    if !unexpected_tables.is_empty() {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model references unexpected table(s): {}",
+            unexpected_tables.join(", ")
+        )));
+    }
+    if !forbidden_funcs.is_empty() {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model calls disallowed external function(s): {}",
+            forbidden_funcs.join(", ")
+        )));
+    }
+    if table_funcs.len() != 1 {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model must call exactly one reader function, found {}",
+            table_funcs.len()
+        )));
+    }
+    let (func_name, first_arg) = &table_funcs[0];
+    if !allowed_funcs
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(func_name))
+    {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model reader `{func_name}` is not allowed here"
+        )));
+    }
+    if let Some(expected) = expected_path {
+        let want = expected.to_string_lossy();
+        if first_arg.as_deref() != Some(want.as_ref()) {
+            return Err(PreviewRefusal::Engine(format!(
+                "{step_name}: local acquisition model reader path does not match the checked file"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn collect_ctes(node: &serde_json::Value, ctes: &mut std::collections::BTreeSet<String>) {
+    match node {
+        serde_json::Value::Object(map) => {
+            if let Some(cte_map) = map.get("cte_map").and_then(|v| v.get("map")) {
+                if let Some(entries) = cte_map.as_array() {
+                    for entry in entries {
+                        if let Some(key) = entry.get("key").and_then(serde_json::Value::as_str) {
+                            ctes.insert(key.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+            for value in map.values() {
+                collect_ctes(value, ctes);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_ctes(item, ctes);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn inspect_local_ast(
+    node: &serde_json::Value,
+    ctes: &std::collections::BTreeSet<String>,
+    allowed_funcs: &[&str],
+    table_funcs: &mut Vec<(String, Option<String>)>,
+    unexpected_tables: &mut Vec<String>,
+    forbidden_funcs: &mut Vec<String>,
+) {
+    match node {
+        serde_json::Value::Object(map) => {
+            let ty = map.get("type").and_then(serde_json::Value::as_str);
+            if ty == Some("BASE_TABLE") {
+                if let Some(name) = map.get("table_name").and_then(serde_json::Value::as_str) {
+                    if !ctes.contains(&name.to_ascii_lowercase()) {
+                        unexpected_tables.push(name.to_string());
+                    }
+                }
+            }
+            if ty == Some("TABLE_FUNCTION") {
+                if let Some(func) = map.get("function").and_then(serde_json::Value::as_object) {
+                    let fname = func
+                        .get("function_name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let args_val = func.get("arguments").or_else(|| func.get("children"));
+                    let first_arg = args_val
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|args| args.first())
+                        .and_then(|arg| {
+                            let expr = arg.get("expression").unwrap_or(arg);
+                            expr.get("literal")
+                                .and_then(|l| {
+                                    (l.get("kind").and_then(serde_json::Value::as_str)
+                                        == Some("STRING"))
+                                    .then(|| l.get("text").and_then(serde_json::Value::as_str))
+                                    .flatten()
+                                })
+                                .or_else(|| {
+                                    expr.get("value")
+                                        .and_then(|v| v.get("value"))
+                                        .and_then(serde_json::Value::as_str)
+                                })
+                        })
+                        .map(str::to_string);
+                    table_funcs.push((fname, first_arg));
+                    if let Some(args) = args_val {
+                        inspect_local_ast(
+                            args,
+                            ctes,
+                            allowed_funcs,
+                            table_funcs,
+                            unexpected_tables,
+                            forbidden_funcs,
+                        );
+                    }
+                    return;
+                }
+            }
+            if ty == Some("FUNCTION") {
+                if let Some(fname) = map.get("function_name").and_then(serde_json::Value::as_str) {
+                    let lower = fname.to_ascii_lowercase();
+                    let sensitive = lower.starts_with("read_")
+                        || matches!(
+                            lower.as_str(),
+                            "glob"
+                                | "getenv"
+                                | "current_setting"
+                                | "parquet_scan"
+                                | "csv_scan"
+                                | "sqlite_scan"
+                                | "duckdb_secrets"
+                                | "query"
+                                | "query_table"
+                        );
+                    if sensitive && !allowed_funcs.iter().any(|a| a.eq_ignore_ascii_case(&lower)) {
+                        forbidden_funcs.push(fname.to_string());
+                    }
+                }
+            }
+            for value in map.values() {
+                inspect_local_ast(
+                    value,
+                    ctes,
+                    allowed_funcs,
+                    table_funcs,
+                    unexpected_tables,
+                    forbidden_funcs,
+                );
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                inspect_local_ast(
+                    item,
+                    ctes,
+                    allowed_funcs,
+                    table_funcs,
+                    unexpected_tables,
+                    forbidden_funcs,
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Drop `name` whether it is a table or a view on `conn`.

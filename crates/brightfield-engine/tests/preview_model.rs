@@ -153,3 +153,161 @@ fn a_step_that_is_not_previewed_refuses_in_its_own_words() {
         .expect_err("the step is not previewed");
     assert_eq!(refused, PreviewRefusal::Engine(why.to_owned()));
 }
+
+#[test]
+fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
+    use brightfield_engine::{
+        preview_local_model_stoppable, PreviewBounds, PreviewStop, PREVIEW_DEADLINE,
+    };
+    let dir = TempDir::new("local-model-gate");
+    let src = dir.csv();
+    let out = dir.path().join("escaped.csv");
+    let injected = format!(
+        "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\nCOPY (SELECT 1) TO '{}';\n",
+        src.display(),
+        out.display()
+    );
+    let op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: injected,
+    };
+    let refused = preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("m".to_owned(), op.clone())],
+        10,
+    )
+    .expect_err("trailing COPY in ReadDelimited must be refused before execution");
+    assert!(
+        engine(refused).contains("2 statements"),
+        "refusal must mention extra statement"
+    );
+    assert!(
+        !out.exists(),
+        "no file was written by pre-shut ReadDelimited"
+    );
+
+    let stop = PreviewStop::default();
+    let bounds = PreviewBounds {
+        file_limit_bytes: brightfield_engine::PREVIEW_FILE_LIMIT_BYTES,
+        deadline: PREVIEW_DEADLINE,
+        stop: &stop,
+    };
+    let refused = preview_local_model_stoppable("m", &op, 10, bounds)
+        .expect_err("draft local preview must also refuse trailing COPY");
+    assert!(engine(refused).contains("2 statements"));
+    assert!(!out.exists(), "no file was written by local draft preview");
+
+    // A valid read-delimited model succeeds under normal bounds, and a file
+    // exceeding the size limit returns TooLarge.
+    let ok_model = format!(
+        "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\n",
+        src.display()
+    );
+    let ok_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: ok_model,
+    };
+    let page = preview_local_model_stoppable("m", &ok_op, 10, bounds)
+        .expect("valid ReadDelimited previews cleanly");
+    assert_eq!(page.rows, 2);
+    let list_op = PreviewOp::ListFiles {
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified FROM read_blob('{}/*.csv') ORDER BY filename;\n",
+            dir.path().display()
+        ),
+    };
+    let list_page = preview_local_model_stoppable("f", &list_op, 10, bounds)
+        .expect("valid ListFiles previews cleanly");
+    assert_eq!(list_page.rows, 1);
+    let tiny = PreviewBounds {
+        file_limit_bytes: 1,
+        deadline: PREVIEW_DEADLINE,
+        stop: &stop,
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("m", &ok_op, 10, tiny),
+        Err(PreviewRefusal::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn ddl_preview_supports_views_renames_and_drop_validation() {
+    use brightfield_engine::{preview_ddl_stoppable, DdlPreview, PreviewBounds, PreviewStop};
+    let dir = TempDir::new("ddl-preview");
+    let stop = PreviewStop::default();
+    let bounds = PreviewBounds::new(&stop);
+
+    // create_view returns the view's live rows.
+    let view_op = PreviewOp::Ddl {
+        model: "CREATE OR REPLACE VIEW \"v_high\" AS SELECT a FROM t WHERE a >= 2;\n".to_owned(),
+        inspect: Some("v_high".to_owned()),
+        summary: "DDL validated; Run creates the relation.".to_owned(),
+    };
+    let view_page = preview_ddl_stoppable(DdlPreview {
+        data: &dir.csv(),
+        reader: FileReader::Csv,
+        root_table: "t",
+        upstream: &[],
+        name: "v_high",
+        op: &view_op,
+        limit: 10,
+        bounds,
+    })
+    .expect("create_view previews")
+    .expect("create_view yields a page");
+    assert_eq!(view_page.rows, 1);
+
+    // ALTER TABLE ... RENAME TO previews from the renamed table.
+    let rename_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" RENAME TO \"t_renamed\";\n".to_owned(),
+        inspect: Some("t_renamed".to_owned()),
+        summary: "DDL validated; Run renames the table.".to_owned(),
+    };
+    let rename_page = preview_ddl_stoppable(DdlPreview {
+        data: &dir.csv(),
+        reader: FileReader::Csv,
+        root_table: "t",
+        upstream: &[],
+        name: "rename_t",
+        op: &rename_op,
+        limit: 10,
+        bounds,
+    })
+    .expect("rename_table previews")
+    .expect("rename_table yields a page");
+    assert_eq!(rename_page.rows, 2);
+
+    // drop_table validates and returns Ok(None) in preview_ddl_stoppable, and
+    // returns its calm summary in preview_first_page.
+    let drop_op = PreviewOp::Ddl {
+        model: "DROP TABLE \"t\";\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run drops the table.".to_owned(),
+    };
+    assert!(preview_ddl_stoppable(DdlPreview {
+        data: &dir.csv(),
+        reader: FileReader::Csv,
+        root_table: "t",
+        upstream: &[],
+        name: "drop_t",
+        op: &drop_op,
+        limit: 10,
+        bounds,
+    })
+    .expect("drop_table validates")
+    .is_none());
+    let refused = preview_first_page(
+        &dir.csv(),
+        FileReader::Csv,
+        "t",
+        &[("drop_t".to_owned(), drop_op)],
+        10,
+    )
+    .expect_err("drop_table returns summary instead of rows");
+    assert_eq!(
+        refused,
+        PreviewRefusal::Engine("DDL validated; Run drops the table.".to_owned())
+    );
+}

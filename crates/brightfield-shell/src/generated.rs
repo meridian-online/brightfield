@@ -706,53 +706,65 @@ pub(crate) fn operation_record_args(
     parsed.get("args")?.as_object().cloned()
 }
 
-/// Existing tables referenced by a `manage-ddl` operation's arguments, matching
+/// A non-empty trimmed string value from `args` under `key`.
+fn json_str_arg(args: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Existing table referenced by a `manage-ddl` operation's arguments, matching
 /// arcform's record-time table validation (`source` for `create_view`, `target`
 /// for `alter_table`, `truncate_table`, `create_index`, `drop_index`, and
-/// non-`if_exists` `drop_table`/`drop_view`).
+/// non-`if_exists` `drop_table`/`drop_view`). Shared by `tables_read` and
+/// `parse_any_generated` so drafts and reopened Protocols agree.
+pub(crate) fn manage_ddl_referenced_table<'a>(
+    get_str: impl Fn(&str) -> Option<&'a str>,
+    get_bool: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    match get_str("action") {
+        Some("create_view") => get_str("source"),
+        Some("alter_table" | "truncate_table" | "create_index" | "drop_index") => get_str("target"),
+        Some("drop_table" | "drop_view") if !get_bool("if_exists") => get_str("target"),
+        _ => None,
+    }
+}
+
+/// Existing tables referenced by a `manage-ddl` operation's JSON arguments.
 pub(crate) fn manage_ddl_referenced_tables_from_args(
     args: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<String> {
-    let str_arg = |key: &str| {
-        args.get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    let bool_arg = |key: &str| {
-        args.get(key)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    };
-    match str_arg("action").as_deref() {
-        Some("create_view") => str_arg("source").into_iter().collect(),
-        Some("alter_table" | "truncate_table" | "create_index" | "drop_index") => {
-            str_arg("target").into_iter().collect()
-        }
-        Some("drop_table" | "drop_view") if !bool_arg("if_exists") => {
-            str_arg("target").into_iter().collect()
-        }
-        _ => Vec::new(),
-    }
+    manage_ddl_referenced_table(
+        |key| {
+            args.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        },
+        |key| {
+            args.get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        },
+    )
+    .map(str::to_string)
+    .into_iter()
+    .collect()
 }
 
 /// The table or view created or renamed-to by a `manage-ddl` step, if any.
 fn manage_ddl_produced_table(step_name: &str, model: &str) -> Option<String> {
     if let Some(args) = operation_record_args(model) {
-        let str_arg = |key: &str| {
-            args.get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        return match str_arg("action").as_deref() {
+        return match json_str_arg(&args, "action").as_deref() {
             Some("create_table" | "create_view") => {
-                Some(str_arg("target").unwrap_or_else(|| step_name.to_string()))
+                Some(json_str_arg(&args, "target").unwrap_or_else(|| step_name.to_string()))
             }
-            Some("alter_table") if str_arg("alter_action").as_deref() == Some("rename_table") => {
-                str_arg("new_name")
+            Some("alter_table")
+                if json_str_arg(&args, "alter_action").as_deref() == Some("rename_table") =>
+            {
+                json_str_arg(&args, "new_name")
             }
             _ => None,
         };
@@ -769,6 +781,28 @@ fn manage_ddl_produced_table(step_name: &str, model: &str) -> Option<String> {
         || first_sql.starts_with("CREATE OR REPLACE VIEW ")
         || first_sql.starts_with("CREATE VIEW "))
     .then(|| step_name.to_string())
+}
+
+/// Whether a `manage-ddl` step mutates `table` in place (`alter_table` other
+/// than `rename_table`, `truncate_table`, or `create_index`), so a later step
+/// reading `table` must include this DDL step in its preview chain.
+fn manage_ddl_mutates_table(model: &str, table: &str) -> bool {
+    let Some(args) = operation_record_args(model) else {
+        return false;
+    };
+    let Some(target) = json_str_arg(&args, "target") else {
+        return false;
+    };
+    if !target.eq_ignore_ascii_case(table) {
+        return false;
+    }
+    match json_str_arg(&args, "action").as_deref() {
+        Some("alter_table") => {
+            json_str_arg(&args, "alter_action").as_deref() != Some("rename_table")
+        }
+        Some("truncate_table" | "create_index") => true,
+        _ => false,
+    }
 }
 
 /// Locate the first `<func>('<path>'` literal in `model`, returning the
@@ -867,42 +901,33 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
 pub(crate) fn manage_ddl_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
     use brightfield_engine::PreviewOp;
     let (inspect, summary) = match operation_record_args(model) {
-        Some(args) => {
-            let str_arg = |key: &str| {
-                args.get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            match str_arg("action").as_deref() {
-                Some("create_table" | "create_view") => (
-                    Some(str_arg("target").unwrap_or_else(|| step_name.to_string())),
-                    "DDL validated; Run creates the relation.".to_string(),
-                ),
-                Some("alter_table")
-                    if str_arg("alter_action").as_deref() == Some("rename_table") =>
-                {
-                    (
-                        str_arg("new_name"),
-                        "DDL validated; Run renames the table.".to_string(),
-                    )
-                }
-                Some("alter_table") => (
-                    str_arg("target"),
-                    "DDL validated; Run alters the table.".to_string(),
-                ),
-                Some("truncate_table") => (
-                    str_arg("target"),
-                    "DDL validated; Run truncates the table.".to_string(),
-                ),
-                Some("drop_table") => (None, "DDL validated; Run drops the table.".to_string()),
-                Some("drop_view") => (None, "DDL validated; Run drops the view.".to_string()),
-                Some("create_index") => (None, "DDL validated; Run creates the index.".to_string()),
-                Some("drop_index") => (None, "DDL validated; Run drops the index.".to_string()),
-                _ => (None, "DDL validated; Run applies this step.".to_string()),
+        Some(args) => match json_str_arg(&args, "action").as_deref() {
+            Some("create_table" | "create_view") => (
+                Some(json_str_arg(&args, "target").unwrap_or_else(|| step_name.to_string())),
+                "DDL validated; Run creates the relation.".to_string(),
+            ),
+            Some("alter_table")
+                if json_str_arg(&args, "alter_action").as_deref() == Some("rename_table") =>
+            {
+                (
+                    json_str_arg(&args, "new_name"),
+                    "DDL validated; Run renames the table.".to_string(),
+                )
             }
-        }
+            Some("alter_table") => (
+                json_str_arg(&args, "target"),
+                "DDL validated; Run alters the table.".to_string(),
+            ),
+            Some("truncate_table") => (
+                json_str_arg(&args, "target"),
+                "DDL validated; Run truncates the table.".to_string(),
+            ),
+            Some("drop_table") => (None, "DDL validated; Run drops the table.".to_string()),
+            Some("drop_view") => (None, "DDL validated; Run drops the view.".to_string()),
+            Some("create_index") => (None, "DDL validated; Run creates the index.".to_string()),
+            Some("drop_index") => (None, "DDL validated; Run drops the index.".to_string()),
+            _ => (None, "DDL validated; Run applies this step.".to_string()),
+        },
         None => (
             manage_ddl_produced_table(step_name, model),
             "DDL validated; Run applies this step.".to_string(),
@@ -1033,21 +1058,44 @@ pub(crate) fn with_file_roots(
     loaded
 }
 
-/// The index of the table-producing step of `steps` named `name`, in any case.
-/// A `check:` step makes no table and is skipped.
-fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
-    let name = name.to_lowercase();
-    steps.iter().position(|s| {
-        if matches!(s.effect, StepEffect::Check { .. }) {
-            return false;
-        }
-        if s.name.to_lowercase() == name {
+/// Whether `step` makes or mutates `name_lower` (compared case-insensitively).
+fn step_makes_or_mutates(step: &GeneratedStep, name_lower: &str) -> bool {
+    if matches!(step.effect, StepEffect::Check { .. }) {
+        return false;
+    }
+    if matches!(&step.effect, StepEffect::Generated(long) if long == "manage-ddl") {
+        if manage_ddl_produced_table(&step.name, &step.argument)
+            .is_some_and(|produced| produced.to_lowercase() == name_lower)
+        {
             return true;
         }
-        matches!(&s.effect, StepEffect::Generated(long) if long == "manage-ddl")
-            && manage_ddl_produced_table(&s.name, &s.argument)
-                .is_some_and(|produced| produced.to_lowercase() == name)
-    })
+        return manage_ddl_mutates_table(&step.argument, name_lower);
+    }
+    step.name.to_lowercase() == name_lower
+}
+
+/// The last step index in `steps[..before]` that makes or mutates `name` (in
+/// any case), so a step reading a table after an `alter_table`,
+/// `truncate_table`, or replacing `create_table` pulls that DDL step (and,
+/// through its `reads`, the earlier creator) into the preview chain.
+fn last_writer_before(steps: &[GeneratedStep], before: usize, name: &str) -> Option<usize> {
+    let lower = name.to_lowercase();
+    steps[..before]
+        .iter()
+        .rposition(|s| step_makes_or_mutates(s, &lower))
+}
+
+/// The index of the step of `steps` named `name` (or the last step that makes
+/// or mutates `name`), in any case. A `check:` step makes no table and is
+/// skipped.
+fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
+    let lower = name.to_lowercase();
+    steps
+        .iter()
+        .rposition(|s| {
+            !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+        })
+        .or_else(|| last_writer_before(steps, steps.len(), name))
 }
 
 /// The indices `from`, and those of each step of `steps` they read, directly
@@ -1065,8 +1113,10 @@ fn with_what_they_read(
     }
     while let Some(i) = todo.pop() {
         for read in &steps[i].reads {
-            // Each read is of a step before the reader, so the walk ends.
-            if let Some(j) = index_of(steps, read).filter(|&j| j < i) {
+            // Walk to the last step before `i` that makes or mutates `read`,
+            // so mutating DDL steps (`alter_table`, `truncate_table`) land in
+            // the chain ahead of readers.
+            if let Some(j) = last_writer_before(steps, i, read) {
                 if needed.insert(j) {
                     todo.push(j);
                 }
@@ -2292,5 +2342,32 @@ mod tests {
             list_files_op(remote_list, Some(dir)),
             PreviewOp::NotPreviewed(_)
         ));
+    }
+
+    #[test]
+    fn mutating_ddl_steps_are_included_in_downstream_preview_chains() {
+        let create = GeneratedStep {
+            name: "items".to_string(),
+            effect: StepEffect::Sql,
+            on: "root".to_string(),
+            reads: vec!["root".to_string()],
+            argument: "SELECT 1 AS a".to_string(),
+        };
+        let alter_sql = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"b\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n";
+        let alter = parse_generated("alter_items", alter_sql).expect("alter parses");
+        let downstream = GeneratedStep {
+            name: "filtered".to_string(),
+            effect: StepEffect::Operation(KnownOperation::FilterRows),
+            on: "items".to_string(),
+            reads: vec!["items".to_string()],
+            argument: "b IS NULL".to_string(),
+        };
+        let chain = preview_chain_reading(
+            "root",
+            &[create, alter, downstream],
+            &["filtered".to_string()],
+        );
+        let names: Vec<&str> = chain.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["items", "alter_items", "filtered"]);
     }
 }
