@@ -297,6 +297,13 @@ impl OperationHost {
         self.picking.is_some()
     }
 
+    /// Clear `patch-rows` host state without touching the open making.
+    pub(super) fn clear_patch_state(&mut self) {
+        self.patch_reads_tables.clear();
+        self.pending_patch_keep = None;
+        self.patch_guard_sent = false;
+    }
+
     /// Clear check-form preview state and stop its worker without blocking.
     pub(super) fn clear_check_state(&mut self) {
         if let Some(reads) = &mut self.check_reads {
@@ -1010,6 +1017,7 @@ impl MeridianApp {
         } else {
             crate::typed_sql::tables_read(&draft.request())
         };
+        self.operation.clear_patch_state();
         self.operation.patch_reads_tables.clone_from(&reads_tables);
         let wake = ctx.clone();
         self.operation.reads = Some(DraftReads::start_behind(
@@ -1118,9 +1126,7 @@ impl MeridianApp {
         self.operation.reads = None;
         self.operation.in_grid = None;
         self.operation.began_over = None;
-        self.operation.patch_reads_tables.clear();
-        self.operation.pending_patch_keep = None;
-        self.operation.patch_guard_sent = false;
+        self.operation.clear_patch_state();
         self.typed_in_grid = None;
         self.restore_rail_after_ask();
         ctx.request_repaint();
@@ -1491,6 +1497,7 @@ impl MeridianApp {
         }
         let Some(making) = self.charts.doc.making().cloned() else {
             self.operation.reads = None;
+            self.operation.clear_patch_state();
             return;
         };
         // If `patch-rows` switched between grid-edit mode and an existing table

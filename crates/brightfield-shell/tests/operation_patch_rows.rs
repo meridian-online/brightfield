@@ -1180,16 +1180,24 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
         "inline editor opened on base row 2 must capture base-row identity"
     );
 
-    // Release preview reads: preview shrinks to 3 rows (`0: beta`, `1: gamma`,
-    // `2: ins`), so row index 2 now holds the staged Insert. Committing the
-    // open inline edit must still update base row 3 (`gamma`) and leave the
-    // staged Insert (`4, ins`) untouched.
+    // Type the new value while the stale grid still shows `gamma` at row 2,
+    // then release preview reads: the preview shrinks to 3 rows (`0: beta`,
+    // `1: gamma`, `2: ins`), so row index 2 now holds the staged Insert.
+    // Because the row drawn at position 2 changed underneath the editor, it
+    // commits to its pinned base-row identity (`id=3`) and closes rather than
+    // staying drawn over `ins`, leaving the staged Insert (`4, ins`) untouched.
+    replace_focused_text(&mut win, "gamma_edited");
     win.app.chart_doc().hold_preview_reads(false);
     win.settle_reads();
-    replace_focused_text(&mut win, "gamma_edited");
-    win.key(egui::Key::Enter);
-    win.settle_reads();
     win.settle();
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_none()),
+        "inline editor must close when a preview refresh shifts another row into its position"
+    );
 
     let edits = win
         .app
@@ -1253,4 +1261,67 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
         Some("pending_row"),
         "refused Keep must preserve typed new-row fields"
     );
+
+    // Cancel the pending insert, arm `pending_patch_keep` while preview reads
+    // are held, then swap documents: a later `patch-rows` session reaching the
+    // same revision must not inherit the old armed keep.
+    win.click_text("Cancel");
+    win.settle();
+    win.app.chart_doc().hold_preview_reads(true);
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 1 });
+    win.settle();
+    win.click_text("Delete row");
+    win.settle();
+    let armed_rev = win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .map(|p| p.revision)
+        .expect("revision");
+    win.click_text("Keep edits");
+    assert!(
+        win.making().is_some(),
+        "Keep edits waits while preview reads are held"
+    );
+
+    let other_dir = win.dir().join("other_doc");
+    std::fs::create_dir_all(&other_dir).expect("create other doc dir");
+    let other_csv = other_dir.join("other.csv");
+    std::fs::write(&other_csv, "id,val\n10,x\n20,y\n30,z\n40,w\n50,v\n")
+        .expect("write other doc csv");
+    let old_hold = win.app.chart_doc().preview_hold();
+    let ctx = win.ctx.clone();
+    win.app.open_data_file(&ctx, &other_csv.to_string_lossy());
+    old_hold.store(false, std::sync::atomic::Ordering::SeqCst);
+    win.settle();
+    assert!(win.making().is_none(), "document swap clears open making");
+
+    // Start a new patch-rows session on the swapped document and advance it to
+    // the exact same `armed_rev`: it must stay open until Keep is clicked.
+    start_with_key(&mut win, "val");
+    for step in 0..armed_rev {
+        win.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+        });
+        win.run(Vec::new());
+        replace_focused_text(&mut win, &format!("v{step}"));
+        win.click_text("Apply");
+        win.settle_reads();
+        win.settle();
+    }
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .map(|p| p.revision),
+        Some(armed_rev)
+    );
+    assert!(
+        win.making().is_some(),
+        "new patch-rows session after document swap must not auto-keep from stale pending_patch_keep"
+    );
+    assert!(win.kept().is_empty());
 }

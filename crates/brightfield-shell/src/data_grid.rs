@@ -3749,6 +3749,7 @@ fn patch_grid_pass_values(
     if patch.mode != crate::operation_ui::patch_rows::PatchMode::Grid {
         return;
     }
+    let drawn_cursor_row = rows.cursor_row.clone();
     patch.sync_selected_cell(cursor, columns, rows.cursor_row);
     let mut just_opened = false;
     if let (Some(cell), Some(row_values)) = (drawn.double_clicked, rows.dbl_row) {
@@ -3756,9 +3757,16 @@ fn patch_grid_pass_values(
         cx.request_repaint();
         just_opened = true;
     }
-    let Some(inline_pos) = patch.inline_edit.as_ref().map(|i| GridCursor {
-        row: i.row,
-        col: i.col,
+    let Some((inline_pos, row_shifted)) = patch.inline_edit.as_ref().map(|i| {
+        let pos = GridCursor {
+            row: i.row,
+            col: i.col,
+        };
+        let shifted = !just_opened
+            && drawn_cursor_row
+                .as_ref()
+                .is_some_and(|drawn_row| drawn_row != &i.row_values);
+        (pos, shifted)
     }) else {
         patch.inline_was_focused = false;
         return;
@@ -3779,11 +3787,13 @@ fn patch_grid_pass_values(
         (Some(_), None) => true,
         (None, _) => false,
     };
-    if cursor != Some(inline_pos) || !visible {
-        // Cursor left the edited cell or the cell scrolled wholly out of its
-        // viewport clip: close the inline editor so a hidden widget does not
-        // capture Enter/Esc. Partly visible cells stay open and are clipped by
-        // `ui.set_clip_rect(clip)` inside the Area below.
+    if cursor != Some(inline_pos) || !visible || row_shifted {
+        // Cursor left the edited cell, the cell scrolled wholly out of its
+        // viewport clip, or a preview refresh moved a different row into this
+        // position: commit to the pinned row identity and close the inline
+        // editor so no hidden or mismatched widget stays drawn or captures
+        // Enter/Esc. Partly visible cells stay open and are clipped to
+        // `area_rect` in the grid's own layer (`ui.scope_builder` below).
         let prev_rev = patch.revision;
         patch.commit_inline_edit();
         if patch.revision != prev_rev {
