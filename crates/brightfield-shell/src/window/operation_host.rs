@@ -225,7 +225,7 @@ fn pick_keys_of(longname: &str) -> String {
 /// rows of an unrun step table when its non-typed grid preview was displaced,
 /// keeping DuckDB off the UI thread.
 struct ByExampleSampleRead {
-    rx: std::sync::mpsc::Receiver<crate::by_example::ByExampleSample>,
+    rx: std::sync::mpsc::Receiver<Result<crate::by_example::ByExampleSample, String>>,
     stop: std::sync::Arc<brightfield_engine::PreviewStop>,
 }
 
@@ -254,12 +254,12 @@ impl ByExampleSampleRead {
                 ) {
                     Ok(batches) => {
                         let page = crate::data_grid::page_of(&batches, &source.shown);
-                        crate::app::ChartDoc::sample_from_grid_page(
+                        Ok(crate::app::ChartDoc::sample_from_grid_page(
                             &page,
                             crate::by_example::MAX_SAMPLE_ROWS,
-                        )
+                        ))
                     }
-                    Err(_) => crate::by_example::ByExampleSample::default(),
+                    Err(err) => Err(err.to_string()),
                 };
                 let _ = tx.send(sample);
                 wake();
@@ -271,11 +271,11 @@ impl ByExampleSampleRead {
         self.stop.stop();
     }
 
-    fn poll(&self) -> Option<crate::by_example::ByExampleSample> {
+    fn poll(&self) -> Option<Result<crate::by_example::ByExampleSample, String>> {
         match self.rx.try_recv() {
             Ok(sample) => Some(sample),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(crate::by_example::ByExampleSample::default())
+                Some(Err("sample preview worker stopped unexpectedly".to_string()))
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
         }
@@ -1881,6 +1881,12 @@ impl MeridianApp {
                     ));
                 }
             }
+            if let Some(why) = &making.sample_error {
+                return Some(entry(
+                    format!("Could not sample {}: {why}", making.table),
+                    Tone::Warning,
+                ));
+            }
             return Some(entry(
                 "Derive column by example \u{b7} type desired output for sample rows".to_string(),
                 Tone::Neutral,
@@ -3350,16 +3356,26 @@ impl MeridianApp {
     /// Returns `true` when visible state changed.
     fn poll_by_example_reads(&mut self) -> bool {
         let mut updated = false;
-        if let Some(loaded) = self
+        if let Some(result) = self
             .operation
             .by_example_sample
             .as_ref()
             .and_then(ByExampleSampleRead::poll)
         {
             self.operation.by_example_sample = None;
-            let quoted = self.quoted_columns(&loaded.columns);
-            if let Some(m) = self.charts.doc.making_by_example_mut() {
-                m.apply_sample(loaded, quoted);
+            match result {
+                Ok(loaded) => {
+                    let quoted = self.quoted_columns(&loaded.columns);
+                    if let Some(m) = self.charts.doc.making_by_example_mut() {
+                        m.apply_sample(loaded, quoted);
+                    }
+                }
+                Err(why) => {
+                    if let Some(m) = self.charts.doc.making_by_example_mut() {
+                        m.sample_loading = false;
+                        m.sample_error = Some(why);
+                    }
+                }
             }
             updated = true;
         }

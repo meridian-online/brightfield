@@ -296,8 +296,9 @@ fn by_example_samples_step_table_when_opened_over_draft_on_step_grid() {
         win.grid_columns()
     );
 
-    // Open `split-column` over the unrun step's grid so its draft preview
-    // displaces the step's preview in `grid_preview`.
+    // Open `split-column` on column 0 (`town`) over the unrun step's grid so
+    // its draft preview displaces the step's preview in `grid_preview`, then
+    // place the cursor on `house_age` (a non-first column in the step table).
     win.focus_grid();
     win.app.chart_doc_mut().grid_cursor =
         Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
@@ -317,14 +318,23 @@ fn by_example_samples_step_table_when_opened_over_draft_on_step_grid() {
         win.settle();
     }
     win.settle_reads();
+    let split_cols = win.grid_columns();
     assert!(
-        win.grid_columns().iter().any(|c| c.starts_with("town_")),
-        "split-column preview adds split columns: {:?}",
-        win.grid_columns()
+        split_cols.iter().any(|c| c.starts_with("town_")),
+        "split-column preview adds split columns: {split_cols:?}"
     );
+    let house_age_col = split_cols
+        .iter()
+        .position(|c| c == "house_age")
+        .expect("house_age is in split preview");
+    win.app.chart_doc_mut().grid_cursor = Some(brightfield_shell::data_grid::GridCursor {
+        row: 0,
+        col: house_age_col,
+    });
+    win.settle();
 
-    // Opening derive-by-example now samples the step table (`town`) on a
-    // background worker, not the root table (`city`) or the displaced preview.
+    // Opening derive-by-example now samples the step table (`town`, `house_age`, ...)
+    // on a background worker and preserves the cursor column (`house_age`).
     win.press("shift-b");
     settle_by_example(&mut win);
     let making = win
@@ -332,6 +342,7 @@ fn by_example_samples_step_table_when_opened_over_draft_on_step_grid() {
         .making_by_example()
         .expect("derive-by-example opens on step grid");
     assert_eq!(making.table, step_name);
+    assert_eq!(making.primary_column.as_deref(), Some("house_age"));
     assert_eq!(
         making.columns,
         vec![

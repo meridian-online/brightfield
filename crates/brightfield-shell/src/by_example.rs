@@ -120,6 +120,8 @@ pub struct MakingByExample {
     pub preview_ready: bool,
     /// Whether sample rows for an unrun step are still loading on a worker.
     pub sample_loading: bool,
+    /// Reason sampling an unrun step failed, if the background read errored.
+    pub sample_error: Option<String>,
     /// Whether initial focus has been placed on the first example input.
     pub initial_focus_done: bool,
     /// Event raised on the last frame the form drew.
@@ -139,14 +141,18 @@ impl MakingByExample {
         primary_column: Option<String>,
         sample_rows: Vec<Vec<Option<String>>>,
     ) -> Self {
-        let primary = primary_column
-            .and_then(|cur| {
-                columns
-                    .iter()
-                    .find(|c| c.eq_ignore_ascii_case(&cur))
-                    .cloned()
-            })
-            .or_else(|| columns.first().cloned());
+        let primary = if columns.is_empty() {
+            primary_column
+        } else {
+            primary_column
+                .and_then(|cur| {
+                    columns
+                        .iter()
+                        .find(|c| c.eq_ignore_ascii_case(&cur))
+                        .cloned()
+                })
+                .or_else(|| columns.first().cloned())
+        };
         let rows = sample_rows
             .into_iter()
             .take(MAX_SAMPLE_ROWS)
@@ -172,6 +178,7 @@ impl MakingByExample {
             refusal: None,
             preview_ready: false,
             sample_loading: false,
+            sample_error: None,
             initial_focus_done: false,
             event: ByExampleEvent::None,
         }
@@ -181,6 +188,7 @@ impl MakingByExample {
     /// for an unrun step table completes.
     pub fn apply_sample(&mut self, sample: ByExampleSample, quoted: BTreeMap<String, String>) {
         self.sample_loading = false;
+        self.sample_error = None;
         if sample.columns.is_empty() {
             return;
         }
@@ -391,7 +399,7 @@ fn title_case_single(text: &str) -> String {
 }
 
 fn title_case_words(text: &str) -> String {
-    text.trim()
+    text.trim_matches(' ')
         .split(' ')
         .map(title_case_single)
         .collect::<Vec<_>>()
@@ -427,11 +435,11 @@ impl UnaryOp {
     fn eval(self, input: &str) -> String {
         match self {
             Self::Identity => input.to_string(),
-            Self::Trim => input.trim().to_string(),
+            Self::Trim => input.trim_matches(' ').to_string(),
             Self::Lower => input.to_lowercase(),
             Self::Upper => input.to_uppercase(),
-            Self::LowerTrim => input.trim().to_lowercase(),
-            Self::UpperTrim => input.trim().to_uppercase(),
+            Self::LowerTrim => input.trim_matches(' ').to_lowercase(),
+            Self::UpperTrim => input.trim_matches(' ').to_uppercase(),
             Self::Capitalise => title_case_single(input),
             Self::TitleCase => title_case_words(input),
         }
@@ -1027,7 +1035,7 @@ pub fn synthesize(
                         if inner_splits
                             .iter()
                             .zip(&targets)
-                            .all(|(parts, want)| parts[j - 1].trim() == *want)
+                            .all(|(parts, want)| parts[j - 1].trim_matches(' ') == *want)
                         {
                             let raw_nested =
                                 format!("string_split({raw_expr}, {})[{j}]", sql_str(&d2_s));
@@ -1077,7 +1085,7 @@ pub fn synthesize(
                         splits.iter().map(|p| p[part_idx - 1].to_string()).collect();
                     let trimmed_vals: Vec<String> = splits
                         .iter()
-                        .map(|p| p[part_idx - 1].trim().to_string())
+                        .map(|p| p[part_idx - 1].trim_matches(' ').to_string())
                         .collect();
                     let needs_trim = raw_vals != trimmed_vals;
                     let part_sql = if needs_trim {
@@ -1517,16 +1525,26 @@ pub fn draw_by_example_form(
                 .unwrap_or(0);
             let mut examples_edited = false;
             if making.rows.is_empty() {
-                let message = if making.sample_loading {
-                    "Loading sample rows\u{2026}"
-                } else {
-                    "No sample rows loaded yet."
-                };
-                ui.label(
-                    egui::RichText::new(message)
+                if let Some(why) = &making.sample_error {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Could not load sample rows: {why}. You can still edit SQL below."
+                        ))
                         .font(font.clone())
-                        .color(secondary),
-                );
+                        .color(chrome::tone_colour(Tone::Warning, mode)),
+                    );
+                } else {
+                    let message = if making.sample_loading {
+                        "Loading sample rows\u{2026}"
+                    } else {
+                        "No sample rows loaded yet."
+                    };
+                    ui.label(
+                        egui::RichText::new(message)
+                            .font(font.clone())
+                            .color(secondary),
+                    );
+                }
             } else {
                 egui::ScrollArea::vertical()
                     .id_salt("by-example-rows")
@@ -1924,5 +1942,22 @@ mod tests {
             );
             assert_eq!(constant[0].sql, want, "constant {raw}");
         }
+
+        // DuckDB `trim(x)` removes ASCII spaces only, so tab-padded samples
+        // must not propose `trim(city)`.
+        let tab_padded = synthesize(
+            &code_c,
+            &code_t,
+            &code_q,
+            Some("city"),
+            &[
+                row(&[Some("\tAlameda\t")], "Alameda"),
+                row(&[Some("Fresno\t")], "Fresno"),
+            ],
+        );
+        assert!(
+            tab_padded.iter().all(|cand| cand.sql != "trim(city)"),
+            "tab-padded samples must not propose DuckDB trim(city): {tab_padded:?}"
+        );
     }
 }

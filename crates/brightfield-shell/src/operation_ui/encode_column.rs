@@ -91,6 +91,7 @@ fn set_method(draft: &mut Draft, method: &str, b: &Begin<'_>) {
         }
         "label" => {
             draft.set("columns", String::new());
+            draft.set("into", String::new());
             draft.set("target", String::new());
             draft.set("prefix", String::new());
             draft.set("include_null", String::new());
@@ -101,6 +102,7 @@ fn set_method(draft: &mut Draft, method: &str, b: &Begin<'_>) {
         }
         "target" => {
             draft.set("columns", String::new());
+            draft.set("into", String::new());
             draft.set("categories", String::new());
             draft.set("prefix", String::new());
             draft.set("include_null", String::new());
