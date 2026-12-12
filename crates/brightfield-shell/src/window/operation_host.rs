@@ -2411,10 +2411,6 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
-    /// Draw frames' worth of the operation's reads until the draft as it
-    /// stands is answered or refused, for at most `patience`. Whether it
-    /// settled.
-    #[doc(hidden)]
     /// Propagate a freshly polled `DraftReads` answer or refusal onto the open
     /// making and `patch-rows` state. Called from both `poll` and
     /// `finish_operation_reads` so headless tests see the exact same state as a
@@ -2467,6 +2463,10 @@ impl MeridianApp {
         }
     }
 
+    /// Draw frames' worth of the operation's reads until the draft as it
+    /// stands is answered or refused, for at most `patience`. Whether it
+    /// settled.
+    #[doc(hidden)]
     pub fn finish_operation_reads(&mut self, patience: std::time::Duration) -> bool {
         let until = std::time::Instant::now() + patience;
         loop {
