@@ -40,7 +40,11 @@ fn looks_like_actual(name: &str) -> bool {
 
 fn looks_like_predicted(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.contains("pred") || lower.contains("score") || lower.contains("hat")
+    lower.contains("pred")
+        || lower.contains("score")
+        || lower == "yhat"
+        || lower == "y_hat"
+        || lower.ends_with("_hat")
 }
 
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
@@ -53,10 +57,13 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
             super::title("evaluate-model")
         ));
     }
+    // Exclude prediction-named columns from actual candidates so tables like
+    // `[predicted_label, actual_label]` do not swap roles
+    // (`predicted_label_and_chat_channel_do_not_swap_roles`).
     let actual = b
         .columns
         .iter()
-        .find(|c| looks_like_actual(c))
+        .find(|c| looks_like_actual(c) && !looks_like_predicted(c))
         .or_else(|| {
             b.column.and_then(|cur| {
                 b.columns
@@ -64,6 +71,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
                     .find(|c| c.eq_ignore_ascii_case(cur) && !looks_like_predicted(c))
             })
         })
+        .or_else(|| b.columns.iter().find(|c| !looks_like_predicted(c)))
         .unwrap_or(&b.columns[0])
         .clone();
     let predicted = b
@@ -318,5 +326,68 @@ mod tests {
         set_task(&mut draft, "regression");
         assert_eq!(draft.value("task"), Some("regression"));
         assert_eq!(draft.value("positive_label"), Some(""));
+    }
+
+    #[test]
+    fn predicted_label_and_chat_channel_do_not_swap_roles() {
+        let d = desc();
+        let q = |s: &str| s.to_string();
+
+        let cols: Vec<String> = ["predicted_label", "actual_label"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("scores"),
+            column: Some("predicted_label"),
+            columns: &cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins");
+        assert_eq!(draft.value("actual_column"), Some("actual_label"));
+        assert_eq!(draft.value("predicted_column"), Some("predicted_label"));
+
+        let chat_cols: Vec<String> = ["chat_channel", "what_if", "actual_y", "prediction"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("scores"),
+            column: Some("chat_channel"),
+            columns: &chat_cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins with chat_channel");
+        assert_eq!(draft.value("actual_column"), Some("actual_y"));
+        assert_eq!(draft.value("predicted_column"), Some("prediction"));
+
+        let hat_cols: Vec<String> = ["y_hat", "y"].iter().map(|c| (*c).to_string()).collect();
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("scores"),
+            column: None,
+            columns: &hat_cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins with y_hat");
+        assert_eq!(draft.value("actual_column"), Some("y"));
+        assert_eq!(draft.value("predicted_column"), Some("y_hat"));
     }
 }

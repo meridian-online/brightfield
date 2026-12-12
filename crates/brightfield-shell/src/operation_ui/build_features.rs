@@ -12,8 +12,8 @@ use meridian_design::spacing;
 
 use super::form::{
     caption, choice_row, column_checklist, column_single_select, format_column_list,
-    is_numeric_column, note, parse_column_list, scroll_form, stepped_int_field, text_field,
-    toggle_in_pick_order, SteppedIntField,
+    is_numeric_column, is_temporal_column, note, parse_column_list, scroll_form, stepped_int_field,
+    text_field, toggle_in_pick_order, SteppedIntField,
 };
 use super::{
     Begin, By, Draft, FormCx, FormEvent, HeaderPart, Keeps, NameRule, OperationUi, Stage, Start,
@@ -67,6 +67,26 @@ pub const WINDOWS_FIELD: &str = "build-features-windows";
 
 /// The id of the form's `buckets` stepped integer field.
 pub const BUCKETS_FIELD: &str = "build-features-buckets";
+
+fn looks_like_time(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("date")
+        || lower.contains("time")
+        || lower.ends_with("_at")
+        || lower == "day"
+        || lower == "month"
+        || lower == "year"
+        || lower == "period"
+}
+
+fn default_order_column<'a>(b: &'a Begin<'_>) -> Option<&'a str> {
+    b.columns
+        .iter()
+        .find(|c| is_temporal_column(b, c))
+        .or_else(|| b.columns.iter().find(|c| looks_like_time(c)))
+        .or_else(|| b.columns.first())
+        .map(String::as_str)
+}
 
 fn default_numeric_column(b: &Begin<'_>) -> Option<String> {
     if let Some(cur) = b.column {
@@ -252,7 +272,7 @@ fn set_mode(draft: &mut Draft, mode: &str, b: &Begin<'_>) {
                 }
             }
             if draft.value("order_by").is_none_or(|v| v.trim().is_empty()) {
-                if let Some(col) = b.columns.first() {
+                if let Some(col) = default_order_column(b) {
                     draft.set("order_by", (b.quote)(col));
                 }
             }
@@ -721,5 +741,49 @@ mod tests {
         set_mode(&mut draft, "weight_rows", &b);
         assert_eq!(draft.value("buckets"), Some(""));
         assert_eq!(draft.value("column"), Some("house_age"));
+    }
+
+    #[test]
+    fn lag_roll_seeds_order_by_from_temporal_column_ahead_of_first_column() {
+        let cols: Vec<String> = ["id", "obs_date", "amount"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts = vec![
+            test_fact("id", "BIGINT"),
+            test_fact("obs_date", "DATE"),
+            test_fact("amount", "DOUBLE"),
+        ];
+        let d = desc();
+        let q = |s: &str| s.to_string();
+        let b = Begin {
+            start: Start::Cell,
+            table: Some("sales"),
+            column: Some("amount"),
+            columns: &cols,
+            facts: &facts,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        };
+        let mut draft = begin(&b).expect("begins");
+        set_mode(&mut draft, "lag_roll", &b);
+        assert_eq!(draft.value("order_by"), Some("obs_date"));
+
+        // Falls back to a time-like name when no column has temporal storage.
+        let text_facts = vec![
+            test_fact("id", "BIGINT"),
+            test_fact("obs_date", "VARCHAR"),
+            test_fact("amount", "DOUBLE"),
+        ];
+        let b_text = Begin {
+            facts: &text_facts,
+            ..b
+        };
+        let mut draft = begin(&b_text).expect("begins with varchar date");
+        set_mode(&mut draft, "lag_roll", &b_text);
+        assert_eq!(draft.value("order_by"), Some("obs_date"));
     }
 }
