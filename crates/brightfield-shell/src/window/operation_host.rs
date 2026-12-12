@@ -221,6 +221,67 @@ fn pick_keys_of(longname: &str) -> String {
         .join("/")
 }
 
+/// One-shot background read sampling up to [`crate::by_example::MAX_SAMPLE_ROWS`]
+/// rows of an unrun step table when its non-typed grid preview was displaced,
+/// keeping DuckDB off the UI thread.
+struct ByExampleSampleRead {
+    rx: std::sync::mpsc::Receiver<Result<crate::by_example::ByExampleSample, String>>,
+    stop: std::sync::Arc<brightfield_engine::PreviewStop>,
+}
+
+impl ByExampleSampleRead {
+    fn start(
+        source: crate::typed_sql::TypedSource,
+        table: String,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(brightfield_engine::PreviewStop::default());
+        let worker_stop = std::sync::Arc::clone(&stop);
+        let _ = std::thread::Builder::new()
+            .name("by-example-sample".into())
+            .spawn(move || {
+                let chain = source.chain_reading(std::slice::from_ref(&table));
+                let (root, chain) = source.read_over(chain);
+                let bounds = brightfield_engine::PreviewBounds::new(&worker_stop);
+                let sample = match brightfield_engine::preview_first_page_stoppable(
+                    &source.data,
+                    source.reader,
+                    &root,
+                    &chain,
+                    crate::by_example::MAX_SAMPLE_ROWS as u64,
+                    bounds,
+                ) {
+                    Ok(batches) => {
+                        let page = crate::data_grid::page_of(&batches, &source.shown);
+                        Ok(crate::app::ChartDoc::sample_from_grid_page(
+                            &page,
+                            crate::by_example::MAX_SAMPLE_ROWS,
+                        ))
+                    }
+                    Err(err) => Err(err.to_string()),
+                };
+                let _ = tx.send(sample);
+                wake();
+            });
+        Self { rx, stop }
+    }
+
+    fn stop(&self) {
+        self.stop.stop();
+    }
+
+    fn poll(&self) -> Option<Result<crate::by_example::ByExampleSample, String>> {
+        match self.rx.try_recv() {
+            Ok(sample) => Some(sample),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("sample preview worker stopped unexpectedly".to_string()))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        }
+    }
+}
+
 /// What the window holds of an operation being made, beside the draft on the
 /// document: its reads, and what of them the grid has been handed.
 pub(super) struct OperationHost {
@@ -256,6 +317,17 @@ pub(super) struct OperationHost {
     check_answers: u64,
     /// What the canvas held when the check form opened: dropping it if the grid leaves.
     check_began_over: Option<CanvasHolds>,
+    /// Live `derive-column` preview evaluator for the open derive-by-example form.
+    by_example_reads: Option<DraftReads>,
+    /// Optional one-shot background sampler for an unrun step table whose
+    /// non-typed preview was displaced before `derive-by-example` opened.
+    by_example_sample: Option<ByExampleSampleRead>,
+    /// Last derive-by-example preview pushed to the grid: `(step_name, faded, answer_seq)`.
+    by_example_in_grid: Option<(String, bool, u64)>,
+    /// How many times the derive-by-example preview answers have changed.
+    by_example_answers: u64,
+    /// What the canvas held when the derive-by-example form opened.
+    by_example_began_over: Option<CanvasHolds>,
     /// Upstream tables currently loaded in [`Self::reads`] for a `patch-rows`
     /// draft, so switching to an existing patch table reopens the warm
     /// connection over both tables.
@@ -292,6 +364,11 @@ impl OperationHost {
             check_in_grid: None,
             check_answers: 0,
             check_began_over: None,
+            by_example_reads: None,
+            by_example_sample: None,
+            by_example_in_grid: None,
+            by_example_answers: 0,
+            by_example_began_over: None,
             patch_reads_tables: Vec::new(),
             pending_patch_keep: None,
             pending_patch_save: false,
@@ -324,6 +401,20 @@ impl OperationHost {
         self.check_began_over = None;
     }
 
+    /// Clear derive-by-example preview state and stop its workers without blocking.
+    pub(super) fn clear_by_example_state(&mut self) {
+        if let Some(reads) = &mut self.by_example_reads {
+            reads.stop();
+        }
+        if let Some(sample) = &self.by_example_sample {
+            sample.stop();
+        }
+        self.by_example_reads = None;
+        self.by_example_sample = None;
+        self.by_example_in_grid = None;
+        self.by_example_began_over = None;
+    }
+
     /// Signal every preview worker under this host to stop without waiting, so
     /// teardown unblocks siblings waiting behind the shared preview gate.
     pub(super) fn stop_preview_workers(&mut self) {
@@ -335,6 +426,12 @@ impl OperationHost {
         }
         if let Some(check) = &mut self.check_reads {
             check.stop();
+        }
+        if let Some(by_example) = &mut self.by_example_reads {
+            by_example.stop();
+        }
+        if let Some(sample) = &self.by_example_sample {
+            sample.stop();
         }
     }
 }
@@ -604,10 +701,11 @@ impl MeridianApp {
             self.open_sources_browser(ctx);
             return matches!(self.overlay, Some(super::Overlay::SourcesBrowser(_)));
         }
-        // One operation or check form is made at a time; starting another drops the first,
-        // and an ask the spine has open for one.
+        // One operation, check, or derive-by-example form is made at a time;
+        // starting another drops the first and any open spine pick.
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
         self.end_pick(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
@@ -1292,6 +1390,17 @@ impl MeridianApp {
             }
             return;
         }
+        if self.charts.doc.making_by_example().is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drop_by_example_form(ctx);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                self.keep_by_example_form(ctx);
+                return;
+            }
+            return;
+        }
         if self.charts.doc.making().is_none() {
             return;
         }
@@ -1441,6 +1550,7 @@ impl MeridianApp {
     pub(super) fn operation_frame(&mut self, ctx: &egui::Context) {
         self.spine_pick_frame(ctx);
         self.check_frame(ctx);
+        self.by_example_frame(ctx);
         // A grid copy that could not be written is tried again by a later frame, which is
         // asked for here: a window nobody touches draws none.
         if let Some(due) = self.operation.copy_due.take() {
@@ -1688,6 +1798,13 @@ impl MeridianApp {
                 .as_ref()
                 .map(|(name, ..)| name.clone());
         }
+        if self.charts.doc.making_by_example().is_some() {
+            return self
+                .operation
+                .by_example_in_grid
+                .as_ref()
+                .map(|(name, ..)| name.clone());
+        }
         self.charts.doc.making()?;
         self.operation
             .in_grid
@@ -1700,6 +1817,11 @@ impl MeridianApp {
     pub(super) fn making_sql(&self) -> Option<(String, String)> {
         if let Some(making) = self.charts.doc.making_check() {
             return Some((making.draft.name.clone(), making.draft.sql.clone()));
+        }
+        if let Some(making) = self.charts.doc.making_by_example() {
+            let _ = making.derive_draft()?;
+            let shown = self.operation.by_example_reads.as_ref()?.shown()?;
+            return Some((shown.name.clone(), shown.model.model.clone()));
         }
         self.charts.doc.making()?;
         let shown = self.operation.reads.as_ref()?.shown()?;
@@ -1735,6 +1857,39 @@ impl MeridianApp {
             return Some(entry(
                 format!("check {} \u{b7} {verdict}", making.draft.name),
                 tone,
+            ));
+        }
+        if let Some(making) = self.charts.doc.making_by_example() {
+            if let Some(why) = &making.refusal {
+                return Some(entry(why.clone(), Tone::Warning));
+            }
+            if making.derive_draft().is_some() {
+                if let Some(answer) = self
+                    .operation
+                    .by_example_reads
+                    .as_ref()
+                    .and_then(DraftReads::current)
+                {
+                    return Some(entry(
+                        format!(
+                            "derive-column on {} \u{b7} {} \u{2192} {} rows",
+                            making.table,
+                            crate::column_header::thousands(answer.rows_in),
+                            crate::column_header::thousands(answer.rows)
+                        ),
+                        Tone::Neutral,
+                    ));
+                }
+            }
+            if let Some(why) = &making.sample_error {
+                return Some(entry(
+                    format!("Could not sample {}: {why}", making.table),
+                    Tone::Warning,
+                ));
+            }
+            return Some(entry(
+                "Derive column by example \u{b7} type desired output for sample rows".to_string(),
+                Tone::Neutral,
             ));
         }
         let making = self.charts.doc.making()?;
@@ -2536,6 +2691,7 @@ impl MeridianApp {
     pub fn start_check_form(&mut self, ctx: &egui::Context) -> bool {
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
         self.end_pick(ctx);
 
         let cx = self.operation_context();
@@ -3040,6 +3196,364 @@ impl MeridianApp {
                 .check_reads
                 .as_ref()
                 .is_none_or(crate::check_form::CheckReads::settled);
+            if settled {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The open derive-by-example form, if any.
+    #[must_use]
+    pub fn making_by_example(&self) -> Option<&crate::by_example::MakingByExample> {
+        self.charts.doc.making_by_example()
+    }
+
+    /// Mutable access to the open derive-by-example form, if any.
+    pub fn making_by_example_mut(&mut self) -> Option<&mut crate::by_example::MakingByExample> {
+        self.charts.doc.making_by_example_mut()
+    }
+
+    /// **Open the derive-by-example form in the inspector's Operation section**
+    /// for the table in front in the grid. Answers whether it opened; when it
+    /// could not, [`Self::operation_said`] holds the unmet-need sentence.
+    pub fn start_by_example_form(&mut self, ctx: &egui::Context) -> bool {
+        self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
+        self.end_pick(ctx);
+
+        let cx = self.operation_context();
+        let situation = self.situation_of(&cx, None);
+        if let Some(verb) = brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == crate::by_example::DERIVE_BY_EXAMPLE_VERB)
+        {
+            if let Availability::Missing(why) = operation_ui::verb_availability(verb, &situation) {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        }
+        let Some(front) = cx.in_front.clone() else {
+            self.say_operation(
+                ctx,
+                "Derive column by example needs a table's rows in the grid.".to_string(),
+            );
+            return false;
+        };
+        let Some(source) = self.typed_source(None) else {
+            self.say_operation(
+                ctx,
+                "Derive column by example needs a Protocol to record into.".to_string(),
+            );
+            return false;
+        };
+        let sample = self.charts.doc.sample_rows_for_by_example(
+            &front.table,
+            front.loaded,
+            crate::by_example::MAX_SAMPLE_ROWS,
+        );
+        // When opening over an unrun step whose non-typed preview was displaced
+        // by another form's draft preview, sample its rows on a background
+        // worker rather than blocking the UI thread or falling back to root.
+        let async_sample = sample.columns.is_empty() && !front.loaded;
+        let (columns, column_types) = if async_sample {
+            (Vec::new(), Vec::new())
+        } else if sample.columns.is_empty() {
+            let types = front
+                .columns
+                .iter()
+                .map(|c| {
+                    front
+                        .facts
+                        .iter()
+                        .find(|f| f.column.eq_ignore_ascii_case(c))
+                        .map(|f| f.storage.clone())
+                })
+                .collect();
+            (front.columns, types)
+        } else {
+            let types = sample
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(idx, c)| {
+                    sample.column_types.get(idx).cloned().flatten().or_else(|| {
+                        front
+                            .facts
+                            .iter()
+                            .find(|f| f.column.eq_ignore_ascii_case(c))
+                            .map(|f| f.storage.clone())
+                    })
+                })
+                .collect();
+            (sample.columns, types)
+        };
+        let quoted = self.quoted_columns(&columns);
+        let mut making = crate::by_example::MakingByExample::begin(
+            front.table.clone(),
+            columns,
+            column_types,
+            quoted,
+            front.cursor_column,
+            sample.rows,
+        );
+        if async_sample {
+            making.sample_loading = true;
+            let sample_wake = ctx.clone();
+            self.operation.by_example_sample = Some(ByExampleSampleRead::start(
+                source.clone(),
+                front.table.clone(),
+                move || sample_wake.request_repaint(),
+            ));
+        }
+        let wake = ctx.clone();
+        self.operation.by_example_reads = Some(DraftReads::start_behind(
+            source,
+            vec![front.table],
+            self.charts.doc.preview_hooks().clone(),
+            move || wake.request_repaint(),
+        ));
+        self.operation.by_example_in_grid = None;
+        self.operation.by_example_began_over = Some(self.canvas_holds().clone());
+        self.charts.doc.set_making_by_example(making);
+        self.open_rail_on_form();
+        ctx.request_repaint();
+        true
+    }
+
+    /// Close the derive-by-example form without keeping a step and restore the
+    /// grid and rail.
+    pub fn drop_by_example_form(&mut self, ctx: &egui::Context) {
+        if self.charts.doc.take_making_by_example().is_none() {
+            return;
+        }
+        self.operation.clear_by_example_state();
+        self.typed_in_grid = None;
+        self.restore_rail_after_ask();
+        ctx.request_repaint();
+    }
+
+    /// Step name for a derive-by-example `derive-column` draft, matching
+    /// `derive-column`'s `<table>_with_<column>` naming rule.
+    fn by_example_step_name(&self, making: &crate::by_example::MakingByExample) -> String {
+        let taken = self.taken_step_names();
+        let col = making.column_name.trim();
+        crate::generated::effect_step_name(
+            "with",
+            Some(&making.table),
+            (!col.is_empty()).then_some(col),
+            false,
+            &taken,
+        )
+    }
+
+    /// Submit the open derive-by-example expression to `DraftReads`, drain any
+    /// pending background sample read, and refresh refusal/readiness state.
+    /// Returns `true` when visible state changed.
+    fn poll_by_example_reads(&mut self) -> bool {
+        let mut updated = false;
+        if let Some(result) = self
+            .operation
+            .by_example_sample
+            .as_ref()
+            .and_then(ByExampleSampleRead::poll)
+        {
+            self.operation.by_example_sample = None;
+            match result {
+                Ok(loaded) => {
+                    let quoted = self.quoted_columns(&loaded.columns);
+                    if let Some(m) = self.charts.doc.making_by_example_mut() {
+                        m.apply_sample(loaded, quoted);
+                    }
+                }
+                Err(why) => {
+                    if let Some(m) = self.charts.doc.making_by_example_mut() {
+                        m.sample_loading = false;
+                        m.sample_error = Some(why);
+                    }
+                }
+            }
+            updated = true;
+        }
+        let Some(making) = self.charts.doc.making_by_example().cloned() else {
+            return updated;
+        };
+        let step_name = self.by_example_step_name(&making);
+        let Some(reads) = &mut self.operation.by_example_reads else {
+            return updated;
+        };
+        if let Some(draft) = making.derive_draft() {
+            reads.edit(&step_name, draft.request());
+            let polled = reads.poll();
+            if polled {
+                self.operation.by_example_answers += 1;
+                updated = true;
+            }
+            let refusal = reads.refusal().map(str::to_string);
+            let ready = reads.current().is_some();
+            if let Some(m) = self.charts.doc.making_by_example_mut() {
+                if m.refusal != refusal || m.preview_ready != ready {
+                    m.refusal = refusal;
+                    m.preview_ready = ready;
+                    updated = true;
+                }
+            }
+            return updated;
+        }
+        let had_preview = self.operation.by_example_in_grid.take().is_some();
+        if had_preview {
+            self.typed_in_grid = None;
+            updated = true;
+        }
+        if let Some(m) = self.charts.doc.making_by_example_mut() {
+            if m.refusal.is_some() || m.preview_ready {
+                m.refusal = None;
+                m.preview_ready = false;
+                updated = true;
+            }
+        }
+        let _ = reads.poll();
+        updated
+    }
+
+    /// Validate and keep the open derive-by-example expression as an unsaved
+    /// `derive-column` step. Returns `true` if kept; otherwise leaves the form
+    /// open with the reason on the status band.
+    pub fn keep_by_example_form(&mut self, ctx: &egui::Context) -> bool {
+        if self.poll_by_example_reads() {
+            ctx.request_repaint();
+        }
+        let Some(making) = self.charts.doc.making_by_example().cloned() else {
+            return false;
+        };
+        if making.column_name.trim().is_empty() {
+            self.say_operation(
+                ctx,
+                "Derive column by example needs a column name.".to_string(),
+            );
+            return false;
+        }
+        let Some(draft) = making.derive_draft() else {
+            self.say_operation(
+                ctx,
+                "Derive column by example needs an expression: type an example first.".to_string(),
+            );
+            return false;
+        };
+        let expected_request = draft.request();
+        let Some(reads) = &self.operation.by_example_reads else {
+            return false;
+        };
+        let Some(answer) = reads
+            .current()
+            .filter(|a| a.request == expected_request)
+            .cloned()
+        else {
+            let why = reads.refusal().map_or_else(
+                || "Still previewing the expression: try again once it finishes.".to_string(),
+                str::to_string,
+            );
+            self.say_operation(ctx, why);
+            return false;
+        };
+        if self.keep_draft(ctx, answer.name.clone(), answer.request, answer.model.model) {
+            self.drop_by_example_form(ctx);
+            self.say_operation(
+                ctx,
+                format!("Kept {} \u{b7} Save (\u{2318}S) to record", answer.name),
+            );
+            return true;
+        }
+        false
+    }
+
+    /// Drive the open derive-by-example form each frame: take form button
+    /// events, drop if the canvas moved away from its grid, send edits to
+    /// `DraftReads`, and push live preview pages to the grid.
+    fn by_example_frame(&mut self, ctx: &egui::Context) {
+        let asked = self.charts.doc.making_by_example_mut().map(|making| {
+            std::mem::replace(&mut making.event, crate::by_example::ByExampleEvent::None)
+        });
+        match asked {
+            Some(crate::by_example::ByExampleEvent::Keep) => {
+                self.keep_by_example_form(ctx);
+                return;
+            }
+            Some(crate::by_example::ByExampleEvent::Cancel) => {
+                self.drop_by_example_form(ctx);
+                return;
+            }
+            _ => {}
+        }
+        if self.charts.doc.making_by_example().is_some() {
+            let moved = self.operation.by_example_began_over.as_ref() != Some(self.canvas_holds())
+                || self.graph_on_canvas()
+                || self.charts.doc.foot_asking().is_some();
+            if moved {
+                self.drop_by_example_form(ctx);
+                return;
+            }
+        }
+        if self.charts.doc.making_by_example().is_none() {
+            self.operation.by_example_reads = None;
+            return;
+        }
+        if self.poll_by_example_reads() {
+            ctx.request_repaint();
+        }
+        let has_draft = self
+            .charts
+            .doc
+            .making_by_example()
+            .is_some_and(|m| m.derive_draft().is_some());
+        if has_draft {
+            if let Some(reads) = &self.operation.by_example_reads {
+                if let Some(shown) = reads.shown() {
+                    let stamp = (
+                        shown.name.clone(),
+                        reads.faded(),
+                        self.operation.by_example_answers,
+                    );
+                    if self.operation.by_example_in_grid.as_ref() != Some(&stamp) {
+                        let preview = crate::data_grid::GridPreview::of_draft(
+                            shown.name.clone(),
+                            shown.page.clone(),
+                            shown.missing.clone(),
+                            reads.faded(),
+                        );
+                        self.charts.doc.show_typed_preview(preview);
+                        self.typed_in_grid = Some(format!("operation {}", shown.name));
+                        self.operation.by_example_in_grid = Some(stamp);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        } else if self.operation.by_example_in_grid.take().is_some() {
+            self.typed_in_grid = None;
+            ctx.request_repaint();
+        }
+    }
+
+    /// Wait until the derive-by-example form's preview worker settles on the
+    /// latest proposed `derive-column` expression.
+    #[doc(hidden)]
+    pub fn finish_by_example_reads(&mut self, patience: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + patience;
+        loop {
+            if self.charts.doc.making_by_example().is_none() {
+                return true;
+            }
+            let _ = self.poll_by_example_reads();
+            let settled = self.operation.by_example_sample.is_none()
+                && self
+                    .operation
+                    .by_example_reads
+                    .as_ref()
+                    .is_none_or(DraftReads::settled);
             if settled {
                 return true;
             }

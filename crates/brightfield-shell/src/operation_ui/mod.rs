@@ -37,10 +37,12 @@ use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
 pub mod cast_column;
+pub mod cluster_values;
 pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
+pub mod encode_column;
 pub mod expand_rows;
 pub mod fill_nulls;
 pub mod fill_rows;
@@ -50,18 +52,24 @@ pub mod header;
 pub mod hide_column;
 pub mod join_tables;
 pub mod limit_rows;
+pub mod map_schema;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
 pub mod patch_rows;
 pub mod pivot_table;
+pub mod promote_headers;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
+pub mod reorder_columns;
 pub mod rollup_rows;
 pub mod sample_rows;
+pub mod scale_column;
 mod scan;
+pub mod set_column_metadata;
 pub mod sort_rows;
+pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
 pub mod transpose_table;
@@ -536,14 +544,14 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("normalise-table", normalise_table::ui),
     ("split-table", split_table::ui),
     ("correlate-columns", correlate_columns::ui),
-    ("reorder-columns", unbuilt),
-    ("split-column", unbuilt),
-    ("promote-headers", unbuilt),
-    ("set-column-metadata", unbuilt),
-    ("encode-column", unbuilt),
-    ("scale-column", unbuilt),
-    ("map-schema", unbuilt),
-    ("cluster-values", unbuilt),
+    ("reorder-columns", reorder_columns::ui),
+    ("split-column", split_column::ui),
+    ("promote-headers", promote_headers::ui),
+    ("set-column-metadata", set_column_metadata::ui),
+    ("encode-column", encode_column::ui),
+    ("scale-column", scale_column::ui),
+    ("map-schema", map_schema::ui),
+    ("cluster-values", cluster_values::ui),
     ("find-similar", unbuilt),
     ("find-outliers", unbuilt),
     ("find-itemsets", unbuilt),

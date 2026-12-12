@@ -199,6 +199,7 @@ Under the table sits a band with a `where` field and an `order by` field. A key 
 | `keep-selection-as-filter` | `shift-w` | 4 / 5 / 3 | `shift-w` = promote the current brushed selection into the grid's `where` filter (pairs with `w` for where) |
 | `sort-rows-at-cursor` | `o` | 3 / 5 / 3 | `o` = order by, the clause the field writes; `w` beside it for where |
 | `add-check` | `shift-c` | 2 / 4 / 2 | `C` = check; bare `c` is free and Workspace `shift-c` is `change-join-keys` in its own context |
+| `derive-by-example` | `shift-b` | 2 / 5 / 3 | `B` = by example; proposes a `derive-column` SQL expression from typed examples |
 
 ### The operations started from the grid's cursor — arc's operations on the cursor's column
 
@@ -229,6 +230,14 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `fill-rows` | `shift-d` | 2 / 4 / 2 | `D` = fill down; `f` is `fill-nulls`, `shift-f` is `summarise-rows`, and "Fill down or up" on a header's menu does the same |
 | `expand-rows` | `shift-v` | 2 / 3 / 2 | `V` = vertical expand into rows; `shift-e` is `patch-rows`, `shift-x` is `transpose-table`, and "Split a list into rows" on a header's menu does the same |
 | `patch-rows` | `shift-e` | 2 / 5 / 3 | `E` = edit cells by hand; shifted to stay beside the grid operation family, and "Edit cells by hand" on a header's menu does the same |
+| `reorder-columns` | `shift-q` | 2 / 3 / 2 | `Q` = sequence columns; bare `q` is Workspace pop-out in its own context, and "Reorder columns" on a header's menu does the same |
+| `split-column` | `s` | 2 / 4 / 2 | `s` = split a column, paired with `shift-s` (`split-table`); bare `s` refuses a held Shift, and "Split a column" on a header's menu does the same |
+| `promote-headers` | `shift-h` | 2 / 5 / 2 | `H` = headers; bare `h` moves the cursor left, and "Promote a row to headers" on a header's menu does the same |
+| `set-column-metadata` | `i` | 2 / 4 / 2 | `i` = info and metadata for a column, paired with `shift-i` (`number-rows`); bare `i` refuses a held Shift, and "Set column metadata or role" on a header's menu does the same |
+| `encode-column` | `e` | 2 / 5 / 2 | `e` = encode categories, paired with `shift-e` (`patch-rows`); bare `e` refuses a held Shift, and "Encode categories as numbers" on a header's menu does the same |
+| `scale-column` | `shift-z` | 2 / 4 / 2 | `Z` = z-score and numeric scaling, and "Rescale a number column" on a header's menu does the same |
+| `map-schema` | `m` | 2 / 3 / 2 | `m` = map schema, paired with `shift-m` (`unpivot-table`); bare `m` refuses a held Shift, and "Fit columns to a layout" on a header's menu does the same |
+| `cluster-values` | `v` | 2 / 4 / 2 | `v` = cluster values, paired with `shift-v` (`expand-rows`); bare `v` refuses a held Shift, and "Merge near-duplicate values" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

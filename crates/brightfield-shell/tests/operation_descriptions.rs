@@ -401,6 +401,65 @@ fn each_value_has_the_shape_arc_gives_it() {
         .expect("patch role");
     assert!(patch_role.required && !patch_role.list, "{patch_role:?}");
     assert_eq!(patch_role.kind, "table");
+
+    // Parameter shapes for the 8 column-shaping operations.
+    let column_ops = [
+        ("reorder-columns", "columns", Columns, true),
+        ("reorder-columns", "keep_others", Text, false),
+        ("split-column", "column", Column, true),
+        ("split-column", "into", Columns, true),
+        ("split-column", "delimiter", Text, false),
+        ("split-column", "widths", Text, false),
+        ("split-column", "starts", Text, false),
+        ("split-column", "keep_source", Text, false),
+        (
+            "promote-headers",
+            "row",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("set-column-metadata", "column", Column, false),
+        ("set-column-metadata", "description", Text, false),
+        ("set-column-metadata", "format", Text, false),
+        ("set-column-metadata", "unit", Text, false),
+        ("set-column-metadata", "columns", Text, false),
+        ("encode-column", "column", Column, false),
+        ("encode-column", "columns", Columns, false),
+        ("encode-column", "into", Column, false),
+        ("encode-column", "target", Column, false),
+        ("encode-column", "categories", Text, false),
+        ("encode-column", "prefix", Text, false),
+        ("encode-column", "include_null", Text, false),
+        ("encode-column", "keep_source", Text, false),
+        ("scale-column", "column", Column, true),
+        ("scale-column", "into", Column, false),
+        ("scale-column", "partition_by", Sql(Partition), false),
+        ("scale-column", "min", Text, false),
+        ("scale-column", "max", Text, false),
+        ("map-schema", "mapping", Text, true),
+        ("map-schema", "try_cast", Text, false),
+        ("map-schema", "keep_unmapped", Text, false),
+        ("cluster-values", "column", Column, true),
+        (
+            "cluster-values",
+            "max_distance",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(5),
+            },
+            false,
+        ),
+        ("cluster-values", "into", Column, false),
+    ];
+    for (long_name, key, shape, required) in column_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
 }
 
 #[test]

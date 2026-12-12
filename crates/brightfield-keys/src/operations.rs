@@ -421,6 +421,118 @@ fn correlate_columns() -> VerbEntry {
     )
 }
 
+// ---- reorder-columns ----
+const REORDER_COLUMNS_BUILT: bool = true;
+fn reorder_columns() -> VerbEntry {
+    entry(
+        "reorder-columns",
+        "Reorder columns",
+        NEEDS_TABLE,
+        "shift-q",
+        "Put chosen columns first in the order named, keeping or dropping the rest",
+        (2, 3, 2),
+        "Q = sequence columns; bare q is Workspace pop-out in its own context",
+    )
+}
+
+// ---- split-column ----
+const SPLIT_COLUMN_BUILT: bool = true;
+fn split_column() -> VerbEntry {
+    entry(
+        "split-column",
+        "Split a column",
+        NEEDS_COLUMN,
+        "s",
+        "Split the cursor's column into several columns by delimiter, position, or list",
+        (2, 4, 2),
+        "s = split a column, paired with shift-s (split-table)",
+    )
+}
+
+// ---- promote-headers ----
+const PROMOTE_HEADERS_BUILT: bool = true;
+fn promote_headers() -> VerbEntry {
+    entry(
+        "promote-headers",
+        "Promote a row to headers",
+        NEEDS_TABLE,
+        "shift-h",
+        "Promote a data row to column headers, demote headers into a row, or clean column names",
+        (2, 5, 2),
+        "H = headers; bare h moves the cursor left",
+    )
+}
+
+// ---- set-column-metadata ----
+const SET_COLUMN_METADATA_BUILT: bool = true;
+fn set_column_metadata() -> VerbEntry {
+    entry(
+        "set-column-metadata",
+        "Set column metadata or role",
+        NEEDS_COLUMN,
+        "i",
+        "Attach an analytical role, description, display format, or unit to the cursor's column",
+        (2, 4, 2),
+        "i = info and metadata for a column, paired with shift-i (number-rows)",
+    )
+}
+
+// ---- encode-column ----
+const ENCODE_COLUMN_BUILT: bool = true;
+fn encode_column() -> VerbEntry {
+    entry(
+        "encode-column",
+        "Encode categories as numbers",
+        NEEDS_COLUMN,
+        "e",
+        "Turn categorical values into 0/1 indicators, integer codes, or target means, or collapse indicators",
+        (2, 5, 2),
+        "e = encode categories, paired with shift-e (patch-rows)",
+    )
+}
+
+// ---- scale-column ----
+const SCALE_COLUMN_BUILT: bool = true;
+fn scale_column() -> VerbEntry {
+    entry(
+        "scale-column",
+        "Rescale a number column",
+        NEEDS_COLUMN,
+        "shift-z",
+        "Rescale a numeric column by z-score, min-max range, robust IQR, or logarithm",
+        (2, 4, 2),
+        "Z = z-score and numeric scaling",
+    )
+}
+
+// ---- map-schema ----
+const MAP_SCHEMA_BUILT: bool = true;
+fn map_schema() -> VerbEntry {
+    entry(
+        "map-schema",
+        "Fit columns to a layout",
+        NEEDS_TABLE,
+        "m",
+        "Map, rename, cast, and fill columns so a table fits a target schema",
+        (2, 3, 2),
+        "m = map schema, paired with shift-m (unpivot-table)",
+    )
+}
+
+// ---- cluster-values ----
+const CLUSTER_VALUES_BUILT: bool = true;
+fn cluster_values() -> VerbEntry {
+    entry(
+        "cluster-values",
+        "Merge near-duplicate values",
+        NEEDS_COLUMN,
+        "v",
+        "Group near-duplicate text values by fingerprint, Soundex, or edit distance",
+        (2, 4, 2),
+        "v = cluster values, paired with shift-v (expand-rows)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -450,6 +562,14 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (NORMALISE_TABLE_BUILT, normalise_table()),
         (SPLIT_TABLE_BUILT, split_table()),
         (CORRELATE_COLUMNS_BUILT, correlate_columns()),
+        (REORDER_COLUMNS_BUILT, reorder_columns()),
+        (SPLIT_COLUMN_BUILT, split_column()),
+        (PROMOTE_HEADERS_BUILT, promote_headers()),
+        (SET_COLUMN_METADATA_BUILT, set_column_metadata()),
+        (ENCODE_COLUMN_BUILT, encode_column()),
+        (SCALE_COLUMN_BUILT, scale_column()),
+        (MAP_SCHEMA_BUILT, map_schema()),
+        (CLUSTER_VALUES_BUILT, cluster_values()),
     ]
 }
 
@@ -579,6 +699,14 @@ mod tests {
             "normalise-table",
             "split-table",
             "correlate-columns",
+            "reorder-columns",
+            "split-column",
+            "promote-headers",
+            "set-column-metadata",
+            "encode-column",
+            "scale-column",
+            "map-schema",
+            "cluster-values",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

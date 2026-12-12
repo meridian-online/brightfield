@@ -188,11 +188,14 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // so the token comes off the registry and only its egui spelling lives
         // in this table.
         // The grid's cursor keys: the home row, beside the arrows below.
-        "h" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H)),
-        "j" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)),
+        // Bare `h`, `j`, `k`, and `l` refuse a held Shift so shifted grid
+        // operations (`shift-h`, `shift-k`, `shift-l`) never move the cursor.
+        "h" => ctx.input_mut(|i| consume_unshifted(i, Key::H)),
+        "shift-h" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::H)),
+        "j" => ctx.input_mut(|i| consume_unshifted(i, Key::J)),
         "k" => ctx.input_mut(|i| consume_unshifted(i, Key::K)),
         "shift-k" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::K)),
-        "l" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)),
+        "l" => ctx.input_mut(|i| consume_unshifted(i, Key::L)),
         // The grid's two keys that open a field of the row at its foot, plus
         // Shift+W to keep a brushed condition as `where`. Bare `w` refuses a
         // held Shift so Shift+W never opens the cursor cell's filter instead.
@@ -236,8 +239,13 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-t" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::T)),
         // Rediscover, the shifted form of the role key.
         "shift-r" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::R)),
-        // The grid's keys that start an operation.
+        // The grid's keys that start an operation. Bare letters refuse a held
+        // Shift so shifted operations never trigger them.
+        "e" => ctx.input_mut(|i| consume_unshifted(i, Key::E)),
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
+        "m" => ctx.input_mut(|i| consume_unshifted(i, Key::M)),
+        "s" => ctx.input_mut(|i| consume_unshifted(i, Key::S)),
+        "shift-b" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::B)),
         "shift-e" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)),
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),
         "shift-g" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::G)),
@@ -247,6 +255,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-m" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::M)),
         "shift-n" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::N)),
         "shift-p" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::P)),
+        "shift-q" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Q)),
         "shift-s" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::S)),
         "shift-v" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::V)),
         "shift-y" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Y)),
@@ -585,6 +594,7 @@ impl MeridianApp {
             // never refused for having nothing else to save.
             if self.charts.doc.making().is_none()
                 && self.charts.doc.making_check().is_none()
+                && self.charts.doc.making_by_example().is_none()
                 && self.refuse_key(ctx, SAVE_PROTOCOL)
             {
                 return;
@@ -894,6 +904,17 @@ impl MeridianApp {
                         i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
                     });
                     self.start_check_form(ctx);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
+            // The derive-by-example form's key opens the example form in the inspector.
+            if longname == crate::by_example::DERIVE_BY_EXAMPLE_VERB {
+                if self.took(ctx, token, longname) {
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+                    });
+                    self.start_by_example_form(ctx);
                     ctx.request_repaint();
                 }
                 continue;

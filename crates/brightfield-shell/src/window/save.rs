@@ -174,6 +174,9 @@ impl MeridianApp {
         if self.charts.doc.making_check().is_some() {
             self.keep_check_form(ctx);
         }
+        if self.charts.doc.making_by_example().is_some() {
+            self.keep_by_example_form(ctx);
+        }
         if !self.anything_to_save() {
             return;
         }

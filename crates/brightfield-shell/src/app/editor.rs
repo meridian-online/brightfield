@@ -164,6 +164,138 @@ impl ChartDoc {
         self.making_check.take()
     }
 
+    /// The derive-by-example form currently open, if any.
+    #[must_use]
+    pub const fn making_by_example(&self) -> Option<&crate::by_example::MakingByExample> {
+        self.making_by_example.as_ref()
+    }
+
+    /// Mutable access to the open derive-by-example form.
+    pub fn making_by_example_mut(&mut self) -> Option<&mut crate::by_example::MakingByExample> {
+        self.making_by_example.as_mut()
+    }
+
+    /// Open a derive-by-example form on the document.
+    pub(crate) fn set_making_by_example(&mut self, making: crate::by_example::MakingByExample) {
+        self.making_by_example = Some(making);
+    }
+
+    /// Close the open derive-by-example form and return it.
+    pub(crate) fn take_making_by_example(&mut self) -> Option<crate::by_example::MakingByExample> {
+        self.making_by_example.take()
+    }
+
+    /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values
+    /// (`2024-01-05T10:00:00Z`) to match DuckDB's `CAST(col AS VARCHAR)`
+    /// (`2024-01-05 10:00:00+00`) so synthesized rules match preview output.
+    fn normalise_duckdb_varchar(storage: Option<&str>, mut text: String) -> String {
+        let Some(kind) = storage else {
+            return text;
+        };
+        let upper = kind.to_ascii_uppercase();
+        if !upper.starts_with("TIMESTAMP") {
+            return text;
+        }
+        if text.as_bytes().get(10) == Some(&b'T') {
+            text.replace_range(10..11, " ");
+        }
+        if upper.contains("TIME ZONE") {
+            if let Some(stem) = text.strip_suffix('Z') {
+                return format!("{stem}+00");
+            }
+            // DuckDB omits `:00` minutes on whole-hour UTC offsets (`+00`, `+10`).
+            let bytes = text.as_bytes();
+            if bytes.len() >= 6
+                && matches!(bytes[bytes.len() - 6], b'+' | b'-')
+                && bytes[bytes.len() - 5].is_ascii_digit()
+                && bytes[bytes.len() - 4].is_ascii_digit()
+                && &bytes[bytes.len() - 3..] == b":00"
+            {
+                text.truncate(bytes.len() - 3);
+            }
+        }
+        text
+    }
+
+    /// Extract up to `max_rows` stored cell strings and storage types from a
+    /// [`crate::data_grid::GridPage`].
+    #[must_use]
+    pub fn sample_from_grid_page(
+        page: &crate::data_grid::GridPage,
+        max_rows: usize,
+    ) -> crate::by_example::ByExampleSample {
+        let columns: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+        let column_types: Vec<Option<String>> =
+            page.columns.iter().map(|c| c.storage.clone()).collect();
+        let rows: Vec<Vec<Option<String>>> = page
+            .rows
+            .iter()
+            .take(max_rows)
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .map(|(idx, cell)| {
+                        if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL" {
+                            None
+                        } else {
+                            let storage = column_types.get(idx).and_then(Option::as_deref);
+                            Some(Self::normalise_duckdb_varchar(
+                                storage,
+                                cell.full().to_string(),
+                            ))
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        crate::by_example::ByExampleSample {
+            columns,
+            column_types,
+            rows,
+        }
+    }
+
+    /// Sample up to `max_rows` rows from `table` in the grid: from the live
+    /// session when `loaded`, else from the active non-typed preview page when
+    /// it matches `table`. Returns empty when an unrun step's preview was
+    /// displaced by a draft preview (the caller then reads `table` directly
+    /// through the Protocol's preview chain).
+    #[must_use]
+    pub fn sample_rows_for_by_example(
+        &mut self,
+        table: &str,
+        loaded: bool,
+        max_rows: usize,
+    ) -> crate::by_example::ByExampleSample {
+        if !loaded {
+            if let Some(page) = self
+                .grid_preview
+                .as_ref()
+                .filter(|preview| !preview.is_typed() && preview.step().eq_ignore_ascii_case(table))
+                .and_then(crate::data_grid::GridPreview::page)
+            {
+                return Self::sample_from_grid_page(page, max_rows);
+            }
+            return crate::by_example::ByExampleSample::default();
+        }
+        let mark = self
+            .live_dashboard()
+            .map_or(0, super::LiveDashboard::rows_mark);
+        let view = self.grid_read_view().clone();
+        if let Some(coordinator) = self.live_coordinator() {
+            if let Ok(page) = crate::data_grid::fetch_page(
+                coordinator.session(),
+                mark,
+                0..max_rows as u64,
+                brightfield_engine::RowsAudience::Reader,
+                &view,
+            ) {
+                return Self::sample_from_grid_page(&page, max_rows);
+            }
+        }
+        crate::by_example::ByExampleSample::default()
+    }
+
     /// What the Editor drew on the last frame it drew text: `None` before it
     /// has. It is left as it was while another tab is in front of the Editor.
     #[must_use]

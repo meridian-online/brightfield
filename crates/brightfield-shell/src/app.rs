@@ -371,6 +371,9 @@ pub struct ChartDoc {
     /// The `check:` step being made in the inspector's Operation section, from
     /// its start until it is kept or dropped ([`Self::making_check`]).
     making_check: Option<crate::check_form::MakingCheck>,
+    /// The derive-by-example session currently open in the inspector's
+    /// Operation section ([`Self::making_by_example`]).
+    making_by_example: Option<crate::by_example::MakingByExample>,
     /// What a column header's parts and the operations' in-place field did
     /// and drew ([`crate::operation_ui::header`]).
     pub(crate) header: crate::operation_ui::header::HeaderState,
@@ -794,6 +797,7 @@ impl ChartDoc {
             editor_saved_notice: false,
             making: None,
             making_check: None,
+            making_by_example: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
@@ -906,6 +910,7 @@ impl ChartDoc {
             editor_saved_notice: false,
             making: None,
             making_check: None,
+            making_by_example: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,

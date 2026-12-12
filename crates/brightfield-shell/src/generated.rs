@@ -408,10 +408,12 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 ///
 /// The model is kept as written and is not read back into the operation's
 /// values. What is checked is that it makes the step's own table: after the
-/// header and arc's optional `-- operation:` record line, the line
-/// `CREATE OR REPLACE TABLE "<step_name>" AS` comes next, or follows
-/// `BEGIN TRANSACTION;` (and any `SELECT CASE WHEN ` guard queries arc emits
-/// ahead of it, as in `patch-rows`), which is where arc's templates put it.
+/// header and arc's optional `-- operation:` record line, the model opens with
+/// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
+/// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
+/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` writes),
+/// and its sole `CREATE OR REPLACE TABLE` line makes `step_name`
+/// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`).
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -433,30 +435,52 @@ pub fn parse_any_generated(
         Some(line) if line.starts_with(OPERATION_RECORD) => lines.next(),
         other => other,
     };
-    let makes_it = if first_sql == Some(want_create.as_str()) {
-        true
-    } else if first_sql == Some("BEGIN TRANSACTION;") {
-        let mut in_guard = false;
-        let next_stmt = lines.find(|line| {
-            let trimmed = line.trim();
-            if in_guard {
-                if trimmed.ends_with(';') {
-                    in_guard = false;
-                }
-                return false;
+    let rest: Vec<&str> = lines.collect();
+    let all_sql: Vec<&str> = first_sql.into_iter().chain(rest).collect();
+    let mut idx = 0usize;
+    let mut makes_it = false;
+    if all_sql.first().copied() == Some(want_create.as_str()) {
+        makes_it = true;
+        idx = 1;
+    } else if all_sql
+        .first()
+        .is_some_and(|line| *line == "BEGIN TRANSACTION;" || line.starts_with("SET VARIABLE "))
+    {
+        if all_sql[0] == "BEGIN TRANSACTION;" {
+            idx = 1;
+        }
+        // Only `SET VARIABLE …;` and `SELECT CASE WHEN …;` pre-check statements
+        // may sit ahead of the step's `CREATE OR REPLACE TABLE`.
+        while idx < all_sql.len() {
+            let trimmed = all_sql[idx].trim();
+            if trimmed.is_empty() {
+                idx += 1;
+                continue;
             }
-            if trimmed.starts_with("SELECT CASE WHEN ") {
-                if !trimmed.ends_with(';') {
-                    in_guard = true;
+            if trimmed.starts_with("SET VARIABLE ") || trimmed.starts_with("SELECT CASE WHEN ") {
+                while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+                    idx += 1;
                 }
-                return false;
+                idx += 1;
+                continue;
             }
-            !trimmed.is_empty()
+            if all_sql[idx] == want_create {
+                makes_it = true;
+                idx += 1;
+            }
+            break;
+        }
+    }
+    if makes_it {
+        let extra_create = all_sql[idx..].iter().any(|line| {
+            line.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("CREATE ")
         });
-        next_stmt == Some(want_create.as_str())
-    } else {
-        false
-    };
+        if extra_create {
+            makes_it = false;
+        }
+    }
     if !makes_it {
         return Err(format!(
             "step {step_name:?} carries the generated header but its model does not make {step_name:?}"
@@ -1878,5 +1902,33 @@ mod tests {
             &taken(&[]),
         );
         assert_eq!(name, "california_housing_sorted_by_median_income");
+    }
+
+    #[test]
+    fn parse_any_generated_accepts_set_variable_and_guarded_transactions() {
+        let promote = "-- generated: promote-headers on raw\n-- operation: {\"operation\":\"promote-headers\"}\nSET VARIABLE __arc_headers_sql = ('SELECT * FROM raw');\nCREATE OR REPLACE TABLE \"cleaned\" AS\nSELECT * FROM query(getvariable('__arc_headers_sql'));\n";
+        let step = parse_generated("cleaned", promote).expect("promote-headers parses");
+        assert_eq!(step.effect, StepEffect::Generated("promote-headers".into()));
+        assert_eq!(step.reads, ["raw"]);
+
+        let encode = "-- generated: encode-column on raw\n-- operation: {\"operation\":\"encode-column\"}\nBEGIN TRANSACTION;\nSELECT CASE WHEN false THEN error('clash') END;\nCREATE OR REPLACE TABLE \"encoded\" AS\nSELECT * FROM raw;\nCOMMIT;\n";
+        let step = parse_generated("encoded", encode).expect("guarded encode-column parses");
+        assert_eq!(step.effect, StepEffect::Generated("encode-column".into()));
+        assert_eq!(step.reads, ["raw"]);
+
+        let wrong_table = promote.replace("\"cleaned\"", "\"other\"");
+        assert!(parse_generated("cleaned", &wrong_table).is_err());
+
+        let extra_create = format!("{encode}CREATE OR REPLACE TABLE \"extra\" AS SELECT 1;\n");
+        assert!(parse_generated("encoded", &extra_create).is_err());
+
+        let indented_create = format!("{encode}  CREATE OR REPLACE TABLE \"extra\" AS SELECT 1;\n");
+        assert!(parse_generated("encoded", &indented_create).is_err());
+
+        let bare_create = format!("{encode}CREATE TABLE \"extra\" AS SELECT 1;\n");
+        assert!(parse_generated("encoded", &bare_create).is_err());
+
+        let drop_before = "-- generated: encode-column on raw\nBEGIN TRANSACTION;\nDROP TABLE raw;\nCREATE OR REPLACE TABLE \"encoded\" AS\nSELECT * FROM raw;\nCOMMIT;\n";
+        assert!(parse_generated("encoded", drop_before).is_err());
     }
 }
