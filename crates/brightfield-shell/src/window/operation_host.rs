@@ -221,6 +221,67 @@ fn pick_keys_of(longname: &str) -> String {
         .join("/")
 }
 
+/// One-shot background read sampling up to [`crate::by_example::MAX_SAMPLE_ROWS`]
+/// rows of an unrun step table when its non-typed grid preview was displaced,
+/// so opening `derive-by-example` never blocks the UI thread on DuckDB.
+struct ByExampleSampleRead {
+    rx: std::sync::mpsc::Receiver<crate::by_example::ByExampleSample>,
+    stop: std::sync::Arc<brightfield_engine::PreviewStop>,
+}
+
+impl ByExampleSampleRead {
+    fn start(
+        source: crate::typed_sql::TypedSource,
+        table: String,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(brightfield_engine::PreviewStop::default());
+        let worker_stop = std::sync::Arc::clone(&stop);
+        let _ = std::thread::Builder::new()
+            .name("by-example-sample".into())
+            .spawn(move || {
+                let chain = source.chain_reading(std::slice::from_ref(&table));
+                let (root, chain) = source.read_over(chain);
+                let bounds = brightfield_engine::PreviewBounds::new(&worker_stop);
+                let sample = match brightfield_engine::preview_first_page_stoppable(
+                    &source.data,
+                    source.reader,
+                    &root,
+                    &chain,
+                    crate::by_example::MAX_SAMPLE_ROWS as u64,
+                    bounds,
+                ) {
+                    Ok(batches) => {
+                        let page = crate::data_grid::page_of(&batches, &source.shown);
+                        crate::app::ChartDoc::sample_from_grid_page(
+                            &page,
+                            crate::by_example::MAX_SAMPLE_ROWS,
+                        )
+                    }
+                    Err(_) => crate::by_example::ByExampleSample::default(),
+                };
+                let _ = tx.send(sample);
+                wake();
+            });
+        Self { rx, stop }
+    }
+
+    fn stop(&self) {
+        self.stop.stop();
+    }
+
+    fn poll(&self) -> Option<crate::by_example::ByExampleSample> {
+        match self.rx.try_recv() {
+            Ok(sample) => Some(sample),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(crate::by_example::ByExampleSample::default())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        }
+    }
+}
+
 /// What the window holds of an operation being made, beside the draft on the
 /// document: its reads, and what of them the grid has been handed.
 pub(super) struct OperationHost {
@@ -258,6 +319,9 @@ pub(super) struct OperationHost {
     check_began_over: Option<CanvasHolds>,
     /// Live `derive-column` preview evaluator for the open derive-by-example form.
     by_example_reads: Option<DraftReads>,
+    /// Optional one-shot background sampler for an unrun step table whose
+    /// non-typed preview was displaced before `derive-by-example` opened.
+    by_example_sample: Option<ByExampleSampleRead>,
     /// Last derive-by-example preview pushed to the grid: `(step_name, faded, answer_seq)`.
     by_example_in_grid: Option<(String, bool, u64)>,
     /// How many times the derive-by-example preview answers have changed.
@@ -301,6 +365,7 @@ impl OperationHost {
             check_answers: 0,
             check_began_over: None,
             by_example_reads: None,
+            by_example_sample: None,
             by_example_in_grid: None,
             by_example_answers: 0,
             by_example_began_over: None,
@@ -336,12 +401,16 @@ impl OperationHost {
         self.check_began_over = None;
     }
 
-    /// Clear derive-by-example preview state and stop its worker without blocking.
+    /// Clear derive-by-example preview state and stop its workers without blocking.
     pub(super) fn clear_by_example_state(&mut self) {
         if let Some(reads) = &mut self.by_example_reads {
             reads.stop();
         }
+        if let Some(sample) = &self.by_example_sample {
+            sample.stop();
+        }
         self.by_example_reads = None;
+        self.by_example_sample = None;
         self.by_example_in_grid = None;
         self.by_example_began_over = None;
     }
@@ -360,6 +429,9 @@ impl OperationHost {
         }
         if let Some(by_example) = &mut self.by_example_reads {
             by_example.stop();
+        }
+        if let Some(sample) = &self.by_example_sample {
+            sample.stop();
         }
     }
 }
@@ -3173,32 +3245,18 @@ impl MeridianApp {
             );
             return false;
         };
-        let mut sample = self.charts.doc.sample_rows_for_by_example(
+        let sample = self.charts.doc.sample_rows_for_by_example(
             &front.table,
             front.loaded,
             crate::by_example::MAX_SAMPLE_ROWS,
         );
         // When opening over an unrun step whose non-typed preview was displaced
-        // by another form's draft preview, read sample rows directly from the
-        // step's own preview chain rather than falling back to the root table.
-        if sample.columns.is_empty() && !front.loaded {
-            let chain = source.chain_reading(std::slice::from_ref(&front.table));
-            let (root, chain) = source.read_over(chain);
-            if let Ok(batches) = brightfield_engine::preview_first_page(
-                &source.data,
-                source.reader,
-                &root,
-                &chain,
-                crate::by_example::MAX_SAMPLE_ROWS as u64,
-            ) {
-                let page = crate::data_grid::page_of(&batches, &source.shown);
-                sample = crate::app::ChartDoc::sample_from_grid_page(
-                    &page,
-                    crate::by_example::MAX_SAMPLE_ROWS,
-                );
-            }
-        }
-        let (columns, column_types) = if sample.columns.is_empty() {
+        // by another form's draft preview, sample its rows on a background
+        // worker rather than blocking the UI thread or falling back to root.
+        let async_sample = sample.columns.is_empty() && !front.loaded;
+        let (columns, column_types) = if async_sample {
+            (Vec::new(), Vec::new())
+        } else if sample.columns.is_empty() {
             let types = front
                 .columns
                 .iter()
@@ -3229,7 +3287,7 @@ impl MeridianApp {
             (sample.columns, types)
         };
         let quoted = self.quoted_columns(&columns);
-        let making = crate::by_example::MakingByExample::begin(
+        let mut making = crate::by_example::MakingByExample::begin(
             front.table.clone(),
             columns,
             column_types,
@@ -3237,6 +3295,15 @@ impl MeridianApp {
             front.cursor_column,
             sample.rows,
         );
+        if async_sample {
+            making.sample_loading = true;
+            let sample_wake = ctx.clone();
+            self.operation.by_example_sample = Some(ByExampleSampleRead::start(
+                source.clone(),
+                front.table.clone(),
+                move || sample_wake.request_repaint(),
+            ));
+        }
         let wake = ctx.clone();
         self.operation.by_example_reads = Some(DraftReads::start_behind(
             source,
@@ -3278,41 +3345,63 @@ impl MeridianApp {
         )
     }
 
-    /// Submit the open derive-by-example expression to `DraftReads` and drain
-    /// any completed answers. Returns `true` when a new answer or refusal landed.
+    /// Submit the open derive-by-example expression to `DraftReads`, drain any
+    /// pending background sample read, and refresh refusal/readiness state.
+    /// Returns `true` when visible state changed.
     fn poll_by_example_reads(&mut self) -> bool {
+        let mut updated = false;
+        if let Some(loaded) = self
+            .operation
+            .by_example_sample
+            .as_ref()
+            .and_then(ByExampleSampleRead::poll)
+        {
+            self.operation.by_example_sample = None;
+            let quoted = self.quoted_columns(&loaded.columns);
+            if let Some(m) = self.charts.doc.making_by_example_mut() {
+                m.apply_sample(loaded, quoted);
+            }
+            updated = true;
+        }
         let Some(making) = self.charts.doc.making_by_example().cloned() else {
-            return false;
+            return updated;
         };
         let step_name = self.by_example_step_name(&making);
         let Some(reads) = &mut self.operation.by_example_reads else {
-            return false;
+            return updated;
         };
         if let Some(draft) = making.derive_draft() {
             reads.edit(&step_name, draft.request());
-        } else {
-            let had_preview = self.operation.by_example_in_grid.take().is_some();
-            if had_preview {
-                self.typed_in_grid = None;
+            let polled = reads.poll();
+            if polled {
+                self.operation.by_example_answers += 1;
+                updated = true;
             }
+            let refusal = reads.refusal().map(str::to_string);
+            let ready = reads.current().is_some();
             if let Some(m) = self.charts.doc.making_by_example_mut() {
+                if m.refusal != refusal || m.preview_ready != ready {
+                    m.refusal = refusal;
+                    m.preview_ready = ready;
+                    updated = true;
+                }
+            }
+            return updated;
+        }
+        let had_preview = self.operation.by_example_in_grid.take().is_some();
+        if had_preview {
+            self.typed_in_grid = None;
+            updated = true;
+        }
+        if let Some(m) = self.charts.doc.making_by_example_mut() {
+            if m.refusal.is_some() || m.preview_ready {
                 m.refusal = None;
                 m.preview_ready = false;
+                updated = true;
             }
-            let _ = reads.poll();
-            return had_preview;
         }
-        if !reads.poll() {
-            return false;
-        }
-        self.operation.by_example_answers += 1;
-        let refusal = reads.refusal().map(str::to_string);
-        let ready = reads.current().is_some();
-        if let Some(m) = self.charts.doc.making_by_example_mut() {
-            m.refusal = refusal;
-            m.preview_ready = ready;
-        }
-        true
+        let _ = reads.poll();
+        updated
     }
 
     /// Validate and keep the open derive-by-example expression as an unsaved
@@ -3443,11 +3532,12 @@ impl MeridianApp {
                 return true;
             }
             let _ = self.poll_by_example_reads();
-            let settled = self
-                .operation
-                .by_example_reads
-                .as_ref()
-                .is_none_or(DraftReads::settled);
+            let settled = self.operation.by_example_sample.is_none()
+                && self
+                    .operation
+                    .by_example_reads
+                    .as_ref()
+                    .is_none_or(DraftReads::settled);
             if settled {
                 return true;
             }

@@ -118,6 +118,8 @@ pub struct MakingByExample {
     pub refusal: Option<String>,
     /// Whether the latest expression has a settled preview answer.
     pub preview_ready: bool,
+    /// Whether sample rows for an unrun step are still loading on a worker.
+    pub sample_loading: bool,
     /// Whether initial focus has been placed on the first example input.
     pub initial_focus_done: bool,
     /// Event raised on the last frame the form drew.
@@ -169,8 +171,45 @@ impl MakingByExample {
             column_name_manual: false,
             refusal: None,
             preview_ready: false,
+            sample_loading: false,
             initial_focus_done: false,
             event: ByExampleEvent::None,
+        }
+    }
+
+    /// Populate columns, types, and sample rows once a background sample read
+    /// for an unrun step table completes.
+    pub fn apply_sample(&mut self, sample: ByExampleSample, quoted: BTreeMap<String, String>) {
+        self.sample_loading = false;
+        if sample.columns.is_empty() {
+            return;
+        }
+        let primary = self
+            .primary_column
+            .as_deref()
+            .and_then(|cur| {
+                sample
+                    .columns
+                    .iter()
+                    .find(|c| c.eq_ignore_ascii_case(cur))
+                    .cloned()
+            })
+            .or_else(|| sample.columns.first().cloned());
+        self.columns = sample.columns;
+        self.column_types = sample.column_types;
+        self.quoted = quoted;
+        self.primary_column = primary;
+        self.rows = sample
+            .rows
+            .into_iter()
+            .take(MAX_SAMPLE_ROWS)
+            .map(|values| ExampleRow {
+                values,
+                target: String::new(),
+            })
+            .collect();
+        if !self.column_name_manual && self.expression.trim().is_empty() {
+            self.column_name = free_name("derived", &self.columns);
         }
     }
 
@@ -1478,8 +1517,13 @@ pub fn draw_by_example_form(
                 .unwrap_or(0);
             let mut examples_edited = false;
             if making.rows.is_empty() {
+                let message = if making.sample_loading {
+                    "Loading sample rows\u{2026}"
+                } else {
+                    "No sample rows loaded yet."
+                };
                 ui.label(
-                    egui::RichText::new("No sample rows loaded yet.")
+                    egui::RichText::new(message)
                         .font(font.clone())
                         .color(secondary),
                 );

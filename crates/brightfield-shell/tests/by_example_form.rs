@@ -323,9 +323,10 @@ fn by_example_samples_step_table_when_opened_over_draft_on_step_grid() {
         win.grid_columns()
     );
 
-    // Opening derive-by-example now must sample the step table (`town`), not
-    // the root table (`city`) and not the displaced split-column preview.
+    // Opening derive-by-example now samples the step table (`town`) on a
+    // background worker, not the root table (`city`) or the displaced preview.
     win.press("shift-b");
+    settle_by_example(&mut win);
     let making = win
         .app
         .making_by_example()
@@ -357,5 +358,85 @@ fn by_example_samples_step_table_when_opened_over_draft_on_step_grid() {
         win.grid_columns().iter().any(|c| c == "left_upper_town_3"),
         "{:?}",
         win.grid_columns()
+    );
+}
+
+#[test]
+fn by_example_timestamp_matches_duckdb_varchar_and_restores_refusal() {
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(
+            dir.join(WITH_NULLS),
+            "ts\n2024-01-05 10:30:00\n2025-11-30 14:45:00\n",
+        )
+        .expect("csv writes");
+    });
+    win.cursor_on("ts");
+    win.press("shift-b");
+
+    {
+        let making = win
+            .app
+            .making_by_example_mut()
+            .expect("derive-by-example opens on timestamps");
+        assert_eq!(
+            making.rows[0].values[0].as_deref(),
+            Some("2024-01-05 10:30:00"),
+            "timestamp sample matches DuckDB CAST(... AS VARCHAR) space separator"
+        );
+        making.rows[0].target = "[2024-01-05 10:30:00]".to_string();
+        making.rows[1].target = "[2025-11-30 14:45:00]".to_string();
+        making.resynthesize();
+        assert_eq!(making.expression, "'[' || CAST(ts AS VARCHAR) || ']'");
+    }
+    win.settle();
+    settle_by_example(&mut win);
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    let derived_col = win
+        .app
+        .making_by_example()
+        .expect("still open")
+        .column_name
+        .clone();
+    assert_eq!(
+        win.grid_cell(0, &derived_col).as_deref(),
+        Some("[2024-01-05 10:30:00]")
+    );
+    assert_eq!(
+        win.grid_cell(1, &derived_col).as_deref(),
+        Some("[2025-11-30 14:45:00]")
+    );
+
+    // Refusal reappears when clearing and restoring the same invalid SQL expression.
+    {
+        let making = win.app.making_by_example_mut().unwrap();
+        making.expression = "no_such_col + 1".to_string();
+        making.expression_manual = true;
+    }
+    win.settle();
+    settle_by_example(&mut win);
+    assert!(
+        win.app.making_by_example().unwrap().refusal.is_some(),
+        "invalid SQL reports a refusal"
+    );
+
+    {
+        let making = win.app.making_by_example_mut().unwrap();
+        making.expression.clear();
+    }
+    win.settle();
+    assert!(
+        win.app.making_by_example().unwrap().refusal.is_none(),
+        "clearing the expression hides the refusal"
+    );
+
+    {
+        let making = win.app.making_by_example_mut().unwrap();
+        making.expression = "no_such_col + 1".to_string();
+        making.expression_manual = true;
+    }
+    win.settle();
+    assert!(
+        win.app.making_by_example().unwrap().refusal.is_some(),
+        "restoring the same invalid expression restores the refusal immediately"
     );
 }

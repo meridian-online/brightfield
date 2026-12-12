@@ -185,6 +185,38 @@ impl ChartDoc {
         self.making_by_example.take()
     }
 
+    /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values
+    /// (`2024-01-05T10:00:00Z`) to match DuckDB's `CAST(col AS VARCHAR)`
+    /// (`2024-01-05 10:00:00+00`) so synthesized rules match preview output.
+    fn normalise_duckdb_varchar(storage: Option<&str>, mut text: String) -> String {
+        let Some(kind) = storage else {
+            return text;
+        };
+        let upper = kind.to_ascii_uppercase();
+        if !upper.starts_with("TIMESTAMP") {
+            return text;
+        }
+        if text.as_bytes().get(10) == Some(&b'T') {
+            text.replace_range(10..11, " ");
+        }
+        if upper.contains("TIME ZONE") {
+            if let Some(stem) = text.strip_suffix('Z') {
+                return format!("{stem}+00");
+            }
+            // DuckDB omits `:00` minutes on whole-hour UTC offsets (`+00`, `+10`).
+            let bytes = text.as_bytes();
+            if bytes.len() >= 6
+                && matches!(bytes[bytes.len() - 6], b'+' | b'-')
+                && bytes[bytes.len() - 5].is_ascii_digit()
+                && bytes[bytes.len() - 4].is_ascii_digit()
+                && &bytes[bytes.len() - 3..] == b":00"
+            {
+                text.truncate(bytes.len() - 3);
+            }
+        }
+        text
+    }
+
     /// Extract up to `max_rows` stored cell strings and storage types from a
     /// [`crate::data_grid::GridPage`].
     #[must_use]
@@ -201,11 +233,16 @@ impl ChartDoc {
             .take(max_rows)
             .map(|row| {
                 row.iter()
-                    .map(|cell| {
+                    .enumerate()
+                    .map(|(idx, cell)| {
                         if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL" {
                             None
                         } else {
-                            Some(cell.full().to_string())
+                            let storage = column_types.get(idx).and_then(Option::as_deref);
+                            Some(Self::normalise_duckdb_varchar(
+                                storage,
+                                cell.full().to_string(),
+                            ))
                         }
                     })
                     .collect()
