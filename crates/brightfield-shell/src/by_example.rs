@@ -7,7 +7,7 @@
 //! [`MAX_SAMPLE_ROWS`] rows from the table in front and opens this form in the
 //! inspector's Operation section. As the analyst types desired outputs beside
 //! sample rows, [`synthesize`] infers ranked DuckDB SQL expressions matching
-//! every non-empty example. The selected expression is previewed live on the
+//! the provided examples. The selected expression is previewed live on the
 //! full table via `derive-column` (`DraftReads`) and kept as a normal
 //! `derive-column` step.
 
@@ -452,7 +452,7 @@ struct TemplateSearch<'a> {
 
 impl TemplateSearch<'_> {
     /// Recursively decompose `target0` into alternating literals and [`Atom`]
-    /// references, then verify every assembled template against all rows.
+    /// references, verifying assembled templates against the active rows.
     fn run(
         &self,
         pos: usize,
