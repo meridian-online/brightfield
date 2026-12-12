@@ -397,6 +397,14 @@ pub enum By {
     /// The draft's value of this key, read as SQL spells it: a column, or a
     /// list of them with directions, where an expression names nothing.
     Value(&'static str),
+    /// The draft's value of `primary`, or when empty, `fallback` under
+    /// `fallback_word` (used by `limit-rows` for `<table>_first_<count>` vs
+    /// `<table>_skip_<offset>`).
+    ValueOr {
+        primary: &'static str,
+        fallback_word: &'static str,
+        fallback: &'static str,
+    },
     /// The draft's value of this key, a column's name given bare, as arc takes
     /// a name: the whole of it, spaces and all.
     Name(&'static str),
@@ -406,6 +414,49 @@ pub enum By {
 }
 
 impl NameRule {
+    /// The word and optional last part for `draft`: honours [`By::ValueOr`]'s
+    /// fallback word when its primary key is empty and its fallback key is set.
+    #[must_use]
+    pub fn parts(&self, draft: &Draft) -> (&'static str, Option<String>) {
+        if let By::ValueOr {
+            primary,
+            fallback_word,
+            fallback,
+        } = self.from
+        {
+            if let Some(part) = Self::plain_value(draft, primary) {
+                return (self.word, Some(part));
+            }
+            if let Some(part) = Self::plain_value(draft, fallback) {
+                return (fallback_word, Some(part));
+            }
+            return (self.word, None);
+        }
+        (self.word, self.last_part(draft))
+    }
+
+    fn plain_value(draft: &Draft, key: &str) -> Option<String> {
+        let first = draft.value(key)?.split(',').next()?.trim();
+        let lower = first.to_ascii_lowercase();
+        let first = [" asc", " desc"]
+            .iter()
+            .find(|direction| lower.ends_with(*direction))
+            .map_or(first, |direction| {
+                first[..first.len() - direction.len()].trim_end()
+            });
+        // A space is part of a name inside quotes, and SQL outside them, as
+        // in `house_age desc nulls last`.
+        let quoted = first
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'));
+        let name = quoted.unwrap_or(first);
+        let plain = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || (c == ' ' && quoted.is_some()));
+        plain.then(|| name.to_string())
+    }
+
     /// The last part of the name for `draft`: the value [`By::Name`] names, or
     /// the table read under the role [`By::Read`] names, whole, or the first comma-separated item of the value [`By::Value`] names, without a surrounding `"` pair and
     /// without a trailing `asc` or `desc`. `None` when the rule is [`By::Nothing`],
@@ -430,26 +481,14 @@ impl NameRule {
                     .map(|(_, table)| table.clone())
             }
             By::Value(key) => key,
+            By::ValueOr {
+                primary, fallback, ..
+            } => {
+                return Self::plain_value(draft, primary)
+                    .or_else(|| Self::plain_value(draft, fallback));
+            }
         };
-        let first = draft.value(key)?.split(',').next()?.trim();
-        let lower = first.to_ascii_lowercase();
-        let first = [" asc", " desc"]
-            .iter()
-            .find(|direction| lower.ends_with(*direction))
-            .map_or(first, |direction| {
-                first[..first.len() - direction.len()].trim_end()
-            });
-        // A space is part of a name inside quotes, and SQL outside them, as
-        // in `house_age desc nulls last`.
-        let quoted = first
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'));
-        let name = quoted.unwrap_or(first);
-        let plain = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || (c == ' ' && quoted.is_some()));
-        plain.then(|| name.to_string())
+        Self::plain_value(draft, key)
     }
 }
 

@@ -167,6 +167,12 @@ pub struct PatchState {
     pub existing_table: Option<String>,
     /// Inline status or validation notice inside the form.
     pub notice: Option<String>,
+    /// Set when the warm preview reports that the chosen key repeats in the
+    /// base table, blocking base-row edits and Keep until a unique key is picked.
+    pub key_uniqueness_error: Option<String>,
+    /// True after a first Esc or Cancel press while staged Grid edits exist,
+    /// so discarding unsaved edits takes an explicit second confirmation.
+    pub confirm_discard: bool,
     /// DuckDB storage type per column captured from the base table's schema.
     pub column_types: BTreeMap<String, String>,
     /// Whether the Selected Cell editor held keyboard focus on the last drawn frame
@@ -193,44 +199,61 @@ pub fn free_patch_table_name(table: &str, taken: &BTreeSet<String>) -> String {
         .unwrap_or_else(|| format!("{base}_2"))
 }
 
+/// Whether `col` is non-null and unique across `sample_rows`.
+fn unique_in_sample(col: &str, sample_rows: &[BTreeMap<String, Option<String>>]) -> bool {
+    let mut seen = BTreeSet::new();
+    for row in sample_rows {
+        match row_get(row, col) {
+            Some(val) if seen.insert(val) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Propose the best default key column for `columns`:
-/// 1. A column named `id` or ending in `_id` (case-insensitive)
-/// 2. The first column whose values in `sample_rows` are non-null and unique
+/// 1. When `unique_full` is provided (verified over the full base table): a
+///    verified unique non-null column named `id`/`*_id`, else the first
+///    verified unique non-null column
+/// 2. Else when `sample_rows` is non-empty: a sample-unique non-null column
+///    named `id`/`*_id`, else the first sample-unique non-null column
 ///    (`propose_key_prefers_id_then_unique_non_null_column`)
-/// 3. The cursor's column when non-key columns remain
-/// 4. The first column of the table.
+/// 3. Else a column named `id`/`*_id`
+/// 4. Fallback: the cursor's column, or the first column of the table.
 #[must_use]
 pub fn propose_key_column(
     columns: &[String],
     cursor_column: Option<&str>,
     sample_rows: &[BTreeMap<String, Option<String>>],
+    unique_full: Option<&BTreeSet<String>>,
 ) -> Option<String> {
     if columns.is_empty() {
         return None;
     }
-    if let Some(id_col) = columns.iter().find(|c| {
+    let is_id_name = |c: &String| {
         let lower = c.to_ascii_lowercase();
         lower == "id" || lower.ends_with("_id")
-    }) {
-        return Some(id_col.clone());
-    }
-    if !sample_rows.is_empty() {
-        for col in columns {
-            let mut seen = BTreeSet::new();
-            let mut ok = true;
-            for row in sample_rows {
-                match row.get(col).and_then(Option::as_ref) {
-                    Some(val) if seen.insert(val.as_str()) => {}
-                    _ => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok {
-                return Some(col.clone());
-            }
+    };
+    if let Some(verified) = unique_full {
+        let is_verified = |c: &String| verified.iter().any(|v| v.eq_ignore_ascii_case(c));
+        if let Some(id_col) = columns.iter().find(|c| is_id_name(c) && is_verified(c)) {
+            return Some(id_col.clone());
         }
+        if let Some(col) = columns.iter().find(|c| is_verified(c)) {
+            return Some(col.clone());
+        }
+    } else if !sample_rows.is_empty() {
+        if let Some(id_col) = columns
+            .iter()
+            .find(|c| is_id_name(c) && unique_in_sample(c, sample_rows))
+        {
+            return Some(id_col.clone());
+        }
+        if let Some(col) = columns.iter().find(|c| unique_in_sample(c, sample_rows)) {
+            return Some(col.clone());
+        }
+    } else if let Some(id_col) = columns.iter().find(|c| is_id_name(c)) {
+        return Some(id_col.clone());
     }
     if let Some(cur) = cursor_column {
         if columns.iter().any(|c| c.eq_ignore_ascii_case(cur)) {
@@ -329,18 +352,20 @@ fn row_get<'a>(row: &'a BTreeMap<String, Option<String>>, column: &str) -> Optio
 impl PatchState {
     /// Initialise a fresh patch editing session for `table`.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         table: &str,
         columns: &[String],
         cursor_column: Option<&str>,
         sample_rows: &[BTreeMap<String, Option<String>>],
+        unique_full: Option<&BTreeSet<String>>,
         column_types: BTreeMap<String, String>,
         taken_tables: &BTreeSet<String>,
         other_tables: Vec<(String, Option<Vec<String>>)>,
     ) -> Self {
         let patch_table = free_patch_table_name(table, taken_tables);
         let patch_rel_path = format!("patches/{patch_table}.parquet");
-        let keys = propose_key_column(columns, cursor_column, sample_rows)
+        let keys = propose_key_column(columns, cursor_column, sample_rows, unique_full)
             .into_iter()
             .collect();
         let existing_table = other_tables.first().map(|(name, _)| name.clone());
@@ -356,6 +381,8 @@ impl PatchState {
             other_tables,
             existing_table,
             notice: None,
+            key_uniqueness_error: None,
+            confirm_discard: false,
             column_types,
             cell_value_was_focused: false,
             insert_was_focused: false,
@@ -390,6 +417,8 @@ impl PatchState {
             other_tables,
             existing_table,
             notice: None,
+            key_uniqueness_error: None,
+            confirm_discard: false,
             column_types,
             cell_value_was_focused: false,
             insert_was_focused: false,
@@ -422,6 +451,8 @@ impl PatchState {
             other_tables,
             existing_table: chosen,
             notice: None,
+            key_uniqueness_error: None,
+            confirm_discard: false,
             column_types,
             cell_value_was_focused: false,
             insert_was_focused: false,
@@ -618,12 +649,16 @@ impl PatchState {
             }
             self.edits[insert_idx].changes = next_changes;
             self.notice = None;
+            self.confirm_discard = false;
             self.revision += 1;
             return Ok(());
         }
         if is_noop(row_get(row_values, column), new_value.as_deref()) {
             self.notice = None;
             return Ok(());
+        }
+        if let Some(err) = &self.key_uniqueness_error {
+            return Err(err.clone());
         }
         if self.keys.is_empty() {
             return Err("Choose at least one key column before editing cells.".to_string());
@@ -640,6 +675,7 @@ impl PatchState {
             ));
         };
         self.notice = None;
+        self.confirm_discard = false;
         if let Some(existing) = self.edits.iter_mut().find(|edit| {
             edit.action != RowEditAction::Insert
                 && key_tuple(&edit.base_row, &self.keys).as_ref() == Some(&target_key)
@@ -681,8 +717,12 @@ impl PatchState {
         if let Some(insert_idx) = self.find_matching_insert(row_values) {
             self.edits.remove(insert_idx);
             self.notice = None;
+            self.confirm_discard = false;
             self.revision += 1;
             return Ok(());
+        }
+        if let Some(err) = &self.key_uniqueness_error {
+            return Err(err.clone());
         }
         if self.keys.is_empty() {
             return Err("Choose at least one key column before deleting rows.".to_string());
@@ -694,6 +734,7 @@ impl PatchState {
             ));
         };
         self.notice = None;
+        self.confirm_discard = false;
         if let Some(existing) = self.edits.iter_mut().find(|edit| {
             edit.action != RowEditAction::Insert
                 && key_tuple(&edit.base_row, &self.keys).as_ref() == Some(&target_key)
@@ -717,6 +758,7 @@ impl PatchState {
             return Err("Enter at least one value for the inserted row.".to_string());
         }
         self.notice = None;
+        self.confirm_discard = false;
         self.edits.push(RowEdit {
             action: RowEditAction::Insert,
             base_row: BTreeMap::new(),
@@ -731,6 +773,7 @@ impl PatchState {
         if index < self.edits.len() {
             self.edits.remove(index);
             self.notice = None;
+            self.confirm_discard = false;
             self.revision += 1;
         }
     }
@@ -740,6 +783,7 @@ impl PatchState {
         if !self.edits.is_empty() {
             self.edits.clear();
             self.notice = None;
+            self.confirm_discard = false;
             self.revision += 1;
         }
     }
@@ -777,7 +821,34 @@ impl PatchState {
             }
         }
         self.notice = None;
+        self.key_uniqueness_error = None;
+        self.confirm_discard = false;
         self.revision += 1;
+    }
+
+    /// Preview-time DuckDB guard checking that `self.keys` are unique across
+    /// the full `base_table` (so an edit or delete matches one row rather than
+    /// every row sharing a duplicate key).
+    #[must_use]
+    pub fn base_key_uniqueness_sql(&self, base_table: &str) -> Option<String> {
+        if self.keys.is_empty() || base_table.trim().is_empty() {
+            return None;
+        }
+        let quoted_table = quote_ident(base_table);
+        let quoted_keys: Vec<String> = self.keys.iter().map(|k| quote_ident(k)).collect();
+        let key_list = quoted_keys.join(", ");
+        let not_null = quoted_keys
+            .iter()
+            .map(|k| format!("{k} IS NOT NULL"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let display_keys = self.keys.join(", ");
+        let msg = quote_literal(&format!(
+            "patch-rows: key ({display_keys}) is not unique in {base_table}; add another key column so edits match one row"
+        ));
+        Some(format!(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM {quoted_table} WHERE {not_null} GROUP BY {key_list} HAVING count(*) > 1) THEN error({msg}) END;\n"
+        ))
     }
 
     /// Synchronise `draft` (`reads` and `values`) from `self`.
@@ -843,7 +914,9 @@ impl PatchState {
                     .filter(|k| list_contains(&shared, k))
                     .collect();
                 let keys = if kept_keys.is_empty() {
-                    propose_key_column(&shared, None, &[]).into_iter().collect()
+                    propose_key_column(&shared, None, &[], None)
+                        .into_iter()
+                        .collect()
                 } else {
                     kept_keys
                 };
@@ -1028,6 +1101,12 @@ pub fn draw_form(
         PatchMode::Grid => "Keep edits",
         PatchMode::ExistingTable => "Keep patch",
     };
+    let needs_discard_confirm = patch.mode == PatchMode::Grid && !patch.edits.is_empty();
+    let cancel_label = if needs_discard_confirm && patch.confirm_discard {
+        "Discard edits"
+    } else {
+        "Cancel"
+    };
     ui.add_space(spacing::SPACE_1);
     ui.horizontal(|ui| {
         if ui
@@ -1037,12 +1116,24 @@ pub fn draw_form(
             event = FormEvent::Keep;
         }
         if ui
-            .button(egui::RichText::new("Cancel").font(font.clone()))
+            .button(egui::RichText::new(cancel_label).font(font.clone()))
             .clicked()
         {
-            event = FormEvent::Cancel;
+            if needs_discard_confirm && !patch.confirm_discard {
+                patch.confirm_discard = true;
+                patch.notice = Some(format!(
+                    "Click Discard edits (or press Esc again) to discard {} staged edit(s).",
+                    patch.edits.len()
+                ));
+            } else {
+                event = FormEvent::Cancel;
+            }
         }
     });
+    if let Some(why) = &patch.key_uniqueness_error {
+        ui.add_space(spacing::SPACE_1);
+        ui.label(egui::RichText::new(why).font(font.clone()).color(warn));
+    }
     if patch.mode == PatchMode::Grid {
         ui.add_space(spacing::SPACE_1);
     }
@@ -1420,7 +1511,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let table = b
         .table
         .ok_or_else(|| format!("{} needs a table in front.", super::title("patch-rows")))?;
-    let key = propose_key_column(b.columns, b.column, &[])
+    let key = propose_key_column(b.columns, b.column, &[], None)
         .ok_or_else(|| format!("{} needs a column.", super::title("patch-rows")))?;
     let mut draft = Draft::empty("patch-rows");
     draft.on = Some(table.to_string());
@@ -1482,14 +1573,31 @@ mod tests {
             row(&[("city", Some("Marin")), ("house_age", None)]),
         ];
         assert_eq!(
-            propose_key_column(&cols, Some("house_age"), &rows).as_deref(),
+            propose_key_column(&cols, Some("house_age"), &rows, None).as_deref(),
             Some("city")
         );
 
         let cols_with_id = vec!["name".to_string(), "row_id".to_string()];
         assert_eq!(
-            propose_key_column(&cols_with_id, Some("name"), &[]).as_deref(),
+            propose_key_column(&cols_with_id, Some("name"), &[], None).as_deref(),
             Some("row_id")
+        );
+
+        // A non-unique `id` column is skipped in favour of a verified unique column.
+        let cols_dup_id = vec!["id".to_string(), "seq".to_string()];
+        let verified: BTreeSet<String> = ["seq".to_string()].into_iter().collect();
+        assert_eq!(
+            propose_key_column(&cols_dup_id, Some("id"), &[], Some(&verified)).as_deref(),
+            Some("seq")
+        );
+
+        let dup_rows = vec![
+            row(&[("id", Some("1")), ("seq", Some("1"))]),
+            row(&[("id", Some("1")), ("seq", Some("2"))]),
+        ];
+        assert_eq!(
+            propose_key_column(&cols_dup_id, Some("id"), &dup_rows, None).as_deref(),
+            Some("seq")
         );
     }
 
@@ -1514,6 +1622,7 @@ mod tests {
                 ("house_age", Some("28")),
                 ("rooms", Some("5")),
             ])],
+            None,
             BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),
@@ -1611,6 +1720,7 @@ mod tests {
                 ("house_age", Some("28")),
                 ("income", Some("4.5")),
             ])],
+            None,
             BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),
@@ -1679,6 +1789,7 @@ mod tests {
             &base_cols,
             Some("city"),
             &[],
+            None,
             BTreeMap::new(),
             &BTreeSet::new(),
             other,
@@ -1723,6 +1834,7 @@ mod tests {
             &cols,
             Some("order"),
             &[row(&[("order", Some("1")), ("house_age", Some("28"))])],
+            None,
             col_types,
             &BTreeSet::new(),
             Vec::new(),
@@ -1756,6 +1868,7 @@ mod tests {
             &cols,
             Some("city"),
             &[row_with_val.clone(), row_with_null.clone()],
+            None,
             BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),
@@ -1785,5 +1898,19 @@ mod tests {
             .expect("explicit null on non-null");
         assert_eq!(state.edits.len(), 1);
         assert_eq!(state.edits[0].action, RowEditAction::Replace);
+
+        // Base-row edits and deletes are refused while key uniqueness error is active.
+        state.key_uniqueness_error = Some("patch-rows: key (city) is not unique".to_string());
+        assert!(state
+            .commit_cell_edit(&row_with_val, "house_age", Some("40".to_string()))
+            .is_err());
+        assert!(state.delete_row(&row_with_val).is_err());
+        let guard = state
+            .base_key_uniqueness_sql("with_nulls")
+            .expect("uniqueness guard SQL");
+        assert!(
+            guard.contains("GROUP BY \"city\" HAVING count(*) > 1"),
+            "{guard}"
+        );
     }
 }

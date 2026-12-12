@@ -501,3 +501,171 @@ fn patch_rows_on_a_kept_step_preserves_numeric_key_and_column_types() {
         run_out.stdout, run_out.stderr
     );
 }
+
+#[test]
+fn patch_rows_verifies_full_table_key_uniqueness_past_64_rows() {
+    // 70-row table: `id` is unique through row 69 (past the 64-row sample!)
+    // and repeats `1` on row 70; `seq` is unique across all 70 rows.
+    let mut csv = String::from("id,seq,val\n");
+    for i in 1..=69 {
+        csv.push_str(&format!("{i},{i},{}\n", i * 10));
+    }
+    csv.push_str("1,70,700\n");
+
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), &csv).expect("write 70-row fixture");
+    });
+    start_with_key(&mut win, "val");
+
+    // Full-table uniqueness check skips duplicate `id` and proposes `seq`.
+    let draft = win.making().expect("patch-rows draft");
+    assert_eq!(draft.value("keys"), Some("seq"));
+    assert!(!win.grid_faded(), "{:?}", win.said());
+
+    // Switch key to non-unique `id`: full-table guard refuses preview, blocks
+    // staging a base-row delete, and refuses Keep.
+    {
+        let cols = win.grid_columns();
+        let making = win.app.chart_doc_mut().making_mut().expect("making");
+        let patch = making.patch.as_mut().expect("patch");
+        patch.toggle_key("seq", &cols);
+        patch.toggle_key("id", &cols);
+        patch.sync_draft(&mut making.draft, &cols);
+    }
+    win.settle_reads();
+    win.settle();
+    assert!(win.grid_faded(), "non-unique key must fade preview");
+    assert!(
+        win.said().is_some_and(|s| s.contains("not unique")),
+        "expected non-unique key refusal: {:?}",
+        win.said()
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.key_uniqueness_error.is_some()),
+        "form must hold key uniqueness warning"
+    );
+
+    // Clicking Delete row while key is non-unique must be refused (stages 0 edits).
+    win.click_text("Delete row");
+    win.settle();
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .map(|p| p.edits.len()),
+        Some(0),
+        "non-unique key must block staging Delete row"
+    );
+    win.click_text("Keep edits");
+    assert!(win.kept().is_empty(), "non-unique key must block Keep");
+
+    // Adding `seq` makes a unique composite key (`id, seq`): warning clears,
+    // Delete row removes exactly 1 row (70 -> 69), and Keep + Save + arc run succeed.
+    {
+        let cols = win.grid_columns();
+        let making = win.app.chart_doc_mut().making_mut().expect("making");
+        let patch = making.patch.as_mut().expect("patch");
+        patch.toggle_key("seq", &cols);
+        patch.sync_draft(&mut making.draft, &cols);
+    }
+    win.settle_reads();
+    win.settle();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert!(win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.key_uniqueness_error.is_none()));
+
+    win.click_text("Delete row");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(
+        preview_rows(&win),
+        69,
+        "deleting row 0 with composite key must remove exactly one row"
+    );
+
+    win.click_text("Keep edits");
+    assert_eq!(win.kept().len(), 1, "{:?}", win.said());
+    win.save().expect("save composite-key patch");
+    let run_out = arc_with_args(&runner(), win.dir(), &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run failed on composite-key patch Protocol:\nstdout: {}\nstderr: {}",
+        run_out.stdout, run_out.stderr
+    );
+}
+
+#[test]
+fn patch_rows_cmd_enter_commits_and_keeps_and_esc_confirms_discard() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win, "house_age");
+
+    // 1. Stage an edit and verify plain Esc asks for confirmation before discarding.
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "88");
+    win.click_text("Apply");
+    win.settle_reads();
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("88"));
+
+    // First Esc with nothing focused keeps the session open and asks to confirm.
+    win.key(egui::Key::Escape);
+    assert!(
+        win.making().is_some(),
+        "first Esc with staged edits must ask for confirmation"
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.confirm_discard),
+        "confirm_discard must be armed after first Esc"
+    );
+
+    // Second Esc discards the session cleanly.
+    win.key(egui::Key::Escape);
+    assert!(win.making().is_none(), "second Esc discards staged edits");
+    assert!(win.kept().is_empty());
+
+    // 2. Reopen, type a new cell value in Selected Cell, and press Cmd+Enter once:
+    // it commits the edit and automatically keeps once the preview read answers.
+    start_with_key(&mut win, "house_age");
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "91");
+    win.key_with(egui::Key::Enter, egui::Modifiers::COMMAND);
+    for _ in 0..600 {
+        if !win.kept().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    let kept = win.kept();
+    assert_eq!(
+        kept.len(),
+        1,
+        "single Cmd+Enter should commit the pending cell edit and keep: {:?}",
+        win.said()
+    );
+    let kept_patch = kept[0].patch.as_ref().expect("kept PatchStep");
+    assert_eq!(kept_patch.edits.len(), 1);
+    assert!(
+        kept_patch.setup_sql.contains("CAST('91' AS BIGINT)"),
+        "committed value 91 must be in kept patch: {}",
+        kept_patch.setup_sql
+    );
+}

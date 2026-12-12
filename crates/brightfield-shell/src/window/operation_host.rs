@@ -260,6 +260,9 @@ pub(super) struct OperationHost {
     /// draft, so switching to an existing patch table reopens the warm
     /// connection over both tables.
     patch_reads_tables: Vec<String>,
+    /// True after Cmd+Enter committed a pending `patch-rows` cell edit and
+    /// asked the worker to refresh; completes `keep_making` once the read answers.
+    pending_patch_keep: bool,
 }
 
 impl OperationHost {
@@ -279,6 +282,7 @@ impl OperationHost {
             check_answers: 0,
             check_began_over: None,
             patch_reads_tables: Vec::new(),
+            pending_patch_keep: false,
         }
     }
 
@@ -778,11 +782,17 @@ impl MeridianApp {
                 },
                 None => {
                     let sample_rows = self.sample_grid_rows_for_patch(&front.columns);
+                    let unique_full = if front.loaded {
+                        self.unique_non_null_columns_for_patch(&front.table, &front.columns)
+                    } else {
+                        None
+                    };
                     let state = operation_ui::patch_rows::PatchState::new(
                         &front.table,
                         &front.columns,
                         column.as_deref(),
                         &sample_rows,
+                        unique_full.as_ref(),
                         column_types,
                         &taken,
                         other_tables,
@@ -902,6 +912,50 @@ impl MeridianApp {
             }
         }
         types
+    }
+
+    /// Columns in `columns` that are verified non-null and unique across the
+    /// full loaded table via a single DuckDB aggregate query.
+    fn unique_non_null_columns_for_patch(
+        &mut self,
+        table: &str,
+        columns: &[String],
+    ) -> Option<BTreeSet<String>> {
+        if columns.is_empty() || columns.len() > 64 {
+            return None;
+        }
+        let coordinator = self.charts.doc.live_coordinator()?;
+        let reader = coordinator.session().region_reader().ok()?;
+        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let exprs: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| {
+                let q = quote(col);
+                format!(
+                    "(count(*) > 0 AND count(*) = count({q}) AND count(*) = count(DISTINCT {q})) AS __u{i}"
+                )
+            })
+            .collect();
+        let sql = format!("SELECT {} FROM {}", exprs.join(", "), quote(table));
+        let batches = reader.query(&sql).ok()?;
+        let batch = batches.first()?;
+        if batch.num_rows() == 0 {
+            return None;
+        }
+        let mut verified = BTreeSet::new();
+        for (i, col) in columns.iter().enumerate() {
+            if let Some(arr) = batch
+                .column(i)
+                .as_any()
+                .downcast_ref::<arrow::array::BooleanArray>()
+            {
+                if !arrow::array::Array::is_null(arr, 0) && arr.value(0) {
+                    verified.insert(col.clone());
+                }
+            }
+        }
+        Some(verified)
     }
 
     /// Sample up to 64 rows from the currently held grid (preview page or live
@@ -1031,28 +1085,7 @@ impl MeridianApp {
         taken.extend(model.source().map(|s| s.name.clone()));
         taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
         let rule = &making.spec.name;
-        let (word, last_part) = if making.spec.long_name == "limit-rows"
-            && making
-                .draft
-                .value("count")
-                .is_none_or(|v| v.trim().is_empty())
-            && making
-                .draft
-                .value("offset")
-                .is_some_and(|v| !v.trim().is_empty())
-        {
-            (
-                "skip",
-                operation_ui::NameRule {
-                    word: "skip",
-                    from: operation_ui::By::Value("offset"),
-                    with_by: false,
-                }
-                .last_part(&making.draft),
-            )
-        } else {
-            (rule.word, rule.last_part(&making.draft))
-        };
+        let (word, last_part) = rule.parts(&making.draft);
         crate::generated::effect_step_name(
             word,
             making.draft.on.as_deref(),
@@ -1073,7 +1106,15 @@ impl MeridianApp {
             .patch
             .as_ref()
             .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
-            .map(|p| p.setup_sql(&making.with.columns, &making.with.facts));
+            .map(|p| {
+                let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
+                if let Some(base_table) = making.draft.on.as_deref() {
+                    if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
+                        sql.push_str(&guard);
+                    }
+                }
+                sql
+            });
         if let Some(reads) = &mut self.operation.reads {
             reads.edit_with_prelude(&name, request, prelude);
         }
@@ -1106,6 +1147,7 @@ impl MeridianApp {
         self.operation.in_grid = None;
         self.operation.began_over = None;
         self.operation.patch_reads_tables.clear();
+        self.operation.pending_patch_keep = false;
         self.typed_in_grid = None;
         self.restore_rail_after_ask();
         ctx.request_repaint();
@@ -1120,6 +1162,10 @@ impl MeridianApp {
             return false;
         };
         if let Some(patch) = &making.patch {
+            if let Some(why) = &patch.key_uniqueness_error {
+                self.say_operation(ctx, why.clone());
+                return false;
+            }
             if patch.mode == operation_ui::patch_rows::PatchMode::Grid && patch.edits.is_empty() {
                 self.say_operation(
                     ctx,
@@ -1505,6 +1551,25 @@ impl MeridianApp {
             reads.refusal().map(str::to_string),
             reads.current().cloned(),
         );
+        if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
+            if current.is_some() {
+                patch.key_uniqueness_error = None;
+            } else if let Some(why) = refusal.as_deref() {
+                if why.contains("patch-rows: key (") {
+                    patch.key_uniqueness_error = Some(why.to_string());
+                }
+            }
+        }
+        if self.operation.pending_patch_keep {
+            if current.is_some() {
+                self.operation.pending_patch_keep = false;
+                self.keep_making(ctx);
+                return;
+            }
+            if refusal.is_some() {
+                self.operation.pending_patch_keep = false;
+            }
+        }
         // A correction of a step kept at once is kept on Enter, from its form.
         if making.spec.keeps == Keeps::AtOnce && making.corrects.is_none() {
             if let Some(why) = refusal {
@@ -2630,13 +2695,16 @@ impl MeridianApp {
             || cell_was_focused;
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
             let mut commit_failed = false;
+            let mut revision_changed = false;
             if has_inline {
                 if let Some(making) = self.charts.doc.making_mut() {
                     if let Some(patch) = making.patch.as_mut() {
+                        let before = patch.revision;
                         patch.commit_inline_edit();
                         if patch.notice.is_some() {
                             commit_failed = true;
                         } else {
+                            revision_changed = patch.revision != before;
                             patch.sync_draft(&mut making.draft, &cols);
                         }
                     }
@@ -2645,13 +2713,17 @@ impl MeridianApp {
             } else if cell_focused {
                 if let Some(making) = self.charts.doc.making_mut() {
                     if let Some(patch) = making.patch.as_mut() {
+                        let before = patch.revision;
                         if let Some(sel) = patch.selected_cell.clone() {
                             match patch.commit_cell_edit(
                                 &sel.row_values,
                                 &sel.column,
                                 Some(sel.editor_text),
                             ) {
-                                Ok(()) => patch.sync_draft(&mut making.draft, &cols),
+                                Ok(()) => {
+                                    revision_changed = patch.revision != before;
+                                    patch.sync_draft(&mut making.draft, &cols);
+                                }
                                 Err(why) => {
                                     patch.notice = Some(why);
                                     commit_failed = true;
@@ -2664,7 +2736,13 @@ impl MeridianApp {
                 ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
             }
             if !commit_failed {
-                self.keep_making(ctx);
+                if revision_changed {
+                    self.send_draft();
+                    self.operation.pending_patch_keep = true;
+                } else {
+                    self.operation.pending_patch_keep = false;
+                    self.keep_making(ctx);
+                }
             }
             ctx.request_repaint();
             return true;
@@ -2739,6 +2817,25 @@ impl MeridianApp {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
                     return true;
                 }
+            }
+        }
+        // Protect staged grid edits from an accidental single Esc when nothing
+        // is focused: first Esc asks for confirmation, second Esc discards.
+        if let Some(patch) = self.charts.doc.making().and_then(|m| m.patch.as_ref()) {
+            if patch.mode == operation_ui::patch_rows::PatchMode::Grid
+                && !patch.edits.is_empty()
+                && !patch.confirm_discard
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                let count = patch.edits.len();
+                if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
+                    patch.confirm_discard = true;
+                    patch.notice = Some(format!(
+                        "Press Esc again to discard {count} staged edit(s)."
+                    ));
+                }
+                ctx.request_repaint();
+                return true;
             }
         }
         false

@@ -18,7 +18,8 @@
 //! re-reads the rows. A count or offset arc refuses, such as `ten` or `-1`, or
 //! clearing both count and offset, keeps the last good rows faded with arc's
 //! reason on the status band. The step is named for its count
-//! (`<table>_first_<count>`).
+//! (`<table>_first_<count>`), or for its skip (`<table>_skip_<offset>`) when
+//! count is cleared and offset is set.
 
 use brightfield_workbench::chrome;
 use egui::{Key, Modifiers};
@@ -328,7 +329,11 @@ static UI: OperationUi = OperationUi {
     form: Some(form),
     name: NameRule {
         word: "first",
-        from: By::Value("count"),
+        from: By::ValueOr {
+            primary: "count",
+            fallback_word: "skip",
+            fallback: "offset",
+        },
         with_by: false,
     },
 };
