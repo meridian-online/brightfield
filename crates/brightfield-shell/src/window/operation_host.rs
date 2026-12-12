@@ -268,6 +268,9 @@ pub(super) struct OperationHost {
     /// Whether the latest `DraftReads` request carried `patch-rows`'s
     /// full-table key-uniqueness guard in `PatchMode::Grid`.
     patch_guard_sent: bool,
+    /// Ordered `RowEdit::insert_id` values included in the latest `Grid`-mode
+    /// `DraftReads` request, paired with `ans.rows` when that request answers.
+    patch_sent_insert_ids: Vec<u64>,
 }
 
 impl OperationHost {
@@ -289,6 +292,7 @@ impl OperationHost {
             patch_reads_tables: Vec::new(),
             pending_patch_keep: None,
             patch_guard_sent: false,
+            patch_sent_insert_ids: Vec::new(),
         }
     }
 
@@ -302,6 +306,7 @@ impl OperationHost {
         self.patch_reads_tables.clear();
         self.pending_patch_keep = None;
         self.patch_guard_sent = false;
+        self.patch_sent_insert_ids.clear();
     }
 
     /// Clear check-form preview state and stop its worker without blocking.
@@ -1078,11 +1083,13 @@ impl MeridianApp {
         };
         let (name, request) = (self.draft_name(making), making.draft.request());
         let mut guard_sent = false;
+        let mut sent_insert_ids = Vec::new();
         let prelude = making
             .patch
             .as_ref()
             .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
             .map(|p| {
+                sent_insert_ids = p.insert_ids();
                 let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
                 if let Some(base_table) = making.draft.on.as_deref() {
                     if p.needs_key_uniqueness_guard(base_table) {
@@ -1095,6 +1102,7 @@ impl MeridianApp {
                 sql
             });
         self.operation.patch_guard_sent = guard_sent;
+        self.operation.patch_sent_insert_ids = sent_insert_ids;
         if let Some(reads) = &mut self.operation.reads {
             reads.edit_with_prelude(&name, request, prelude);
         }
@@ -1526,56 +1534,20 @@ impl MeridianApp {
             }
         }
         self.send_draft();
-        let Some(reads) = &mut self.operation.reads else {
+        let Some(polled) = self.operation.reads.as_mut().map(DraftReads::poll) else {
             return;
         };
-        if reads.poll() {
-            self.operation.answers += 1;
-            let answer = reads.current().cloned();
-            if let Some(making) = self.charts.doc.making_mut() {
-                if let (Some(patch), Some(ans)) = (making.patch.as_mut(), answer.as_ref()) {
-                    for col in &ans.page.columns {
-                        if let Some(storage) = col
-                            .storage
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            patch
-                                .column_types
-                                .entry(col.name.clone())
-                                .or_insert_with(|| storage.to_string());
-                        }
-                    }
-                }
-                making.answer = answer;
-            }
+        if polled {
+            self.apply_polled_draft_answer();
             ctx.request_repaint();
         }
+        let Some(reads) = &self.operation.reads else {
+            return;
+        };
         let (refusal, current) = (
             reads.refusal().map(str::to_string),
             reads.current().cloned(),
         );
-        if let Some(making) = self.charts.doc.making_mut() {
-            let base_table = making.draft.on.clone();
-            if let Some(patch) = making.patch.as_mut() {
-                if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
-                    if let Some(ans) = current.as_ref() {
-                        patch.apply_preview_answer(
-                            base_table.as_deref(),
-                            ans.rows,
-                            ans.unread.as_deref(),
-                            self.operation.patch_guard_sent,
-                        );
-                    } else if let Some(why) = refusal.as_deref() {
-                        if why.contains("patch-rows: key (") {
-                            patch.key_uniqueness_error = Some(why.to_string());
-                            patch.verified_unique_keys = None;
-                        }
-                    }
-                }
-            }
-        }
         if let Some(armed_rev) = self.operation.pending_patch_keep {
             let current_rev = self
                 .charts
@@ -2443,6 +2415,58 @@ impl MeridianApp {
     /// stands is answered or refused, for at most `patience`. Whether it
     /// settled.
     #[doc(hidden)]
+    /// Propagate a freshly polled `DraftReads` answer or refusal onto the open
+    /// making and `patch-rows` state. Called from both `poll` and
+    /// `finish_operation_reads` so headless tests see the exact same state as a
+    /// live frame.
+    fn apply_polled_draft_answer(&mut self) {
+        self.operation.answers += 1;
+        let (answer, refusal) = match &self.operation.reads {
+            Some(reads) => (
+                reads.current().cloned(),
+                reads.refusal().map(str::to_string),
+            ),
+            None => (None, None),
+        };
+        if let Some(making) = self.charts.doc.making_mut() {
+            let base_table = making.draft.on.clone();
+            if let Some(patch) = making.patch.as_mut() {
+                if let Some(ans) = answer.as_ref() {
+                    for col in &ans.page.columns {
+                        if let Some(storage) = col
+                            .storage
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            patch
+                                .column_types
+                                .entry(col.name.clone())
+                                .or_insert_with(|| storage.to_string());
+                        }
+                    }
+                    if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
+                        patch.apply_preview_answer(
+                            base_table.as_deref(),
+                            ans.rows,
+                            &self.operation.patch_sent_insert_ids,
+                            ans.unread.as_deref(),
+                            self.operation.patch_guard_sent,
+                        );
+                    }
+                } else if let Some(why) = refusal.as_deref() {
+                    if patch.mode == operation_ui::patch_rows::PatchMode::Grid
+                        && why.contains("patch-rows: key (")
+                    {
+                        patch.key_uniqueness_error = Some(why.to_string());
+                        patch.verified_unique_keys = None;
+                    }
+                }
+            }
+            making.answer = answer;
+        }
+    }
+
     pub fn finish_operation_reads(&mut self, patience: std::time::Duration) -> bool {
         let until = std::time::Instant::now() + patience;
         loop {
@@ -2451,12 +2475,7 @@ impl MeridianApp {
                 return true;
             };
             if reads.poll() {
-                self.operation.answers += 1;
-                // The draft's form reads its answer, as the window's frame hands it over.
-                let answer = reads.current().cloned();
-                if let Some(making) = self.charts.doc.making_mut() {
-                    making.answer = answer;
-                }
+                self.apply_polled_draft_answer();
             }
             let Some(reads) = &self.operation.reads else {
                 return true;
@@ -2720,8 +2739,7 @@ impl MeridianApp {
         if has_pending_insert {
             const MSG: &str = "Add or cancel the new row first.";
             if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
-                patch.confirm_discard = false;
-                patch.notice = Some(MSG.to_string());
+                patch.set_notice(MSG);
             }
             self.say_operation(ctx, MSG.to_string());
             ctx.request_repaint();
@@ -2766,7 +2784,7 @@ impl MeridianApp {
                                         patch.sync_draft(&mut making.draft, &cols);
                                     }
                                     Err(why) => {
-                                        patch.notice = Some(why);
+                                        patch.set_notice(why);
                                         commit_failed = true;
                                     }
                                 }
@@ -2865,8 +2883,7 @@ impl MeridianApp {
                     sel.editor_text = sel.synced_value.clone().unwrap_or_default();
                 }
                 patch.cell_value_was_focused = false;
-                patch.confirm_discard = false;
-                patch.notice = None;
+                patch.clear_notice();
             }
             ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
             ctx.request_repaint();
@@ -2883,7 +2900,7 @@ impl MeridianApp {
                             Some(sel.editor_text),
                         ) {
                             Ok(()) => patch.sync_draft(&mut making.draft, &cols),
-                            Err(why) => patch.notice = Some(why),
+                            Err(why) => patch.set_notice(why),
                         }
                     }
                 }
@@ -2917,16 +2934,14 @@ impl MeridianApp {
         // while that warning notice is still active
         // (`patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pending_insert`).
         if let Some(patch) = self.charts.doc.making().and_then(|m| m.patch.as_ref()) {
-            let confirm_active = patch.confirm_discard && patch.notice.is_some();
             if patch.mode == operation_ui::patch_rows::PatchMode::Grid
                 && !patch.edits.is_empty()
-                && !confirm_active
+                && !patch.discard_prompt_active()
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
                 let count = patch.edits.len();
                 if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
-                    patch.confirm_discard = true;
-                    patch.notice = Some(format!(
+                    patch.arm_discard_confirm(format!(
                         "Press Esc again to discard {count} staged edit(s)."
                     ));
                 }

@@ -3765,6 +3765,7 @@ fn patch_grid_pass_values(
         return;
     };
     let row_shifted = !just_opened
+        && cursor == Some(inline_pos)
         && drawn_cursor_row
             .as_ref()
             .is_some_and(|drawn_row| !patch.sync_inline_row_identity(drawn_row));

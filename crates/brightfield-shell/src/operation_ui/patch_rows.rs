@@ -98,6 +98,10 @@ impl RowEditAction {
 pub struct RowEdit {
     /// Which patch action this row performs.
     pub action: RowEditAction,
+    /// Stable monotonic identifier for [`RowEditAction::Insert`] rows (`0` for
+    /// base-row edits), used to map drawn preview tail rows back to their exact
+    /// staged insert even while a newer preview read is in flight.
+    pub insert_id: u64,
     /// Original stored values of the base row captured when first touched
     /// (empty for [`RowEditAction::Insert`]). Used to derive key tuples and to
     /// preserve untouched columns on [`RowEditAction::Replace`] rows.
@@ -136,11 +140,11 @@ pub struct InlineCellEdit {
     pub column: String,
     /// Stored values of every column in this row at the moment editing began.
     pub row_values: BTreeMap<String, Option<String>>,
-    /// Staged `Insert` index in `PatchState::edits` if this cell belonged to a
-    /// staged insert when editing began, or `None` for a base row. Captured at
-    /// open time so a preview refresh that shifts row indices while the editor
-    /// is open cannot redirect the commit onto a different row.
-    pub target_insert: Option<usize>,
+    /// Stable `RowEdit::insert_id` if this cell belonged to a staged insert
+    /// when editing began, or `None` for a base row. Captured at open time so a
+    /// preview refresh that shifts row indices while the editor is open cannot
+    /// redirect the commit onto a different row.
+    pub target_insert_id: Option<u64>,
     /// Current text buffer.
     pub text: String,
     /// Request keyboard focus on the first frame this editor draws.
@@ -184,10 +188,12 @@ pub struct PatchState {
     pub confirm_discard: bool,
     /// DuckDB storage type per column captured from the base table's schema.
     pub column_types: BTreeMap<String, String>,
-    /// `(total_rows, revision)` of the latest answered `patch-rows` preview,
-    /// used to identify appended `Insert` rows by row position (`total - k .. total`)
-    /// once the preview matches `self.revision`, regardless of DuckDB formatting.
-    pub preview_rows_at_rev: Option<(u64, u64)>,
+    /// `(total_rows, tail_insert_ids)` of the last answered `patch-rows`
+    /// preview page drawn in the grid, mapping rows `total - k .. total` back
+    /// to their exact staged `Insert` IDs even while a newer read is in flight.
+    pub drawn_preview: Option<(u64, Vec<u64>)>,
+    /// Next monotonic identifier assigned to a staged `Insert` row.
+    next_insert_id: u64,
     /// Whether the Selected Cell editor held keyboard focus on the last drawn frame
     /// (preserved across egui's `begin_pass` focus surrender on `Escape`).
     pub cell_value_was_focused: bool,
@@ -479,7 +485,8 @@ impl PatchState {
             verified_unique_keys: None,
             confirm_discard: false,
             column_types: seed.column_types,
-            preview_rows_at_rev: None,
+            drawn_preview: None,
+            next_insert_id: 1,
             cell_value_was_focused: false,
             inline_was_focused: false,
             insert_was_focused: false,
@@ -501,13 +508,25 @@ impl PatchState {
                 column_types.insert(col, ty);
             }
         }
+        let mut edits = kept.edits.clone();
+        let mut next_insert_id = 1u64;
+        for edit in &mut edits {
+            if edit.action == RowEditAction::Insert {
+                if edit.insert_id == 0 {
+                    edit.insert_id = next_insert_id;
+                    next_insert_id += 1;
+                } else {
+                    next_insert_id = next_insert_id.max(edit.insert_id + 1);
+                }
+            }
+        }
         let existing_table = other_tables.first().map(|(name, _)| name.clone());
         Self {
             mode: PatchMode::Grid,
             patch_table: kept.patch_table.clone(),
             patch_rel_path: kept.patch_rel_path.clone(),
             keys: kept.keys.clone(),
-            edits: kept.edits.clone(),
+            edits,
             selected_cell: None,
             inline_edit: None,
             inserting: None,
@@ -518,7 +537,8 @@ impl PatchState {
             verified_unique_keys: None,
             confirm_discard: false,
             column_types,
-            preview_rows_at_rev: None,
+            drawn_preview: None,
+            next_insert_id,
             cell_value_was_focused: false,
             inline_was_focused: false,
             insert_was_focused: false,
@@ -572,7 +592,8 @@ impl PatchState {
             verified_unique_keys: None,
             confirm_discard: false,
             column_types: seed.column_types,
-            preview_rows_at_rev: None,
+            drawn_preview: None,
+            next_insert_id: 1,
             cell_value_was_focused: false,
             inline_was_focused: false,
             insert_was_focused: false,
@@ -580,51 +601,97 @@ impl PatchState {
         }
     }
 
-    /// Index in `self.edits` of the staged `Insert` rendered at grid row `row`.
-    /// `patch-rows` appends staged inserts after surviving base rows via
-    /// `UNION ALL BY NAME` in `self.edits` order, so once `preview_rows_at_rev`
-    /// matches `self.revision`, rows `total - k .. total` map 1-to-1 to staged
-    /// `Insert`s and rows `0 .. total - k` are base rows even if values collide
-    /// or DuckDB formats typed literals differently (`TIMESTAMP`, `BOOLEAN`).
+    /// Record a non-discard notice and disarm any pending discard confirmation.
+    pub fn set_notice(&mut self, msg: impl Into<String>) {
+        self.notice = Some(msg.into());
+        self.confirm_discard = false;
+    }
+
+    /// Clear the current notice and disarm any pending discard confirmation.
+    pub fn clear_notice(&mut self) {
+        self.notice = None;
+        self.confirm_discard = false;
+    }
+
+    /// Arm the discard confirmation prompt.
+    pub fn arm_discard_confirm(&mut self, msg: String) {
+        self.notice = Some(msg);
+        self.confirm_discard = true;
+    }
+
+    /// Whether the discard confirmation prompt itself is currently active and
+    /// visible (not replaced by an error or refusal notice).
     #[must_use]
-    pub fn insert_index_at_row(&self, row: u64) -> Option<usize> {
-        let (total, rev) = self.preview_rows_at_rev?;
-        if rev != self.revision {
+    pub fn discard_prompt_active(&self) -> bool {
+        self.confirm_discard
+            && self
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("discard") && n.contains("staged edit"))
+    }
+
+    /// Ordered `insert_id` values of staged `Insert` rows in `self.edits`.
+    #[must_use]
+    pub fn insert_ids(&self) -> Vec<u64> {
+        self.edits
+            .iter()
+            .filter_map(|edit| (edit.action == RowEditAction::Insert).then_some(edit.insert_id))
+            .collect()
+    }
+
+    /// Stable `insert_id` occupying drawn grid row `row` in `self.drawn_preview`.
+    #[must_use]
+    fn drawn_insert_id_at_row(&self, row: u64) -> Option<u64> {
+        let (total, insert_ids) = self.drawn_preview.as_ref()?;
+        let count = insert_ids.len() as u64;
+        if count == 0 || *total < count {
             return None;
         }
-        let insert_indices: Vec<usize> = self
+        let first_insert_row = *total - count;
+        if row < first_insert_row || row >= *total {
+            return None;
+        }
+        insert_ids.get((row - first_insert_row) as usize).copied()
+    }
+
+    /// Whether drawn row `row` belongs to a staged `Insert` that has already
+    /// been deleted while its preview refresh is still in flight.
+    #[must_use]
+    fn is_deleted_insert_row(&self, row: Option<u64>) -> bool {
+        let Some(target_id) = row.and_then(|r| self.drawn_insert_id_at_row(r)) else {
+            return false;
+        };
+        !self
             .edits
             .iter()
-            .enumerate()
-            .filter_map(|(idx, edit)| (edit.action == RowEditAction::Insert).then_some(idx))
-            .collect();
-        let count = insert_indices.len() as u64;
-        if count == 0 || total < count {
-            return None;
-        }
-        let first_insert_row = total - count;
-        if row < first_insert_row || row >= total {
-            return None;
-        }
-        insert_indices
-            .get((row - first_insert_row) as usize)
-            .copied()
+            .any(|edit| edit.action == RowEditAction::Insert && edit.insert_id == target_id)
+    }
+
+    /// Index in `self.edits` of the staged `Insert` rendered at grid row `row`.
+    /// `patch-rows` appends staged inserts after surviving base rows via
+    /// `UNION ALL BY NAME` in `self.edits` order, so `drawn_preview` maps rows
+    /// `total - k .. total` back to their staged `Insert` IDs even while a
+    /// newer edit's preview read is still in flight.
+    #[must_use]
+    pub fn insert_index_at_row(&self, row: u64) -> Option<usize> {
+        let target_id = self.drawn_insert_id_at_row(row)?;
+        self.edits
+            .iter()
+            .position(|edit| edit.action == RowEditAction::Insert && edit.insert_id == target_id)
     }
 
     /// Resolve whether the grid row `(row, row_values)` is a staged `Insert`:
-    /// uses exact row-position identity when `preview_rows_at_rev` matches
-    /// `self.revision`, and falls back to value matching when called without a
-    /// current preview row count.
+    /// uses exact drawn-page position identity from `drawn_preview` when a
+    /// preview page has answered, and falls back to value matching when no
+    /// preview page has answered yet.
     #[must_use]
     pub fn resolve_insert_index(
         &self,
         row: Option<u64>,
         row_values: &BTreeMap<String, Option<String>>,
     ) -> Option<usize> {
-        if let (Some(r), Some((_, rev))) = (row, self.preview_rows_at_rev) {
-            if rev == self.revision {
-                return self.insert_index_at_row(r);
-            }
+        if let (Some(r), Some(_)) = (row, &self.drawn_preview) {
+            return self.insert_index_at_row(r);
         }
         self.find_matching_insert(row_values)
     }
@@ -742,9 +809,14 @@ impl PatchState {
         let Some(column) = columns.get(cell.col).cloned() else {
             return;
         };
-        let target_insert = self.resolve_insert_index(Some(cell.row), &row_values);
-        if self.is_key(&column) && target_insert.is_none() {
-            self.notice = Some(format!(
+        if self.is_deleted_insert_row(Some(cell.row)) {
+            return;
+        }
+        let target_insert_id = self
+            .resolve_insert_index(Some(cell.row), &row_values)
+            .map(|idx| self.edits[idx].insert_id);
+        if self.is_key(&column) && target_insert_id.is_none() {
+            self.set_notice(format!(
                 "{column} is a key column: uncheck it under Key columns to edit it."
             ));
             return;
@@ -752,21 +824,20 @@ impl PatchState {
         let text = row_get(&row_values, &column)
             .unwrap_or_default()
             .to_string();
-        self.notice = None;
-        self.confirm_discard = false;
+        self.clear_notice();
         self.inline_edit = Some(InlineCellEdit {
             row: cell.row,
             col: cell.col,
             column,
             row_values,
-            target_insert,
+            target_insert_id,
             text,
             needs_focus: true,
         });
     }
 
     /// Whether `drawn_row` at the open inline editor's grid row still carries
-    /// the same row identity (same staged `Insert` index or same base-row key
+    /// the same row identity (same staged `Insert` ID or same base-row key
     /// tuple) as when editing began. When the identity still matches, refreshes
     /// `inline.row_values` so a post-commit preview update on another column of
     /// the same row leaves the inline editor open without committing half-typed
@@ -779,11 +850,15 @@ impl PatchState {
             return true;
         };
         let row = inline.row;
-        let target_insert = inline.target_insert;
-        let same_row = match target_insert {
-            Some(idx) => self.resolve_insert_index(Some(row), drawn_row) == Some(idx),
+        let target_insert_id = inline.target_insert_id;
+        let drawn_insert_id = self
+            .resolve_insert_index(Some(row), drawn_row)
+            .map(|idx| self.edits[idx].insert_id);
+        let same_row = match target_insert_id {
+            Some(id) => drawn_insert_id == Some(id),
             None => {
-                self.resolve_insert_index(Some(row), drawn_row).is_none()
+                drawn_insert_id.is_none()
+                    && !self.is_deleted_insert_row(Some(row))
                     && if self.keys.is_empty() {
                         drawn_row == &inline.row_values
                     } else {
@@ -809,12 +884,12 @@ impl PatchState {
             return false;
         };
         self.confirm_discard = false;
-        let res = match inline.target_insert {
-            Some(insert_idx) => {
-                if self
+        let res = match inline.target_insert_id {
+            Some(insert_id) => {
+                if let Some(insert_idx) = self
                     .edits
-                    .get(insert_idx)
-                    .is_some_and(|e| e.action == RowEditAction::Insert)
+                    .iter()
+                    .position(|e| e.action == RowEditAction::Insert && e.insert_id == insert_id)
                 {
                     self.commit_cell_edit_resolved(
                         Some(insert_idx),
@@ -834,7 +909,7 @@ impl PatchState {
             ),
         };
         if let Err(why) = res {
-            self.notice = Some(why);
+            self.set_notice(why);
         }
         true
     }
@@ -873,6 +948,9 @@ impl PatchState {
         column: &str,
         new_value: Option<String>,
     ) -> Result<(), String> {
+        if self.is_deleted_insert_row(row) {
+            return Ok(());
+        }
         let target_insert = self.resolve_insert_index(row, row_values);
         self.commit_cell_edit_resolved(target_insert, row_values, column, new_value)
     }
@@ -975,6 +1053,7 @@ impl PatchState {
             changes.insert(column.to_string(), new_value);
             self.edits.push(RowEdit {
                 action,
+                insert_id: 0,
                 base_row: row_values.clone(),
                 changes,
             });
@@ -1000,6 +1079,9 @@ impl PatchState {
         row: Option<u64>,
         row_values: &BTreeMap<String, Option<String>>,
     ) -> Result<(), String> {
+        if self.is_deleted_insert_row(row) {
+            return Ok(());
+        }
         if let Some(insert_idx) = self.resolve_insert_index(row, row_values) {
             self.edits.remove(insert_idx);
             self.inline_edit = None;
@@ -1031,6 +1113,7 @@ impl PatchState {
         } else {
             self.edits.push(RowEdit {
                 action: RowEditAction::Delete,
+                insert_id: 0,
                 base_row: row_values.clone(),
                 changes: BTreeMap::new(),
             });
@@ -1044,10 +1127,12 @@ impl PatchState {
         if values.values().all(Option::is_none) {
             return Err("Enter at least one value for the inserted row.".to_string());
         }
-        self.notice = None;
-        self.confirm_discard = false;
+        self.clear_notice();
+        let insert_id = self.next_insert_id;
+        self.next_insert_id += 1;
         self.edits.push(RowEdit {
             action: RowEditAction::Insert,
+            insert_id,
             base_row: BTreeMap::new(),
             changes: values,
         });
@@ -1098,7 +1183,7 @@ impl PatchState {
                 })
                 .count();
             if null_affected > 0 {
-                self.notice = Some(format!(
+                self.set_notice(format!(
                     "Cannot add {column} as a key column: {null_affected} staged edit(s) have NULL in {column}. Undo those edits first."
                 ));
                 return;
@@ -1115,7 +1200,7 @@ impl PatchState {
                 })
                 .count();
             if changed_affected > 0 {
-                self.notice = Some(format!(
+                self.set_notice(format!(
                     "Cannot add {column} as a key column: {changed_affected} staged edit(s) change {column}. Undo those edits first."
                 ));
                 return;
@@ -1146,6 +1231,7 @@ impl PatchState {
         &mut self,
         base_table: Option<&str>,
         rows: u64,
+        sent_insert_ids: &[u64],
         unread: Option<&str>,
         guard_sent: bool,
     ) {
@@ -1153,7 +1239,7 @@ impl PatchState {
             return;
         }
         if let Some(reason) = unread {
-            self.preview_rows_at_rev = None;
+            self.drawn_preview = None;
             self.verified_unique_keys = None;
             let keys = self.keys.join(", ");
             self.key_uniqueness_error = Some(format!(
@@ -1161,7 +1247,7 @@ impl PatchState {
             ));
             return;
         }
-        self.preview_rows_at_rev = Some((rows, self.revision));
+        self.drawn_preview = Some((rows, sent_insert_ids.to_vec()));
         if guard_sent {
             self.key_uniqueness_error = None;
             if let Some(base_table) = base_table {
@@ -1514,7 +1600,7 @@ pub fn draw_form(
     patch.cell_value_was_focused = false;
     patch.insert_was_focused = false;
 
-    if patch.confirm_discard && patch.notice.is_none() {
+    if !patch.discard_prompt_active() {
         patch.confirm_discard = false;
     }
     let keep_label = match patch.mode {
@@ -1522,7 +1608,7 @@ pub fn draw_form(
         PatchMode::ExistingTable => "Keep patch",
     };
     let needs_discard_confirm = patch.mode == PatchMode::Grid && !patch.edits.is_empty();
-    let cancel_label = if needs_discard_confirm && patch.confirm_discard {
+    let cancel_label = if needs_discard_confirm && patch.discard_prompt_active() {
         "Discard edits"
     } else {
         "Cancel"
@@ -1539,9 +1625,8 @@ pub fn draw_form(
             .button(egui::RichText::new(cancel_label).font(font.clone()))
             .clicked()
         {
-            if needs_discard_confirm && !patch.confirm_discard {
-                patch.confirm_discard = true;
-                patch.notice = Some(format!(
+            if needs_discard_confirm && !patch.discard_prompt_active() {
+                patch.arm_discard_confirm(format!(
                     "Click Discard edits (or press Esc again) to discard {} staged edit(s).",
                     patch.edits.len()
                 ));
@@ -1641,7 +1726,7 @@ pub fn draw_form(
                                         patch.sync_draft(draft, cx.begin.columns);
                                         changed = true;
                                     }
-                                    Err(why) => patch.notice = Some(why),
+                                    Err(why) => patch.set_notice(why),
                                 }
                             }
                             if ui
@@ -1662,7 +1747,7 @@ pub fn draw_form(
                                         patch.sync_draft(draft, cx.begin.columns);
                                         changed = true;
                                     }
-                                    Err(why) => patch.notice = Some(why),
+                                    Err(why) => patch.set_notice(why),
                                 }
                             }
                         });
@@ -1678,7 +1763,7 @@ pub fn draw_form(
                                     patch.sync_draft(draft, cx.begin.columns);
                                     changed = true;
                                 }
-                                Err(why) => patch.notice = Some(why),
+                                Err(why) => patch.set_notice(why),
                             }
                         }
                         if ui
@@ -1690,7 +1775,7 @@ pub fn draw_form(
                                 fields.insert(col.clone(), String::new());
                             }
                             patch.inserting = Some(fields);
-                            patch.notice = None;
+                            patch.clear_notice();
                         }
                     });
                 } else {
@@ -1709,7 +1794,7 @@ pub fn draw_form(
                             fields.insert(col.clone(), String::new());
                         }
                         patch.inserting = Some(fields);
-                        patch.notice = None;
+                        patch.clear_notice();
                     }
                 }
 
@@ -1766,7 +1851,7 @@ pub fn draw_form(
                                     changed = true;
                                     close_insert = true;
                                 }
-                                Err(why) => patch.notice = Some(why),
+                                Err(why) => patch.set_notice(why),
                             }
                         }
                         if ui
@@ -1813,8 +1898,9 @@ pub fn draw_form(
                     );
                     if inserts > 0
                         && patch
-                            .preview_rows_at_rev
-                            .is_some_and(|(total, _)| total > crate::data_grid::PREVIEW_ROWS)
+                            .drawn_preview
+                            .as_ref()
+                            .is_some_and(|(total, _)| *total > crate::data_grid::PREVIEW_ROWS)
                     {
                         note(
                             ui,
@@ -2425,14 +2511,20 @@ mod tests {
             taken_tables: &BTreeSet::new(),
             other_tables: Vec::new(),
         });
-        state.apply_preview_answer(Some("big_table"), 0, Some("preview took too long"), true);
+        state.apply_preview_answer(
+            Some("big_table"),
+            0,
+            &[],
+            Some("preview took too long"),
+            true,
+        );
         assert!(state.verified_unique_keys.is_none());
         assert!(state.key_uniqueness_error.is_some());
         assert!(state.needs_key_uniqueness_guard("big_table"));
         assert!(!state.keys_verified_for(Some("big_table"), false));
 
         // Once a normal read answers cleanly, keys are verified and error clears.
-        state.apply_preview_answer(Some("big_table"), 100, None, true);
+        state.apply_preview_answer(Some("big_table"), 100, &[], None, true);
         assert!(state.verified_unique_keys.is_some());
         assert!(state.key_uniqueness_error.is_none());
         assert!(state.keys_verified_for(Some("big_table"), false));

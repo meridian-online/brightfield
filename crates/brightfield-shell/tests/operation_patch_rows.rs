@@ -1176,7 +1176,7 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
             .making()
             .and_then(|m| m.patch.as_ref())
             .and_then(|p| p.inline_edit.as_ref())
-            .is_some_and(|inline| inline.target_insert.is_none()),
+            .is_some_and(|inline| inline.target_insert_id.is_none()),
         "inline editor opened on base row 2 must capture base-row identity"
     );
 
@@ -1408,5 +1408,100 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
         .chart_doc()
         .making()
         .and_then(|m| m.patch.as_ref())
-        .is_some_and(|p| p.confirm_discard && p.notice.is_some()));
+        .is_some_and(|p| p.discard_prompt_active()));
+
+    // 5. Replacing the discard prompt with a refusal notice (such as
+    // double-clicking a key column cell) must disarm discard confirmation so
+    // the next Esc warns again instead of discarding edits without warning.
+    double_click_cell_text(&mut win2, "1");
+    assert!(
+        win2.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| !p.discard_prompt_active()
+                && p.notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("key column"))),
+        "key-column refusal must replace and disarm the discard prompt"
+    );
+    win2.key(egui::Key::Escape);
+    assert!(
+        win2.making().is_some(),
+        "Esc after a refusal notice must re-arm discard confirmation, not discard"
+    );
+    assert!(win2
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.discard_prompt_active()));
+
+    // 6. Editing a second cell on a staged Insert while the first edit's
+    // preview read is still in flight must update the staged Insert directly
+    // (using drawn-page insert identity) and stage no base-row Update.
+    win2.click_text("+ Insert row");
+    win2.settle();
+    for (col, val) in [("id", "9"), ("a", "ia1"), ("b", "ib1")] {
+        win2.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win2.run(Vec::new());
+        win2.type_text(val);
+    }
+    win2.click_text("Add row");
+    win2.settle_reads();
+    win2.settle();
+
+    win2.app.chart_doc().hold_preview_reads(true);
+    double_click_cell_text(&mut win2, "ia1");
+    replace_focused_text(&mut win2, "ia2");
+    win2.key(egui::Key::Enter);
+    win2.settle();
+
+    // First edit's read is still in flight; edit column `b` of the same
+    // inserted row before the read answers.
+    double_click_cell_text(&mut win2, "ib1");
+    replace_focused_text(&mut win2, "ib2");
+    win2.app.chart_doc().hold_preview_reads(false);
+    win2.settle_reads();
+    win2.settle();
+    assert!(
+        win2.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_some()),
+        "inline editor on second cell of staged Insert must stay open across first edit's refresh"
+    );
+    win2.key(egui::Key::Enter);
+    win2.settle_reads();
+    win2.settle();
+
+    let edits2 = win2
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .map(|p| p.edits.clone())
+        .expect("win2 edits");
+    let ins_edit = edits2
+        .iter()
+        .find(|e| e.action == brightfield_shell::operation_ui::patch_rows::RowEditAction::Insert)
+        .expect("staged Insert");
+    assert_eq!(
+        ins_edit.changes.get("a").and_then(|v| v.as_deref()),
+        Some("ia2")
+    );
+    assert_eq!(
+        ins_edit.changes.get("b").and_then(|v| v.as_deref()),
+        Some("ib2")
+    );
+    assert!(
+        !edits2.iter().any(|e| {
+            e.action != brightfield_shell::operation_ui::patch_rows::RowEditAction::Insert
+                && e.base_row.get("id").and_then(|v| v.as_deref()) == Some("9")
+        }),
+        "editing a staged Insert while preview read is in flight must not create a base-row edit: {edits2:?}"
+    );
 }
