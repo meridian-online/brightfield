@@ -3811,8 +3811,9 @@ fn patch_grid_pass_values(
     let mut should_close = false;
     // Draw directly in the grid's own layer clipped to `area_rect` rather than
     // in a Foreground `Area`, so both painting and `TextEdit`'s hit rect stay
-    // strictly inside the visible portion of the cell and never swallow clicks
-    // on the sticky header or neighbouring rails.
+    // inside the visible portion of the cell and do not swallow clicks on the
+    // sticky header or neighbouring rails
+    // (`patch_rows_partly_visible_cell_keeps_inline_editor_open`).
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(area_rect);
         egui::Frame::NONE.fill(bg).stroke(stroke).show(ui, |ui| {
