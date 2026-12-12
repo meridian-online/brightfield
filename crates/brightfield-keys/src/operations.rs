@@ -44,6 +44,9 @@ const ROWS: Requirement = Requirement::of(Need::Selected(Selected::GridRows));
 const COLUMN: Requirement = Requirement::of(Need::Selected(Selected::GridColumn));
 const RECORDED: Requirement = Requirement::of(Need::Condition(Condition::ViewRecorded));
 
+/// An operation on the Protocol as a whole, reading no cursor table.
+#[allow(dead_code)]
+const NEEDS_PROTOCOL: &[Requirement] = &[SOURCE];
 /// An operation on the table in front as a whole.
 const NEEDS_TABLE: &[Requirement] = &[SOURCE, ROWS, RECORDED];
 /// An operation on one of its columns.
@@ -589,6 +592,7 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
+        "read-delimited" | "list-files" | "generate-rows" => Some(Stage::Connect),
         "join-tables" | "append-rows" => Some(Stage::Model),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }

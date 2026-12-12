@@ -258,7 +258,10 @@ impl TypedStep {
 }
 
 /// The tables `request` reads, each once in any case: the one it is on, then
-/// the others in the order it names them.
+/// the others in the order it names them, plus any table referenced by
+/// `manage-ddl` (`source` for `create_view`, `target` for `alter_table`,
+/// `truncate_table`, `create_index`, `drop_index`, and non-`if_exists`
+/// `drop_table`/`drop_view`).
 #[must_use]
 pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
     let mut tables: Vec<String> = Vec::new();
@@ -269,6 +272,31 @@ pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
     for table in read {
         if !tables.iter().any(|t| t.eq_ignore_ascii_case(table)) {
             tables.push(table.clone());
+        }
+    }
+    if request.long_name == "manage-ddl" {
+        let arg = |key: &str| {
+            request
+                .args
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim())
+                .filter(|v| !v.is_empty())
+        };
+        let extra = match arg("action") {
+            Some("create_view") => arg("source"),
+            Some("alter_table" | "truncate_table" | "create_index" | "drop_index") => arg("target"),
+            Some("drop_table" | "drop_view")
+                if !arg("if_exists").is_some_and(|v| v.eq_ignore_ascii_case("true")) =>
+            {
+                arg("target")
+            }
+            _ => None,
+        };
+        if let Some(table) = extra {
+            if !tables.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+                tables.push(table.to_string());
+            }
         }
     }
     tables
@@ -335,6 +363,20 @@ pub struct TypedSource {
 }
 
 impl TypedSource {
+    /// The Protocol folder relative step paths resolve against: the parent of
+    /// `.grid/` when `data` is an own-files grid copy, else `data.parent()`.
+    #[must_use]
+    pub fn protocol_dir(&self) -> Option<&std::path::Path> {
+        let parent = self.data.parent()?;
+        if parent
+            .file_name()
+            .is_some_and(|name| name == crate::model_inspector::GRID_DIR)
+        {
+            parent.parent().or(Some(parent))
+        } else {
+            Some(parent)
+        }
+    }
     /// The table the file loads as and the steps after it, for a read of `chain` over the root
     /// table as the session reads it: with no casts, the root table and `chain`; with casts, the
     /// file loads under a name of its own, the session's raw rows' name unless the root table or

@@ -429,7 +429,9 @@ pub fn parse_any_generated(
     model_sql: &str,
 ) -> Result<GeneratedStep, String> {
     let model_sql = model_sql.replace("\r\n", "\n");
-    let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
+    let want_create_as = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
+    let want_create_def = format!("CREATE OR REPLACE TABLE {} (", quoted(step_name));
+    let matches_create = |line: &str| line == want_create_as || line == want_create_def;
     let mut lines = model_sql.lines().skip(1);
     let first_sql = match lines.next() {
         Some(line) if line.starts_with(OPERATION_RECORD) => lines.next(),
@@ -437,34 +439,81 @@ pub fn parse_any_generated(
     };
     let rest: Vec<&str> = lines.collect();
     let all_sql: Vec<&str> = first_sql.into_iter().chain(rest).collect();
+    if long_name == "manage-ddl" {
+        let first = all_sql.first().copied().unwrap_or("").trim_start();
+        let upper = first.to_ascii_uppercase();
+        let valid_ddl = [
+            "CREATE OR REPLACE TABLE ",
+            "CREATE TABLE ",
+            "CREATE OR REPLACE VIEW ",
+            "CREATE VIEW ",
+            "ALTER TABLE ",
+            "TRUNCATE TABLE ",
+            "DROP TABLE ",
+            "DROP VIEW ",
+            "CREATE INDEX ",
+            "CREATE UNIQUE INDEX ",
+            "DROP INDEX ",
+        ]
+        .iter()
+        .any(|prefix| upper.starts_with(prefix));
+        let extra_create = all_sql.iter().skip(1).any(|line| {
+            line.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("CREATE ")
+        });
+        if !valid_ddl || extra_create {
+            return Err(format!(
+                "step {step_name:?} carries the generated header but its model is not a valid manage-ddl statement"
+            ));
+        }
+        let reads = if !tables.is_empty() {
+            tables.to_vec()
+        } else {
+            operation_record_args(&model_sql)
+                .map(|args| manage_ddl_referenced_tables_from_args(&args))
+                .unwrap_or_default()
+        };
+        return Ok(GeneratedStep {
+            name: step_name.to_string(),
+            effect: StepEffect::Generated(long_name.to_string()),
+            on: reads.first().cloned().unwrap_or_default(),
+            reads,
+            argument: model_sql,
+        });
+    }
     let mut idx = 0usize;
     let mut makes_it = false;
-    if all_sql.first().copied() == Some(want_create.as_str()) {
+    if all_sql.first().copied().is_some_and(matches_create) {
         makes_it = true;
         idx = 1;
-    } else if all_sql
-        .first()
-        .is_some_and(|line| *line == "BEGIN TRANSACTION;" || line.starts_with("SET VARIABLE "))
-    {
+    } else if all_sql.first().is_some_and(|line| {
+        *line == "BEGIN TRANSACTION;"
+            || line.starts_with("SET VARIABLE ")
+            || line.starts_with("SELECT setseed(")
+    }) {
         if all_sql[0] == "BEGIN TRANSACTION;" {
             idx = 1;
         }
-        // Only `SET VARIABLE …;` and `SELECT CASE WHEN …;` pre-check statements
-        // may sit ahead of the step's `CREATE OR REPLACE TABLE`.
+        // Only `SET VARIABLE …;`, `SELECT setseed(…);`, and `SELECT CASE WHEN …;`
+        // pre-check statements may sit ahead of the step's `CREATE OR REPLACE TABLE`.
         while idx < all_sql.len() {
             let trimmed = all_sql[idx].trim();
             if trimmed.is_empty() {
                 idx += 1;
                 continue;
             }
-            if trimmed.starts_with("SET VARIABLE ") || trimmed.starts_with("SELECT CASE WHEN ") {
+            if trimmed.starts_with("SET VARIABLE ")
+                || trimmed.starts_with("SELECT setseed(")
+                || trimmed.starts_with("SELECT CASE WHEN ")
+            {
                 while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
                     idx += 1;
                 }
                 idx += 1;
                 continue;
             }
-            if all_sql[idx] == want_create {
+            if matches_create(all_sql[idx]) {
                 makes_it = true;
                 idx += 1;
             }
@@ -643,6 +692,229 @@ pub fn preview_chain_reading_in(
     )
 }
 
+/// The JSON `args` object on arc's optional `-- operation:` record line.
+pub(crate) fn operation_record_args(
+    model: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let record = model
+        .lines()
+        .nth(1)?
+        .trim_start()
+        .strip_prefix(OPERATION_RECORD)?
+        .trim();
+    let parsed: serde_json::Value = serde_json::from_str(record).ok()?;
+    parsed.get("args")?.as_object().cloned()
+}
+
+/// Existing tables referenced by a `manage-ddl` operation's arguments, matching
+/// arcform's record-time table validation (`source` for `create_view`, `target`
+/// for `alter_table`, `truncate_table`, `create_index`, `drop_index`, and
+/// non-`if_exists` `drop_table`/`drop_view`).
+pub(crate) fn manage_ddl_referenced_tables_from_args(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    let str_arg = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let bool_arg = |key: &str| {
+        args.get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    match str_arg("action").as_deref() {
+        Some("create_view") => str_arg("source").into_iter().collect(),
+        Some("alter_table" | "truncate_table" | "create_index" | "drop_index") => {
+            str_arg("target").into_iter().collect()
+        }
+        Some("drop_table" | "drop_view") if !bool_arg("if_exists") => {
+            str_arg("target").into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The table or view created or renamed-to by a `manage-ddl` step, if any.
+fn manage_ddl_produced_table(step_name: &str, model: &str) -> Option<String> {
+    if let Some(args) = operation_record_args(model) {
+        let str_arg = |key: &str| {
+            args.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        return match str_arg("action").as_deref() {
+            Some("create_table" | "create_view") => {
+                Some(str_arg("target").unwrap_or_else(|| step_name.to_string()))
+            }
+            Some("alter_table") if str_arg("alter_action").as_deref() == Some("rename_table") => {
+                str_arg("new_name")
+            }
+            _ => None,
+        };
+    }
+    let first_sql = model
+        .lines()
+        .skip(1)
+        .find(|line| !line.trim_start().starts_with(OPERATION_RECORD))
+        .unwrap_or("")
+        .trim_start()
+        .to_ascii_uppercase();
+    (first_sql.starts_with("CREATE OR REPLACE TABLE ")
+        || first_sql.starts_with("CREATE TABLE ")
+        || first_sql.starts_with("CREATE OR REPLACE VIEW ")
+        || first_sql.starts_with("CREATE VIEW "))
+    .then(|| step_name.to_string())
+}
+
+/// Locate the first `<func>('<path>'` literal in `model`, returning the
+/// unescaped path and a copy of `model` with any relative path resolved
+/// against `dir`.
+fn resolve_sql_func_path(model: &str, func: &str, dir: Option<&Path>) -> Option<(String, String)> {
+    let needle = format!("{func}('");
+    let start = model.find(&needle)? + needle.len();
+    let bytes = model.as_bytes();
+    let mut i = start;
+    let mut spelled = String::new();
+    let mut end = None;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\'') {
+                spelled.push('\'');
+                i += 2;
+                continue;
+            }
+            end = Some(i);
+            break;
+        }
+        let ch = model[i..].chars().next()?;
+        spelled.push(ch);
+        i += ch.len_utf8();
+    }
+    let end = end?;
+    let path = Path::new(&spelled);
+    let resolved = match dir {
+        Some(dir) if path.is_relative() => dir.join(path),
+        _ => path.to_path_buf(),
+    };
+    let escaped = resolved.to_string_lossy().replace('\'', "''");
+    let mut rewritten = String::with_capacity(model.len() + escaped.len());
+    rewritten.push_str(&model[..start]);
+    rewritten.push_str(&escaped);
+    rewritten.push_str(&model[end..]);
+    Some((spelled, rewritten))
+}
+
+/// How a `read-delimited` step previews: a local non-glob file runs arc's
+/// `read_csv` or `read_text` model before external access is shut, held to the
+/// preview file-size limit. A URL, glob, or `~` path is left to a Run.
+pub(crate) fn read_delimited_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    let Some((spelled, rewritten)) = resolve_sql_func_path(model, "read_csv", dir)
+        .or_else(|| resolve_sql_func_path(model, "read_text", dir))
+    else {
+        return PreviewOp::NotPreviewed(
+            "Brightfield could not find the file this step reads in its model; Run reads it."
+                .to_string(),
+        );
+    };
+    let local =
+        !spelled.contains("://") && !spelled.contains(['*', '?', '[']) && !spelled.starts_with('~');
+    if !local {
+        return PreviewOp::NotPreviewed(format!(
+            "Brightfield previews a local file for read-delimited; Run reads {spelled}."
+        ));
+    }
+    let path = Path::new(&spelled);
+    let resolved = match dir {
+        Some(dir) if path.is_relative() => dir.join(path),
+        _ => path.to_path_buf(),
+    };
+    PreviewOp::ReadDelimited {
+        path: resolved,
+        model: rewritten,
+    }
+}
+
+/// How a `list-files` step previews: a local path or glob runs arc's
+/// `read_blob` model before external access is shut. A URL or `~` path is left
+/// to a Run.
+pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    let Some((spelled, rewritten)) = resolve_sql_func_path(model, "read_blob", dir) else {
+        return PreviewOp::NotPreviewed(
+            "Brightfield could not find the path this step lists in its model; Run reads it."
+                .to_string(),
+        );
+    };
+    let local = !spelled.contains("://") && !spelled.starts_with('~');
+    if !local {
+        return PreviewOp::NotPreviewed(format!(
+            "Brightfield previews a local path or glob for list-files; Run reads {spelled}."
+        ));
+    }
+    PreviewOp::ListFiles { model: rewritten }
+}
+
+/// How a `manage-ddl` step previews: `create_table`, `create_view`,
+/// `alter_table`, and `truncate_table` inspect the resulting table or view,
+/// while `drop_table`, `drop_view`, `create_index`, and `drop_index` validate
+/// in DuckDB and report a calm Run summary.
+pub(crate) fn manage_ddl_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    let (inspect, summary) = match operation_record_args(model) {
+        Some(args) => {
+            let str_arg = |key: &str| {
+                args.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            match str_arg("action").as_deref() {
+                Some("create_table" | "create_view") => (
+                    Some(str_arg("target").unwrap_or_else(|| step_name.to_string())),
+                    "DDL validated; Run creates the relation.".to_string(),
+                ),
+                Some("alter_table")
+                    if str_arg("alter_action").as_deref() == Some("rename_table") =>
+                {
+                    (
+                        str_arg("new_name"),
+                        "DDL validated; Run renames the table.".to_string(),
+                    )
+                }
+                Some("alter_table") => (
+                    str_arg("target"),
+                    "DDL validated; Run alters the table.".to_string(),
+                ),
+                Some("truncate_table") => (
+                    str_arg("target"),
+                    "DDL validated; Run truncates the table.".to_string(),
+                ),
+                Some("drop_table") => (None, "DDL validated; Run drops the table.".to_string()),
+                Some("drop_view") => (None, "DDL validated; Run drops the view.".to_string()),
+                Some("create_index") => (None, "DDL validated; Run creates the index.".to_string()),
+                Some("drop_index") => (None, "DDL validated; Run drops the index.".to_string()),
+                _ => (None, "DDL validated; Run applies this step.".to_string()),
+            }
+        }
+        None => (
+            manage_ddl_produced_table(step_name, model),
+            "DDL validated; Run applies this step.".to_string(),
+        ),
+    };
+    PreviewOp::Ddl {
+        model: model.to_string(),
+        inspect,
+        summary,
+    }
+}
+
 /// The path a `read-file` model reads: the text between the quotes of its
 /// `FROM '<path>';` line, a doubled quote inside read as one.
 fn read_file_path(model: &str) -> Option<String> {
@@ -767,7 +1039,15 @@ pub(crate) fn with_file_roots(
 fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
     let name = name.to_lowercase();
     steps.iter().position(|s| {
-        !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == name
+        if matches!(s.effect, StepEffect::Check { .. }) {
+            return false;
+        }
+        if s.name.to_lowercase() == name {
+            return true;
+        }
+        matches!(&s.effect, StepEffect::Generated(long) if long == "manage-ddl")
+            && manage_ddl_produced_table(&s.name, &s.argument)
+                .is_some_and(|produced| produced.to_lowercase() == name)
     })
 }
 
@@ -837,6 +1117,15 @@ fn chain_of(
             // it falls in the chain.
             StepEffect::Generated(long_name) if long_name == "read-file" => {
                 read_file_op(&s.argument, dir)
+            }
+            StepEffect::Generated(long_name) if long_name == "read-delimited" => {
+                read_delimited_op(&s.argument, dir)
+            }
+            StepEffect::Generated(long_name) if long_name == "list-files" => {
+                list_files_op(&s.argument, dir)
+            }
+            StepEffect::Generated(long_name) if long_name == "manage-ddl" => {
+                manage_ddl_op(&s.name, &s.argument)
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
             StepEffect::Check { .. } => continue,
@@ -1086,7 +1375,11 @@ fn read_steps<'a>(
                 step.name
             ));
         }
-        if !is_check {
+        if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
+            if let Some(produced) = manage_ddl_produced_table(&step.name, &model) {
+                made.insert(produced.to_lowercase());
+            }
+        } else if !is_check {
             made.insert(step.name.to_lowercase());
         }
         read.push(parsed);
@@ -1930,5 +2223,61 @@ mod tests {
 
         let drop_before = "-- generated: encode-column on raw\nBEGIN TRANSACTION;\nDROP TABLE raw;\nCREATE OR REPLACE TABLE \"encoded\" AS\nSELECT * FROM raw;\nCOMMIT;\n";
         assert!(parse_generated("encoded", drop_before).is_err());
+    }
+
+    #[test]
+    fn parse_any_generated_accepts_setseed_empty_values_and_manage_ddl() {
+        let seeded = "-- generated: generate-rows\n-- operation: {\"operation\":\"generate-rows\",\"args\":{\"mode\":\"repeat\",\"count\":5,\"seed\":0.5}}\nSELECT setseed(0.5);\nCREATE OR REPLACE TABLE \"gen\" AS\nSELECT __arc_i AS \"row_number\"\nFROM range(1, 6) AS __arc_t(__arc_i);\n";
+        let step = parse_generated("gen", seeded).expect("seeded generate-rows parses");
+        assert_eq!(step.effect, StepEffect::Generated("generate-rows".into()));
+
+        let empty_values = "-- generated: generate-rows\n-- operation: {\"operation\":\"generate-rows\",\"args\":{\"mode\":\"values\",\"columns\":[{\"name\":\"id\",\"type\":\"INTEGER\"}]}}\nCREATE OR REPLACE TABLE \"empty_vals\" (\n    \"id\" INTEGER\n);\n";
+        let step = parse_generated("empty_vals", empty_values).expect("empty values parses");
+        assert_eq!(step.effect, StepEffect::Generated("generate-rows".into()));
+
+        let view_ddl = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"create_view\",\"source\":\"housing\"}}\nCREATE OR REPLACE VIEW \"v\" AS\nSELECT *\nFROM housing;\n";
+        let step = parse_generated("v", view_ddl).expect("create_view manage-ddl parses");
+        assert_eq!(step.effect, StepEffect::Generated("manage-ddl".into()));
+        assert_eq!(step.reads, ["housing"]);
+        assert_eq!(step.on, "housing");
+
+        let drop_ddl = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"drop_table\",\"target\":\"housing\"}}\nDROP TABLE \"housing\";\n";
+        let step = parse_generated("drop_housing", drop_ddl).expect("drop_table manage-ddl parses");
+        assert_eq!(step.reads, ["housing"]);
+        assert!(matches!(
+            manage_ddl_op("drop_housing", drop_ddl),
+            brightfield_engine::PreviewOp::Ddl { inspect: None, .. }
+        ));
+    }
+
+    #[test]
+    fn read_delimited_and_list_files_ops_resolve_local_paths_and_leave_remote_to_run() {
+        use brightfield_engine::PreviewOp;
+        let dir = Path::new("/protocols/p");
+        let csv_model = "-- generated: read-delimited\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM read_csv('data/it''s.csv', delim = ';');\n";
+        assert_eq!(
+            read_delimited_op(csv_model, Some(dir)),
+            PreviewOp::ReadDelimited {
+                path: dir.join("data/it's.csv"),
+                model: "-- generated: read-delimited\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM read_csv('/protocols/p/data/it''s.csv', delim = ';');\n".to_string(),
+            }
+        );
+        let glob_model = "-- generated: read-delimited\nCREATE OR REPLACE TABLE \"t\" AS\nSELECT *\nFROM read_csv('data/*.csv');\n";
+        assert!(matches!(
+            read_delimited_op(glob_model, Some(dir)),
+            PreviewOp::NotPreviewed(_)
+        ));
+        let list_model = "-- generated: list-files\nCREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified\nFROM read_blob('data/*.csv')\nORDER BY filename;\n";
+        assert_eq!(
+            list_files_op(list_model, Some(dir)),
+            PreviewOp::ListFiles {
+                model: "-- generated: list-files\nCREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified\nFROM read_blob('/protocols/p/data/*.csv')\nORDER BY filename;\n".to_string(),
+            }
+        );
+        let remote_list = "-- generated: list-files\nCREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified\nFROM read_blob('https://example.com/*.csv')\nORDER BY filename;\n";
+        assert!(matches!(
+            list_files_op(remote_list, Some(dir)),
+            PreviewOp::NotPreviewed(_)
+        ));
     }
 }

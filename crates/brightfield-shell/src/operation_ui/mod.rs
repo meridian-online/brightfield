@@ -509,7 +509,7 @@ fn unbuilt() -> Option<&'static OperationUi> {
 }
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 51] = [
+pub const OPERATIONS: [(&str, Slot); 55] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -561,6 +561,10 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("fit-regression", unbuilt),
     ("classify-neighbours", unbuilt),
     ("resample-series", unbuilt),
+    ("read-delimited", unbuilt),
+    ("list-files", unbuilt),
+    ("generate-rows", unbuilt),
+    ("manage-ddl", unbuilt),
 ];
 
 /// The built operation arc calls `long_name`.

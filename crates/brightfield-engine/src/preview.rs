@@ -144,6 +144,32 @@ pub enum PreviewOp {
         /// The reader it loads with.
         reader: FileReader,
     },
+    /// A `read-delimited` step over a local file: its path is held to the same
+    /// file-size limit as [`Self::ReadFile`] and its arc-generated model runs
+    /// before external access is shut.
+    ReadDelimited {
+        /// The resolved local file path checked against `file_limit_bytes`.
+        path: PathBuf,
+        /// arc's SQL model with any relative path resolved against the Protocol folder.
+        model: String,
+    },
+    /// A `list-files` step over a local path or glob: its arc-generated model
+    /// (`read_blob`) runs before external access is shut.
+    ListFiles {
+        /// arc's SQL model with any relative path/glob resolved against the Protocol folder.
+        model: String,
+    },
+    /// A `manage-ddl` step run once external access is shut. `inspect` names
+    /// the table or view to read after the DDL runs, or `None` for drop/index
+    /// statements that validate cleanly and leave no table to display.
+    Ddl {
+        /// arc's DDL model.
+        model: String,
+        /// Table or view to query when this DDL is the final step previewed.
+        inspect: Option<String>,
+        /// Plain sentence shown when `inspect` is `None`.
+        summary: String,
+    },
     /// A step the preview does not make, with the sentence saying why. A read
     /// through it is refused in those words
     /// (`a_step_that_is_not_previewed_refuses_in_its_own_words` in
@@ -371,6 +397,14 @@ fn first_page(
     limit: u64,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    if let Some(PreviewOp::Ddl {
+        inspect: None,
+        summary,
+        ..
+    }) = op
+    {
+        return Err(PreviewRefusal::Engine(summary.clone()));
+    }
     let rows_sql = format!("SELECT * FROM {}", quote(last));
     let sql = match op {
         Some(PreviewOp::OrderBy(order)) => {
@@ -384,7 +418,13 @@ fn first_page(
             crate::ordered_window_sql(&rows_sql, order, width, 0, limit)
         }
         // The table keeps the order the statement made its rows in.
-        Some(PreviewOp::Statement(_) | PreviewOp::Model(_)) => {
+        Some(
+            PreviewOp::Statement(_)
+            | PreviewOp::Model(_)
+            | PreviewOp::ReadDelimited { .. }
+            | PreviewOp::ListFiles { .. }
+            | PreviewOp::Ddl { .. },
+        ) => {
             format!("{rows_sql} LIMIT {limit}")
         }
         _ => crate::unordered_window_sql(&rows_sql, 0, limit),
@@ -528,13 +568,19 @@ fn with_chain<T>(
         &refused,
     )?;
 
-    let mut previous = root_table;
+    let mut previous = root_table.to_owned();
     for (name, op) in chain {
-        make_step(&conn, previous, name, op, &refused)?;
-        previous = name;
+        make_step(&conn, &previous, name, op, &refused)?;
+        previous = match op {
+            PreviewOp::Ddl {
+                inspect: Some(target),
+                ..
+            } => target.clone(),
+            _ => name.clone(),
+        };
     }
 
-    let out = read(&conn, previous, &refused, &refused_in)?;
+    let out = read(&conn, &previous, &refused, &refused_in)?;
     // An interrupt that landed between statements is not an error from any
     // of them, and the result it leaves is not to be trusted as complete.
     if let Some(why) = watch.refusal(bounds.deadline) {
@@ -583,9 +629,27 @@ fn load_and_shut(
     };
     load(root_table, data, reader)?;
     for (name, op) in steps {
-        if let PreviewOp::ReadFile { path, reader } = op {
-            size_within(path, file_limit_bytes)?;
-            load(name, path, *reader)?;
+        match op {
+            PreviewOp::ReadFile { path, reader } => {
+                size_within(path, file_limit_bytes)?;
+                load(name, path, *reader)?;
+            }
+            PreviewOp::ReadDelimited { path, model } => {
+                size_within(path, file_limit_bytes)?;
+                conn.execute_batch(model).map_err(refused)?;
+                made_its_table(conn, name).map_err(|e| match e {
+                    Some(e) => refused(e),
+                    None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+                })?;
+            }
+            PreviewOp::ListFiles { model } => {
+                conn.execute_batch(model).map_err(refused)?;
+                made_its_table(conn, name).map_err(|e| match e {
+                    Some(e) => refused(e),
+                    None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+                })?;
+            }
+            _ => {}
         }
     }
     // Shut, and locked shut, before any step's text runs.
@@ -630,7 +694,19 @@ fn make_step(
         }
         // arc's model names the table it makes and the tables it reads.
         PreviewOp::Model(model) => model.clone(),
-        PreviewOp::ReadFile { .. } => return Ok(()),
+        PreviewOp::Ddl { model, inspect, .. } => {
+            conn.execute_batch(model).map_err(refused)?;
+            if let Some(target) = inspect {
+                made_its_table(conn, target).map_err(|e| match e {
+                    Some(e) => refused(e),
+                    None => PreviewRefusal::Engine(no_table_of_its_name(target)),
+                })?;
+            }
+            return Ok(());
+        }
+        PreviewOp::ReadFile { .. }
+        | PreviewOp::ReadDelimited { .. }
+        | PreviewOp::ListFiles { .. } => return Ok(()),
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
     };
     conn.execute_batch(&create).map_err(refused)?;
@@ -722,7 +798,10 @@ impl Extra {
         if self.previous.eq_ignore_ascii_case(table) {
             return true;
         }
-        let (PreviewOp::Statement(text) | PreviewOp::Model(text)) = &self.op else {
+        let (PreviewOp::Statement(text)
+        | PreviewOp::Model(text)
+        | PreviewOp::Ddl { model: text, .. }) = &self.op
+        else {
             return false;
         };
         let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -802,10 +881,16 @@ impl WarmPreview {
             load_and_shut(
                 &conn, data, reader, root_table, upstream, file_limit, &refused,
             )?;
-            let mut previous = root_table;
+            let mut previous = root_table.to_owned();
             for (name, op) in upstream {
-                make_step(&conn, previous, name, op, &refused)?;
-                previous = name;
+                make_step(&conn, &previous, name, op, &refused)?;
+                previous = match op {
+                    PreviewOp::Ddl {
+                        inspect: Some(target),
+                        ..
+                    } => target.clone(),
+                    _ => name.clone(),
+                };
             }
             if let Some(why) = watch.refusal(PREVIEW_DEADLINE) {
                 return Err(why);
@@ -961,9 +1046,7 @@ impl WarmPreview {
             self.may_make(name, op)?;
         }
         if let Some(last) = self.drafted.take() {
-            self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&last)))
-                .map_err(refused)?;
+            drop_relation(&self.conn, &last, refused)?;
         }
         let mut previous = self.top.0.clone();
         for (name, op) in steps {
@@ -1002,9 +1085,7 @@ impl WarmPreview {
             .partition(|extra| wanted(&extra.name));
         self.extras = kept;
         for extra in unwanted {
-            self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&extra.name)))
-                .map_err(refused)?;
+            drop_relation(&self.conn, &extra.name, refused)?;
         }
         Ok(previous)
     }
@@ -1030,9 +1111,7 @@ impl WarmPreview {
         self.extras
             .retain(|extra| !gone.iter().any(|g| g.eq_ignore_ascii_case(&extra.name)));
         for table in gone.iter().rev() {
-            self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(table)))
-                .map_err(refused)?;
+            drop_relation(&self.conn, table, refused)?;
         }
         Ok(())
     }
@@ -1044,9 +1123,7 @@ impl WarmPreview {
     ) -> Result<(), PreviewRefusal> {
         self.asked.clear();
         for extra in std::mem::take(&mut self.extras).iter().rev() {
-            self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&extra.name)))
-                .map_err(refused)?;
+            drop_relation(&self.conn, &extra.name, refused)?;
         }
         Ok(())
     }
@@ -1054,7 +1131,12 @@ impl WarmPreview {
     /// Refuses a step this connection does not make after it opens: one that
     /// reads a file, or one named for a table the open made.
     fn may_make(&self, name: &str, op: &PreviewOp) -> Result<(), PreviewRefusal> {
-        if matches!(op, PreviewOp::ReadFile { .. }) {
+        if matches!(
+            op,
+            PreviewOp::ReadFile { .. }
+                | PreviewOp::ReadDelimited { .. }
+                | PreviewOp::ListFiles { .. }
+        ) {
             return Err(PreviewRefusal::Engine(
                 "a file is read when the preview opens, and not after".to_owned(),
             ));
@@ -1132,80 +1214,215 @@ impl WarmPreview {
         self.may_make(name, op)?;
         self.drop_extras(refused)?;
         if let Some(last) = self.drafted.take() {
-            self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&last)))
-                .map_err(refused)?;
+            drop_relation(&self.conn, &last, refused)?;
         }
         // Noted before the step runs, so a table a failed read left is
         // dropped by the next.
         self.drafted = Some(name.to_owned());
-        self.conn
-            .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(name)))
-            .map_err(refused)?;
+        drop_relation(&self.conn, name, refused)?;
         let previous = on.unwrap_or(&self.root_table).to_owned();
         make_step(&self.conn, &previous, name, op, refused)?;
 
-        let count = |table: &str| -> Result<u64, PreviewRefusal> {
-            let rows: i64 = self
-                .conn
-                .query_row(&format!("SELECT count(*) FROM {}", quote(table)), [], |r| {
-                    r.get(0)
-                })
-                .map_err(refused)?;
-            Ok(u64::try_from(rows).unwrap_or(0))
-        };
-        let rows = count(name)?;
-        let rows_in = match on {
-            Some(on) => count(on)?,
-            None => 0,
-        };
-        let columns: Vec<String> = {
-            let mut described = self
-                .conn
-                .prepare(&format!(
-                    "SELECT column_name FROM (DESCRIBE SELECT * FROM {})",
-                    quote(name)
-                ))
-                .map_err(refused)?;
-            let names = described
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(refused)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(refused)?;
-            names
-        };
-        let mut missing = Vec::with_capacity(columns.len());
-        if !columns.is_empty() {
-            let counts: Vec<String> = columns
-                .iter()
-                .map(|c| format!("count(*) FILTER (WHERE {} IS NULL)", quote(c)))
-                .collect();
-            let sql = format!("SELECT {} FROM {}", counts.join(", "), quote(name));
-            let nulls: Vec<i64> = self
-                .conn
-                .query_row(&sql, [], |r| {
-                    (0..columns.len()).map(|i| r.get::<_, i64>(i)).collect()
-                })
-                .map_err(refused)?;
-            for (column, nulls) in columns.into_iter().zip(nulls) {
-                missing.push((column, u64::try_from(nulls).unwrap_or(0)));
-            }
-        }
-        let mut statement = self
-            .conn
-            .prepare(&format!("SELECT * FROM {} LIMIT {limit}", quote(name)))
-            .map_err(refused)?;
-        let batches = statement
-            .query_arrow(duckdb::params![])
-            .map_err(refused)?
-            .collect();
-        Ok(WarmPage {
-            batches,
-            rows,
-            rows_in,
-            missing,
-        })
+        warm_page_of(&self.conn, name, on, limit, refused)
     }
+}
+
+/// Parameters for [`preview_ddl_stoppable`].
+pub struct DdlPreview<'a> {
+    /// The Protocol's root data file.
+    pub data: &'a Path,
+    /// The reader for `data`.
+    pub reader: FileReader,
+    /// The root table name.
+    pub root_table: &'a str,
+    /// Upstream steps required before running the DDL step.
+    pub upstream: &'a [(String, PreviewOp)],
+    /// The DDL step's name.
+    pub name: &'a str,
+    /// The [`PreviewOp::Ddl`] to run and validate.
+    pub op: &'a PreviewOp,
+    /// Maximum rows to return in the preview page.
+    pub limit: u64,
+    /// Resource and cancellation bounds.
+    pub bounds: PreviewBounds<'a>,
+}
+
+/// Run a local acquisition draft (`read-delimited` or `list-files`) on a
+/// bounded in-memory DuckDB connection and return its preview page, row count,
+/// and per-column missing counts.
+///
+/// # Errors
+///
+/// As [`preview_first_page_stoppable`].
+pub fn preview_local_model_stoppable(
+    name: &str,
+    op: &PreviewOp,
+    limit: u64,
+    bounds: PreviewBounds<'_>,
+) -> Result<WarmPage, PreviewRefusal> {
+    if bounds.stop.is_stopped() {
+        return Err(PreviewRefusal::Superseded);
+    }
+    let bytes = match op {
+        PreviewOp::ReadDelimited { path, .. } => size_within(path, bounds.file_limit_bytes)?,
+        PreviewOp::ListFiles { .. } => 0,
+        PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
+        _ => {
+            return Err(PreviewRefusal::Engine(
+                "local model preview expects read-delimited or list-files".to_owned(),
+            ))
+        }
+    };
+    let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
+    let watch = Watchdog::start(&conn, bounds.deadline, bounds.stop.clone());
+    let refused = |e: duckdb::Error| {
+        watch
+            .refusal(bounds.deadline)
+            .unwrap_or_else(|| refusal(&e.to_string(), bytes))
+    };
+    conn.execute_batch(&format!(
+        "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
+    ))
+    .map_err(&refused)?;
+    match op {
+        PreviewOp::ReadDelimited { model, .. } | PreviewOp::ListFiles { model } => {
+            conn.execute_batch(model).map_err(&refused)?;
+        }
+        _ => unreachable!(),
+    }
+    made_its_table(&conn, name).map_err(|e| match e {
+        Some(e) => refused(e),
+        None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+    })?;
+    let page = warm_page_of(&conn, name, None, limit, &refused)?;
+    if let Some(why) = watch.refusal(bounds.deadline) {
+        return Err(why);
+    }
+    Ok(page)
+}
+
+/// Run a `manage-ddl` draft on an isolated in-memory DuckDB connection over the
+/// Protocol's upstream chain so mutating DDL never alters a persistent warm
+/// connection across edits. Returns `Ok(Some(page))` when the DDL creates,
+/// alters, renames, or truncates a queryable table/view, or `Ok(None)` when the
+/// DDL validates cleanly and leaves no table to display (drops and indexes).
+///
+/// # Errors
+///
+/// As [`preview_first_page_stoppable`].
+pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>, PreviewRefusal> {
+    let inspect = match params.op {
+        PreviewOp::Ddl { inspect, .. } => inspect.clone(),
+        PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
+        _ => {
+            return Err(PreviewRefusal::Engine(
+                "DDL preview expects a manage-ddl operation".to_owned(),
+            ))
+        }
+    };
+    let mut chain = params.upstream.to_vec();
+    chain.push((params.name.to_owned(), params.op.clone()));
+    with_chain(
+        params.data,
+        params.reader,
+        params.root_table,
+        &chain,
+        params.bounds,
+        |conn, _last, refused, _| match inspect.as_deref() {
+            Some(target) => warm_page_of(conn, target, None, params.limit, refused).map(Some),
+            None => Ok(None),
+        },
+    )
+}
+
+/// Read the preview page, total row count, optional input row count, and
+/// per-column missing counts of `table` on `conn`.
+fn warm_page_of(
+    conn: &Connection,
+    table: &str,
+    on: Option<&str>,
+    limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<WarmPage, PreviewRefusal> {
+    let count = |name: &str| -> Result<u64, PreviewRefusal> {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {}", quote(name)), [], |r| {
+                r.get(0)
+            })
+            .map_err(refused)?;
+        Ok(u64::try_from(rows).unwrap_or(0))
+    };
+    let rows = count(table)?;
+    let rows_in = match on {
+        Some(on) => count(on)?,
+        None => 0,
+    };
+    let columns: Vec<String> = {
+        let mut described = conn
+            .prepare(&format!(
+                "SELECT column_name FROM (DESCRIBE SELECT * FROM {})",
+                quote(table)
+            ))
+            .map_err(refused)?;
+        let names = described
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(refused)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(refused)?;
+        names
+    };
+    let mut missing = Vec::with_capacity(columns.len());
+    if !columns.is_empty() {
+        let counts: Vec<String> = columns
+            .iter()
+            .map(|c| format!("count(*) FILTER (WHERE {} IS NULL)", quote(c)))
+            .collect();
+        let sql = format!("SELECT {} FROM {}", counts.join(", "), quote(table));
+        let nulls: Vec<i64> = conn
+            .query_row(&sql, [], |r| {
+                (0..columns.len()).map(|i| r.get::<_, i64>(i)).collect()
+            })
+            .map_err(refused)?;
+        for (column, nulls) in columns.into_iter().zip(nulls) {
+            missing.push((column, u64::try_from(nulls).unwrap_or(0)));
+        }
+    }
+    let mut statement = conn
+        .prepare(&format!("SELECT * FROM {} LIMIT {limit}", quote(table)))
+        .map_err(refused)?;
+    let batches = statement
+        .query_arrow(duckdb::params![])
+        .map_err(refused)?
+        .collect();
+    Ok(WarmPage {
+        batches,
+        rows,
+        rows_in,
+        missing,
+    })
+}
+
+/// Drop `name` whether it is a table or a view on `conn`.
+fn drop_relation(
+    conn: &Connection,
+    name: &str,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<(), PreviewRefusal> {
+    let is_view: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower(?)",
+            [name],
+            |r| r.get(0),
+        )
+        .map_err(refused)?;
+    if is_view > 0 {
+        conn.execute_batch(&format!("DROP VIEW IF EXISTS {};", quote(name)))
+            .map_err(refused)?;
+    } else {
+        conn.execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(name)))
+            .map_err(refused)?;
+    }
+    Ok(())
 }
 
 /// The longest the watch waits before looking at its stop again, so a stop is
@@ -1299,13 +1516,14 @@ fn no_table_of_its_name(step: &str) -> String {
     format!("{step}: arc's model made no table of its name")
 }
 
-/// Whether the connection holds a table named `step`: `Err(None)` when it
-/// holds no such table, and `Err(Some(_))` when DuckDB could not be asked.
+/// Whether the connection holds a table or view named `step`: `Err(None)` when
+/// it holds no such relation, and `Err(Some(_))` when DuckDB could not be asked.
 fn made_its_table(conn: &Connection, step: &str) -> Result<(), Option<duckdb::Error>> {
     let held: i64 = conn
         .query_row(
-            "SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND table_name = ?",
-            [step],
+            "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND lower(table_name) = lower(?)) \
+             + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower(?))",
+            [step, step],
             |r| r.get(0),
         )
         .map_err(Some)?;
