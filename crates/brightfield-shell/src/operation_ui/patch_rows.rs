@@ -319,6 +319,16 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Whether `ty` is a string storage type where an empty string `""` is a valid
+/// distinct value rather than a blank/NULL non-text cell.
+fn is_string_storage(ty: &str) -> bool {
+    let upper = ty.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR"
+    )
+}
+
 /// Whether `ty` is a concrete DuckDB type accepted as a `CAST(... AS <ty>)`
 /// target. `GridColumn::storage` spells nested Arrow types as bare `"LIST"`,
 /// `"STRUCT"`, `"MAP"`, `"UNION"`, or `"ARRAY"`, which DuckDB rejects in `CAST`.
@@ -757,8 +767,11 @@ impl PatchState {
     /// Stage a cell update (`Some(value)`) or explicit null (`None`) on the
     /// row at `row` described by `row_values`. Editing a cell on a staged
     /// inserted row updates that `Insert` directly instead of creating a
-    /// base-row patch. Committing an unchanged value (including empty text on a
-    /// `NULL` cell) is a no-op and stages no edit
+    /// base-row patch. Clearing a non-text column (`""`) normalises to `None`
+    /// (`NULL`) so inline clearing does not emit `CAST('' AS BIGINT)`
+    /// (`clearing_non_text_cell_stages_replace_null_while_varchar_keeps_empty_string`).
+    /// Committing an unchanged value (including empty text on a `NULL` cell) is
+    /// a no-op and stages no edit
     /// (`committing_unchanged_or_empty_null_cell_stages_no_edit`).
     pub fn commit_cell_edit_at(
         &mut self,
@@ -767,6 +780,16 @@ impl PatchState {
         column: &str,
         new_value: Option<String>,
     ) -> Result<(), String> {
+        let new_value = if new_value.as_deref() == Some("") {
+            let col_ty = storage_for(column, &[], &self.column_types);
+            if col_ty.as_deref().is_some_and(|ty| !is_string_storage(ty)) {
+                None
+            } else {
+                new_value
+            }
+        } else {
+            new_value
+        };
         let is_noop = |orig: Option<&str>, next: Option<&str>| match (orig, next) {
             (None, None | Some("")) => true,
             (Some(a), Some(b)) => a == b,
@@ -945,12 +968,32 @@ impl PatchState {
         }
     }
 
-    /// Toggle `column` in `self.keys`, keeping `keys` in `table_columns` order
-    /// and removing any staged cell edits on a column that just became a key.
+    /// Toggle `column` in `self.keys`, keeping `keys` in `table_columns` order,
+    /// refusing to add a key column that is `NULL` on any staged base-row edit
+    /// (`toggle_key_refuses_adding_column_that_is_null_on_staged_edit`), and
+    /// removing staged cell edits on a column that just became a key.
     pub fn toggle_key(&mut self, column: &str, table_columns: &[String]) {
         let formatted = format_column_list(&self.keys);
         let toggled = toggle_in_table_order(&formatted, column, table_columns);
-        self.keys = parse_column_list(&toggled);
+        let next_keys = parse_column_list(&toggled);
+        let adding = !self.is_key(column) && list_contains(&next_keys, column);
+        if adding {
+            let null_affected = self
+                .edits
+                .iter()
+                .filter(|edit| {
+                    edit.action != RowEditAction::Insert
+                        && key_tuple(&edit.base_row, &next_keys).is_none()
+                })
+                .count();
+            if null_affected > 0 {
+                self.notice = Some(format!(
+                    "Cannot add {column} as a key column: {null_affected} staged edit(s) have NULL in {column}. Undo those edits first."
+                ));
+                return;
+            }
+        }
+        self.keys = next_keys;
         if self.is_key(column) {
             for edit in &mut self.edits {
                 if edit.action != RowEditAction::Insert {
@@ -1628,6 +1671,17 @@ pub fn draw_form(
                         cx,
                         &format!("{updates} cell edits \u{b7} {deletes} deletes \u{b7} {inserts} inserts"),
                     );
+                    if inserts > 0
+                        && patch
+                            .preview_rows_at_rev
+                            .is_some_and(|(total, _)| total > crate::data_grid::PREVIEW_ROWS)
+                    {
+                        note(
+                            ui,
+                            cx,
+                            "Inserted rows sit at the end of the table, past the first-page preview; undo them below.",
+                        );
+                    }
                     let mut remove_idx = None;
                     egui::ScrollArea::vertical()
                         .id_salt("patch-rows-staged-list")
@@ -2270,5 +2324,101 @@ mod tests {
             !sql.contains("AS STRUCT"),
             "must not emit CAST(... AS STRUCT): {sql}"
         );
+    }
+
+    #[test]
+    fn clearing_non_text_cell_stages_replace_null_while_varchar_keeps_empty_string() {
+        let cols = vec![
+            "id".to_string(),
+            "house_age".to_string(),
+            "city".to_string(),
+        ];
+        let mut col_types = BTreeMap::new();
+        col_types.insert("id".to_string(), "BIGINT".to_string());
+        col_types.insert("house_age".to_string(), "BIGINT".to_string());
+        col_types.insert("city".to_string(), "VARCHAR".to_string());
+        let r = row(&[
+            ("id", Some("1")),
+            ("house_age", Some("28")),
+            ("city", Some("Alameda")),
+        ]);
+        let mut state = PatchState::new(
+            "with_nulls",
+            &cols,
+            Some("id"),
+            std::slice::from_ref(&r),
+            &[],
+            col_types,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+
+        // Clearing a BIGINT cell stages a Replace with NULL (not CAST('' AS BIGINT)).
+        state
+            .commit_cell_edit(&r, "house_age", Some(String::new()))
+            .expect("clear numeric cell");
+        assert_eq!(state.edits.len(), 1);
+        assert_eq!(state.edits[0].action, RowEditAction::Replace);
+        assert_eq!(state.edits[0].changes.get("house_age"), Some(&None));
+        let sql = state.setup_sql(&cols, &[]);
+        assert!(
+            sql.contains("CAST(NULL AS BIGINT) AS \"house_age\""),
+            "{sql}"
+        );
+        assert!(!sql.contains("CAST('' AS BIGINT)"), "{sql}");
+
+        // Clearing a VARCHAR cell keeps an empty string `Some("")`.
+        state
+            .commit_cell_edit(&r, "city", Some(String::new()))
+            .expect("clear varchar cell");
+        assert_eq!(
+            state.edits[0].changes.get("city"),
+            Some(&Some(String::new()))
+        );
+    }
+
+    #[test]
+    fn toggle_key_refuses_adding_column_that_is_null_on_staged_edit() {
+        let cols = vec![
+            "city".to_string(),
+            "house_age".to_string(),
+            "rooms".to_string(),
+        ];
+        let r = row(&[
+            ("city", Some("Berkeley")),
+            ("house_age", None),
+            ("rooms", Some("5")),
+        ]);
+        let mut state = PatchState::new(
+            "with_nulls",
+            &cols,
+            Some("city"),
+            std::slice::from_ref(&r),
+            &[],
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        state
+            .commit_cell_edit(&r, "rooms", Some("7".to_string()))
+            .expect("stage edit");
+        assert_eq!(state.keys, vec!["city"]);
+
+        // Trying to add `house_age` (NULL on the staged edit's row) is refused.
+        state.toggle_key("house_age", &cols);
+        assert_eq!(state.keys, vec!["city"], "key set must stay unchanged");
+        assert!(
+            state
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("NULL in house_age")),
+            "expected NULL key notice: {:?}",
+            state.notice
+        );
+
+        // Once the edit is removed, `house_age` can be toggled as a key.
+        state.clear_edits();
+        state.toggle_key("house_age", &cols);
+        assert_eq!(state.keys, vec!["city", "house_age"]);
     }
 }
