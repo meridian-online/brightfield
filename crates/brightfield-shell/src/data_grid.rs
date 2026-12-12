@@ -3757,20 +3757,17 @@ fn patch_grid_pass_values(
         cx.request_repaint();
         just_opened = true;
     }
-    let Some((inline_pos, row_shifted)) = patch.inline_edit.as_ref().map(|i| {
-        let pos = GridCursor {
-            row: i.row,
-            col: i.col,
-        };
-        let shifted = !just_opened
-            && drawn_cursor_row
-                .as_ref()
-                .is_some_and(|drawn_row| drawn_row != &i.row_values);
-        (pos, shifted)
+    let Some(inline_pos) = patch.inline_edit.as_ref().map(|i| GridCursor {
+        row: i.row,
+        col: i.col,
     }) else {
         patch.inline_was_focused = false;
         return;
     };
+    let row_shifted = !just_opened
+        && drawn_cursor_row
+            .as_ref()
+            .is_some_and(|drawn_row| !patch.sync_inline_row_identity(drawn_row));
     let cursor_drawn = drawn.cursor.as_ref().filter(|c| c.at == inline_pos);
     let ring = cursor_drawn.and_then(|c| c.ring);
     let ring_clip = cursor_drawn.and_then(|c| c.ring_clip);

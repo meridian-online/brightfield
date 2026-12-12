@@ -2720,6 +2720,7 @@ impl MeridianApp {
         if has_pending_insert {
             const MSG: &str = "Add or cancel the new row first.";
             if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
+                patch.confirm_discard = false;
                 patch.notice = Some(MSG.to_string());
             }
             self.say_operation(ctx, MSG.to_string());
@@ -2864,6 +2865,7 @@ impl MeridianApp {
                     sel.editor_text = sel.synced_value.clone().unwrap_or_default();
                 }
                 patch.cell_value_was_focused = false;
+                patch.confirm_discard = false;
                 patch.notice = None;
             }
             ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
@@ -2900,6 +2902,7 @@ impl MeridianApp {
                     {
                         patch.inserting = None;
                         patch.insert_was_focused = false;
+                        patch.confirm_discard = false;
                     }
                     ctx.request_repaint();
                     return true;
@@ -2910,11 +2913,14 @@ impl MeridianApp {
             }
         }
         // Protect staged grid edits from an accidental single Esc when nothing
-        // is focused: first Esc asks for confirmation, second Esc discards.
+        // is focused: first Esc asks for confirmation, second Esc discards
+        // while that warning notice is still active
+        // (`patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pending_insert`).
         if let Some(patch) = self.charts.doc.making().and_then(|m| m.patch.as_ref()) {
+            let confirm_active = patch.confirm_discard && patch.notice.is_some();
             if patch.mode == operation_ui::patch_rows::PatchMode::Grid
                 && !patch.edits.is_empty()
-                && !patch.confirm_discard
+                && !confirm_active
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
                 let count = patch.edits.len();

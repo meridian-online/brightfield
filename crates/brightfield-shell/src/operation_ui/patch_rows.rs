@@ -753,6 +753,7 @@ impl PatchState {
             .unwrap_or_default()
             .to_string();
         self.notice = None;
+        self.confirm_discard = false;
         self.inline_edit = Some(InlineCellEdit {
             row: cell.row,
             col: cell.col,
@@ -764,6 +765,41 @@ impl PatchState {
         });
     }
 
+    /// Whether `drawn_row` at the open inline editor's grid row still carries
+    /// the same row identity (same staged `Insert` index or same base-row key
+    /// tuple) as when editing began. When the identity still matches, refreshes
+    /// `inline.row_values` so a post-commit preview update on another column of
+    /// the same row leaves the inline editor open without committing half-typed
+    /// text.
+    pub fn sync_inline_row_identity(
+        &mut self,
+        drawn_row: &BTreeMap<String, Option<String>>,
+    ) -> bool {
+        let Some(inline) = self.inline_edit.as_ref() else {
+            return true;
+        };
+        let row = inline.row;
+        let target_insert = inline.target_insert;
+        let same_row = match target_insert {
+            Some(idx) => self.resolve_insert_index(Some(row), drawn_row) == Some(idx),
+            None => {
+                self.resolve_insert_index(Some(row), drawn_row).is_none()
+                    && if self.keys.is_empty() {
+                        drawn_row == &inline.row_values
+                    } else {
+                        key_tuple(drawn_row, &self.keys)
+                            == key_tuple(&inline.row_values, &self.keys)
+                    }
+            }
+        };
+        if same_row {
+            if let Some(inline) = self.inline_edit.as_mut() {
+                inline.row_values.clone_from(drawn_row);
+            }
+        }
+        same_row
+    }
+
     /// Commit the open inline cell edit into `self.edits` using the row
     /// identity captured when the editor opened. Returns `true` if an inline
     /// edit was open (and handled).
@@ -772,6 +808,7 @@ impl PatchState {
         let Some(inline) = self.inline_edit.take() else {
             return false;
         };
+        self.confirm_discard = false;
         let res = match inline.target_insert {
             Some(insert_idx) => {
                 if self
@@ -805,6 +842,7 @@ impl PatchState {
     /// Cancel the open inline cell edit without recording a change.
     pub fn cancel_inline_edit(&mut self) -> bool {
         self.inline_was_focused = false;
+        self.confirm_discard = false;
         self.inline_edit.take().is_some()
     }
 
@@ -868,6 +906,7 @@ impl PatchState {
                 || is_noop(staged_orig, new_value.as_deref())
             {
                 self.notice = None;
+                self.confirm_discard = false;
                 return Ok(());
             }
             let mut next_changes = self.edits[insert_idx].changes.clone();
@@ -891,6 +930,7 @@ impl PatchState {
         }
         if is_noop(row_get(row_values, column), new_value.as_deref()) {
             self.notice = None;
+            self.confirm_discard = false;
             return Ok(());
         }
         if let Some(err) = &self.key_uniqueness_error {
@@ -1474,6 +1514,9 @@ pub fn draw_form(
     patch.cell_value_was_focused = false;
     patch.insert_was_focused = false;
 
+    if patch.confirm_discard && patch.notice.is_none() {
+        patch.confirm_discard = false;
+    }
     let keep_label = match patch.mode {
         PatchMode::Grid => "Keep edits",
         PatchMode::ExistingTable => "Keep patch",
@@ -1572,6 +1615,7 @@ pub fn draw_form(
                         );
                         if resp.has_focus() {
                             patch.cell_value_was_focused = true;
+                            patch.confirm_discard = false;
                         }
                         if resp.changed() {
                             if let Some(s) = patch.selected_cell.as_mut() {
@@ -1694,6 +1738,7 @@ pub fn draw_form(
                                     );
                                     if resp.has_focus() {
                                         patch.insert_was_focused = true;
+                                        patch.confirm_discard = false;
                                     }
                                 });
                             }
@@ -1733,6 +1778,7 @@ pub fn draw_form(
                     });
                     if close_insert {
                         patch.inserting = None;
+                        patch.confirm_discard = false;
                     } else {
                         patch.inserting = Some(fields);
                     }

@@ -1324,4 +1324,89 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
         "new patch-rows session after document swap must not auto-keep from stale pending_patch_keep"
     );
     assert!(win.kept().is_empty());
+
+    // 3. Same-row value refresh must keep an open inline editor alive without
+    // committing half-typed text: edit column `a` of row 0 while preview reads
+    // are held, double-click column `b` of the SAME row, type partial text,
+    // then release reads.
+    let two_col_csv = "id,a,b\n1,a1,b1\n2,a2,b2\n";
+    let mut win2 = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), two_col_csv).expect("write two-col csv");
+    });
+    start_with_key(&mut win2, "a");
+
+    win2.app.chart_doc().hold_preview_reads(true);
+    double_click_cell_text(&mut win2, "a1");
+    replace_focused_text(&mut win2, "a1_done");
+    win2.key(egui::Key::Enter);
+    win2.settle();
+
+    // Preview read for `a1_done` is still in flight; open inline editor on `b1`
+    // of the same row (id=1) and type partial text before the read lands.
+    double_click_cell_text(&mut win2, "b1");
+    replace_focused_text(&mut win2, "b1_part");
+
+    win2.app.chart_doc().hold_preview_reads(false);
+    win2.settle_reads();
+    win2.settle();
+    assert_eq!(win2.grid_cell(0, "a").as_deref(), Some("a1_done"));
+    assert_eq!(
+        win2.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .and_then(|p| p.inline_edit.as_ref())
+            .map(|i| i.text.as_str()),
+        Some("b1_part"),
+        "same-row preview update must keep inline editor open with in-progress text"
+    );
+    assert_eq!(
+        win2.grid_cell(0, "b").as_deref(),
+        Some("b1"),
+        "half-typed text must not be committed on a same-row refresh"
+    );
+
+    // 4. Arming Esc discard confirmation, then opening & cancelling an inline
+    // edit, must disarm `confirm_discard` so a later Esc asks again instead of
+    // discarding staged edits silently.
+    win2.key(egui::Key::Escape);
+    assert!(win2
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.inline_edit.is_none()));
+
+    // First Esc with nothing focused arms discard confirmation.
+    win2.key(egui::Key::Escape);
+    assert!(win2
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.confirm_discard));
+
+    // Double-click a cell and press Esc to cancel that inline edit: disarms
+    // `confirm_discard`.
+    double_click_cell_text(&mut win2, "b1");
+    win2.key(egui::Key::Escape);
+    assert!(win2
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| !p.confirm_discard));
+
+    // Pressing Esc once more must warn again rather than discarding the session.
+    win2.key(egui::Key::Escape);
+    assert!(
+        win2.making().is_some(),
+        "Esc after cancelling an inline edit must re-arm discard confirmation, not discard"
+    );
+    assert!(win2
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.confirm_discard && p.notice.is_some()));
 }
