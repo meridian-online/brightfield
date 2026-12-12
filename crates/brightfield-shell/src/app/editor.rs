@@ -185,48 +185,61 @@ impl ChartDoc {
         self.making_by_example.take()
     }
 
-    /// Sample up to `max_rows` rows from the table currently in front in the
-    /// grid (the step's non-typed preview page if showing one, else the live
-    /// session). Draft and typed previews are skipped so an abandoned form's
-    /// preview never leaks columns into a new session.
+    /// Extract up to `max_rows` stored cell strings and storage types from a
+    /// [`crate::data_grid::GridPage`].
+    #[must_use]
+    pub fn sample_from_grid_page(
+        page: &crate::data_grid::GridPage,
+        max_rows: usize,
+    ) -> crate::by_example::ByExampleSample {
+        let columns: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+        let column_types: Vec<Option<String>> =
+            page.columns.iter().map(|c| c.storage.clone()).collect();
+        let rows: Vec<Vec<Option<String>>> = page
+            .rows
+            .iter()
+            .take(max_rows)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| {
+                        if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL" {
+                            None
+                        } else {
+                            Some(cell.full().to_string())
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        crate::by_example::ByExampleSample {
+            columns,
+            column_types,
+            rows,
+        }
+    }
+
+    /// Sample up to `max_rows` rows from `table` in the grid: from the live
+    /// session when `loaded`, else from the active non-typed preview page when
+    /// it matches `table`. Returns empty when an unrun step's preview was
+    /// displaced by a draft preview (the caller then reads `table` directly
+    /// through the Protocol's preview chain).
     #[must_use]
     pub fn sample_rows_for_by_example(
         &mut self,
+        table: &str,
+        loaded: bool,
         max_rows: usize,
     ) -> crate::by_example::ByExampleSample {
-        let extract = |page: &crate::data_grid::GridPage| {
-            let columns: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
-            let column_types: Vec<Option<String>> =
-                page.columns.iter().map(|c| c.storage.clone()).collect();
-            let rows: Vec<Vec<Option<String>>> = page
-                .rows
-                .iter()
-                .take(max_rows)
-                .map(|row| {
-                    row.iter()
-                        .map(|cell| {
-                            if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL" {
-                                None
-                            } else {
-                                Some(cell.full().to_string())
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            crate::by_example::ByExampleSample {
-                columns,
-                column_types,
-                rows,
+        if !loaded {
+            if let Some(page) = self
+                .grid_preview
+                .as_ref()
+                .filter(|preview| !preview.is_typed() && preview.step().eq_ignore_ascii_case(table))
+                .and_then(crate::data_grid::GridPreview::page)
+            {
+                return Self::sample_from_grid_page(page, max_rows);
             }
-        };
-        if let Some(page) = self
-            .grid_preview
-            .as_ref()
-            .filter(|preview| !preview.is_typed())
-            .and_then(crate::data_grid::GridPreview::page)
-        {
-            return extract(page);
+            return crate::by_example::ByExampleSample::default();
         }
         let mark = self
             .live_dashboard()
@@ -240,7 +253,7 @@ impl ChartDoc {
                 brightfield_engine::RowsAudience::Reader,
                 &view,
             ) {
-                return extract(&page);
+                return Self::sample_from_grid_page(&page, max_rows);
             }
         }
         crate::by_example::ByExampleSample::default()

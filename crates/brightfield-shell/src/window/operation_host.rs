@@ -3173,10 +3173,31 @@ impl MeridianApp {
             );
             return false;
         };
-        let sample = self
-            .charts
-            .doc
-            .sample_rows_for_by_example(crate::by_example::MAX_SAMPLE_ROWS);
+        let mut sample = self.charts.doc.sample_rows_for_by_example(
+            &front.table,
+            front.loaded,
+            crate::by_example::MAX_SAMPLE_ROWS,
+        );
+        // When opening over an unrun step whose non-typed preview was displaced
+        // by another form's draft preview, read sample rows directly from the
+        // step's own preview chain rather than falling back to the root table.
+        if sample.columns.is_empty() && !front.loaded {
+            let chain = source.chain_reading(std::slice::from_ref(&front.table));
+            let (root, chain) = source.read_over(chain);
+            if let Ok(batches) = brightfield_engine::preview_first_page(
+                &source.data,
+                source.reader,
+                &root,
+                &chain,
+                crate::by_example::MAX_SAMPLE_ROWS as u64,
+            ) {
+                let page = crate::data_grid::page_of(&batches, &source.shown);
+                sample = crate::app::ChartDoc::sample_from_grid_page(
+                    &page,
+                    crate::by_example::MAX_SAMPLE_ROWS,
+                );
+            }
+        }
         let (columns, column_types) = if sample.columns.is_empty() {
             let types = front
                 .columns

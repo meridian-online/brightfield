@@ -263,3 +263,99 @@ fn by_example_linear_rational_formula_matches_examples_exactly_in_duckdb() {
     assert_eq!(win.grid_cell(0, &derived_col).as_deref(), Some("0.0"));
     assert_eq!(win.grid_cell(1, &derived_col).as_deref(), Some("100.0"));
 }
+
+#[test]
+fn by_example_samples_step_table_when_opened_over_draft_on_step_grid() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    win.cursor_on("city");
+
+    // Rename `city` -> `town` and keep it, putting the unrun step's grid in front.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        win.press("shift-r");
+        if win.making().is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "rename-column never started: {:?}",
+            win.said()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        win.settle();
+    }
+    win.type_text("town");
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    assert_eq!(win.kept().len(), 1);
+    let step_name = win.kept()[0].name.clone();
+    win.show_grid_of(&step_name);
+    assert!(
+        win.grid_columns().iter().any(|c| c == "town"),
+        "step grid holds renamed column: {:?}",
+        win.grid_columns()
+    );
+
+    // Open `split-column` over the unrun step's grid so its draft preview
+    // displaces the step's preview in `grid_preview`.
+    win.focus_grid();
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
+    win.settle();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        win.press("s");
+        if win.making().is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "split-column on step grid never started: {:?}",
+            win.said()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        win.settle();
+    }
+    win.settle_reads();
+    assert!(
+        win.grid_columns().iter().any(|c| c.starts_with("town_")),
+        "split-column preview adds split columns: {:?}",
+        win.grid_columns()
+    );
+
+    // Opening derive-by-example now must sample the step table (`town`), not
+    // the root table (`city`) and not the displaced split-column preview.
+    win.press("shift-b");
+    let making = win
+        .app
+        .making_by_example()
+        .expect("derive-by-example opens on step grid");
+    assert_eq!(making.table, step_name);
+    assert_eq!(
+        making.columns,
+        vec![
+            "town".to_string(),
+            "house_age".to_string(),
+            "order".to_string(),
+            "median income".to_string(),
+        ]
+    );
+    assert_eq!(making.rows[0].values[0].as_deref(), Some("Alameda"));
+
+    // Synthesizing on the step table previews cleanly without refusal.
+    {
+        let making = win.app.making_by_example_mut().unwrap();
+        making.rows[0].target = "ALA".to_string();
+        making.rows[1].target = "BER".to_string();
+        making.resynthesize();
+        assert_eq!(making.expression, "left(upper(town), 3)");
+    }
+    win.settle();
+    settle_by_example(&mut win);
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert!(
+        win.grid_columns().iter().any(|c| c == "left_upper_town_3"),
+        "{:?}",
+        win.grid_columns()
+    );
+}

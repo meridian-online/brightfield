@@ -1528,24 +1528,31 @@ pub fn draw_by_example_form(
                     .color(muted),
             );
             let example_count = making.example_count();
+            if making.expression_manual {
+                ui.label(
+                    egui::RichText::new("Custom SQL \u{b7} not checked against examples")
+                        .font(font.clone())
+                        .color(secondary),
+                );
+            }
             if example_count > 0 {
                 if !making.candidates.is_empty() {
-                    let count_text = if example_count == 1 {
-                        "Matched 1 example".to_string()
-                    } else {
-                        format!("Matched all {example_count} examples")
-                    };
-                    ui.label(
-                        egui::RichText::new(count_text)
-                            .font(font.clone())
-                            .color(chrome::tone_colour(Tone::Good, mode)),
-                    );
-                    if making.candidates.len() > 1
-                        || (making.expression_manual && !making.candidates.is_empty())
-                    {
+                    if !making.expression_manual {
+                        let count_text = if example_count == 1 {
+                            "Matched 1 example".to_string()
+                        } else {
+                            format!("Matched all {example_count} examples")
+                        };
+                        ui.label(
+                            egui::RichText::new(count_text)
+                                .font(font.clone())
+                                .color(chrome::tone_colour(Tone::Good, mode)),
+                        );
+                    }
+                    if making.candidates.len() > 1 || making.expression_manual {
                         let mut pick = None;
                         ui.horizontal_wrapped(|ui| {
-                            for (idx, cand) in making.candidates.iter().take(3).enumerate() {
+                            for (idx, cand) in making.candidates.iter().enumerate() {
                                 let active =
                                     !making.expression_manual && making.selected_candidate == idx;
                                 let label =
