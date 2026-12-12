@@ -103,7 +103,7 @@ pub struct RowEdit {
     /// preserve untouched columns on [`RowEditAction::Replace`] rows.
     pub base_row: BTreeMap<String, Option<String>>,
     /// Edited column values (`Some(val)` or `None` for explicit `NULL`), or
-    /// all column values for an inserted row.
+    /// the column values for an inserted row.
     pub changes: BTreeMap<String, Option<String>>,
 }
 
@@ -188,7 +188,8 @@ pub fn free_patch_table_name(table: &str, taken: &BTreeSet<String>) -> String {
 
 /// Propose the best default key column for `columns`:
 /// 1. A column named `id` or ending in `_id` (case-insensitive)
-/// 2. The first column whose values in `sample_rows` are all non-null and unique
+/// 2. The first column whose values in `sample_rows` are non-null and unique
+///    (`propose_key_prefers_id_then_unique_non_null_column`)
 /// 3. The cursor's column when non-key columns remain
 /// 4. The first column of the table.
 #[must_use]

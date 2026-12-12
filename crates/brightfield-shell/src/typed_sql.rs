@@ -227,7 +227,7 @@ impl TypedStep {
         let on = self.reads.first().cloned().unwrap_or_default();
         // Before Save, the patch file's `read-file` step is not yet in the
         // manifest, so preview runs `setup_sql` ahead of arc's model and the
-        // unsaved step reads only its base table.
+        // unsaved step lists its base table in `reads`.
         let (reads, argument) = if let Some(patch) = &self.patch {
             (
                 if on.is_empty() {
