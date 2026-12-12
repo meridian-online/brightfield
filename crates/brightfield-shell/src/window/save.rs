@@ -425,6 +425,39 @@ impl MeridianApp {
                             &check.risk,
                             check.severity,
                         )?;
+                    } else if let (Some(patch), Some(request)) = (&step.patch, &step.operation) {
+                        let patch_path = source.dir.join(&patch.patch_rel_path);
+                        brightfield_engine::write_patch_parquet(
+                            &patch.setup_sql,
+                            &patch.patch_table,
+                            &patch_path,
+                        )?;
+                        let read_request = crate::operation::StepRequest {
+                            long_name: "read-file".to_string(),
+                            on: None,
+                            reads: Vec::new(),
+                            args: vec![("path".to_string(), patch.patch_rel_path.clone())],
+                        };
+                        if let Err(err) = crate::operation::record_step(
+                            &runner,
+                            &source.dir,
+                            &patch.patch_table,
+                            &read_request,
+                        ) {
+                            let _ = std::fs::remove_file(&patch_path);
+                            return Err(err);
+                        }
+                        if let Err(err) =
+                            crate::operation::record_step(&runner, &source.dir, &step.name, request)
+                        {
+                            let _ = crate::operation::remove_step(
+                                &runner,
+                                &source.dir,
+                                &patch.patch_table,
+                            );
+                            let _ = std::fs::remove_file(&patch_path);
+                            return Err(err);
+                        }
                     } else if let Some(request) = &step.operation {
                         crate::operation::record_step(&runner, &source.dir, &step.name, request)?;
                     } else {

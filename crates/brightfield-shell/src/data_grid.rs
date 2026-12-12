@@ -491,6 +491,8 @@ pub struct TableDrawn {
     /// to answer. `None` on a frame with no press on a cell, and for a table
     /// drawn without one.
     pub pressed: Option<GridCursor>,
+    /// The cell a double-click landed on this frame, when one occurred.
+    pub double_clicked: Option<GridCursor>,
 }
 
 impl TableDrawn {
@@ -863,6 +865,7 @@ pub fn show_table_sized(
             }),
             controls: Vec::new(),
             pressed: None,
+            double_clicked: None,
         },
     };
     let mut table = egui_table::Table::new()
@@ -1175,6 +1178,9 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
             let response = ui.interact(rect, ui.id().with("cell-press"), egui::Sense::click());
             if response.clicked() {
                 self.drawn.pressed = Some(here);
+            }
+            if response.double_clicked() {
+                self.drawn.double_clicked = Some(here);
             }
             self.drawn
                 .controls
@@ -3057,7 +3063,9 @@ impl ChartDoc {
     /// lets go of the cursor and of any field being edited.
     pub(crate) fn show_typed_preview(&mut self, preview: GridPreview) {
         self.grid_foot.cancel();
-        self.grid_cursor = None;
+        if self.making().is_none_or(|m| m.patch.is_none()) {
+            self.grid_cursor = None;
+        }
         self.grid_preview = Some(preview);
     }
 
@@ -3615,15 +3623,162 @@ impl DataGridItem {
                 cx.take_focus();
                 cx.request_repaint();
             }
+            if let Some(cell) = drawn.double_clicked {
+                doc.grid_cursor = Some(cell);
+                cx.take_focus();
+                cx.request_repaint();
+            }
+            if let Some(at) = doc.grid_cursor.as_mut() {
+                if drawn.rows > 0 && drawn.columns > 0 {
+                    at.row = at.row.min(drawn.rows - 1);
+                    at.col = at.col.min(drawn.columns - 1);
+                }
+            }
             // A preview's plain header offers its names, and the field in place.
             let names: Vec<String> = preview
                 .page()
                 .map(|page| page.columns.iter().map(|c| c.name.clone()).collect())
                 .unwrap_or_default();
+            if let Some(page) = preview.page() {
+                let row_source = PreviewRows::whole(page);
+                patch_grid_pass(ui, doc, drawn, &names, &row_source, mode, cx);
+            }
             crate::operation_ui::header::header_pass(ui, doc, drawn, &names, mode);
         }
         doc.file_table_drawn(drawn);
     }
+}
+
+/// Extract the exact stored cell values for `row` across `columns` from
+/// `source`, returning `None` if the row is not currently fetched.
+fn row_values_from_source(
+    source: &dyn RowSource,
+    columns: &[String],
+    row: u64,
+) -> Option<std::collections::BTreeMap<String, Option<String>>> {
+    if columns.is_empty() || row >= source.total_rows() {
+        return None;
+    }
+    let mut map = std::collections::BTreeMap::new();
+    let mut any = false;
+    for (col_idx, name) in columns.iter().enumerate() {
+        if let Some(cell) = source.cell_text(row, col_idx) {
+            any = true;
+            let stored = if cell.ink == CellInk::Muted && cell.text == "NULL" {
+                None
+            } else {
+                Some(cell.full().to_string())
+            };
+            map.insert(name.clone(), stored);
+        }
+    }
+    any.then_some(map)
+}
+
+/// Stored row values captured during the grid draw for `patch-rows`.
+struct PatchRowSnapshot {
+    cursor_row: Option<std::collections::BTreeMap<String, Option<String>>>,
+    dbl_row: Option<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+/// Sync `patch-rows` selected cell and inline grid editor over a `RowSource`.
+fn patch_grid_pass(
+    ui: &mut egui::Ui,
+    doc: &mut ChartDoc,
+    drawn: &TableDrawn,
+    columns: &[String],
+    source: &dyn RowSource,
+    mode: Mode,
+    cx: &mut ItemCtx<'_>,
+) {
+    if doc.making().is_none_or(|m| m.patch.is_none()) {
+        return;
+    }
+    let cursor_row = doc
+        .grid_cursor
+        .and_then(|at| row_values_from_source(source, columns, at.row));
+    let dbl_row = drawn
+        .double_clicked
+        .and_then(|at| row_values_from_source(source, columns, at.row));
+    patch_grid_pass_values(
+        ui,
+        doc,
+        drawn,
+        columns,
+        PatchRowSnapshot {
+            cursor_row,
+            dbl_row,
+        },
+        mode,
+        cx,
+    );
+}
+
+/// Sync `patch-rows` selected cell, handle double-click to open an inline cell
+/// editor, and draw any open inline cell editor directly over its grid cell.
+fn patch_grid_pass_values(
+    ui: &mut egui::Ui,
+    doc: &mut ChartDoc,
+    drawn: &TableDrawn,
+    columns: &[String],
+    rows: PatchRowSnapshot,
+    mode: Mode,
+    cx: &mut ItemCtx<'_>,
+) {
+    let cursor = doc.grid_cursor;
+    let Some(making) = doc.making_mut() else {
+        return;
+    };
+    let Some(patch) = making.patch.as_mut() else {
+        return;
+    };
+    if patch.mode != crate::operation_ui::patch_rows::PatchMode::Grid {
+        return;
+    }
+    patch.sync_selected_cell(cursor, columns, rows.cursor_row);
+    if let (Some(cell), Some(row_values)) = (drawn.double_clicked, rows.dbl_row) {
+        patch.begin_inline_edit(cell, columns, row_values);
+        cx.request_repaint();
+    }
+    let Some(inline) = patch.inline_edit.as_mut() else {
+        return;
+    };
+    let Some((rect, _)) = drawn.cursor.as_ref().and_then(|c| c.ring) else {
+        return;
+    };
+    if cursor
+        != Some(GridCursor {
+            row: inline.row,
+            col: inline.col,
+        })
+    {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let bg = chrome::colour(sem.surfaces.raised);
+    let fg = chrome::colour(sem.text.primary);
+    let stroke = egui::Stroke::new(CURSOR_RING_WIDTH, focus_ink(mode));
+    let id = crate::operation_ui::patch_rows::inline_cell_id();
+    egui::Area::new(id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE.fill(bg).stroke(stroke).show(ui, |ui| {
+                ui.set_min_size(rect.size());
+                ui.set_max_size(rect.size());
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut inline.text)
+                        .id(id)
+                        .font(cell_font())
+                        .text_color(fg)
+                        .frame(egui::Frame::NONE)
+                        .desired_width(rect.width()),
+                );
+                if std::mem::take(&mut inline.needs_focus) {
+                    resp.request_focus();
+                }
+            });
+        });
 }
 
 impl Default for DataGridItem {
@@ -3882,6 +4037,8 @@ impl Item<ChartDoc> for DataGridItem {
             .inner
         };
         let mut typed_empty = None;
+        let mut patch_cursor_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
+        let mut patch_dbl_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
         if let Some(typed) = &typed {
             let mut source = match typed.rows {
                 Some(total) => PreviewRows {
@@ -3893,11 +4050,25 @@ impl Item<ChartDoc> for DataGridItem {
             drawn = Some(draw(ui, &mut source));
             names = source.columns().iter().map(|c| c.name.clone()).collect();
             typed_empty = Some(source.total_rows() == 0);
+            if doc.making().is_some_and(|m| m.patch.is_some()) {
+                let cursor = drawn
+                    .as_ref()
+                    .and_then(|d| d.double_clicked.or(d.pressed))
+                    .or(doc.grid_cursor);
+                if let Some(at) = cursor {
+                    patch_cursor_row = row_values_from_source(&source, &names, at.row);
+                }
+                if let Some(at) = drawn.as_ref().and_then(|d| d.double_clicked) {
+                    patch_dbl_row = row_values_from_source(&source, &names, at.row);
+                }
+            }
         } else {
             let was_querying = doc.activity.is_live(Activity::EngineQuery);
             if !was_querying {
                 doc.activity.begin(Activity::EngineQuery);
             }
+            let has_patch = doc.making().is_some_and(|m| m.patch.is_some());
+            let saved_cursor = doc.grid_cursor;
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -3913,6 +4084,18 @@ impl Item<ChartDoc> for DataGridItem {
                 );
                 drawn = Some(draw(ui, &mut source));
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
+                if has_patch {
+                    let cursor = drawn
+                        .as_ref()
+                        .and_then(|d| d.double_clicked.or(d.pressed))
+                        .or(saved_cursor);
+                    if let Some(at) = cursor {
+                        patch_cursor_row = row_values_from_source(&source, &names, at.row);
+                    }
+                    if let Some(at) = drawn.as_ref().and_then(|d| d.double_clicked) {
+                        patch_dbl_row = row_values_from_source(&source, &names, at.row);
+                    }
+                }
             }
             if !was_querying {
                 doc.activity.end(Activity::EngineQuery);
@@ -3952,6 +4135,17 @@ impl Item<ChartDoc> for DataGridItem {
                 cx.take_focus();
                 cx.request_repaint();
             }
+            if let Some(cell) = drawn.double_clicked {
+                doc.grid_cursor = Some(cell);
+                cx.take_focus();
+                cx.request_repaint();
+            }
+            if let Some(at) = doc.grid_cursor.as_mut() {
+                if drawn.rows > 0 && drawn.columns > 0 {
+                    at.row = at.row.min(drawn.rows - 1);
+                    at.col = at.col.min(drawn.columns - 1);
+                }
+            }
             // A table that has narrowed under the cursor — a brush, a smaller
             // result — keeps the cursor on its last row or column rather than
             // on a cell it no longer has.
@@ -3961,6 +4155,18 @@ impl Item<ChartDoc> for DataGridItem {
                     at.col = at.col.min(drawn.columns - 1);
                 }
             }
+            patch_grid_pass_values(
+                ui,
+                doc,
+                drawn,
+                &names,
+                PatchRowSnapshot {
+                    cursor_row: patch_cursor_row,
+                    dbl_row: patch_dbl_row,
+                },
+                mode,
+                cx,
+            );
         }
         // What the frame laid out, back on the document: the frame around this
         // pane draws the readout that says how much of the table is on screen,

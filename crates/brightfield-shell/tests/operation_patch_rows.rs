@@ -1,0 +1,256 @@
+//! `patch-rows` in the window: edit cells, set cells to null, delete rows, and
+//! insert new rows directly in the grid, previewed live through arc's
+//! `patch-rows` operation and saved as a Parquet patch file under `patches/`
+//! loaded by `read-file` and applied by `patch-rows`.
+
+use crate::support::harness::runner;
+use crate::support::operations::OpWindow;
+use brightfield_shell::run::arc_with_args;
+
+const WITH_NULLS: &str = "with_nulls.csv";
+
+fn reading_description(win: &OpWindow) -> bool {
+    win.app
+        .operation_said()
+        .is_some_and(|said| said.starts_with("Reading arc's description"))
+}
+
+fn until_making(win: &mut OpWindow, mut start: impl FnMut(&mut OpWindow)) {
+    for _ in 0..600 {
+        start(win);
+        if win.making().is_some() {
+            return;
+        }
+        assert!(reading_description(win), "{:?}", win.said());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    panic!("arc's description never came");
+}
+
+fn preview_rows(win: &OpWindow) -> usize {
+    win.app
+        .chart_doc()
+        .grid_preview()
+        .and_then(|p| p.page())
+        .map_or(0, |page| page.rows.len())
+}
+
+fn start_with_key(win: &mut OpWindow, column: &str) {
+    win.cursor_on(column);
+    until_making(win, |win| win.press("shift-e"));
+    win.settle_reads();
+    // Run one more frame so `patch_grid_pass` syncs `selected_cell` on the drawn preview grid.
+    win.settle();
+}
+
+/// Clear the focused single-line text field and type `text`.
+fn replace_focused_text(win: &mut OpWindow, text: &str) {
+    win.key(egui::Key::End);
+    for _ in 0..16 {
+        win.key(egui::Key::Backspace);
+    }
+    win.type_text(text);
+}
+
+#[test]
+fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win, "house_age");
+
+    let draft = win.making().expect("patch-rows draft");
+    assert_eq!(draft.long_name, "patch-rows");
+    assert_eq!(draft.on, Some(win.table()));
+    // `city` has unique non-null values in `with_nulls.csv`, so it is proposed as key.
+    assert_eq!(draft.value("keys"), Some("city"));
+    assert_eq!(draft.value("action_column"), Some("__arc_action"));
+    assert_eq!(preview_rows(&win), 3, "{:?}", win.said());
+    assert!(!win.grid_faded(), "{:?}", win.said());
+
+    // Keeping with zero edits refuses gently and stays open.
+    win.click_text("Keep edits");
+    assert!(win.kept().is_empty());
+    assert!(win.making().is_some());
+    assert!(
+        win.said()
+            .is_some_and(|s| s.contains("Edit a cell, delete a row, or insert a row")),
+        "{:?}",
+        win.said()
+    );
+
+    // 1. Cursor stays on (row 0, house_age = "28"); update it to `99` via Selected Cell editor.
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("28"));
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "99");
+    win.click_text("Apply");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("99"));
+
+    // 1b. Inline grid edit: open inline editor on (row 0, house_age), cancel with Esc (keeps
+    // patch-rows open!), then open again and commit `105` with Enter (keeps patch-rows open!).
+    {
+        let mut row_vals = std::collections::BTreeMap::new();
+        row_vals.insert("city".to_string(), Some("Alameda".to_string()));
+        row_vals.insert("house_age".to_string(), Some("99".to_string()));
+        row_vals.insert("order".to_string(), Some("1".to_string()));
+        row_vals.insert("median income".to_string(), Some("1.5".to_string()));
+        let cols = win.grid_columns();
+        let making = win.app.chart_doc_mut().making_mut().expect("making");
+        making.patch.as_mut().expect("patch").begin_inline_edit(
+            brightfield_shell::data_grid::GridCursor { row: 0, col: 1 },
+            &cols,
+            row_vals.clone(),
+        );
+    }
+    win.settle();
+    win.key(egui::Key::Escape);
+    assert!(
+        win.making().is_some(),
+        "Esc inside inline cell editor must cancel only the cell edit, not drop patch-rows"
+    );
+    {
+        let mut row_vals = std::collections::BTreeMap::new();
+        row_vals.insert("city".to_string(), Some("Alameda".to_string()));
+        row_vals.insert("house_age".to_string(), Some("99".to_string()));
+        row_vals.insert("order".to_string(), Some("1".to_string()));
+        row_vals.insert("median income".to_string(), Some("1.5".to_string()));
+        let cols = win.grid_columns();
+        let making = win.app.chart_doc_mut().making_mut().expect("making");
+        making.patch.as_mut().expect("patch").begin_inline_edit(
+            brightfield_shell::data_grid::GridCursor { row: 0, col: 1 },
+            &cols,
+            row_vals,
+        );
+    }
+    win.settle();
+    replace_focused_text(&mut win, "105");
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    assert!(
+        win.making().is_some(),
+        "Enter inside inline cell editor must commit only the cell edit, not keep the whole patch"
+    );
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("105"));
+
+    // 2. Set a cell to NULL (`replace` action) on row 0's `order`, preserving `house_age = 105`.
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 2 });
+    win.settle();
+    win.click_text("Set null");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_cell(0, "order").as_deref(), Some("NULL"));
+    assert_eq!(
+        win.grid_cell(0, "house_age").as_deref(),
+        Some("105"),
+        "replace action must preserve untouched edited values on the same row"
+    );
+
+    // 3. Delete row 2 (`Concord`) via Delete row button.
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 2, col: 1 });
+    win.settle();
+    win.click_text("Delete row");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(preview_rows(&win), 2, "deleting one row leaves 2 rows");
+
+    // 4. Insert a new row via `+ Insert row` (including reserved `order` and space-named `median income`).
+    win.click_text("+ Insert row");
+    win.settle();
+    for (col, val) in [
+        ("city", "Napa"),
+        ("house_age", "15"),
+        ("order", "6"),
+        ("median income", "4.25"),
+    ] {
+        win.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win.run(Vec::new());
+        win.type_text(val);
+    }
+    win.click_text("Add row");
+    win.settle_reads();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(preview_rows(&win), 3, "inserting one row restores 3 rows");
+    let cities: Vec<String> = (0..3).filter_map(|r| win.grid_cell(r, "city")).collect();
+    assert!(
+        cities.iter().any(|c| c == "Napa"),
+        "inserted row missing: {cities:?}"
+    );
+
+    // 5. Keep edits: writes no file to the Protocol folder before Save.
+    let before = win.snapshot();
+    win.click_text("Keep edits");
+    let kept = win.kept();
+    assert_eq!(kept.len(), 1, "{:?}", win.said());
+    assert_eq!(kept[0].name, format!("{}_patched", win.table()));
+    assert!(kept[0].patch.is_some());
+    assert_eq!(win.snapshot(), before);
+
+    // 6. Save records `patches/<table_patch>.parquet`, `read-file`, and `patch-rows`.
+    win.save().expect("save records patch file and steps");
+    let patch_file = win
+        .dir()
+        .join("patches")
+        .join(format!("{}_patch.parquet", win.table()));
+    assert!(
+        patch_file.is_file(),
+        "expected patch file at {}",
+        patch_file.display()
+    );
+    let steps = win.manifest_steps();
+    assert!(
+        steps.iter().any(|s| s == &format!("{}_patch", win.table())),
+        "missing read-file patch step: {steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|s| s == &format!("{}_patched", win.table())),
+        "missing patch-rows step: {steps:?}"
+    );
+
+    // 7. Saved Protocol executes cleanly end-to-end under `arc run`.
+    let run_out = arc_with_args(&runner(), win.dir(), &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run failed on saved patch Protocol:\nstdout: {}\nstderr: {}",
+        run_out.stdout, run_out.stderr
+    );
+
+    // 8. Reopening the saved Protocol loads and previews cleanly.
+    let reopened = win.reopen();
+    assert!(
+        reopened
+            .manifest_steps()
+            .iter()
+            .any(|s| s == &format!("{}_patched", win.table())),
+        "{:?}",
+        reopened.manifest_steps()
+    );
+}
+
+#[test]
+fn patch_rows_starts_from_header_menu_and_palette_with_the_same_draft() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win, "house_age");
+    let from_key = win.making().expect("draft from key");
+
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    win.cursor_on("house_age");
+    until_making(&mut win, |win| {
+        win.header_menu("house_age", "Edit cells by hand");
+    });
+    assert_eq!(win.making(), Some(from_key.clone()));
+
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    win.cursor_on("house_age");
+    until_making(&mut win, |win| win.palette("patch-rows"));
+    assert_eq!(win.making(), Some(from_key));
+}

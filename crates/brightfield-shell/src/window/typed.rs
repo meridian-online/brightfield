@@ -464,6 +464,7 @@ impl MeridianApp {
                 rows: None,
                 operation: None,
                 check: None,
+                patch: None,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -486,6 +487,19 @@ impl MeridianApp {
         name: String,
         request: crate::operation::StepRequest,
         model: String,
+    ) -> bool {
+        self.keep_draft_with_patch(ctx, name, request, model, None)
+    }
+
+    /// [`Self::keep_draft`], carrying an optional [`crate::typed_sql::PatchStep`]
+    /// for grid-edited `patch-rows` steps.
+    pub(crate) fn keep_draft_with_patch(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        request: crate::operation::StepRequest,
+        model: String,
+        patch: Option<crate::typed_sql::PatchStep>,
     ) -> bool {
         if !self.charts.doc.views_are_steps() {
             self.notifications.raise(
@@ -559,7 +573,7 @@ impl MeridianApp {
             return false;
         }
         if kept {
-            self.charts.doc.replace_draft(&name, request, model);
+            self.charts.doc.replace_draft(&name, request, model, patch);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -568,6 +582,7 @@ impl MeridianApp {
                 rows: None,
                 operation: Some(request),
                 check: None,
+                patch,
             });
         }
         self.bring_kept_to_front(ctx, &name);

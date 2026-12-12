@@ -36,6 +36,8 @@ pub struct Making {
     pub answer: Option<crate::operation_ui::DraftAnswer>,
     /// What its form asked for on the last frame it was drawn.
     pub form_event: crate::operation_ui::FormEvent,
+    /// Interactive grid-editing state while making `patch-rows`.
+    pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
 }
 
 impl Making {
@@ -355,6 +357,7 @@ impl ChartDoc {
         step.reads = reads;
         // A statement typed over it is a statement, whatever made the step.
         step.operation = None;
+        step.patch = None;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
@@ -369,6 +372,7 @@ impl ChartDoc {
         name: &str,
         request: crate::operation::StepRequest,
         model: String,
+        patch: Option<crate::typed_sql::PatchStep>,
     ) {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return;
@@ -377,6 +381,7 @@ impl ChartDoc {
         step.statement = model;
         step.reads = crate::typed_sql::tables_read(&request);
         step.operation = Some(request);
+        step.patch = patch;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }

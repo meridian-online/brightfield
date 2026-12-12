@@ -255,6 +255,10 @@ pub(super) struct OperationHost {
     check_answers: u64,
     /// What the canvas held when the check form opened: dropping it if the grid leaves.
     check_began_over: Option<CanvasHolds>,
+    /// Upstream tables currently loaded in [`Self::reads`] for a `patch-rows`
+    /// draft, so switching to an existing patch table reopens the warm
+    /// connection over both tables.
+    patch_reads_tables: Vec<String>,
 }
 
 impl OperationHost {
@@ -273,6 +277,7 @@ impl OperationHost {
             check_in_grid: None,
             check_answers: 0,
             check_began_over: None,
+            patch_reads_tables: Vec::new(),
         }
     }
 
@@ -725,12 +730,34 @@ impl MeridianApp {
             )),
             None => with.with_begin(|begin| (spec.begin)(begin)),
         };
-        let draft = match draft {
+        let mut draft = match draft {
             Ok(draft) => draft,
             Err(why) => {
                 self.say_operation(ctx, why);
                 return false;
             }
+        };
+        let patch = if spec.long_name == "patch-rows" {
+            let taken = self.taken_table_names();
+            let other_tables: Vec<(String, Option<Vec<String>>)> = cx
+                .tables
+                .iter()
+                .filter(|(t, _)| !t.eq_ignore_ascii_case(&front.table))
+                .cloned()
+                .collect();
+            let sample_rows = self.sample_grid_rows_for_patch(&front.columns);
+            let state = operation_ui::patch_rows::PatchState::new(
+                &front.table,
+                &front.columns,
+                column.as_deref(),
+                &sample_rows,
+                &taken,
+                other_tables,
+            );
+            state.sync_draft(&mut draft, &front.columns);
+            Some(state)
+        } else {
+            None
         };
         self.begin_making(
             ctx,
@@ -746,8 +773,101 @@ impl MeridianApp {
                 whole: false,
                 answer: None,
                 form_event: operation_ui::FormEvent::None,
+                patch,
             },
         )
+    }
+
+    /// All table and step names currently taken in the Protocol (plus any
+    /// existing `patches/*.parquet` stems on disk) so a generated patch step
+    /// name never collides with an existing step or file.
+    fn taken_table_names(&self) -> BTreeSet<String> {
+        let model = &self.protocol.doc.model;
+        let mut taken: BTreeSet<String> = model
+            .generated()
+            .map(|g| g.steps.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        taken.extend(model.source().map(|s| s.name.clone()));
+        taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
+        for step in self.charts.doc.typed_steps() {
+            if let Some(patch) = &step.patch {
+                taken.insert(patch.patch_table.clone());
+            }
+        }
+        if let Some(dir) = model.source().map(|s| &s.dir) {
+            if let Ok(entries) = std::fs::read_dir(dir.join("patches")) {
+                for entry in entries.flatten() {
+                    if let Some(stem) = entry.path().file_stem().and_then(|s| s.to_str()) {
+                        taken.insert(stem.to_string());
+                    }
+                }
+            }
+        }
+        taken
+    }
+
+    /// Sample up to 64 rows from the currently held grid (preview page or live
+    /// coordinator) so `patch-rows` can propose a genuinely unique key column.
+    fn sample_grid_rows_for_patch(
+        &mut self,
+        columns: &[String],
+    ) -> Vec<BTreeMap<String, Option<String>>> {
+        let mut out = Vec::new();
+        if let Some(page) = self
+            .charts
+            .doc
+            .grid_preview()
+            .and_then(crate::data_grid::GridPreview::page)
+        {
+            for row in page.rows.iter().take(64) {
+                let mut map = BTreeMap::new();
+                for (col, cell) in page.columns.iter().zip(row.iter()) {
+                    let val = if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL"
+                    {
+                        None
+                    } else {
+                        Some(cell.full().to_string())
+                    };
+                    map.insert(col.name.clone(), val);
+                }
+                out.push(map);
+            }
+            return out;
+        }
+        let mark = self
+            .charts
+            .doc
+            .live_dashboard()
+            .map_or(0, crate::pipeline::LiveDashboard::rows_mark);
+        let view = self.charts.doc.grid_read_view().clone();
+        let Some(coordinator) = self.charts.doc.live_coordinator() else {
+            return out;
+        };
+        if let Ok(page) = crate::data_grid::fetch_page(
+            coordinator.session(),
+            mark,
+            0..64,
+            brightfield_engine::RowsAudience::Reader,
+            &view,
+        ) {
+            for row in &page.rows {
+                let mut map = BTreeMap::new();
+                for (col, cell) in page.columns.iter().zip(row.iter()) {
+                    if !columns.iter().any(|c| c.eq_ignore_ascii_case(&col.name)) {
+                        continue;
+                    }
+                    let val = if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL"
+                    {
+                        None
+                    } else {
+                        Some(cell.full().to_string())
+                    };
+                    map.insert(col.name.clone(), val);
+                }
+                out.push(map);
+            }
+        }
+        out
     }
 
     /// **Begin making `making`**: start the reads of its draft over the Protocol
@@ -762,7 +882,16 @@ impl MeridianApp {
             );
             return false;
         };
-        let reads_tables = crate::typed_sql::tables_read(&draft.request());
+        let reads_tables = if making
+            .patch
+            .as_ref()
+            .is_some_and(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
+        {
+            draft.on.clone().into_iter().collect()
+        } else {
+            crate::typed_sql::tables_read(&draft.request())
+        };
+        self.operation.patch_reads_tables.clone_from(&reads_tables);
         let wake = ctx.clone();
         self.operation.reads = Some(DraftReads::start_behind(
             source,
@@ -820,8 +949,13 @@ impl MeridianApp {
             return;
         };
         let (name, request) = (self.draft_name(making), making.draft.request());
+        let prelude = making
+            .patch
+            .as_ref()
+            .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
+            .map(|p| p.setup_sql(&making.with.columns, &making.with.facts));
         if let Some(reads) = &mut self.operation.reads {
-            reads.edit(&name, request);
+            reads.edit_with_prelude(&name, request, prelude);
         }
     }
 
@@ -851,6 +985,7 @@ impl MeridianApp {
         self.operation.reads = None;
         self.operation.in_grid = None;
         self.operation.began_over = None;
+        self.operation.patch_reads_tables.clear();
         self.typed_in_grid = None;
         self.restore_rail_after_ask();
         ctx.request_repaint();
@@ -864,6 +999,15 @@ impl MeridianApp {
         let Some(making) = self.charts.doc.making().cloned() else {
             return false;
         };
+        if let Some(patch) = &making.patch {
+            if patch.mode == operation_ui::patch_rows::PatchMode::Grid && patch.edits.is_empty() {
+                self.say_operation(
+                    ctx,
+                    "Edit a cell, delete a row, or insert a row before keeping.".to_string(),
+                );
+                return false;
+            }
+        }
         self.send_draft();
         if let Some(reads) = &mut self.operation.reads {
             reads.poll();
@@ -887,9 +1031,24 @@ impl MeridianApp {
             self.say_operation(ctx, why);
             return false;
         };
+        let patch_step = making
+            .patch
+            .as_ref()
+            .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
+            .map(|p| crate::typed_sql::PatchStep {
+                patch_table: p.patch_table.clone(),
+                patch_rel_path: p.patch_rel_path.clone(),
+                setup_sql: p.setup_sql(&making.with.columns, &making.with.facts),
+            });
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
-        if !self.keep_draft(ctx, answer.name, answer.request, answer.model.model) {
+        if !self.keep_draft_with_patch(
+            ctx,
+            answer.name,
+            answer.request,
+            answer.model.model,
+            patch_step,
+        ) {
             return false;
         }
         self.drop_making(ctx);
@@ -956,6 +1115,9 @@ impl MeridianApp {
             return;
         }
         if self.charts.doc.making().is_none() {
+            return;
+        }
+        if self.handle_patch_edit_keys(ctx) {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1164,6 +1326,31 @@ impl MeridianApp {
             self.operation.reads = None;
             return;
         };
+        // If `patch-rows` switched between grid-edit mode and an existing table
+        // (or picked a different existing table), reopen `DraftReads` so the
+        // warm connection loads the needed upstream table(s).
+        if let Some(patch) = &making.patch {
+            let want_tables: Vec<String> = match patch.mode {
+                operation_ui::patch_rows::PatchMode::Grid => {
+                    making.draft.on.clone().into_iter().collect()
+                }
+                operation_ui::patch_rows::PatchMode::ExistingTable => {
+                    crate::typed_sql::tables_read(&making.draft.request())
+                }
+            };
+            if want_tables != self.operation.patch_reads_tables {
+                if let Some(source) = self.typed_source(making.corrects.as_deref()) {
+                    let wake = ctx.clone();
+                    self.operation.reads = Some(DraftReads::start_behind(
+                        source,
+                        want_tables.clone(),
+                        self.charts.doc.preview_hooks().clone(),
+                        move || wake.request_repaint(),
+                    ));
+                    self.operation.patch_reads_tables = want_tables;
+                }
+            }
+        }
         self.send_draft();
         let Some(reads) = &mut self.operation.reads else {
             return;
@@ -1210,6 +1397,7 @@ impl MeridianApp {
                                     draft: correcting(making.spec, &request),
                                     corrects: Some(name),
                                     answer: None,
+                                    patch: None,
                                     ..making.clone()
                                 },
                             );
@@ -2270,6 +2458,7 @@ impl MeridianApp {
             rows: None,
             operation: None,
             check: Some(crate::typed_sql::CheckStep { risk, severity }),
+            patch: None,
         });
         self.drop_check_form(ctx);
         self.lay_out_typed_steps();
@@ -2278,6 +2467,89 @@ impl MeridianApp {
             format!("Kept check {name} \u{b7} Save (\u{2318}S) to record"),
         );
         true
+    }
+
+    /// Handle keyboard shortcuts specific to inline cell / row editing while
+    /// `patch-rows` is open so Enter/Esc commit or cancel the cell edit rather
+    /// than keeping or dropping the entire patch session.
+    fn handle_patch_edit_keys(&mut self, ctx: &egui::Context) -> bool {
+        use egui::{Key, Modifiers};
+        let (has_inline, has_inserting, cols) = match self.charts.doc.making() {
+            Some(making) => match &making.patch {
+                Some(patch) => (
+                    patch.inline_edit.is_some(),
+                    patch.inserting.is_some(),
+                    making.with.columns.clone(),
+                ),
+                None => return false,
+            },
+            None => return false,
+        };
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+            self.keep_making(ctx);
+            return true;
+        }
+        if has_inline {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
+                    patch.cancel_inline_edit();
+                }
+                ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::inline_cell_id()));
+                ctx.request_repaint();
+                return true;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                if let Some(making) = self.charts.doc.making_mut() {
+                    if let Some(patch) = making.patch.as_mut() {
+                        patch.commit_inline_edit();
+                        patch.sync_draft(&mut making.draft, &cols);
+                    }
+                }
+                ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::inline_cell_id()));
+                ctx.request_repaint();
+                return true;
+            }
+            return false;
+        }
+        let cell_focused = ctx.memory(|m| m.has_focus(operation_ui::patch_rows::cell_value_id()));
+        if cell_focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            if let Some(making) = self.charts.doc.making_mut() {
+                if let Some(patch) = making.patch.as_mut() {
+                    if let Some(sel) = patch.selected_cell.clone() {
+                        match patch.commit_cell_edit(
+                            &sel.row_values,
+                            &sel.column,
+                            Some(sel.editor_text),
+                        ) {
+                            Ok(()) => patch.sync_draft(&mut making.draft, &cols),
+                            Err(why) => patch.notice = Some(why),
+                        }
+                    }
+                }
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        if has_inserting {
+            let insert_focused = ctx.memory(|m| {
+                cols.iter()
+                    .any(|col| m.has_focus(operation_ui::patch_rows::insert_field_id(col)))
+            });
+            if insert_focused {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut())
+                    {
+                        patch.inserting = None;
+                    }
+                    ctx.request_repaint();
+                    return true;
+                }
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Drive the open check form each frame: take form button events, drop if

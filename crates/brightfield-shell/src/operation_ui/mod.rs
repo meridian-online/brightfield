@@ -41,7 +41,9 @@ pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
+pub mod expand_rows;
 pub mod fill_nulls;
+pub mod fill_rows;
 pub mod filter_rows;
 mod form;
 pub mod header;
@@ -49,12 +51,15 @@ pub mod hide_column;
 pub mod join_tables;
 pub mod limit_rows;
 pub mod normalise_table;
+pub mod number_rows;
 pub mod open;
+pub mod patch_rows;
 pub mod pivot_table;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
 pub mod rollup_rows;
+pub mod sample_rows;
 mod scan;
 pub mod sort_rows;
 pub mod split_table;
@@ -463,11 +468,11 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("summarise-rows", summarise_rows::ui),
     ("dedupe-rows", dedupe_rows::ui),
     ("limit-rows", limit_rows::ui),
-    ("sample-rows", unbuilt),
-    ("number-rows", unbuilt),
-    ("fill-rows", unbuilt),
-    ("expand-rows", unbuilt),
-    ("patch-rows", unbuilt),
+    ("sample-rows", sample_rows::ui),
+    ("number-rows", number_rows::ui),
+    ("fill-rows", fill_rows::ui),
+    ("expand-rows", expand_rows::ui),
+    ("patch-rows", patch_rows::ui),
     ("fill-nulls", fill_nulls::ui),
     ("join-tables", join_tables::ui),
     ("append-rows", append_rows::ui),
