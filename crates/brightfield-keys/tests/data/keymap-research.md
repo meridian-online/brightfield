@@ -224,6 +224,14 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `normalise-table` | `shift-n` | 1 / 4 / 2 | `N` = normalise; "Gather rows into columns" on a header's menu does the same |
 | `split-table` | `shift-s` | 2 / 4 / 2 | `S` = split; "Split a table" on a header's menu does the same |
 | `correlate-columns` | `shift-k` | 2 / 4 / 2 | `K` = correlation; bare `k` moves the cursor up, `shift-c` is `add-check`, and "Measure correlation" on a header's menu does the same |
+| `reorder-columns` | `shift-q` | 2 / 3 / 2 | `Q` = sequence columns; bare `q` is Workspace pop-out in its own context, and "Reorder columns" on a header's menu does the same |
+| `split-column` | `shift-d` | 2 / 4 / 2 | `D` = divide a column; `shift-s` is `split-table`, and "Split a column" on a header's menu does the same |
+| `promote-headers` | `shift-h` | 2 / 5 / 2 | `H` = headers; bare `h` moves the cursor left, and "Promote a row to headers" on a header's menu does the same |
+| `set-column-metadata` | `shift-i` | 2 / 4 / 2 | `I` = info and metadata for a column, and "Set column metadata or role" on a header's menu does the same |
+| `encode-column` | `shift-e` | 2 / 5 / 2 | `E` = encode categories, and "Encode categories as numbers" on a header's menu does the same |
+| `scale-column` | `shift-z` | 2 / 4 / 2 | `Z` = z-score and numeric scaling, and "Rescale a number column" on a header's menu does the same |
+| `map-schema` | `shift-y` | 2 / 3 / 2 | `Y` = layout; `shift-m` is `unpivot-table`, `shift-s` is `split-table`, and "Fit columns to a layout" on a header's menu does the same |
+| `cluster-values` | `shift-v` | 2 / 4 / 2 | `V` = cluster values; `shift-c` is `add-check`, and "Merge near-duplicate values" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 
