@@ -334,7 +334,8 @@ pub fn is_castable_duckdb_type(ty: &str) -> bool {
 
 /// DuckDB storage type for `column` from `facts` or `column_types`, defaulting
 /// to `Some("VARCHAR")` when no schema information exists, or `None` when the
-/// only known type is an incomplete nested container name (`LIST`, `STRUCT`, `MAP`).
+/// reported type is an incomplete nested container name (`LIST`, `STRUCT`, `MAP`;
+/// `setup_sql_avoids_invalid_cast_for_incomplete_nested_types`).
 fn storage_for(
     column: &str,
     facts: &[ColumnFacts],
