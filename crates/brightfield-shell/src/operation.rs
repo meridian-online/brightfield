@@ -628,21 +628,26 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
     }
 }
 
-/// Format `text` as a safe single-line YAML scalar: bare when it is a plain
-/// identifier/path that YAML cannot misread as a keyword or structure, and
-/// single-quoted otherwise.
+/// Format `text` as a safe single-line YAML scalar: bare when it starts with
+/// an ASCII letter or underscore, contains only plain identifier/path bytes,
+/// and is not a YAML boolean or null keyword; single-quoted otherwise (so
+/// numeric-looking strings such as `2024`, `1.5`, `0x10`, or `1e3` stay
+/// strings rather than deserialising as numbers).
 fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
         lower.as_str(),
-        "" | "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~"
+        "" | "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "y" | "n" | "~"
     );
+    let starts_word = text
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
     let plain = !reserved
+        && starts_word
         && text
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
-        && !text.starts_with('-')
-        && !text.starts_with('.');
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
     if plain {
         text.to_string()
     } else {
@@ -1811,6 +1816,27 @@ mod step_values_tests {
         assert_eq!(
             neighbors.past_bound.as_deref(),
             Some("neighbors is 48, at most 47 for 48 rows")
+        );
+    }
+
+    #[test]
+    fn yaml_scalar_quotes_numbers_keywords_and_punctuation_while_keeping_plain_names_bare() {
+        assert_eq!(yaml_scalar("check_housing_age"), "check_housing_age");
+        assert_eq!(yaml_scalar("checks/check_x.sql"), "checks/check_x.sql");
+        assert_eq!(yaml_scalar("2024"), "'2024'");
+        assert_eq!(yaml_scalar("1.5"), "'1.5'");
+        assert_eq!(yaml_scalar("0x10"), "'0x10'");
+        assert_eq!(yaml_scalar("1e3"), "'1e3'");
+        assert_eq!(yaml_scalar("2024-05-01"), "'2024-05-01'");
+        assert_eq!(yaml_scalar("+1"), "'+1'");
+        assert_eq!(yaml_scalar("-1"), "'-1'");
+        assert_eq!(yaml_scalar(".inf"), "'.inf'");
+        assert_eq!(yaml_scalar("true"), "'true'");
+        assert_eq!(yaml_scalar("y"), "'y'");
+        assert_eq!(yaml_scalar("n"), "'n'");
+        assert_eq!(
+            yaml_scalar("don't drop rows: check"),
+            "'don''t drop rows: check'"
         );
     }
 }

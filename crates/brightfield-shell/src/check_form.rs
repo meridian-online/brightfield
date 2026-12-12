@@ -96,7 +96,7 @@ pub struct CheckDraft {
     pub risk: String,
     /// `error` (stops the run) or `warn` (warns and continues).
     pub severity: CheckSeverity,
-    /// Whether the form has handed initial keyboard focus to its SQL field yet.
+    /// Whether the form has handed initial keyboard focus to its risk field yet.
     pub initial_focus_done: bool,
 }
 
@@ -215,10 +215,21 @@ type Told = (u64, Result<Box<CheckPreviewAnswer>, String>);
 enum Warm {
     Open {
         preview: Box<WarmPreview>,
-        tables: Vec<String>,
+        tables: BTreeSet<String>,
     },
-    Unread(String),
-    Refused(String),
+    Unread {
+        why: String,
+        tables: BTreeSet<String>,
+    },
+    Refused {
+        why: String,
+        tables: BTreeSet<String>,
+    },
+}
+
+enum OpenOutcome {
+    Ready(Warm),
+    Superseded,
 }
 
 /// Background evaluator for the check form's SQL query over a persistent
@@ -260,11 +271,15 @@ impl CheckReads {
         let dropped = over.clone();
         let worker_hooks = hooks.clone();
         let worker = std::thread::spawn(move || {
-            let Some(mut warm) = worker_hooks.read_inside_until(
+            let Some(initial) = worker_hooks.read_inside_until(
                 || dropped.is_stopped(),
                 || open_warm(&source, &initial_tables, &dropped),
             ) else {
                 return;
+            };
+            let mut warm = match initial {
+                OpenOutcome::Ready(warm) => warm,
+                OpenOutcome::Superseded => return,
             };
             if dropped.is_stopped() {
                 return;
@@ -403,7 +418,8 @@ impl Drop for CheckReads {
     }
 }
 
-fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> Warm {
+fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> OpenOutcome {
+    let loaded: BTreeSet<String> = tables.iter().map(|t| t.to_lowercase()).collect();
     let (root, upstream) = source.read_over(source.chain_reading(tables));
     match WarmPreview::open_stoppable(
         &source.data,
@@ -413,14 +429,21 @@ fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> War
         PREVIEW_FILE_LIMIT_BYTES,
         stop,
     ) {
-        Ok(preview) => Warm::Open {
+        Ok(preview) => OpenOutcome::Ready(Warm::Open {
             preview: Box::new(preview),
-            tables: tables.iter().map(|t| t.to_lowercase()).collect(),
-        },
+            tables: loaded,
+        }),
+        Err(PreviewRefusal::Superseded) => OpenOutcome::Superseded,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
-            Warm::Unread(why.to_string())
+            OpenOutcome::Ready(Warm::Unread {
+                why: why.to_string(),
+                tables: loaded,
+            })
         }
-        Err(why) => Warm::Refused(why.to_string()),
+        Err(why) => OpenOutcome::Ready(Warm::Refused {
+            why: why.to_string(),
+            tables: loaded,
+        }),
     }
 }
 
@@ -428,6 +451,15 @@ fn evaluate_check(
     source: &TypedSource,
     warm: &mut Warm,
     ask: &Ask,
+) -> Option<Result<Box<CheckPreviewAnswer>, String>> {
+    evaluate_check_with(source, warm, ask, open_warm)
+}
+
+fn evaluate_check_with(
+    source: &TypedSource,
+    warm: &mut Warm,
+    ask: &Ask,
+    reopen: impl FnOnce(&TypedSource, &[String], &PreviewStop) -> OpenOutcome,
 ) -> Option<Result<Box<CheckPreviewAnswer>, String>> {
     let sql = ask.sql.trim();
     if sql.is_empty() {
@@ -444,31 +476,67 @@ fn evaluate_check(
         return None;
     }
 
+    let mut combined = reads.clone();
+    if !combined.iter().any(|t| t.eq_ignore_ascii_case(&ask.table)) {
+        combined.push(ask.table.clone());
+    }
+    let combined_set: BTreeSet<String> = combined.iter().map(|t| t.to_lowercase()).collect();
+
     // Re-open the warm connection if the query reads a table not loaded when
-    // the connection first opened (for example a cross-table comparison check).
+    // the connection opened (for example a cross-table comparison check), or if
+    // a prior failed open was for a different table set. A failed or stopped
+    // reopen leaves an already-open connection in place so later single-table
+    // queries still run.
     let needs_reopen = match warm {
         Warm::Open { tables, .. } => reads.iter().any(|t| !tables.contains(&t.to_lowercase())),
-        Warm::Unread(_) | Warm::Refused(_) => false,
+        Warm::Unread { tables, .. } | Warm::Refused { tables, .. } => combined_set != *tables,
     };
-    if needs_reopen {
-        let mut combined = reads.clone();
-        if !combined.iter().any(|t| t.eq_ignore_ascii_case(&ask.table)) {
-            combined.push(ask.table.clone());
-        }
-        *warm = open_warm(source, &combined, &ask.stop);
-        if ask.stop.is_stopped() {
-            return None;
-        }
-    }
-
     let empty = || GridPage {
         window: 0..0,
         columns: Vec::new(),
         rows: Vec::new(),
     };
+    if needs_reopen {
+        let reopened = match reopen(source, &combined, &ask.stop) {
+            OpenOutcome::Ready(warm) => warm,
+            OpenOutcome::Superseded => return None,
+        };
+        if ask.stop.is_stopped() {
+            return None;
+        }
+        match reopened {
+            Warm::Open { .. } => *warm = reopened,
+            Warm::Unread { why, tables } => {
+                if !matches!(warm, Warm::Open { .. }) {
+                    *warm = Warm::Unread {
+                        why: why.clone(),
+                        tables,
+                    };
+                }
+                return Some(Ok(Box::new(CheckPreviewAnswer {
+                    sql: ask.sql.clone(),
+                    reads,
+                    page: empty(),
+                    failing_rows: 0,
+                    missing: Vec::new(),
+                    unread: Some(why),
+                })));
+            }
+            Warm::Refused { why, tables } => {
+                if !matches!(warm, Warm::Open { .. }) {
+                    *warm = Warm::Refused {
+                        why: why.clone(),
+                        tables,
+                    };
+                }
+                return Some(Err(why));
+            }
+        }
+    }
+
     let preview = match warm {
         Warm::Open { preview, .. } => preview,
-        Warm::Unread(why) => {
+        Warm::Unread { why, .. } => {
             return Some(Ok(Box::new(CheckPreviewAnswer {
                 sql: ask.sql.clone(),
                 reads,
@@ -478,7 +546,7 @@ fn evaluate_check(
                 unread: Some(why.clone()),
             })));
         }
-        Warm::Refused(why) => return Some(Err(why.clone())),
+        Warm::Refused { why, .. } => return Some(Err(why.clone())),
     };
 
     let op = PreviewOp::Statement(sql.to_string());
@@ -819,5 +887,110 @@ mod tests {
         let (msg, tone) = verdict_line(CheckSeverity::Error, None, Some("syntax error"));
         assert_eq!(tone, Tone::Critical);
         assert_eq!(msg, "syntax error");
+    }
+
+    #[test]
+    fn interrupted_or_failed_cross_table_reopen_does_not_poison_warm_connection() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("orders.csv");
+        std::fs::write(&csv, "id,amount\n1,10\n2,-5\n").expect("write csv");
+
+        let source = TypedSource {
+            data: csv,
+            reader: brightfield_engine::FileReader::Csv,
+            root_table: "orders".to_string(),
+            steps: vec![crate::generated::GeneratedStep {
+                name: "broken_peer".to_string(),
+                effect: crate::generated::StepEffect::Sql,
+                on: "orders".to_string(),
+                reads: vec!["orders".to_string()],
+                argument: "SELECT missing_col FROM orders".to_string(),
+            }],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::default(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+
+        // 1. A stopped open returns OpenOutcome::Superseded rather than Warm::Refused.
+        let stopped = PreviewStop::default();
+        stopped.stop();
+        assert!(matches!(
+            open_warm(&source, &["orders".to_string()], &stopped),
+            OpenOutcome::Superseded
+        ));
+
+        // 2. Open a working single-table warm connection on `orders`.
+        let OpenOutcome::Ready(mut warm) =
+            open_warm(&source, &["orders".to_string()], &PreviewStop::default())
+        else {
+            panic!("initial warm open should succeed");
+        };
+        assert!(matches!(warm, Warm::Open { .. }));
+
+        let ask = |sql: &str| Ask {
+            number: 1,
+            table: "orders".to_string(),
+            sql: sql.to_string(),
+            stop: PreviewStop::default(),
+        };
+
+        // 3. Cross-table edit stopped mid-reopen returns None and leaves `warm` open.
+        let cross_sql = "SELECT * FROM orders JOIN broken_peer ON true";
+        let superseded = evaluate_check_with(&source, &mut warm, &ask(cross_sql), |_, _, stop| {
+            stop.stop();
+            OpenOutcome::Superseded
+        });
+        assert!(superseded.is_none());
+        assert!(matches!(warm, Warm::Open { .. }));
+
+        // A valid single-table query immediately after gets a real answer.
+        let valid = ask("SELECT * FROM orders WHERE amount < 0");
+        let ans = evaluate_check(&source, &mut warm, &valid)
+            .expect("answered")
+            .expect("single-table check should succeed after stopped reopen");
+        assert_eq!(ans.failing_rows, 1);
+
+        // 4. Cross-table edit whose reopen is refused answers with Err but keeps `warm` open.
+        let refused = evaluate_check(&source, &mut warm, &ask(cross_sql))
+            .expect("answered")
+            .expect_err("broken peer should refuse reopen");
+        assert!(!refused.is_empty());
+        assert!(matches!(warm, Warm::Open { .. }));
+
+        let ans = evaluate_check(&source, &mut warm, &valid)
+            .expect("answered")
+            .expect("single-table check should still succeed after refused reopen");
+        assert_eq!(ans.failing_rows, 1);
+
+        // 5. Cross-table edit whose reopen is Unread answers unread but keeps `warm` open.
+        let unread_ans =
+            evaluate_check_with(&source, &mut warm, &ask(cross_sql), |_, tables, _| {
+                OpenOutcome::Ready(Warm::Unread {
+                    why: "file too large".to_string(),
+                    tables: tables.iter().map(|t| t.to_lowercase()).collect(),
+                })
+            })
+            .expect("answered")
+            .expect("unread returns an answer");
+        assert_eq!(unread_ans.unread.as_deref(), Some("file too large"));
+        assert!(matches!(warm, Warm::Open { .. }));
+
+        let ans = evaluate_check(&source, &mut warm, &valid)
+            .expect("answered")
+            .expect("single-table check should still succeed after unread reopen");
+        assert_eq!(ans.failing_rows, 1);
+
+        // 6. A Warm::Refused state retries when a later query asks for a different table set.
+        let mut stuck = Warm::Refused {
+            why: "prior failure".to_string(),
+            tables: ["broken_peer".to_string()].into_iter().collect(),
+        };
+        let recovered = evaluate_check(&source, &mut stuck, &valid)
+            .expect("answered")
+            .expect("different table set should retry and recover");
+        assert_eq!(recovered.failing_rows, 1);
+        assert!(matches!(stuck, Warm::Open { .. }));
     }
 }
