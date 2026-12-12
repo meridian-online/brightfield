@@ -232,3 +232,34 @@ fn by_example_samples_base_table_when_opened_over_another_draft_preview() {
         .expect("derive-by-example opens cleanly");
     assert_eq!(making.columns, base_cols);
 }
+
+#[test]
+fn by_example_linear_rational_formula_matches_examples_exactly_in_duckdb() {
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), "temp_f\n32\n212\n").expect("csv writes");
+    });
+    win.cursor_on("temp_f");
+    win.press("shift-b");
+
+    {
+        let making = win
+            .app
+            .making_by_example_mut()
+            .expect("derive-by-example opens");
+        making.rows[0].target = "0".to_string();
+        making.rows[1].target = "100".to_string();
+        making.resynthesize();
+        assert_eq!(making.expression, "(temp_f - 32) * 5 / 9");
+    }
+    win.settle();
+    settle_by_example(&mut win);
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    let derived_col = win
+        .app
+        .making_by_example()
+        .expect("still open")
+        .column_name
+        .clone();
+    assert_eq!(win.grid_cell(0, &derived_col).as_deref(), Some("0.0"));
+    assert_eq!(win.grid_cell(1, &derived_col).as_deref(), Some("100.0"));
+}

@@ -86,10 +86,41 @@ fn cluster_values_starts_from_header_menu_and_palette_with_the_same_draft() {
     start_with_key(&mut win, "city");
     let from_key = win.making().expect("draft from key");
 
-    let mut win = OpWindow::on_copy_of(WITH_NULLS).with_height(1400.0);
+    // Exercise the scrollable header context menu at the default 900pt viewport
+    // by opening the menu, scrolling to the bottom item, and clicking it.
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
     win.cursor_on("city");
     until_making(&mut win, |win| {
-        win.header_menu("city", "Merge near-duplicate values");
+        win.header(
+            "city",
+            brightfield_shell::operation_ui::HeaderPart::Menu,
+            brightfield_shell::operation_ui::header::Gesture::Secondary,
+        );
+        let menu_pos = win
+            .text_rects
+            .iter()
+            .find(|(text, _)| text.contains("Hide a column"))
+            .map(|(_, rect)| rect.center())
+            .expect("header menu opened with Hide a column");
+        win.run(vec![egui::Event::PointerMoved(menu_pos)]);
+        win.run(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        }]);
+        win.settle();
+        let bottom_rect = win
+            .text_rects
+            .iter()
+            .find(|(text, _)| text.contains("Merge near-duplicate values"))
+            .map(|(_, rect)| *rect)
+            .expect("scrolled menu shows Merge near-duplicate values");
+        assert!(
+            bottom_rect.bottom() <= 900.0,
+            "scrolled bottom header-menu item must sit within the 900pt viewport: {bottom_rect:?}"
+        );
+        win.click_text("Merge near-duplicate values");
     });
     assert_eq!(win.making(), Some(from_key.clone()));
 

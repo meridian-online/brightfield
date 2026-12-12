@@ -436,15 +436,51 @@ pub fn parse_any_generated(
         other => other,
     };
     let rest: Vec<&str> = lines.collect();
-    let allowed_opener = first_sql.is_some_and(|line| {
-        line == want_create || line == "BEGIN TRANSACTION;" || line.starts_with("SET VARIABLE ")
-    });
-    let creates: Vec<&str> = first_sql
-        .into_iter()
-        .chain(rest)
-        .filter(|line| line.starts_with("CREATE OR REPLACE TABLE "))
-        .collect();
-    let makes_it = allowed_opener && creates == [want_create.as_str()];
+    let all_sql: Vec<&str> = first_sql.into_iter().chain(rest).collect();
+    let mut idx = 0usize;
+    let mut makes_it = false;
+    if all_sql.first().copied() == Some(want_create.as_str()) {
+        makes_it = true;
+        idx = 1;
+    } else if all_sql
+        .first()
+        .is_some_and(|line| *line == "BEGIN TRANSACTION;" || line.starts_with("SET VARIABLE "))
+    {
+        if all_sql[0] == "BEGIN TRANSACTION;" {
+            idx = 1;
+        }
+        // Only `SET VARIABLE …;` and `SELECT CASE WHEN …;` pre-check statements
+        // may sit ahead of the step's `CREATE OR REPLACE TABLE`.
+        while idx < all_sql.len() {
+            let trimmed = all_sql[idx].trim();
+            if trimmed.is_empty() {
+                idx += 1;
+                continue;
+            }
+            if trimmed.starts_with("SET VARIABLE ") || trimmed.starts_with("SELECT CASE WHEN ") {
+                while idx < all_sql.len() && !all_sql[idx].trim_end().ends_with(';') {
+                    idx += 1;
+                }
+                idx += 1;
+                continue;
+            }
+            if all_sql[idx] == want_create {
+                makes_it = true;
+                idx += 1;
+            }
+            break;
+        }
+    }
+    if makes_it {
+        let extra_create = all_sql[idx..].iter().any(|line| {
+            line.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("CREATE ")
+        });
+        if extra_create {
+            makes_it = false;
+        }
+    }
     if !makes_it {
         return Err(format!(
             "step {step_name:?} carries the generated header but its model does not make {step_name:?}"
@@ -1885,5 +1921,14 @@ mod tests {
 
         let extra_create = format!("{encode}CREATE OR REPLACE TABLE \"extra\" AS SELECT 1;\n");
         assert!(parse_generated("encoded", &extra_create).is_err());
+
+        let indented_create = format!("{encode}  CREATE OR REPLACE TABLE \"extra\" AS SELECT 1;\n");
+        assert!(parse_generated("encoded", &indented_create).is_err());
+
+        let bare_create = format!("{encode}CREATE TABLE \"extra\" AS SELECT 1;\n");
+        assert!(parse_generated("encoded", &bare_create).is_err());
+
+        let drop_before = "-- generated: encode-column on raw\nBEGIN TRANSACTION;\nDROP TABLE raw;\nCREATE OR REPLACE TABLE \"encoded\" AS\nSELECT * FROM raw;\nCOMMIT;\n";
+        assert!(parse_generated("encoded", drop_before).is_err());
     }
 }

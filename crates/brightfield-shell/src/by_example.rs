@@ -31,7 +31,7 @@ pub const BY_EXAMPLE_TITLE: &str = "Derive column by example";
 pub const MAX_SAMPLE_ROWS: usize = 6;
 
 /// Maximum candidate expressions returned by [`synthesize`].
-const MAX_CANDIDATES: usize = 5;
+pub const MAX_CANDIDATES: usize = 5;
 
 /// Common delimiters tried when splitting a column by example.
 const DELIMITERS: [char; 10] = [' ', ',', '-', '_', '/', '.', '@', ':', '|', ';'];
@@ -439,42 +439,160 @@ impl UnaryOp {
     }
 }
 
-/// Format a floating-point constant cleanly for SQL (`100` not `100.0`).
+fn gcd(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+/// Represent `v` as a reduced small-denominator fraction `(num, den)` when
+/// exact within `1e-9` (denominators `1..=100` plus `1000`).
+fn small_rational(v: f64) -> Option<(i64, i64)> {
+    if !v.is_finite() {
+        return None;
+    }
+    for den in (1i64..=100).chain(std::iter::once(1000)) {
+        let scaled = v * (den as f64);
+        let num = scaled.round();
+        if num.abs() < 1e12 && (scaled - num).abs() < 1e-9 {
+            #[allow(clippy::cast_possible_truncation)]
+            let n = num as i64;
+            let g = gcd(n, den);
+            return Some((n / g, den / g));
+        }
+    }
+    None
+}
+
+/// Format a floating-point constant with full round-trip precision (`100` not
+/// `100.0`, without lossy decimal truncation).
 fn format_sql_number(v: f64) -> String {
     let rounded = v.round();
-    if (v - rounded).abs() < 1e-9 && rounded.abs() < 1e15 {
+    if (v - rounded).abs() < 1e-12 && rounded.abs() < 1e15 {
         #[allow(clippy::cast_possible_truncation)]
         let int = rounded as i64;
         return int.to_string();
     }
-    let s = format!("{v:.6}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" {
-        "0".to_string()
-    } else {
-        s.to_string()
+    if v == 0.0 {
+        return "0".to_string();
     }
+    v.to_string()
+}
+
+/// Whether `text` is a plain finite decimal literal without leading zeros
+/// (`42`, `-3.14`, `0`, `0.5`) that can sit bare in SQL without changing its
+/// value or turning into an identifier (`NaN`, `Inf`) or dropping leading zeros
+/// (`007`).
+fn is_plain_numeric_literal(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let unsigned = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if unsigned.is_empty() {
+        return false;
+    }
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (unsigned, None),
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if int_part.len() > 1 && int_part.starts_with('0') {
+        return false;
+    }
+    if let Some(frac) = frac_part {
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    trimmed.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 fn format_linear_sql(col_sql: &str, a: f64, b: f64) -> String {
-    let scale = if (a - 1.0).abs() < 1e-9 {
+    if let (Some((an, ad)), Some((bn, bd))) = (small_rational(a), small_rational(b)) {
+        if an == 0 {
+            return if bd == 1 {
+                bn.to_string()
+            } else {
+                format!("{bn} / {bd}")
+            };
+        }
+        if ad > 1 && bd == ad && bn != 0 {
+            if bn % an == 0 {
+                let offset = bn / an;
+                let inner = if offset > 0 {
+                    format!("({col_sql} + {offset})")
+                } else {
+                    format!("({col_sql} - {})", -offset)
+                };
+                return if an == 1 {
+                    format!("{inner} / {ad}")
+                } else if an == -1 {
+                    format!("-{inner} / {ad}")
+                } else {
+                    format!("{inner} * {an} / {ad}")
+                };
+            }
+            let mul = if an == 1 {
+                col_sql.to_string()
+            } else if an == -1 {
+                format!("-{col_sql}")
+            } else {
+                format!("{col_sql} * {an}")
+            };
+            let expr = if bn > 0 {
+                format!("({mul} + {bn})")
+            } else {
+                format!("({mul} - {})", -bn)
+            };
+            return format!("{expr} / {ad}");
+        }
+        let scale = if ad == 1 {
+            if an == 1 {
+                col_sql.to_string()
+            } else if an == -1 {
+                format!("-{col_sql}")
+            } else {
+                format!("{col_sql} * {an}")
+            }
+        } else if an == 1 {
+            format!("{col_sql} / {ad}")
+        } else if an == -1 {
+            format!("-{col_sql} / {ad}")
+        } else {
+            format!("{col_sql} * {an} / {ad}")
+        };
+        if bn == 0 {
+            return scale;
+        }
+        let b_str = if bd == 1 {
+            bn.abs().to_string()
+        } else {
+            format!("{} / {bd}", bn.abs())
+        };
+        return if bn > 0 {
+            format!("{scale} + {b_str}")
+        } else {
+            format!("{scale} - {b_str}")
+        };
+    }
+    let scale = if (a - 1.0).abs() < 1e-12 {
         col_sql.to_string()
-    } else if (a + 1.0).abs() < 1e-9 {
+    } else if (a + 1.0).abs() < 1e-12 {
         format!("-{col_sql}")
     } else if a != 0.0 {
-        let inv = 1.0 / a;
-        let clean_div = [2.0, 4.0, 5.0, 10.0, 12.0, 100.0, 1000.0]
-            .into_iter()
-            .find(|d| (inv - *d).abs() < 1e-9);
-        if let Some(d) = clean_div {
-            format!("{col_sql} / {}", format_sql_number(d))
-        } else {
-            format!("{col_sql} * {}", format_sql_number(a))
-        }
+        format!("{col_sql} * {}", format_sql_number(a))
     } else {
         "0".to_string()
     };
-    if b.abs() < 1e-9 {
+    if b.abs() < 1e-12 {
         scale
     } else if b > 0.0 {
         format!("{scale} + {}", format_sql_number(b))
@@ -1220,7 +1338,7 @@ pub fn synthesize(
 
     // --- Family I: Constant fallback (lowest priority) ---
     if targets.iter().all(|t| *t == targets[0]) {
-        let sql = if targets[0].trim().parse::<f64>().is_ok() {
+        let sql = if is_plain_numeric_literal(targets[0]) {
             targets[0].trim().to_string()
         } else {
             sql_str(targets[0])
@@ -1713,5 +1831,47 @@ mod tests {
         assert_eq!(making.expression, "upper(city) || '!'");
         assert!(making.expression_manual);
         assert_eq!(making.candidates[0].sql, "lower(city)");
+    }
+
+    #[test]
+    fn linear_rational_and_constant_literals_stay_exact() {
+        let c = cols(&["temp_f"]);
+        let t = types(&["DOUBLE"]);
+        let q = quoted_map(&["temp_f"]);
+
+        // Fahrenheit to Celsius: (temp_f - 32) * 5 / 9 (exact rational form).
+        let celsius = synthesize(
+            &c,
+            &t,
+            &q,
+            Some("temp_f"),
+            &[row(&[Some("32")], "0"), row(&[Some("212")], "100")],
+        );
+        assert_eq!(celsius[0].sql, "(temp_f - 32) * 5 / 9");
+
+        // Division by 3 uses exact rational divisor.
+        let thirds = synthesize(
+            &c,
+            &t,
+            &q,
+            Some("temp_f"),
+            &[row(&[Some("9")], "3"), row(&[Some("15")], "5")],
+        );
+        assert_eq!(thirds[0].sql, "temp_f / 3");
+
+        // Constant fallback quotes leading-zero codes and special floats.
+        let code_c = cols(&["city"]);
+        let code_t = types(&["VARCHAR"]);
+        let code_q = quoted_map(&["city"]);
+        for (raw, want) in [("007", "'007'"), ("NaN", "'NaN'"), ("Inf", "'Inf'")] {
+            let constant = synthesize(
+                &code_c,
+                &code_t,
+                &code_q,
+                Some("city"),
+                &[row(&[Some("Alameda")], raw), row(&[Some("Fresno")], raw)],
+            );
+            assert_eq!(constant[0].sql, want, "constant {raw}");
+        }
     }
 }
