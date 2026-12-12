@@ -197,13 +197,104 @@ fn set_vector(draft: &mut Draft, on: bool) {
     }
 }
 
+/// Reconcile `other_columns` against the base `columns` and candidate table
+/// `their_cols`. When `other` holds the base feature names, `other_columns` is
+/// left blank so arc matches by name; otherwise base features map to matching
+/// candidate names first and remaining slots fill from unused non-ID candidate
+/// columns (excluding columns known from `b.facts` to be non-numeric). When
+/// `allow_narrow_base` is true and the candidate lacks enough columns, base
+/// `columns` narrows to shared features so the preview stays live; when nothing
+/// is shared (or `allow_narrow_base` is false), `other_columns` clears so the
+/// form shows the pick-count note
+/// (`selecting_and_clearing_other_table_syncs_other_columns`).
+fn sync_other_columns(
+    draft: &mut Draft,
+    their_cols: &[String],
+    b: &Begin<'_>,
+    allow_narrow_base: bool,
+) {
+    let cols = parse_column_list(draft.value("columns").unwrap_or_default());
+    if their_cols.is_empty() || cols.is_empty() {
+        draft.set("other_columns", String::new());
+        return;
+    }
+    let effective_other_id = draft
+        .value("other_id_column")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| draft.value("id_column"))
+        .unwrap_or_default()
+        .to_string();
+    let all_present = cols
+        .iter()
+        .all(|c| their_cols.iter().any(|t| t.eq_ignore_ascii_case(c)));
+    if all_present {
+        draft.set("other_columns", String::new());
+        return;
+    }
+    let mut mapped: Vec<Option<String>> = vec![None; cols.len()];
+    let mut used: Vec<String> = if effective_other_id.is_empty() {
+        Vec::new()
+    } else {
+        vec![effective_other_id.clone()]
+    };
+    for (idx, base_col) in cols.iter().enumerate() {
+        if let Some(exact) = their_cols.iter().find(|t| {
+            t.eq_ignore_ascii_case(base_col) && !used.iter().any(|u| u.eq_ignore_ascii_case(t))
+        }) {
+            mapped[idx] = Some(exact.clone());
+            used.push(exact.clone());
+        }
+    }
+    let known_non_numeric = |col: &str| {
+        b.facts
+            .iter()
+            .find(|f| f.column.eq_ignore_ascii_case(col))
+            .is_some_and(|f| !super::form::is_numeric_storage(&f.storage))
+    };
+    let pool: Vec<String> = their_cols
+        .iter()
+        .filter(|t| !used.iter().any(|u| u.eq_ignore_ascii_case(t)) && !known_non_numeric(t))
+        .cloned()
+        .collect();
+    let mut pool_iter = pool.into_iter();
+    for slot in &mut mapped {
+        if slot.is_none() {
+            if let Some(next) = pool_iter.next() {
+                *slot = Some(next);
+            }
+        }
+    }
+    if mapped.iter().all(Option::is_some) {
+        let chosen: Vec<String> = mapped.into_iter().flatten().collect();
+        draft.set("other_columns", format_column_list(&chosen));
+        return;
+    }
+    if allow_narrow_base {
+        let mut shared: Vec<String> = cols
+            .iter()
+            .filter(|c| {
+                their_cols.iter().any(|t| {
+                    t.eq_ignore_ascii_case(c) && !t.eq_ignore_ascii_case(&effective_other_id)
+                })
+            })
+            .cloned()
+            .collect();
+        if !shared.is_empty() {
+            if vector_on(draft) {
+                shared.truncate(1);
+            }
+            draft.set("columns", format_column_list(&shared));
+            draft.set("other_columns", String::new());
+            return;
+        }
+    }
+    draft.set("other_columns", String::new());
+}
+
 /// Select or clear the optional `other` candidate table. Clearing `other`
 /// clears `other_id_column` and `other_columns`, which arc refuses without
-/// `other`. When `other`'s columns are known, maps base features by matching
-/// name first and fills any remaining slots only from unused non-ID candidate
-/// columns (excluding columns known from `b.facts` to be non-numeric); when
-/// not enough non-ID candidate columns exist, leaves `other_columns` empty for
-/// the analyst to pick (`selecting_and_clearing_other_table_syncs_other_columns`).
+/// `other` (`selecting_and_clearing_other_table_syncs_other_columns`).
 fn set_other_table(draft: &mut Draft, other: Option<(&str, &[String])>, b: &Begin<'_>) {
     draft.reads.retain(|(role, _)| role != "other");
     match other {
@@ -214,76 +305,34 @@ fn set_other_table(draft: &mut Draft, other: Option<(&str, &[String])>, b: &Begi
         Some((name, their_cols)) => {
             draft.reads.push(("other".to_string(), name.to_string()));
             let id_col = draft.value("id_column").unwrap_or_default();
-            let cols = parse_column_list(draft.value("columns").unwrap_or_default());
             if their_cols.is_empty() {
                 draft.set("other_id_column", String::new());
                 draft.set("other_columns", String::new());
                 return;
             }
-            let effective_other_id =
-                if let Some(exact) = their_cols.iter().find(|c| c.eq_ignore_ascii_case(id_col)) {
-                    draft.set("other_id_column", String::new());
-                    exact.clone()
-                } else {
-                    let chosen_id = their_cols
-                        .iter()
-                        .find(|c| looks_like_id(c))
-                        .unwrap_or(&their_cols[0])
-                        .clone();
-                    draft.set("other_id_column", chosen_id.clone());
-                    chosen_id
-                };
-            let all_present = cols
-                .iter()
-                .all(|c| their_cols.iter().any(|t| t.eq_ignore_ascii_case(c)));
-            if all_present {
-                draft.set("other_columns", String::new());
-                return;
-            }
-            // Map each base feature to the same-named candidate column where
-            // present (excluding the chosen candidate ID column), then fill
-            // unmatched slots from remaining non-ID candidate columns
-            // (excluding columns known from `b.facts` to be non-numeric).
-            let mut mapped: Vec<Option<String>> = vec![None; cols.len()];
-            let mut used: Vec<String> = vec![effective_other_id.clone()];
-            for (idx, base_col) in cols.iter().enumerate() {
-                if let Some(exact) = their_cols.iter().find(|t| {
-                    t.eq_ignore_ascii_case(base_col)
-                        && !used.iter().any(|u| u.eq_ignore_ascii_case(t))
-                }) {
-                    mapped[idx] = Some(exact.clone());
-                    used.push(exact.clone());
-                }
-            }
-            let known_non_numeric = |col: &str| {
-                b.facts
-                    .iter()
-                    .find(|f| f.column.eq_ignore_ascii_case(col))
-                    .is_some_and(|f| !super::form::is_numeric_storage(&f.storage))
-            };
-            let pool: Vec<String> = their_cols
-                .iter()
-                .filter(|t| {
-                    !used.iter().any(|u| u.eq_ignore_ascii_case(t)) && !known_non_numeric(t)
-                })
-                .cloned()
-                .collect();
-            let mut pool_iter = pool.into_iter();
-            for slot in &mut mapped {
-                if slot.is_none() {
-                    if let Some(next) = pool_iter.next() {
-                        *slot = Some(next);
-                    }
-                }
-            }
-            if mapped.iter().all(Option::is_some) {
-                let chosen: Vec<String> = mapped.into_iter().flatten().collect();
-                draft.set("other_columns", format_column_list(&chosen));
+            if their_cols.iter().any(|c| c.eq_ignore_ascii_case(id_col)) {
+                draft.set("other_id_column", String::new());
             } else {
-                draft.set("other_columns", String::new());
+                let chosen_id = their_cols
+                    .iter()
+                    .find(|c| looks_like_id(c))
+                    .unwrap_or(&their_cols[0])
+                    .clone();
+                draft.set("other_id_column", chosen_id);
             }
+            sync_other_columns(draft, their_cols, b, true);
         }
     }
+}
+
+fn current_other_cols<'a>(draft: &Draft, cx: &'a FormCx<'_>) -> &'a [String] {
+    let Some(other_name) = other_table_of(draft) else {
+        return &[];
+    };
+    cx.other_tables
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(other_name))
+        .map_or(&[][..], |(_, c)| c.as_slice())
 }
 
 fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
@@ -328,6 +377,10 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         let is_vec = vector_on(draft);
         if let Some(next) = bool_toggle(ui, cx, "Single vector / list column", is_vec) {
             set_vector(draft, next);
+            let their_cols = current_other_cols(draft, cx);
+            if !their_cols.is_empty() {
+                sync_other_columns(draft, their_cols, cx.begin, false);
+            }
             changed = true;
         }
 
@@ -347,6 +400,10 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                 None,
             ) {
                 draft.set("columns", format_column_list(&[col]));
+                let their_cols = current_other_cols(draft, cx);
+                if !their_cols.is_empty() {
+                    sync_other_columns(draft, their_cols, cx.begin, false);
+                }
                 changed = true;
             }
         } else {
@@ -361,6 +418,10 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             ) {
                 let before = draft.value("columns").unwrap_or_default().to_string();
                 draft.set("columns", toggle_in_pick_order(&before, &col));
+                let their_cols = current_other_cols(draft, cx);
+                if !their_cols.is_empty() {
+                    sync_other_columns(draft, their_cols, cx.begin, false);
+                }
                 changed = true;
             }
         }
@@ -484,12 +545,14 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             let base_cols = parse_column_list(draft.value("columns").unwrap_or_default());
             let selected_other =
                 parse_column_list(draft.value("other_columns").unwrap_or_default());
+            let count_mismatch =
+                !selected_other.is_empty() && selected_other.len() != base_cols.len();
             let missing_on_other = !other_cols.is_empty()
                 && selected_other.is_empty()
                 && base_cols
                     .iter()
                     .any(|c| !other_cols.iter().any(|t| t.eq_ignore_ascii_case(c)));
-            if missing_on_other {
+            if count_mismatch || missing_on_other {
                 note(
                     ui,
                     cx,
@@ -661,15 +724,41 @@ mod tests {
         assert_eq!(draft.value("other_id_column"), Some("ref_id"));
         assert_eq!(draft.value("other_columns"), Some("house_age, size"));
 
-        // When candidate lacks enough non-ID numeric columns (e.g. `city` is
-        // VARCHAR and a single feature exists), leave `other_columns` empty for
-        // the analyst to pick rather than inserting `city` or an ID column.
-        let too_few: Vec<String> = ["city", "house_age"]
+        // When candidate is narrower than base but shares a subset of base
+        // features (`house_age`), narrow `columns` to the shared features and
+        // clear `other_columns` so the preview stays live.
+        let narrow_shared: Vec<String> = ["city", "house_age"]
             .iter()
             .map(|c| (*c).to_string())
             .collect();
-        set_other_table(&mut draft, Some(("narrow", &too_few)), &b);
+        set_other_table(&mut draft, Some(("narrow_shared", &narrow_shared)), &b);
+        assert_eq!(draft.value("columns"), Some("house_age"));
         assert_eq!(draft.value("other_id_column"), Some(""));
+        assert_eq!(draft.value("other_columns"), Some(""));
+
+        // When candidate shares no base features and has too few non-ID columns
+        // to cover `columns`, leave `other_columns` empty for the guidance note.
+        draft.set("columns", "house_age, rooms".to_string());
+        let narrow_disjoint: Vec<String> = ["ref_id", "only_x"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        set_other_table(&mut draft, Some(("narrow_disjoint", &narrow_disjoint)), &b);
+        assert_eq!(draft.value("columns"), Some("house_age, rooms"));
+        assert_eq!(draft.value("other_id_column"), Some("ref_id"));
+        assert_eq!(draft.value("other_columns"), Some(""));
+
+        // Changing base `columns` after picking a candidate re-syncs
+        // `other_columns` (or clears it when the candidate has fewer columns)
+        // without narrowing the analyst's chosen base features.
+        set_other_table(&mut draft, Some(("candidates", &their_cols)), &b);
+        assert_eq!(draft.value("other_columns"), Some("house_age, size"));
+        draft.set("columns", "house_age".to_string());
+        sync_other_columns(&mut draft, &their_cols, &b, false);
+        assert_eq!(draft.value("other_columns"), Some(""));
+        draft.set("columns", "house_age, rooms, extra".to_string());
+        sync_other_columns(&mut draft, &their_cols, &b, false);
+        assert_eq!(draft.value("columns"), Some("house_age, rooms, extra"));
         assert_eq!(draft.value("other_columns"), Some(""));
 
         set_other_table(&mut draft, None, &b);

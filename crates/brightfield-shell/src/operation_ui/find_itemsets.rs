@@ -11,8 +11,8 @@
 use meridian_design::spacing;
 
 use super::form::{
-    bool_toggle, caption, choice_row, column_single_select, scroll_form, stepped_int_field,
-    text_field, SteppedIntField,
+    bool_toggle, caption, choice_row, column_single_select, is_numeric_storage, scroll_form,
+    stepped_int_field, text_field, SteppedIntField,
 };
 use super::{
     Begin, By, Draft, FormCx, FormEvent, HeaderPart, Keeps, NameRule, OperationUi, Stage, Start,
@@ -32,14 +32,26 @@ pub const MIN_CONFIDENCE_FIELD: &str = "find-itemsets-min-confidence";
 /// The id of the form's `min_lift` text field.
 pub const MIN_LIFT_FIELD: &str = "find-itemsets-min-lift";
 
-fn looks_like_transaction(name: &str) -> bool {
+fn is_explicit_transaction_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("order")
         || lower.contains("basket")
         || lower.contains("trans")
         || lower.contains("tx")
-        || lower == "id"
-        || lower.ends_with("_id")
+}
+
+fn is_generic_id_suffix(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with("_id")
+}
+
+fn is_text_or_id_item(b: &Begin<'_>, column: &str) -> bool {
+    if is_generic_id_suffix(column) {
+        return true;
+    }
+    b.facts
+        .iter()
+        .find(|f| f.column.eq_ignore_ascii_case(column))
+        .is_some_and(|f| !is_numeric_storage(&f.storage))
 }
 
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
@@ -52,18 +64,31 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
             super::title("find-itemsets")
         ));
     }
+    // Rank explicit basket/order names ahead of exact `id` and generic `*_id`
+    // so `[product_id, order_id]` picks `order_id` as transaction
+    // (`explicit_transaction_name_beats_generic_id_prefix`).
     let tx_col = b
         .columns
         .iter()
-        .find(|c| looks_like_transaction(c))
+        .find(|c| is_explicit_transaction_name(c))
+        .or_else(|| b.columns.iter().find(|c| c.eq_ignore_ascii_case("id")))
+        .or_else(|| b.columns.iter().find(|c| is_generic_id_suffix(c)))
         .unwrap_or(&b.columns[0])
         .clone();
+    let generic_tx = !is_explicit_transaction_name(&tx_col) && is_generic_id_suffix(&tx_col);
     let item_col = b
         .column
         .and_then(|cur| {
             b.columns
                 .iter()
                 .find(|c| c.eq_ignore_ascii_case(cur) && !c.eq_ignore_ascii_case(&tx_col))
+        })
+        .or_else(|| {
+            generic_tx.then(|| {
+                b.columns
+                    .iter()
+                    .find(|c| !c.eq_ignore_ascii_case(&tx_col) && is_text_or_id_item(b, c))
+            })?
         })
         .or_else(|| b.columns.iter().find(|c| !c.eq_ignore_ascii_case(&tx_col)))
         .cloned()
@@ -302,5 +327,59 @@ mod tests {
         set_mode(&mut draft, "pairs");
         assert_eq!(draft.value("mode"), Some(""));
         assert_eq!(draft.value("min_confidence"), Some(""));
+    }
+
+    #[test]
+    fn explicit_transaction_name_beats_generic_id_prefix() {
+        let d = desc();
+        let q = |s: &str| s.to_string();
+
+        // Explicit `order_id` beats a preceding `product_id`.
+        let cols: Vec<String> = ["product_id", "order_id", "qty"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("lines"),
+            column: Some("order_id"),
+            columns: &cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins");
+        assert_eq!(draft.value("transaction_column"), Some("order_id"));
+        assert_eq!(draft.value("item_column"), Some("product_id"));
+
+        // When transaction falls back to a generic `*_id`, prefer another
+        // `*_id` or text column over a numeric quantity for `item_column`.
+        let generic_cols: Vec<String> = ["line_id", "qty", "sku_id"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts = vec![
+            super::super::form::test_fact("line_id", "BIGINT"),
+            super::super::form::test_fact("qty", "INTEGER"),
+            super::super::form::test_fact("sku_id", "VARCHAR"),
+        ];
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("lines"),
+            column: None,
+            columns: &generic_cols,
+            facts: &facts,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins on generic id");
+        assert_eq!(draft.value("transaction_column"), Some("line_id"));
+        assert_eq!(draft.value("item_column"), Some("sku_id"));
     }
 }
