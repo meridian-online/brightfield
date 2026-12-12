@@ -241,6 +241,7 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `read-delimited` | `r` | 2 / 4 / 2 | `r` = read delimited file, paired with `shift-r` (`rename-column`); bare `r` refuses a held Shift |
 | `list-files` | `d` | 2 / 4 / 2 | `d` = directory listing, paired with `shift-d` (`fill-rows`); bare `d` refuses a held Shift |
 | `generate-rows` | `g` | 2 / 5 / 2 | `g` = generate rows, paired with `shift-g` (`rollup-rows`); bare `g` refuses a held Shift |
+| `manage-ddl` | `t` | 2 / 4 / 2 | `t` = table DDL, paired with `shift-t` (`cast-column`); bare `t` refuses a held Shift |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

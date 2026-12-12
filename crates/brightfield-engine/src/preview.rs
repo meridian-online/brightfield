@@ -434,10 +434,13 @@ fn first_page(
         _ => crate::unordered_window_sql(&rows_sql, 0, limit),
     };
     let mut statement = conn.prepare(&sql).map_err(refused)?;
-    Ok(statement
-        .query_arrow(duckdb::params![])
-        .map_err(refused)?
-        .collect())
+    let arrow = statement.query_arrow(duckdb::params![]).map_err(refused)?;
+    let schema = arrow.get_schema();
+    let mut batches: Vec<RecordBatch> = arrow.collect();
+    if batches.is_empty() && !schema.fields().is_empty() {
+        batches.push(RecordBatch::new_empty(schema));
+    }
+    Ok(batches)
 }
 
 /// The rows in the table `table`, counted.
@@ -575,13 +578,14 @@ fn with_chain<T>(
     let mut previous = root_table.to_owned();
     for (name, op) in chain {
         make_step(&conn, &previous, name, op, &refused)?;
-        previous = match op {
+        match op {
             PreviewOp::Ddl {
                 inspect: Some(target),
                 ..
-            } => target.clone(),
-            _ => name.clone(),
-        };
+            } => previous = target.clone(),
+            PreviewOp::Ddl { inspect: None, .. } => {}
+            _ => previous = name.clone(),
+        }
     }
 
     let out = read(&conn, &previous, &refused, &refused_in)?;
@@ -1409,10 +1413,12 @@ fn warm_page_of(
     let mut statement = conn
         .prepare(&format!("SELECT * FROM {} LIMIT {limit}", quote(table)))
         .map_err(refused)?;
-    let batches = statement
-        .query_arrow(duckdb::params![])
-        .map_err(refused)?
-        .collect();
+    let arrow = statement.query_arrow(duckdb::params![]).map_err(refused)?;
+    let schema = arrow.get_schema();
+    let mut batches: Vec<RecordBatch> = arrow.collect();
+    if batches.is_empty() && !schema.fields().is_empty() {
+        batches.push(RecordBatch::new_empty(schema));
+    }
     Ok(WarmPage {
         batches,
         rows,

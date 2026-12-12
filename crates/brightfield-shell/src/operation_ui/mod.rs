@@ -54,6 +54,7 @@ pub mod hide_column;
 pub mod join_tables;
 pub mod limit_rows;
 pub mod list_files;
+pub mod manage_ddl;
 pub mod map_schema;
 pub mod normalise_table;
 pub mod number_rows;
@@ -567,7 +568,7 @@ pub const OPERATIONS: [(&str, Slot); 55] = [
     ("read-delimited", read_delimited::ui),
     ("list-files", list_files::ui),
     ("generate-rows", generate_rows::ui),
-    ("manage-ddl", unbuilt),
+    ("manage-ddl", manage_ddl::ui),
 ];
 
 /// The built operation arc calls `long_name`.

@@ -894,6 +894,119 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
     PreviewOp::ListFiles { model: rewritten }
 }
 
+/// Read a double-quoted SQL identifier at the start of `text`, unescaping `""`.
+fn parse_leading_quoted_ident(text: &str) -> Option<(String, &str)> {
+    let rest = text.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == '"' {
+            if let Some(&(_, '"')) = chars.peek() {
+                chars.next();
+                out.push('"');
+                continue;
+            }
+            return Some((out, &rest[idx + 1..]));
+        }
+        out.push(ch);
+    }
+    None
+}
+
+fn manage_ddl_inspect_and_summary<'a>(
+    step_name: &str,
+    get_str: impl Fn(&str) -> Option<&'a str>,
+) -> (Option<String>, String) {
+    match get_str("action") {
+        Some("create_table" | "create_view") => (
+            Some(get_str("target").unwrap_or(step_name).to_string()),
+            "DDL validated; Run creates the relation.".to_string(),
+        ),
+        Some("alter_table") if get_str("alter_action") == Some("rename_table") => (
+            get_str("new_name").map(str::to_string),
+            "DDL validated; Run renames the table.".to_string(),
+        ),
+        Some("alter_table") => (
+            get_str("target").map(str::to_string),
+            "DDL validated; Run alters the table.".to_string(),
+        ),
+        Some("truncate_table") => (
+            get_str("target").map(str::to_string),
+            "DDL validated; Run truncates the table.".to_string(),
+        ),
+        Some("drop_table") => (None, "DDL validated; Run drops the table.".to_string()),
+        Some("drop_view") => (None, "DDL validated; Run drops the view.".to_string()),
+        Some("create_index") => (None, "DDL validated; Run creates the index.".to_string()),
+        Some("drop_index") => (None, "DDL validated; Run drops the index.".to_string()),
+        _ => (None, "DDL validated; Run applies this step.".to_string()),
+    }
+}
+
+fn manage_ddl_inspect_from_sql(step_name: &str, model: &str) -> (Option<String>, String) {
+    let first_sql = model
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("--"))
+        .unwrap_or("");
+    let upper = first_sql.to_ascii_uppercase();
+    for prefix in [
+        "CREATE OR REPLACE TABLE ",
+        "CREATE TABLE IF NOT EXISTS ",
+        "CREATE TABLE ",
+        "CREATE OR REPLACE VIEW ",
+        "CREATE VIEW IF NOT EXISTS ",
+        "CREATE VIEW ",
+    ] {
+        if upper.starts_with(prefix) {
+            let target = parse_leading_quoted_ident(&first_sql[prefix.len()..])
+                .map_or_else(|| step_name.to_string(), |(ident, _)| ident);
+            return (
+                Some(target),
+                "DDL validated; Run creates the relation.".to_string(),
+            );
+        }
+    }
+    if upper.starts_with("ALTER TABLE ") {
+        if let Some((target, rest)) = parse_leading_quoted_ident(&first_sql["ALTER TABLE ".len()..])
+        {
+            let rest_trimmed = rest.trim_start();
+            if rest_trimmed.to_ascii_uppercase().starts_with("RENAME TO ") {
+                let renamed = parse_leading_quoted_ident(&rest_trimmed["RENAME TO ".len()..])
+                    .map(|(ident, _)| ident);
+                return (renamed, "DDL validated; Run renames the table.".to_string());
+            }
+            return (
+                Some(target),
+                "DDL validated; Run alters the table.".to_string(),
+            );
+        }
+    }
+    if upper.starts_with("TRUNCATE TABLE ") {
+        let target = parse_leading_quoted_ident(&first_sql["TRUNCATE TABLE ".len()..])
+            .map(|(ident, _)| ident);
+        return (
+            target,
+            "DDL validated; Run truncates the table.".to_string(),
+        );
+    }
+    if upper.starts_with("DROP TABLE ") {
+        return (None, "DDL validated; Run drops the table.".to_string());
+    }
+    if upper.starts_with("DROP VIEW ") {
+        return (None, "DDL validated; Run drops the view.".to_string());
+    }
+    if upper.starts_with("CREATE INDEX ") || upper.starts_with("CREATE UNIQUE INDEX ") {
+        return (None, "DDL validated; Run creates the index.".to_string());
+    }
+    if upper.starts_with("DROP INDEX ") {
+        return (None, "DDL validated; Run drops the index.".to_string());
+    }
+    (
+        manage_ddl_produced_table(step_name, model),
+        "DDL validated; Run applies this step.".to_string(),
+    )
+}
+
 /// How a `manage-ddl` step previews: `create_table`, `create_view`,
 /// `alter_table`, and `truncate_table` inspect the resulting table or view,
 /// while `drop_table`, `drop_view`, `create_index`, and `drop_index` validate
@@ -901,38 +1014,37 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
 pub(crate) fn manage_ddl_op(step_name: &str, model: &str) -> brightfield_engine::PreviewOp {
     use brightfield_engine::PreviewOp;
     let (inspect, summary) = match operation_record_args(model) {
-        Some(args) => match json_str_arg(&args, "action").as_deref() {
-            Some("create_table" | "create_view") => (
-                Some(json_str_arg(&args, "target").unwrap_or_else(|| step_name.to_string())),
-                "DDL validated; Run creates the relation.".to_string(),
-            ),
-            Some("alter_table")
-                if json_str_arg(&args, "alter_action").as_deref() == Some("rename_table") =>
-            {
-                (
-                    json_str_arg(&args, "new_name"),
-                    "DDL validated; Run renames the table.".to_string(),
-                )
-            }
-            Some("alter_table") => (
-                json_str_arg(&args, "target"),
-                "DDL validated; Run alters the table.".to_string(),
-            ),
-            Some("truncate_table") => (
-                json_str_arg(&args, "target"),
-                "DDL validated; Run truncates the table.".to_string(),
-            ),
-            Some("drop_table") => (None, "DDL validated; Run drops the table.".to_string()),
-            Some("drop_view") => (None, "DDL validated; Run drops the view.".to_string()),
-            Some("create_index") => (None, "DDL validated; Run creates the index.".to_string()),
-            Some("drop_index") => (None, "DDL validated; Run drops the index.".to_string()),
-            _ => (None, "DDL validated; Run applies this step.".to_string()),
-        },
-        None => (
-            manage_ddl_produced_table(step_name, model),
-            "DDL validated; Run applies this step.".to_string(),
-        ),
+        Some(args) => manage_ddl_inspect_and_summary(step_name, |key| {
+            args.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        }),
+        None => manage_ddl_inspect_from_sql(step_name, model),
     };
+    PreviewOp::Ddl {
+        model: model.to_string(),
+        inspect,
+        summary,
+    }
+}
+
+/// [`manage_ddl_op`] for an in-flight draft request (whose preview SQL carries
+/// no `-- operation:` record header).
+pub(crate) fn manage_ddl_op_for_request(
+    step_name: &str,
+    request: &crate::operation::StepRequest,
+    model: &str,
+) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    let (inspect, summary) = manage_ddl_inspect_and_summary(step_name, |key| {
+        request
+            .args
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.trim())
+            .filter(|s| !s.is_empty())
+    });
     PreviewOp::Ddl {
         model: model.to_string(),
         inspect,

@@ -171,6 +171,7 @@ mod operation_join_tables;
 mod operation_keep;
 mod operation_limit_rows;
 mod operation_list_files;
+mod operation_manage_ddl;
 mod operation_map_schema;
 mod operation_normalise_table;
 mod operation_number_rows;

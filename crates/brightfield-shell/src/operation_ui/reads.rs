@@ -482,7 +482,7 @@ fn read(
     // previews on an isolated connection built from the upstream chain rather
     // than mutating the persistent warm connection.
     if ask.request.long_name == "manage-ddl" {
-        let op = crate::generated::manage_ddl_op(&ask.name, &model.model);
+        let op = crate::generated::manage_ddl_op_for_request(&ask.name, &ask.request, &model.model);
         let summary = match &op {
             PreviewOp::Ddl { summary, .. } => summary.clone(),
             _ => "DDL validated; Run applies this step.".to_string(),

@@ -577,6 +577,20 @@ fn generate_rows() -> VerbEntry {
     )
 }
 
+// ---- manage-ddl ----
+const MANAGE_DDL_BUILT: bool = true;
+fn manage_ddl() -> VerbEntry {
+    entry(
+        "manage-ddl",
+        "Create or change tables",
+        NEEDS_PROTOCOL,
+        "t",
+        "Create, alter, truncate, drop, or index tables and views",
+        (2, 4, 2),
+        "t = table DDL, paired with shift-t (cast-column)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -617,6 +631,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (READ_DELIMITED_BUILT, read_delimited()),
         (LIST_FILES_BUILT, list_files()),
         (GENERATE_ROWS_BUILT, generate_rows()),
+        (MANAGE_DDL_BUILT, manage_ddl()),
     ]
 }
 
@@ -758,6 +773,7 @@ mod tests {
             "read-delimited",
             "list-files",
             "generate-rows",
+            "manage-ddl",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();
