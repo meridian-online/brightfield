@@ -238,6 +238,14 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `scale-column` | `shift-z` | 2 / 4 / 2 | `Z` = z-score and numeric scaling, and "Rescale a number column" on a header's menu does the same |
 | `map-schema` | `m` | 2 / 3 / 2 | `m` = map schema, paired with `shift-m` (`unpivot-table`); bare `m` refuses a held Shift, and "Fit columns to a layout" on a header's menu does the same |
 | `cluster-values` | `v` | 2 / 4 / 2 | `v` = cluster values, paired with `shift-v` (`expand-rows`); bare `v` refuses a held Shift, and "Merge near-duplicate values" on a header's menu does the same |
+| `join-positional` | `p` | 1 / 4 / 2 | `p` = positional join, paired with `shift-p` (`pivot-table`); bare `p` refuses a held Shift, and "Put tables side by side" on a header's menu does the same |
+| `set-operation` | `n` | 2 / 3 / 2 | `n` = intersection symbol (cap), paired with `shift-n` (`normalise-table`); bare `n` refuses a held Shift, and "Intersect or subtract tables" on a header's menu does the same |
+| `compare-tables` | `d` | 2 / 5 / 3 | `d` = diff / compare tables, paired with `shift-d` (`fill-rows`); bare `d` refuses a held Shift, and "Compare two tables" on a header's menu does the same |
+| `join-range` | `r` | 2 / 4 / 2 | `r` = range / as-of join, paired with `shift-r` (`rename-column`); bare `r` refuses a held Shift, and "Join on a range or nearest time" on a header's menu does the same |
+| `join-fuzzy` | `z` | 2 / 4 / 2 | `z` = fuzzy join, paired with `shift-z` (`scale-column`); bare `z` refuses a held Shift, and "Join on approximate matches" on a header's menu does the same |
+| `group-matches` | `g` | 1 / 4 / 2 | `g` = group matched records, paired with `shift-g` (`rollup-rows`); bare `g` refuses a held Shift, and "Group matched records" on a header's menu does the same |
+| `merge-tables` | `shift-j` | 2 / 3 / 2 | `J` = join-merge / upsert into a table, paired with `j` (`move-cursor-down`); bare `j` refuses a held Shift, and "Merge into a table" on a header's menu does the same |
+| `pick-survivor` | `c` | 1 / 3 / 2 | `c` = collapse group to surviving record, paired with `shift-c` (`add-check`); bare `c` refuses a held Shift, and "Pick a surviving record" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

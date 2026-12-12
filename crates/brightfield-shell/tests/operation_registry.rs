@@ -164,7 +164,9 @@ fn each_built_operation_is_filed_under_its_stage() {
     for ui in operation_ui::built() {
         let stage = match ui.long_name {
             "read-file" => Stage::Connect,
-            "join-tables" | "append-rows" => Stage::Model,
+            "join-tables" | "append-rows" | "join-positional" | "set-operation"
+            | "compare-tables" | "join-range" | "join-fuzzy" | "group-matches" | "merge-tables"
+            | "pick-survivor" => Stage::Model,
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);

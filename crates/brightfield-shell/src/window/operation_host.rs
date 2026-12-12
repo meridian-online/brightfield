@@ -328,10 +328,11 @@ pub(super) struct OperationHost {
     by_example_answers: u64,
     /// What the canvas held when the derive-by-example form opened.
     by_example_began_over: Option<CanvasHolds>,
-    /// Upstream tables currently loaded in [`Self::reads`] for a `patch-rows`
-    /// draft, so switching to an existing patch table reopens the warm
-    /// connection over both tables.
-    patch_reads_tables: Vec<String>,
+    /// Upstream tables currently loaded in [`Self::reads`] for the open draft,
+    /// so switching or toggling an optional table role (such as `patch-rows`'s
+    /// existing table mode or `group-matches`'s optional `nodes` table) reopens
+    /// the warm connection over the updated tables.
+    reads_tables: Vec<String>,
     /// Armed `PatchState::revision` after Cmd+Enter / Keep edits committed a
     /// pending `patch-rows` cell edit and asked the worker to refresh; completes
     /// `keep_making` once the read answers at that same revision, and disarms if
@@ -369,7 +370,7 @@ impl OperationHost {
             by_example_in_grid: None,
             by_example_answers: 0,
             by_example_began_over: None,
-            patch_reads_tables: Vec::new(),
+            reads_tables: Vec::new(),
             pending_patch_keep: None,
             pending_patch_save: false,
             patch_guard_sent: false,
@@ -384,7 +385,7 @@ impl OperationHost {
 
     /// Clear `patch-rows` host state without touching the open making.
     pub(super) fn clear_patch_state(&mut self) {
-        self.patch_reads_tables.clear();
+        self.reads_tables.clear();
         self.pending_patch_keep = None;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
@@ -838,6 +839,12 @@ impl MeridianApp {
             .and_then(|step| step.operation.as_ref())
             .map(|request| request.reads.iter().map(|(_, table)| table.clone()));
         names.extend(kept_reads.into_iter().flatten());
+        let other_tables_for_with: Vec<(String, Vec<String>)> = cx
+            .tables
+            .iter()
+            .filter(|(t, _)| !t.eq_ignore_ascii_case(&front.table))
+            .map(|(t, cols)| (t.clone(), cols.clone().unwrap_or_default()))
+            .collect();
         let with = BegunWith {
             start,
             table: Some(front.table.clone()).filter(|t| !t.is_empty()),
@@ -848,6 +855,7 @@ impl MeridianApp {
             description,
             taken: taken.unwrap_or_default(),
             model,
+            other_tables: other_tables_for_with,
         };
         let draft = match &corrects {
             Some(step) => Ok(correcting(
@@ -1126,7 +1134,7 @@ impl MeridianApp {
             crate::typed_sql::tables_read(&draft.request())
         };
         self.operation.clear_patch_state();
-        self.operation.patch_reads_tables.clone_from(&reads_tables);
+        self.operation.reads_tables.clone_from(&reads_tables);
         let wake = ctx.clone();
         self.operation.reads = Some(DraftReads::start_behind(
             source,
@@ -1623,29 +1631,41 @@ impl MeridianApp {
             self.operation.clear_patch_state();
             return;
         };
-        // If `patch-rows` switched between grid-edit mode and an existing table
-        // (or picked a different existing table), reopen `DraftReads` so the
-        // warm connection loads the needed upstream table(s).
-        if let Some(patch) = &making.patch {
-            let want_tables: Vec<String> = match patch.mode {
-                operation_ui::patch_rows::PatchMode::Grid => {
-                    making.draft.on.clone().into_iter().collect()
+        // If the draft's upstream tables changed (e.g. `patch-rows` switching
+        // to an existing table or `group-matches` selecting/clearing its
+        // optional `nodes` table), ensure any newly read model table has a
+        // current grid copy and reopen `DraftReads` over the updated tables.
+        let want_tables: Vec<String> = match &making.patch {
+            Some(patch) if patch.mode == operation_ui::patch_rows::PatchMode::Grid => {
+                making.draft.on.clone().into_iter().collect()
+            }
+            _ => crate::typed_sql::tables_read(&making.draft.request()),
+        };
+        if want_tables != self.operation.reads_tables {
+            if let Some(protocol) = self
+                .model_protocol_beside_the_grid()
+                .filter(|_| !self.model_database_is_being_run())
+            {
+                let database = crate::own_files::database_changed(protocol);
+                let model_tables = self.model_tables_beside_the_grid();
+                for table in &want_tables {
+                    let is_model_table = model_tables.iter().any(|m| m.eq_ignore_ascii_case(table));
+                    if is_model_table
+                        && !crate::own_files::grid_copy_is_current(protocol, table, database)
+                    {
+                        let _ = crate::own_files::grid_copy(protocol, table);
+                    }
                 }
-                operation_ui::patch_rows::PatchMode::ExistingTable => {
-                    crate::typed_sql::tables_read(&making.draft.request())
-                }
-            };
-            if want_tables != self.operation.patch_reads_tables {
-                if let Some(source) = self.typed_source(making.corrects.as_deref()) {
-                    let wake = ctx.clone();
-                    self.operation.reads = Some(DraftReads::start_behind(
-                        source,
-                        want_tables.clone(),
-                        self.charts.doc.preview_hooks().clone(),
-                        move || wake.request_repaint(),
-                    ));
-                    self.operation.patch_reads_tables = want_tables;
-                }
+            }
+            if let Some(source) = self.typed_source(making.corrects.as_deref()) {
+                let wake = ctx.clone();
+                self.operation.reads = Some(DraftReads::start_behind(
+                    source,
+                    want_tables.clone(),
+                    self.charts.doc.preview_hooks().clone(),
+                    move || wake.request_repaint(),
+                ));
+                self.operation.reads_tables = want_tables;
             }
         }
         self.send_draft();

@@ -324,6 +324,9 @@ pub struct BegunWith {
     /// The Protocol's model of its tables' relationships, when it has one and
     /// the operation started from the spine.
     pub model: Option<Model>,
+    /// Other tables in the Protocol (excluding the table in front), each with
+    /// its known columns when available, for forms with optional table roles.
+    pub other_tables: Vec<(String, Vec<String>)>,
 }
 
 /// FineType's vendored transforms, read once for the process.
@@ -368,6 +371,8 @@ pub struct FormCx<'a> {
     pub begin: &'a Begin<'a>,
     /// The answer to the draft as it stands, when one has come.
     pub answer: Option<&'a DraftAnswer>,
+    /// Other tables in the Protocol, each with its known columns when available.
+    pub other_tables: &'a [(String, Vec<String>)],
     /// The theme's mode.
     pub mode: crate::design::Mode,
 }
