@@ -2128,10 +2128,10 @@ impl MeridianApp {
         chain
     }
 
-    /// Ensure every table in `tables` that belongs to the model beside the grid
-    /// has a current grid copy, applying the same run-in-progress deferral and
+    /// Ensure model tables in `tables` beside the grid have current grid
+    /// copies, applying the same run-in-progress deferral and
     /// [`COPY_AGAIN_AFTER`] retry cooldown as [`Self::chain_over_model_tables`].
-    /// Returns `true` when every needed model table copy is current and ready.
+    /// Returns `true` when the needed model table copies are current and ready.
     fn ensure_model_grid_copies(&self, tables: &[String]) -> bool {
         let Some(protocol) = self.model_protocol_beside_the_grid() else {
             return true;
