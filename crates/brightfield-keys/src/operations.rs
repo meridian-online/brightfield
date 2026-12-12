@@ -310,7 +310,7 @@ fn append_rows() -> VerbEntry {
 }
 
 // ---- join-positional ----
-const JOIN_POSITIONAL_BUILT: bool = false;
+const JOIN_POSITIONAL_BUILT: bool = true;
 fn join_positional() -> VerbEntry {
     entry(
         "join-positional",
@@ -324,7 +324,7 @@ fn join_positional() -> VerbEntry {
 }
 
 // ---- set-operation ----
-const SET_OPERATION_BUILT: bool = false;
+const SET_OPERATION_BUILT: bool = true;
 fn set_operation() -> VerbEntry {
     entry(
         "set-operation",
@@ -338,7 +338,7 @@ fn set_operation() -> VerbEntry {
 }
 
 // ---- compare-tables ----
-const COMPARE_TABLES_BUILT: bool = false;
+const COMPARE_TABLES_BUILT: bool = true;
 fn compare_tables() -> VerbEntry {
     entry(
         "compare-tables",
@@ -352,7 +352,7 @@ fn compare_tables() -> VerbEntry {
 }
 
 // ---- join-range ----
-const JOIN_RANGE_BUILT: bool = false;
+const JOIN_RANGE_BUILT: bool = true;
 fn join_range() -> VerbEntry {
     entry(
         "join-range",
@@ -366,7 +366,7 @@ fn join_range() -> VerbEntry {
 }
 
 // ---- join-fuzzy ----
-const JOIN_FUZZY_BUILT: bool = false;
+const JOIN_FUZZY_BUILT: bool = true;
 fn join_fuzzy() -> VerbEntry {
     entry(
         "join-fuzzy",
@@ -380,7 +380,7 @@ fn join_fuzzy() -> VerbEntry {
 }
 
 // ---- group-matches ----
-const GROUP_MATCHES_BUILT: bool = false;
+const GROUP_MATCHES_BUILT: bool = true;
 fn group_matches() -> VerbEntry {
     entry(
         "group-matches",
@@ -394,7 +394,7 @@ fn group_matches() -> VerbEntry {
 }
 
 // ---- merge-tables ----
-const MERGE_TABLES_BUILT: bool = false;
+const MERGE_TABLES_BUILT: bool = true;
 fn merge_tables() -> VerbEntry {
     entry(
         "merge-tables",
@@ -408,7 +408,7 @@ fn merge_tables() -> VerbEntry {
 }
 
 // ---- pick-survivor ----
-const PICK_SURVIVOR_BUILT: bool = false;
+const PICK_SURVIVOR_BUILT: bool = true;
 fn pick_survivor() -> VerbEntry {
     entry(
         "pick-survivor",
