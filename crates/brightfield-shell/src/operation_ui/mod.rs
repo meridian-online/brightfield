@@ -178,6 +178,9 @@ pub struct Draft {
     pub values: Vec<(&'static str, String)>,
     /// The value a field or form opens on, when one is named.
     pub focus: Option<&'static str>,
+    /// Form-local mode chosen in the inspector, omitted from [`Self::request`]
+    /// so clearing a mode's field mid-edit keeps the form in that mode.
+    pub form_mode: Option<&'static str>,
 }
 
 impl Draft {
@@ -190,6 +193,7 @@ impl Draft {
             reads: Vec::new(),
             values: Vec::new(),
             focus: None,
+            form_mode: None,
         }
     }
 

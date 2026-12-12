@@ -433,10 +433,30 @@ pub fn parse_any_generated(
         Some(line) if line.starts_with(OPERATION_RECORD) => lines.next(),
         other => other,
     };
-    let makes_it = first_sql == Some(want_create.as_str())
-        || (first_sql == Some("BEGIN TRANSACTION;")
-            && lines.find(|line| !line.starts_with("SELECT CASE WHEN "))
-                == Some(want_create.as_str()));
+    let makes_it = if first_sql == Some(want_create.as_str()) {
+        true
+    } else if first_sql == Some("BEGIN TRANSACTION;") {
+        let mut in_guard = false;
+        let next_stmt = lines.find(|line| {
+            let trimmed = line.trim();
+            if in_guard {
+                if trimmed.ends_with(';') {
+                    in_guard = false;
+                }
+                return false;
+            }
+            if trimmed.starts_with("SELECT CASE WHEN ") {
+                if !trimmed.ends_with(';') {
+                    in_guard = true;
+                }
+                return false;
+            }
+            !trimmed.is_empty()
+        });
+        next_stmt == Some(want_create.as_str())
+    } else {
+        false
+    };
     if !makes_it {
         return Err(format!(
             "step {step_name:?} carries the generated header but its model does not make {step_name:?}"

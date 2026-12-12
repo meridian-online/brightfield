@@ -53,6 +53,42 @@ fn replace_focused_text(win: &mut OpWindow, text: &str) {
     win.type_text(text);
 }
 
+/// Send a real primary double-click on the grid cell control showing `text`.
+fn double_click_cell_text(win: &mut OpWindow, text: &str) {
+    let at = win
+        .app
+        .chart_doc()
+        .controls
+        .iter()
+        .find(|c| c.name == text)
+        .unwrap_or_else(|| {
+            let labels: Vec<&str> = win
+                .app
+                .chart_doc()
+                .controls
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            panic!("no grid cell control holding {text:?}: {labels:?}")
+        })
+        .rect
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    win.run(vec![egui::Event::PointerMoved(at)]);
+    win.run(vec![
+        button(true),
+        button(false),
+        button(true),
+        button(false),
+    ]);
+    win.settle();
+}
+
 #[test]
 fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
@@ -78,8 +114,30 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
         win.said()
     );
 
-    // 1. Cursor stays on (row 0, house_age = "28"); update it to `99` via Selected Cell editor.
+    // 1. Cursor stays on (row 0, house_age = "28"); Esc while typing in Selected
+    // Cell reverts the draft value without dropping the patch session, then Apply
+    // updates it to `99`.
     assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("28"));
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "999");
+    win.key(egui::Key::Escape);
+    assert!(
+        win.making().is_some(),
+        "Esc in Selected Cell must revert only that box, not drop the patch session"
+    );
+    assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("28"));
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .map(|p| p.edits.len()),
+        Some(0)
+    );
+
     win.ctx.memory_mut(|m| {
         m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
     });
@@ -90,43 +148,46 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
     assert!(!win.grid_faded(), "{:?}", win.said());
     assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("99"));
 
-    // 1b. Inline grid edit: open inline editor on (row 0, house_age), cancel with Esc (keeps
-    // patch-rows open!), then open again and commit `105` with Enter (keeps patch-rows open!).
-    {
-        let mut row_vals = std::collections::BTreeMap::new();
-        row_vals.insert("city".to_string(), Some("Alameda".to_string()));
-        row_vals.insert("house_age".to_string(), Some("99".to_string()));
-        row_vals.insert("order".to_string(), Some("1".to_string()));
-        row_vals.insert("median income".to_string(), Some("1.5".to_string()));
-        let cols = win.grid_columns();
-        let making = win.app.chart_doc_mut().making_mut().expect("making");
-        making.patch.as_mut().expect("patch").begin_inline_edit(
-            brightfield_shell::data_grid::GridCursor { row: 0, col: 1 },
-            &cols,
-            row_vals.clone(),
-        );
-    }
-    win.settle();
+    // 1b. Inline grid edit via real double-click on grid cell `"99"`:
+    // first double-click and cancel with Esc (keeps patch-rows open!),
+    // second double-click and move cursor away (closes inline editor cleanly!),
+    // third double-click, type `105`, and commit with Enter (keeps patch-rows open!).
+    double_click_cell_text(&mut win, "99");
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_some()),
+        "double-click on grid cell must open inline editor"
+    );
     win.key(egui::Key::Escape);
     assert!(
         win.making().is_some(),
         "Esc inside inline cell editor must cancel only the cell edit, not drop patch-rows"
     );
-    {
-        let mut row_vals = std::collections::BTreeMap::new();
-        row_vals.insert("city".to_string(), Some("Alameda".to_string()));
-        row_vals.insert("house_age".to_string(), Some("99".to_string()));
-        row_vals.insert("order".to_string(), Some("1".to_string()));
-        row_vals.insert("median income".to_string(), Some("1.5".to_string()));
-        let cols = win.grid_columns();
-        let making = win.app.chart_doc_mut().making_mut().expect("making");
-        making.patch.as_mut().expect("patch").begin_inline_edit(
-            brightfield_shell::data_grid::GridCursor { row: 0, col: 1 },
-            &cols,
-            row_vals,
-        );
-    }
+
+    double_click_cell_text(&mut win, "99");
+    assert!(win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.inline_edit.is_some()));
+    // Moving cursor away from the cell closes the inline editor so no hidden widget stays open.
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 1, col: 1 });
     win.settle();
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_none()),
+        "moving cursor away must close the inline editor"
+    );
+
+    double_click_cell_text(&mut win, "99");
     replace_focused_text(&mut win, "105");
     win.key(egui::Key::Enter);
     win.settle_reads();
@@ -216,23 +277,45 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
         "missing patch-rows step: {steps:?}"
     );
 
-    // 7. Saved Protocol executes cleanly end-to-end under `arc run`.
+    // 7. Reopening the saved (un-run) Protocol loads the `patch-rows` step
+    // cleanly as a generated step (no folder refusal) and previews its patched
+    // rows from the saved Parquet patch file.
+    let patched_name = format!("{}_patched", win.table());
+    let mut reopened = win.reopen();
+    assert_eq!(
+        reopened.app.protocol_doc().model.folder_refused(),
+        None,
+        "reopened patch Protocol must lay out cleanly without refusal"
+    );
+    let gen_step = reopened
+        .app
+        .protocol_doc()
+        .model
+        .generated()
+        .and_then(|g| g.steps.iter().find(|s| s.name == patched_name))
+        .unwrap_or_else(|| panic!("missing generated step {patched_name}"));
+    assert_eq!(
+        gen_step.effect,
+        brightfield_shell::generated::StepEffect::Generated("patch-rows".to_string())
+    );
+    reopened.show_grid_of(&patched_name);
+    assert!(!reopened.grid_faded(), "{:?}", reopened.said());
+    assert_eq!(reopened.grid_cell(0, "house_age").as_deref(), Some("105"));
+    assert_eq!(reopened.grid_cell(0, "order").as_deref(), Some("NULL"));
+    let reopened_cities: Vec<String> = (0..3)
+        .filter_map(|r| reopened.grid_cell(r, "city"))
+        .collect();
+    assert!(
+        reopened_cities.iter().any(|c| c == "Napa"),
+        "reopened preview missing inserted row: {reopened_cities:?}"
+    );
+
+    // 8. Saved Protocol executes cleanly end-to-end under `arc run`.
     let run_out = arc_with_args(&runner(), win.dir(), &["run"]);
     assert!(
         run_out.succeeded,
         "arc run failed on saved patch Protocol:\nstdout: {}\nstderr: {}",
         run_out.stdout, run_out.stderr
-    );
-
-    // 8. Reopening the saved Protocol loads and previews cleanly.
-    let reopened = win.reopen();
-    assert!(
-        reopened
-            .manifest_steps()
-            .iter()
-            .any(|s| s == &format!("{}_patched", win.table())),
-        "{:?}",
-        reopened.manifest_steps()
     );
 }
 

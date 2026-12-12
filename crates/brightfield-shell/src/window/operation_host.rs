@@ -116,6 +116,7 @@ fn correcting(spec: &'static OperationUi, request: &crate::operation::StepReques
             .map(|(key, value)| (static_key(key), value.clone()))
             .collect(),
         focus: spec.field.as_ref().and_then(|f| f.keys.last().copied()),
+        form_mode: None,
     }
 }
 
@@ -1030,10 +1031,32 @@ impl MeridianApp {
         taken.extend(model.source().map(|s| s.name.clone()));
         taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
         let rule = &making.spec.name;
+        let (word, last_part) = if making.spec.long_name == "limit-rows"
+            && making
+                .draft
+                .value("count")
+                .is_none_or(|v| v.trim().is_empty())
+            && making
+                .draft
+                .value("offset")
+                .is_some_and(|v| !v.trim().is_empty())
+        {
+            (
+                "skip",
+                operation_ui::NameRule {
+                    word: "skip",
+                    from: operation_ui::By::Value("offset"),
+                    with_by: false,
+                }
+                .last_part(&making.draft),
+            )
+        } else {
+            (rule.word, rule.last_part(&making.draft))
+        };
         crate::generated::effect_step_name(
-            rule.word,
+            word,
             making.draft.on.as_deref(),
-            rule.last_part(&making.draft).as_deref(),
+            last_part.as_deref(),
             rule.with_by,
             &taken,
         )
@@ -2589,19 +2612,61 @@ impl MeridianApp {
     /// than keeping or dropping the entire patch session.
     fn handle_patch_edit_keys(&mut self, ctx: &egui::Context) -> bool {
         use egui::{Key, Modifiers};
-        let (has_inline, has_inserting, cols) = match self.charts.doc.making() {
-            Some(making) => match &making.patch {
-                Some(patch) => (
-                    patch.inline_edit.is_some(),
-                    patch.inserting.is_some(),
-                    making.with.columns.clone(),
-                ),
+        let (has_inline, has_inserting, cell_was_focused, insert_was_focused, cols) =
+            match self.charts.doc.making() {
+                Some(making) => match &making.patch {
+                    Some(patch) => (
+                        patch.inline_edit.is_some(),
+                        patch.inserting.is_some(),
+                        patch.cell_value_was_focused,
+                        patch.insert_was_focused,
+                        making.with.columns.clone(),
+                    ),
+                    None => return false,
+                },
                 None => return false,
-            },
-            None => return false,
-        };
+            };
+        let cell_focused = ctx.memory(|m| m.has_focus(operation_ui::patch_rows::cell_value_id()))
+            || cell_was_focused;
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
-            self.keep_making(ctx);
+            let mut commit_failed = false;
+            if has_inline {
+                if let Some(making) = self.charts.doc.making_mut() {
+                    if let Some(patch) = making.patch.as_mut() {
+                        patch.commit_inline_edit();
+                        if patch.notice.is_some() {
+                            commit_failed = true;
+                        } else {
+                            patch.sync_draft(&mut making.draft, &cols);
+                        }
+                    }
+                }
+                ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::inline_cell_id()));
+            } else if cell_focused {
+                if let Some(making) = self.charts.doc.making_mut() {
+                    if let Some(patch) = making.patch.as_mut() {
+                        if let Some(sel) = patch.selected_cell.clone() {
+                            match patch.commit_cell_edit(
+                                &sel.row_values,
+                                &sel.column,
+                                Some(sel.editor_text),
+                            ) {
+                                Ok(()) => patch.sync_draft(&mut making.draft, &cols),
+                                Err(why) => {
+                                    patch.notice = Some(why);
+                                    commit_failed = true;
+                                }
+                            }
+                        }
+                        patch.cell_value_was_focused = false;
+                    }
+                }
+                ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
+            }
+            if !commit_failed {
+                self.keep_making(ctx);
+            }
+            ctx.request_repaint();
             return true;
         }
         if has_inline {
@@ -2626,7 +2691,18 @@ impl MeridianApp {
             }
             return false;
         }
-        let cell_focused = ctx.memory(|m| m.has_focus(operation_ui::patch_rows::cell_value_id()));
+        if cell_focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
+                if let Some(sel) = patch.selected_cell.as_mut() {
+                    sel.editor_text = sel.synced_value.clone().unwrap_or_default();
+                }
+                patch.cell_value_was_focused = false;
+                patch.notice = None;
+            }
+            ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
+            ctx.request_repaint();
+            return true;
+        }
         if cell_focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
             if let Some(making) = self.charts.doc.making_mut() {
                 if let Some(patch) = making.patch.as_mut() {
@@ -2649,12 +2725,13 @@ impl MeridianApp {
             let insert_focused = ctx.memory(|m| {
                 cols.iter()
                     .any(|col| m.has_focus(operation_ui::patch_rows::insert_field_id(col)))
-            });
+            }) || insert_was_focused;
             if insert_focused {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                     if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut())
                     {
                         patch.inserting = None;
+                        patch.insert_was_focused = false;
                     }
                     ctx.request_repaint();
                     return true;

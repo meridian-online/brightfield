@@ -44,6 +44,12 @@ impl ExpandMode {
     }
 
     fn from_draft(draft: &Draft) -> Self {
+        match draft.form_mode {
+            Some("split") => return Self::Split,
+            Some("list") => return Self::List,
+            Some("range") => return Self::Range,
+            _ => {}
+        }
         let non_empty = |key: &str| draft.value(key).is_some_and(|v| !v.trim().is_empty());
         if non_empty("range_start") || non_empty("range_stop") || non_empty("range_step") {
             Self::Range
@@ -83,6 +89,7 @@ fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
     };
     match to {
         "split" => {
+            draft.form_mode = Some("split");
             if draft.value("column").is_none_or(|v| v.trim().is_empty()) {
                 if let Some(col) = default_col() {
                     draft.set("column", col);
@@ -101,6 +108,7 @@ fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
             }
         }
         "list" => {
+            draft.form_mode = Some("list");
             if draft.value("column").is_none_or(|v| v.trim().is_empty()) {
                 if let Some(col) = default_col() {
                     draft.set("column", col);
@@ -117,6 +125,7 @@ fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
             }
         }
         "range" => {
+            draft.form_mode = Some("range");
             draft.set("column", String::new());
             draft.set("separator", String::new());
             if draft
@@ -148,25 +157,30 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     if let Some(col) = b.column.or_else(|| b.columns.first().map(String::as_str)) {
         match storage_of(b, col) {
             Some(storage) if is_list_storage(storage) => {
+                draft.form_mode = Some("list");
                 draft.set("column", col.to_string());
             }
             Some(storage) if is_text_storage(storage) => {
+                draft.form_mode = Some("split");
                 draft.set("column", col.to_string());
                 draft.set("separator", DEFAULT_SEPARATOR.to_string());
             }
             None => {
                 // Without column facts (e.g. step preview), split delimited text on the column.
+                draft.form_mode = Some("split");
                 draft.set("column", col.to_string());
                 draft.set("separator", DEFAULT_SEPARATOR.to_string());
             }
             Some(_) => {
                 // Non-list, non-text columns (e.g. numbers) open in range mode so preview stays live.
+                draft.form_mode = Some("range");
                 draft.set("range_start", DEFAULT_RANGE_START.to_string());
                 draft.set("range_stop", DEFAULT_RANGE_STOP.to_string());
                 draft.set("into", free_column_name("n", b.columns));
             }
         }
     } else {
+        draft.form_mode = Some("range");
         draft.set("range_start", DEFAULT_RANGE_START.to_string());
         draft.set("range_stop", DEFAULT_RANGE_STOP.to_string());
         draft.set("into", free_column_name("n", b.columns));
@@ -398,5 +412,15 @@ mod tests {
         assert_eq!(range.value("separator"), Some(","));
         assert_eq!(range.value("range_start"), Some(""));
         assert_eq!(range.value("into"), Some(""));
+
+        // Clearing separator mid-edit keeps Split mode so the SEPARATOR box stays visible.
+        range.set("separator", String::new());
+        assert_eq!(ExpandMode::from_draft(&range), ExpandMode::Split);
+
+        // Clearing range bounds mid-edit keeps Range mode.
+        switch_mode(&mut range, "range", &make("house_age"));
+        range.set("range_start", String::new());
+        range.set("range_stop", String::new());
+        assert_eq!(ExpandMode::from_draft(&range), ExpandMode::Range);
     }
 }

@@ -48,6 +48,12 @@ impl SampleMode {
     }
 
     fn from_draft(draft: &Draft) -> Self {
+        match draft.form_mode {
+            Some("rows") => return Self::Rows,
+            Some("percent") => return Self::Percent,
+            Some("split") => return Self::Split,
+            _ => {}
+        }
         let non_empty = |key: &str| draft.value(key).is_some_and(|v| !v.trim().is_empty());
         if non_empty("split_column") {
             Self::Split
@@ -110,6 +116,7 @@ fn toggle_stratify(current: &str, column: &str, b: &Begin<'_>) -> String {
 fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
     match to {
         "rows" => {
+            draft.form_mode = Some("rows");
             if draft.value("count").is_none_or(|v| v.trim().is_empty()) {
                 draft.set("count", DEFAULT_COUNT.to_string());
             }
@@ -121,6 +128,7 @@ fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
             }
         }
         "percent" => {
+            draft.form_mode = Some("percent");
             if draft.value("percent").is_none_or(|v| v.trim().is_empty()) {
                 draft.set("percent", DEFAULT_PERCENT.to_string());
             }
@@ -129,6 +137,7 @@ fn switch_mode(draft: &mut Draft, to: &str, b: &Begin<'_>) {
             draft.set("validation_percent", String::new());
         }
         "split" => {
+            draft.form_mode = Some("split");
             if draft
                 .value("split_column")
                 .is_none_or(|v| v.trim().is_empty())
@@ -153,6 +162,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
         .ok_or_else(|| format!("{} needs a table in front.", super::title("sample-rows")))?;
     let mut draft = Draft::empty("sample-rows");
     draft.on = Some(table.to_string());
+    draft.form_mode = Some("rows");
     draft.set("count", DEFAULT_COUNT.to_string());
     draft.set("seed", DEFAULT_SEED.to_string());
     Ok(draft)
@@ -418,5 +428,18 @@ mod tests {
         assert_eq!(draft.value("percent"), Some("80"));
         assert_eq!(draft.value("count"), Some(""));
         assert_eq!(draft.value("method"), Some(""));
+
+        // Clearing split_column or percent mid-edit keeps the selected mode
+        // so the field stays visible while the analyst types a replacement.
+        draft.set("split_column", String::new());
+        assert_eq!(SampleMode::from_draft(&draft), SampleMode::Split);
+
+        switch_mode(&mut draft, "percent", &b);
+        draft.set("percent", String::new());
+        assert_eq!(SampleMode::from_draft(&draft), SampleMode::Percent);
+        assert!(
+            draft.request().args.iter().all(|(k, _)| k != "form_mode"),
+            "form_mode must not be sent to arc"
+        );
     }
 }

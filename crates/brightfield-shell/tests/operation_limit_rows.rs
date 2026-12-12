@@ -251,6 +251,11 @@ fn limit_rows_exposes_offset_for_slicing_and_skip_only_mode() {
     win.key(egui::Key::Enter);
     let kept = win.kept();
     assert_eq!(kept.len(), 1, "{:?}", win.said());
+    assert_eq!(
+        kept[0].name,
+        format!("{}_skip_2", win.table()),
+        "skip-only limit-rows should be named with skip_<offset>"
+    );
     assert!(
         kept[0].statement.contains("OFFSET 2") && !kept[0].statement.contains("LIMIT "),
         "skip-only limit-rows should emit OFFSET without LIMIT:\n{}",

@@ -169,6 +169,11 @@ pub struct PatchState {
     pub notice: Option<String>,
     /// DuckDB storage type per column captured from the base table's schema.
     pub column_types: BTreeMap<String, String>,
+    /// Whether the Selected Cell editor held keyboard focus on the last drawn frame
+    /// (preserved across egui's `begin_pass` focus surrender on `Escape`).
+    pub cell_value_was_focused: bool,
+    /// Whether an insert-row field held keyboard focus on the last drawn frame.
+    pub insert_was_focused: bool,
     /// Monotonically incremented whenever edits, keys, or mode change.
     pub revision: u64,
 }
@@ -352,6 +357,8 @@ impl PatchState {
             existing_table,
             notice: None,
             column_types,
+            cell_value_was_focused: false,
+            insert_was_focused: false,
             revision: 0,
         }
     }
@@ -384,6 +391,8 @@ impl PatchState {
             existing_table,
             notice: None,
             column_types,
+            cell_value_was_focused: false,
+            insert_was_focused: false,
             revision: 0,
         }
     }
@@ -414,6 +423,8 @@ impl PatchState {
             existing_table: chosen,
             notice: None,
             column_types,
+            cell_value_was_focused: false,
+            insert_was_focused: false,
             revision: 0,
         }
     }
@@ -573,13 +584,25 @@ impl PatchState {
     /// Stage a cell update (`Some(value)`) or explicit null (`None`) on the
     /// row described by `row_values`. Editing a cell on a staged inserted row
     /// updates that `Insert` directly instead of creating a base-row patch.
+    /// Committing an unchanged value (including empty text on a `NULL` cell) is
+    /// a no-op and stages no edit (`committing_unchanged_or_empty_null_cell_stages_no_edit`).
     pub fn commit_cell_edit(
         &mut self,
         row_values: &BTreeMap<String, Option<String>>,
         column: &str,
         new_value: Option<String>,
     ) -> Result<(), String> {
+        let is_noop = |orig: Option<&str>, next: Option<&str>| match (orig, next) {
+            (None, None | Some("")) => true,
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
         if let Some(insert_idx) = self.find_matching_insert(row_values) {
+            let orig = row_get(&self.edits[insert_idx].changes, column);
+            if is_noop(orig, new_value.as_deref()) {
+                self.notice = None;
+                return Ok(());
+            }
             let mut next_changes = self.edits[insert_idx].changes.clone();
             let existing_key = next_changes
                 .keys()
@@ -596,6 +619,10 @@ impl PatchState {
             self.edits[insert_idx].changes = next_changes;
             self.notice = None;
             self.revision += 1;
+            return Ok(());
+        }
+        if is_noop(row_get(row_values, column), new_value.as_deref()) {
+            self.notice = None;
             return Ok(());
         }
         if self.keys.is_empty() {
@@ -994,6 +1021,8 @@ pub fn draw_form(
     let font = ui_font();
     let mut changed = false;
     let mut event = FormEvent::None;
+    patch.cell_value_was_focused = false;
+    patch.insert_was_focused = false;
 
     let keep_label = match patch.mode {
         PatchMode::Grid => "Keep edits",
@@ -1068,6 +1097,9 @@ pub fn draw_form(
                                 .hint_text("value (or Set null)")
                                 .desired_width(f32::INFINITY),
                         );
+                        if resp.has_focus() {
+                            patch.cell_value_was_focused = true;
+                        }
                         if resp.changed() {
                             if let Some(s) = patch.selected_cell.as_mut() {
                                 s.editor_text.clone_from(&text);
@@ -1170,13 +1202,16 @@ pub fn draw_form(
                                             .font(font.clone())
                                             .color(secondary),
                                     );
-                                    ui.add(
+                                    let resp = ui.add(
                                         egui::TextEdit::singleline(val)
                                             .id(insert_field_id(col))
                                             .font(font.clone())
                                             .hint_text("NULL")
                                             .desired_width(f32::INFINITY),
                                     );
+                                    if resp.has_focus() {
+                                        patch.insert_was_focused = true;
+                                    }
                                 });
                             }
                         });
@@ -1709,5 +1744,46 @@ mod tests {
             sql.contains("CAST('31' AS BIGINT) AS \"house_age\""),
             "numeric column must stay BIGINT without ColumnFacts: {sql}"
         );
+    }
+
+    #[test]
+    fn committing_unchanged_or_empty_null_cell_stages_no_edit() {
+        let cols = vec!["city".to_string(), "house_age".to_string()];
+        let row_with_null = row(&[("city", Some("Berkeley")), ("house_age", None)]);
+        let row_with_val = row(&[("city", Some("Alameda")), ("house_age", Some("28"))]);
+        let mut state = PatchState::new(
+            "with_nulls",
+            &cols,
+            Some("city"),
+            &[row_with_val.clone(), row_with_null.clone()],
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        // Empty text committed on a NULL cell (e.g. double-click + Enter) stages nothing.
+        state
+            .commit_cell_edit(&row_with_null, "house_age", Some(String::new()))
+            .expect("noop empty on null");
+        // Set null on an already-NULL cell stages nothing.
+        state
+            .commit_cell_edit(&row_with_null, "house_age", None)
+            .expect("noop null on null");
+        // Unchanged text on a non-NULL cell stages nothing.
+        state
+            .commit_cell_edit(&row_with_val, "house_age", Some("28".to_string()))
+            .expect("noop unchanged");
+        assert!(
+            state.edits.is_empty(),
+            "expected no edits: {:?}",
+            state.edits
+        );
+        assert_eq!(state.revision, 0);
+
+        // Changing a non-NULL value to empty string or NULL still stages an edit.
+        state
+            .commit_cell_edit(&row_with_val, "house_age", None)
+            .expect("explicit null on non-null");
+        assert_eq!(state.edits.len(), 1);
+        assert_eq!(state.edits[0].action, RowEditAction::Replace);
     }
 }

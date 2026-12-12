@@ -3736,24 +3736,47 @@ fn patch_grid_pass_values(
         return;
     }
     patch.sync_selected_cell(cursor, columns, rows.cursor_row);
+    let mut just_opened = false;
     if let (Some(cell), Some(row_values)) = (drawn.double_clicked, rows.dbl_row) {
         patch.begin_inline_edit(cell, columns, row_values);
         cx.request_repaint();
+        just_opened = true;
     }
+    let Some(inline_pos) = patch.inline_edit.as_ref().map(|i| GridCursor {
+        row: i.row,
+        col: i.col,
+    }) else {
+        return;
+    };
+    let ring = drawn
+        .cursor
+        .as_ref()
+        .filter(|c| c.at == inline_pos)
+        .and_then(|c| c.ring);
+    if just_opened && ring.is_none() {
+        // Double-clicking a cell outside the previous cursor moves the cursor
+        // onto it; the ring (and inline editor rect) draws on the next frame.
+        return;
+    }
+    if cursor != Some(inline_pos) || ring.is_none() {
+        // Cursor left the edited cell (or scrolled it out of view): close the
+        // inline editor so no hidden widget remains open to capture Enter/Esc.
+        let prev_rev = patch.revision;
+        patch.commit_inline_edit();
+        if patch.revision != prev_rev {
+            patch.sync_draft(&mut making.draft, columns);
+        }
+        ui.ctx()
+            .memory_mut(|m| m.surrender_focus(crate::operation_ui::patch_rows::inline_cell_id()));
+        cx.request_repaint();
+        return;
+    }
+    let Some((rect, _)) = ring else {
+        return;
+    };
     let Some(inline) = patch.inline_edit.as_mut() else {
         return;
     };
-    let Some((rect, _)) = drawn.cursor.as_ref().and_then(|c| c.ring) else {
-        return;
-    };
-    if cursor
-        != Some(GridCursor {
-            row: inline.row,
-            col: inline.col,
-        })
-    {
-        return;
-    }
     let sem = semantic(mode.is_dark());
     let bg = chrome::colour(sem.surfaces.raised);
     let fg = chrome::colour(sem.text.primary);

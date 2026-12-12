@@ -503,3 +503,56 @@ fn a_second_file_changed_on_disk_is_read_again() {
     win.click_grid_under("extra");
     assert_eq!(rows(&win), Some(2));
 }
+
+#[test]
+fn patch_rows_generated_model_with_guards_parses_as_generated_step() {
+    use brightfield_shell::generated::parse_any_generated;
+
+    let model = "\
+-- generated: patch-rows on orders, edits
+-- operation: {\"arguments\":{\"action_column\":\"__arc_action\",\"columns\":[\"amount\"],\"keys\":[\"order_id\"]},\"on\":\"orders\",\"operation\":\"patch-rows\",\"reads\":{\"patch\":\"edits\"}}
+BEGIN TRANSACTION;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM edits WHERE __arc_action IS NOT NULL AND __arc_action NOT IN ('update', 'replace', 'delete', 'insert')) THEN error('patch-rows: unknown action value') END;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM edits WHERE __arc_action IS DISTINCT FROM 'insert' GROUP BY order_id HAVING count(*) > 1) THEN error('patch-rows: duplicate keys in patch table') END;
+CREATE OR REPLACE TABLE \"patched\" AS
+SELECT __arc_base.* FROM orders AS __arc_base;
+COMMIT;
+";
+    let step = parse_any_generated(
+        "patched",
+        "patch-rows",
+        &["orders".to_string(), "edits".to_string()],
+        model,
+    )
+    .expect("patch-rows model with guard queries parses");
+    assert_eq!(step.effect, StepEffect::Generated("patch-rows".to_string()));
+    assert_eq!(step.on, "orders");
+
+    // Multi-line guard queries inside BEGIN TRANSACTION; are also tolerated.
+    let multiline = model.replace(" THEN error(", "\n  THEN error(");
+    let step_multi = parse_any_generated(
+        "patched",
+        "patch-rows",
+        &["orders".to_string(), "edits".to_string()],
+        &multiline,
+    )
+    .expect("multiline guard parses");
+    assert_eq!(
+        step_multi.effect,
+        StepEffect::Generated("patch-rows".to_string())
+    );
+
+    // Tampering with the created table name is still refused.
+    let tampered = model.replace(
+        "CREATE OR REPLACE TABLE \"patched\" AS",
+        "CREATE OR REPLACE TABLE \"other\" AS",
+    );
+    let err = parse_any_generated(
+        "patched",
+        "patch-rows",
+        &["orders".to_string(), "edits".to_string()],
+        &tampered,
+    )
+    .expect_err("tampered patch-rows model must be refused");
+    assert!(err.contains("patched"), "{err}");
+}
