@@ -92,9 +92,17 @@ fn find_similar_previews_nearest_and_pairwise_keeps_saves_and_reopens() {
 fn find_similar_can_compare_against_another_table_in_the_protocol() {
     let mut win = OpWindow::on_copy_of(WITH_NULLS).with_height(1400.0);
     // Keep a hidden-column step so the Protocol holds a second table sharing
-    // `city` and `house_age`.
+    // `city` and `house_age`. `hide-column` keeps at once, so break as soon as
+    // it has kept or arc's description has loaded.
     win.cursor_on("order");
-    until_making(&mut win, |win| win.press("-"));
+    for _ in 0..600 {
+        win.press("-");
+        if !win.kept().is_empty() || !reading_description(&win) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
     win.settle_reads();
     win.settle();
     let other_table = format!("{}_without_order", win.table());

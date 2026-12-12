@@ -199,6 +199,25 @@ fn weights_of(draft: &Draft) -> &str {
         .unwrap_or("uniform")
 }
 
+/// Update `label_column` and keep it disjoint from `train_features`, or from
+/// table-side `features` when `train_features` is blank and matches by name
+/// (`changing_label_removes_it_from_matching_features`).
+fn set_label_column(draft: &mut Draft, col: String) {
+    let tf = draft
+        .value("train_features")
+        .unwrap_or_default()
+        .to_string();
+    if tf.trim().is_empty() {
+        let feats = draft.value("features").unwrap_or_default().to_string();
+        if !feats.trim().is_empty() {
+            draft.set("features", remove_from_list(&feats, &col));
+        }
+    } else {
+        draft.set("train_features", remove_from_list(&tf, &col));
+    }
+    draft.set("label_column", col);
+}
+
 fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
     let mut changed = false;
     scroll_form(ui, "classify-neighbours-form", |ui| {
@@ -263,14 +282,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                 lbl_now.as_deref(),
                 None,
             ) {
-                let tf = draft
-                    .value("train_features")
-                    .unwrap_or_default()
-                    .to_string();
-                if !tf.trim().is_empty() {
-                    draft.set("train_features", remove_from_list(&tf, &col));
-                }
-                draft.set("label_column", col);
+                set_label_column(draft, col);
                 changed = true;
             }
         }
@@ -483,5 +495,27 @@ mod tests {
         assert_eq!(draft.value("label_column"), Some("tier_label"));
         assert_eq!(draft.value("features"), Some("house_age, rooms"));
         assert_eq!(draft.value("train_features"), None);
+    }
+
+    #[test]
+    fn changing_label_removes_it_from_matching_features() {
+        let mut draft = Draft::empty("classify-neighbours");
+        draft.set("label_column", "city".to_string());
+        draft.set("features", "house_age, rooms".to_string());
+
+        // When `train_features` is blank, matching is by name on `train`, so
+        // choosing `house_age` as label removes it from `features`.
+        set_label_column(&mut draft, "house_age".to_string());
+        assert_eq!(draft.value("label_column"), Some("house_age"));
+        assert_eq!(draft.value("features"), Some("rooms"));
+
+        // When explicit `train_features` are set, remove from `train_features`
+        // without altering table-side `features`.
+        draft.set("features", "house_age, rooms".to_string());
+        draft.set("train_features", "t_age, t_rooms".to_string());
+        set_label_column(&mut draft, "t_age".to_string());
+        assert_eq!(draft.value("label_column"), Some("t_age"));
+        assert_eq!(draft.value("features"), Some("house_age, rooms"));
+        assert_eq!(draft.value("train_features"), Some("t_rooms"));
     }
 }
