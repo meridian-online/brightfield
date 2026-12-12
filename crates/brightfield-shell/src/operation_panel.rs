@@ -203,8 +203,10 @@ impl Item<ChartDoc> for OperationPane {
     /// Empty while no operation is in hand: it names the keys that put one
     /// there.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        // An operation being made with a form of its own is in hand too.
-        if doc.making().is_some_and(|making| making.form().is_some()) {
+        // An operation or check step being made with a form is in hand too.
+        if doc.making().is_some_and(|making| making.form().is_some())
+            || doc.making_check().is_some()
+        {
             return None;
         }
         doc.operation_in_hand().is_none().then(|| {
@@ -222,6 +224,13 @@ impl Item<ChartDoc> for OperationPane {
     }
 
     fn ui(&mut self, doc: &mut ChartDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        if let Some(making) = doc.making_check_mut() {
+            let event = crate::check_form::draw_check_form(making, ui, cx.mode);
+            if event != crate::check_form::CheckFormEvent::None {
+                making.event = event;
+            }
+            return;
+        }
         // **The form of the operation being made**, when it has one: the
         // operation draws it, over its own draft, and says what it asked for.
         // The section adds the operation's name above it and draws no control

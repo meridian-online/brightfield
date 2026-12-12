@@ -157,12 +157,22 @@ pub fn typed_step_name(reading: &StatementReading, taken: &BTreeSet<String>) -> 
     )
 }
 
+/// What a kept `check:` step carries beyond its name, query and reads: its
+/// required one-line `risk:` and its `severity:`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckStep {
+    /// One line saying what goes wrong if the check fails.
+    pub risk: String,
+    /// `error` (default) or `warn`.
+    pub severity: crate::generated::CheckSeverity,
+}
+
 /// **A statement kept from the palette and not yet saved**: a step of the
 /// Protocol that no file records, with the tables it reads and, once counted,
 /// the rows its table holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedStep {
-    /// The step's name, which is also the table it makes.
+    /// The step's name, which is also the table it makes (except for a check step).
     pub name: String,
     /// The statement, as typed.
     pub statement: String,
@@ -174,21 +184,31 @@ pub struct TypedStep {
     /// [`Self::statement`] is then the model arc writes for it, and Save
     /// records the request and not the text.
     pub operation: Option<crate::operation::StepRequest>,
+    /// Present for a kept `check:` step: Save writes its SQL file and appends
+    /// the `check:` step to `arcform.yaml` through arc.
+    pub check: Option<CheckStep>,
 }
 
 impl TypedStep {
     /// The step as one of the steps after the load, on the first table it
-    /// reads: a SQL step with the statement as its argument, or, for a step an
-    /// operation made, that operation's generated step with arc's model as its
-    /// argument.
+    /// reads: a SQL step with the statement as its argument, a check step, or,
+    /// for a step an operation made, that operation's generated step with
+    /// arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
+        let effect = if let Some(check) = &self.check {
+            StepEffect::Check {
+                risk: check.risk.clone(),
+                severity: check.severity,
+            }
+        } else if let Some(request) = &self.operation {
+            StepEffect::Generated(request.long_name.clone())
+        } else {
+            StepEffect::Sql
+        };
         GeneratedStep {
             name: self.name.clone(),
-            effect: match &self.operation {
-                Some(request) => StepEffect::Generated(request.long_name.clone()),
-                None => StepEffect::Sql,
-            },
+            effect,
             on: self.reads.first().cloned().unwrap_or_default(),
             reads: self.reads.clone(),
             argument: self.statement.clone(),

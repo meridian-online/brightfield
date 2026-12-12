@@ -628,6 +628,165 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
     }
 }
 
+/// Format `text` as a safe single-line YAML scalar: bare when it is a plain
+/// identifier/path that YAML cannot misread as a keyword or structure, and
+/// single-quoted otherwise.
+fn yaml_scalar(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let reserved = matches!(
+        lower.as_str(),
+        "" | "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~"
+    );
+    let plain = !reserved
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+        && !text.starts_with('-')
+        && !text.starts_with('.');
+    if plain {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "''"))
+    }
+}
+
+/// Detect the leading spaces before `- ` on the first block-sequence item under
+/// top-level `steps:` in `manifest_text`, defaulting to two spaces.
+fn steps_sequence_indent(manifest_text: &str) -> String {
+    let mut in_steps = false;
+    for line in manifest_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !in_steps {
+            if line == "steps:" || line.starts_with("steps: ") {
+                in_steps = true;
+            }
+            continue;
+        }
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        if line[spaces..].starts_with("- ") || line[spaces..] == *"-" {
+            return " ".repeat(spaces);
+        }
+        if spaces == 0 {
+            break;
+        }
+    }
+    "  ".to_string()
+}
+
+/// Choose a free relative path under `checks/` for the check step `name`,
+/// never overwriting an existing file on disk.
+fn free_check_file(dir: &Path, name: &str) -> Result<String, String> {
+    let mut stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while stem.contains("__") {
+        stem = stem.replace("__", "_");
+    }
+    let stem = stem.trim_matches('_');
+    let stem = if stem.is_empty() { "check" } else { stem };
+    for suffix in 1u32.. {
+        let rel = if suffix == 1 {
+            format!("checks/{stem}.sql")
+        } else {
+            format!("checks/{stem}_{suffix}.sql")
+        };
+        let path = own_file(dir, &rel).ok_or_else(|| format!("invalid check file path: {rel}"))?;
+        if !path.exists() {
+            return Ok(rel);
+        }
+    }
+    Err("could not pick a free path under checks/".to_string())
+}
+
+/// **Record a `check:` step into the Protocol in `dir` through arc**: writes
+/// `checks/<name>.sql` with the query and appends the step (`name`, `check`,
+/// `risk`, and `severity: warn` when warning) to `arcform.yaml` via
+/// `arc edit-protocol`, which validates the manifest and records a history
+/// checkpoint while preserving every other byte.
+///
+/// If arc refuses the manifest edit, the newly written SQL file is removed so
+/// no orphan file is left behind.
+///
+/// # Errors
+///
+/// Validation errors (empty/invalid name, multiline or empty risk, non-query
+/// SQL), I/O errors, or arc's refusal without its `error: ` prefix.
+pub fn record_check(
+    runner: &Runner,
+    dir: &Path,
+    name: &str,
+    sql: &str,
+    risk: &str,
+    severity: crate::generated::CheckSeverity,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(':') || name.chars().any(char::is_whitespace) {
+        return Err("check step name must be non-empty and contain no spaces or ':'".to_string());
+    }
+    let risk = risk.trim();
+    if risk.is_empty() || risk.contains('\n') || risk.contains('\r') {
+        return Err("risk must be one non-empty line".to_string());
+    }
+    let sql = sql.trim();
+    if sql.is_empty() {
+        return Err("check query cannot be empty".to_string());
+    }
+    brightfield_engine::read_only_statement(sql)?;
+
+    let manifest_path = dir.join("arcform.yaml");
+    let manifest_text = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let manifest = brightfield_protocol::parse_manifest_str(&manifest_text)
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+
+    let rel_path = free_check_file(dir, name)?;
+    let full_path =
+        own_file(dir, &rel_path).ok_or_else(|| format!("invalid check file path: {rel_path}"))?;
+    if let Some(parent) = full_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let body = format!("{sql}\n");
+    std::fs::write(&full_path, &body).map_err(|e| format!("{}: {e}", full_path.display()))?;
+
+    let indent = steps_sequence_indent(&manifest_text);
+    let mut item = format!(
+        "{indent}- name: {}\n{indent}  check: {}\n{indent}  risk: {}\n",
+        yaml_scalar(name),
+        yaml_scalar(&rel_path),
+        yaml_scalar(risk),
+    );
+    if severity == crate::generated::CheckSeverity::Warn {
+        item.push_str(&format!("{indent}  severity: warn\n"));
+    }
+
+    let out = if manifest.steps.is_empty() {
+        let replacement = format!("\n{}", item.trim_end_matches('\n'));
+        arc_with_args(
+            runner,
+            dir,
+            &["edit-protocol", "replace", "steps", &replacement],
+        )
+    } else {
+        arc_with_args(runner, dir, &["edit-protocol", "append", "steps", &item])
+    };
+    if out.succeeded {
+        Ok(rel_path)
+    } else {
+        let _ = std::fs::remove_file(&full_path);
+        Err(refusal(&out.stderr))
+    }
+}
+
 /// What [`remove_step`] did to the Protocol.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StepRemoval {
@@ -713,8 +872,14 @@ pub fn remove_step(runner: &Runner, dir: &Path, name: &str) -> Result<StepRemova
     if let Some(after) = &after {
         let left: Vec<&str> = after.steps.iter().map(|s| s.name.as_str()).collect();
         if left == expected {
-            let model = before.steps[at].sql.as_deref();
-            let still_named = after.steps.iter().any(|s| s.sql.as_deref() == model);
+            let model = before.steps[at]
+                .sql
+                .as_deref()
+                .or(before.steps[at].check.as_deref());
+            let still_named = after
+                .steps
+                .iter()
+                .any(|s| s.sql.as_deref() == model || s.check.as_deref() == model);
             return Ok(StepRemoval::Removed {
                 left_behind: delete_model(dir, model.filter(|_| !still_named)),
             });

@@ -115,6 +115,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::window::SAVE_ROWS_CSV,
     crate::window::SHARE_PROTOCOL,
     crate::share_menu::SHARE,
+    crate::check_form::ADD_CHECK_VERB,
 ];
 
 /// The chart palette verbs that are the window's own and mean the same over a

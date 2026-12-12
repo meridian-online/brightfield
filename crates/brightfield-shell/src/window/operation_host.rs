@@ -247,6 +247,14 @@ pub(super) struct OperationHost {
     /// When a copy that is not current may next be tried: the frame after asks
     /// to be drawn again then, since a window nobody touches draws no frame.
     copy_due: std::cell::Cell<Option<std::time::Instant>>,
+    /// Live SQL preview evaluator for the open check form.
+    check_reads: Option<crate::check_form::CheckReads>,
+    /// Last check preview pushed to the grid: `(step_name, faded, answer_seq)`.
+    check_in_grid: Option<(String, bool, u64)>,
+    /// How many times the check preview answers have changed.
+    check_answers: u64,
+    /// What the canvas held when the check form opened: dropping it if the grid leaves.
+    check_began_over: Option<CanvasHolds>,
 }
 
 impl OperationHost {
@@ -261,6 +269,10 @@ impl OperationHost {
             picking: None,
             copies_tried: std::cell::RefCell::new(BTreeMap::new()),
             copy_due: std::cell::Cell::new(None),
+            check_reads: None,
+            check_in_grid: None,
+            check_answers: 0,
+            check_began_over: None,
         }
     }
 
@@ -269,14 +281,27 @@ impl OperationHost {
         self.picking.is_some()
     }
 
+    /// Clear check-form preview state and stop its worker without blocking.
+    pub(super) fn clear_check_state(&mut self) {
+        if let Some(reads) = &mut self.check_reads {
+            reads.stop();
+        }
+        self.check_reads = None;
+        self.check_in_grid = None;
+        self.check_began_over = None;
+    }
+
     /// Signal every preview worker under this host to stop without waiting, so
     /// teardown unblocks siblings waiting behind the shared preview gate.
     pub(super) fn stop_preview_workers(&mut self) {
         if let Some(reads) = &mut self.reads {
             reads.stop();
         }
-        if let Some(picking) = &self.picking {
+        if let Some(picking) = &mut self.picking {
             picking.columns.stop();
+        }
+        if let Some(check) = &mut self.check_reads {
+            check.stop();
         }
     }
 }
@@ -370,7 +395,9 @@ impl MeridianApp {
             ));
         }
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {
-            tables.push((step.name.clone(), None));
+            if !matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
+                tables.push((step.name.clone(), None));
+            }
         }
         // While the grid holds a table of a model, the Protocol's tables are the model's:
         // the ones the rail lists there, and so the ones the spine can offer an operation
@@ -544,9 +571,10 @@ impl MeridianApp {
             self.open_sources_browser(ctx);
             return matches!(self.overlay, Some(super::Overlay::SourcesBrowser(_)));
         }
-        // One operation is made at a time; starting another drops the first,
+        // One operation or check form is made at a time; starting another drops the first,
         // and an ask the spine has open for one.
         self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
         self.end_pick(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
@@ -905,7 +933,29 @@ impl MeridianApp {
         if !pressed {
             self.operation.said_now = false;
         }
-        if self.overlay.is_some() || self.charts.doc.making().is_none() {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.charts.doc.making_check().is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drop_check_form(ctx);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                self.keep_check_form(ctx);
+                return;
+            }
+            let singleline_focused = ctx.memory(|m| {
+                m.has_focus(crate::check_form::name_id())
+                    || m.has_focus(crate::check_form::risk_id())
+            });
+            if singleline_focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                self.keep_check_form(ctx);
+                return;
+            }
+            return;
+        }
+        if self.charts.doc.making().is_none() {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1046,6 +1096,7 @@ impl MeridianApp {
     /// keep an operation that asks for no value on its first answer.
     pub(super) fn operation_frame(&mut self, ctx: &egui::Context) {
         self.spine_pick_frame(ctx);
+        self.check_frame(ctx);
         // A grid copy that could not be written is tried again by a later frame, which is
         // asked for here: a window nobody touches draws none.
         if let Some(due) = self.operation.copy_due.take() {
@@ -1228,6 +1279,13 @@ impl MeridianApp {
 
     /// The step the grid shows a draft's page under, while it shows one.
     pub(super) fn making_grid_step(&self) -> Option<String> {
+        if self.charts.doc.making_check().is_some() {
+            return self
+                .operation
+                .check_in_grid
+                .as_ref()
+                .map(|(name, ..)| name.clone());
+        }
         self.charts.doc.making()?;
         self.operation
             .in_grid
@@ -1238,6 +1296,9 @@ impl MeridianApp {
     /// The SQL of the draft being made, for the Editor: the name it would be
     /// kept as and arc's model for the last edit that read.
     pub(super) fn making_sql(&self) -> Option<(String, String)> {
+        if let Some(making) = self.charts.doc.making_check() {
+            return Some((making.draft.name.clone(), making.draft.sql.clone()));
+        }
         self.charts.doc.making()?;
         let shown = self.operation.reads.as_ref()?.shown()?;
         Some((shown.name.clone(), shown.model.model.clone()))
@@ -1262,6 +1323,17 @@ impl MeridianApp {
         if let Some(picking) = self.spine_pick_status() {
             // The operation's own line: the pick is the first thing the operation asks.
             return Some(entry(picking, Tone::Neutral));
+        }
+        if let Some(making) = self.charts.doc.making_check() {
+            let (verdict, tone) = crate::check_form::verdict_line(
+                making.draft.severity,
+                making.answer.as_ref(),
+                making.refusal.as_deref(),
+            );
+            return Some(entry(
+                format!("check {} \u{b7} {verdict}", making.draft.name),
+                tone,
+            ));
         }
         let making = self.charts.doc.making()?;
         let reads = self.operation.reads.as_ref()?;
@@ -1976,6 +2048,305 @@ impl MeridianApp {
                 return true;
             };
             if reads.settled() {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The open `check:` step form, if any.
+    #[must_use]
+    pub fn making_check(&self) -> Option<&crate::check_form::MakingCheck> {
+        self.charts.doc.making_check()
+    }
+
+    /// Mutable access to the open `check:` step form, if any.
+    pub fn making_check_mut(&mut self) -> Option<&mut crate::check_form::MakingCheck> {
+        self.charts.doc.making_check_mut()
+    }
+
+    /// Every step and table name already taken in the Protocol and kept steps.
+    fn taken_step_names(&self) -> BTreeSet<String> {
+        let model = &self.protocol.doc.model;
+        let mut taken: BTreeSet<String> = model
+            .generated()
+            .map(|g| g.steps.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        taken.extend(model.step_names());
+        taken.extend(model.source().map(|s| s.name.clone()));
+        taken.extend(self.charts.doc.typed_steps().iter().map(|s| s.name.clone()));
+        taken
+    }
+
+    /// **Open the check form in the inspector's Operation section** for the
+    /// table in front in the grid. Answers whether it opened; when it could
+    /// not, [`Self::operation_said`] holds the unmet-need sentence.
+    pub fn start_check_form(&mut self, ctx: &egui::Context) -> bool {
+        self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
+        self.end_pick(ctx);
+
+        let cx = self.operation_context();
+        let situation = self.situation_of(&cx, None);
+        if let Some(verb) = brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == crate::check_form::ADD_CHECK_VERB)
+        {
+            if let Availability::Missing(why) = operation_ui::verb_availability(verb, &situation) {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        }
+        let Some(front) = cx.in_front.clone() else {
+            self.say_operation(
+                ctx,
+                "Add a check needs a table's rows in the grid.".to_string(),
+            );
+            return false;
+        };
+        let Some(source) = self.typed_source(None) else {
+            self.say_operation(
+                ctx,
+                "Add a check needs a Protocol to record into.".to_string(),
+            );
+            return false;
+        };
+        let mut names = vec![front.table.clone()];
+        if let Some(col) = &front.cursor_column {
+            names.push(col.clone());
+        }
+        let spelled = self.quoted_columns(&names);
+        let quote = |name: &str| {
+            spelled
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+        };
+        let table_sql = quote(&front.table);
+        let column_sql = front.cursor_column.as_deref().map(quote);
+        let taken = self.taken_step_names();
+        let draft = crate::check_form::CheckDraft::begin(
+            front.table.clone(),
+            table_sql,
+            front.cursor_column,
+            column_sql,
+            &taken,
+        );
+        let initial_sql = draft.sql.clone();
+        let initial_table = draft.table.clone();
+        let wake = ctx.clone();
+        let mut reads = crate::check_form::CheckReads::start_behind(
+            source,
+            vec![initial_table.clone()],
+            self.charts.doc.preview_hooks().clone(),
+            move || wake.request_repaint(),
+        );
+        reads.edit(&initial_table, &initial_sql);
+        self.operation.check_reads = Some(reads);
+        self.operation.check_in_grid = None;
+        self.operation.check_began_over = Some(self.canvas_holds().clone());
+        self.charts
+            .doc
+            .set_making_check(crate::check_form::MakingCheck {
+                draft,
+                answer: None,
+                refusal: None,
+                event: crate::check_form::CheckFormEvent::None,
+            });
+        self.open_rail_on_form();
+        ctx.request_repaint();
+        true
+    }
+
+    /// Close the check form without keeping a step and restore the grid and rail.
+    pub fn drop_check_form(&mut self, ctx: &egui::Context) {
+        if self.charts.doc.take_making_check().is_none() {
+            return;
+        }
+        self.operation.clear_check_state();
+        self.typed_in_grid = None;
+        self.restore_rail_after_ask();
+        ctx.request_repaint();
+    }
+
+    /// Validate and keep the open check form as an unsaved `check:` step.
+    /// Returns `true` if kept; otherwise leaves the form open with the reason
+    /// on the status band.
+    pub fn keep_check_form(&mut self, ctx: &egui::Context) -> bool {
+        let Some(making) = self.charts.doc.making_check().cloned() else {
+            return false;
+        };
+        if let Some(reads) = &mut self.operation.check_reads {
+            reads.edit(&making.draft.table, &making.draft.sql);
+            reads.poll();
+        }
+        let taken = self.taken_step_names();
+        if let Err(why) = making.draft.validate_fields(&taken) {
+            self.say_operation(ctx, why);
+            return false;
+        }
+        let Some(reads) = &self.operation.check_reads else {
+            return false;
+        };
+        let Some(answer) = reads.current().cloned() else {
+            let why = reads.refusal().map_or_else(
+                || "Still checking the query: try again once it finishes.".to_string(),
+                str::to_string,
+            );
+            self.say_operation(ctx, why);
+            return false;
+        };
+        if !self.charts.doc.views_are_steps() {
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("not-kept-on-a-join"),
+                    meridian_egui::Severity::Warning,
+                    "This check was not kept",
+                )
+                .body(super::NOT_KEPT_ON_A_JOIN_BODY),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        let reads_removed: Vec<String> = {
+            let model = &self.protocol.doc.model;
+            let read: Vec<String> = answer.reads.iter().map(|t| t.to_lowercase()).collect();
+            self.charts
+                .doc
+                .removing_steps()
+                .into_iter()
+                .filter(|step| model.tables_of_step(step).iter().any(|t| read.contains(t)))
+                .collect()
+        };
+        if !reads_removed.is_empty() {
+            let list = super::named_list(&reads_removed);
+            self.notifications.raise(
+                meridian_egui::Notification::new(
+                    meridian_egui::NotificationId::new("remove-step"),
+                    meridian_egui::Severity::Warning,
+                    "This check was not kept",
+                )
+                .body(format!(
+                    "It reads {list}, which is marked for removal. Put it back first."
+                )),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        let name = making.draft.name.trim().to_string();
+        let sql = making.draft.sql.trim().to_string();
+        let risk = making.draft.risk.trim().to_string();
+        let severity = making.draft.severity;
+        self.charts.doc.keep_typed(crate::typed_sql::TypedStep {
+            name: name.clone(),
+            statement: sql,
+            reads: answer.reads,
+            rows: None,
+            operation: None,
+            check: Some(crate::typed_sql::CheckStep { risk, severity }),
+        });
+        self.drop_check_form(ctx);
+        self.lay_out_typed_steps();
+        self.say_operation(
+            ctx,
+            format!("Kept check {name} \u{b7} Save (\u{2318}S) to record"),
+        );
+        true
+    }
+
+    /// Drive the open check form each frame: take form button events, drop if
+    /// the canvas moved away from its grid, send SQL edits, poll preview
+    /// answers, and push failing rows to the grid.
+    fn check_frame(&mut self, ctx: &egui::Context) {
+        let asked = self.charts.doc.making_check_mut().map(|making| {
+            std::mem::replace(&mut making.event, crate::check_form::CheckFormEvent::None)
+        });
+        match asked {
+            Some(crate::check_form::CheckFormEvent::Keep) => {
+                self.keep_check_form(ctx);
+                return;
+            }
+            Some(crate::check_form::CheckFormEvent::Cancel) => {
+                self.drop_check_form(ctx);
+                return;
+            }
+            _ => {}
+        }
+        if self.charts.doc.making_check().is_some() {
+            let moved = self.operation.check_began_over.as_ref() != Some(self.canvas_holds())
+                || self.graph_on_canvas()
+                || self.charts.doc.foot_asking().is_some();
+            if moved {
+                self.drop_check_form(ctx);
+                return;
+            }
+        }
+        let Some(making) = self.charts.doc.making_check().cloned() else {
+            self.operation.check_reads = None;
+            return;
+        };
+        if let Some(reads) = &mut self.operation.check_reads {
+            reads.edit(&making.draft.table, &making.draft.sql);
+            if reads.poll() {
+                self.operation.check_answers += 1;
+                let answer = reads.current().cloned();
+                let refusal = reads.refusal().map(str::to_string);
+                if let Some(making) = self.charts.doc.making_check_mut() {
+                    making.answer = answer;
+                    making.refusal = refusal;
+                }
+                ctx.request_repaint();
+            }
+            if let Some(shown) = reads.shown() {
+                let step_name = making.draft.name.clone();
+                let stamp = (
+                    step_name.clone(),
+                    reads.faded(),
+                    self.operation.check_answers,
+                );
+                if self.operation.check_in_grid.as_ref() != Some(&stamp) {
+                    let preview = crate::data_grid::GridPreview::of_draft(
+                        step_name.clone(),
+                        shown.page.clone(),
+                        shown.missing.clone(),
+                        reads.faded(),
+                    );
+                    self.charts.doc.show_typed_preview(preview);
+                    self.typed_in_grid = Some(format!("check {step_name}"));
+                    self.operation.check_in_grid = Some(stamp);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    /// Wait until the check form's preview worker settles on the latest SQL.
+    #[doc(hidden)]
+    pub fn finish_check_reads(&mut self, patience: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + patience;
+        loop {
+            if let Some(making) = self.charts.doc.making_check().cloned() {
+                if let Some(reads) = &mut self.operation.check_reads {
+                    reads.edit(&making.draft.table, &making.draft.sql);
+                    if reads.poll() {
+                        self.operation.check_answers += 1;
+                        let answer = reads.current().cloned();
+                        let refusal = reads.refusal().map(str::to_string);
+                        if let Some(m) = self.charts.doc.making_check_mut() {
+                            m.answer = answer;
+                            m.refusal = refusal;
+                        }
+                    }
+                    if reads.settled() {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            } else {
                 return true;
             }
             if std::time::Instant::now() >= until {

@@ -285,6 +285,11 @@ pub enum SeamKind {
         /// Model path as written in the manifest.
         model: String,
     },
+    /// A SQL check step returning failing rows.
+    Check {
+        /// Check query path as written in the manifest.
+        model: String,
+    },
     /// An opaque-by-design shell step.
     Command,
     /// A step with none of op/sql/command (renders like command).
@@ -410,7 +415,11 @@ pub fn load_model_sources(
         .steps
         .iter()
         .filter_map(|step| {
-            let model = step.sql.as_ref()?;
+            let model = step
+                .sql
+                .as_ref()
+                .or(step.check.as_ref())
+                .or(step.measure.as_ref())?;
             let path = manifest_dir.join(model);
             let source = std::fs::read_to_string(&path).map_err(|e| {
                 format!(
@@ -724,6 +733,14 @@ fn decode_step(
         SeamKind::Sql {
             model: model.clone(),
         }
+    } else if let Some(model) = &step.check {
+        SeamKind::Check {
+            model: model.clone(),
+        }
+    } else if let Some(model) = &step.measure {
+        SeamKind::Sql {
+            model: model.clone(),
+        }
     } else if step.command.is_some() {
         SeamKind::Command
     } else {
@@ -747,7 +764,7 @@ fn decode_step(
         });
 
     let (mut stmts, mut sql_error) = (Vec::new(), None);
-    if step.sql.is_some() {
+    if step.sql.is_some() || step.check.is_some() || step.measure.is_some() {
         match sources.get(&step.name) {
             Some(Ok(text)) => stmts = extract_statement_assets(text),
             Some(Err(e)) => sql_error = Some(e.clone()),
@@ -815,6 +832,10 @@ fn decode_step_from_reading(
         .or(step.measure.as_ref());
     let seam_kind = if let Some((name, version)) = op_parts {
         SeamKind::Op { name, version }
+    } else if let Some(model) = &step.check {
+        SeamKind::Check {
+            model: model.clone(),
+        }
     } else if let Some(model) = sql_model {
         SeamKind::Sql {
             model: model.clone(),
@@ -1570,7 +1591,7 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             let (class, detail) =
                 tagged(error).unwrap_or((Degradation::ModelUnavailable, error.as_str()));
             let model = match &ir.seam.kind {
-                SeamKind::Sql { model } => model.clone(),
+                SeamKind::Sql { model } | SeamKind::Check { model } => model.clone(),
                 _ => String::new(),
             };
             let chip = b.ensure_node(AssetNode {

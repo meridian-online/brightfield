@@ -89,6 +89,9 @@ pub enum PendingWork {
 /// <name>` for a statement, and `<long name> · <name>` for a step an operation
 /// made.
 pub(super) fn kept_words(step: &crate::typed_sql::TypedStep) -> String {
+    if step.check.is_some() {
+        return format!("check \u{b7} {}", step.name);
+    }
     match &step.operation {
         Some(request) => format!("{} \u{b7} {}", request.long_name, step.name),
         None => format!("SQL step \u{b7} {}", step.name),
@@ -136,6 +139,27 @@ impl ChartDoc {
     /// Stop making the operation, and answer what it was.
     pub(crate) fn take_making(&mut self) -> Option<Making> {
         self.making.take()
+    }
+
+    /// The `check:` step form currently open, if any.
+    #[must_use]
+    pub const fn making_check(&self) -> Option<&crate::check_form::MakingCheck> {
+        self.making_check.as_ref()
+    }
+
+    /// Mutable access to the open `check:` step form.
+    pub fn making_check_mut(&mut self) -> Option<&mut crate::check_form::MakingCheck> {
+        self.making_check.as_mut()
+    }
+
+    /// Open a `check:` step form on the document.
+    pub(crate) fn set_making_check(&mut self, making: crate::check_form::MakingCheck) {
+        self.making_check = Some(making);
+    }
+
+    /// Close the open `check:` step form and return it.
+    pub(crate) fn take_making_check(&mut self) -> Option<crate::check_form::MakingCheck> {
+        self.making_check.take()
     }
 
     /// What the Editor drew on the last frame it drew text: `None` before it

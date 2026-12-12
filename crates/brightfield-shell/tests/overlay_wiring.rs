@@ -1169,6 +1169,7 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "untrust-protocol" => untrust_reopens_restricted,
         "quit" => quit_closes,
         "show-stored-values" => stored_values_show,
+        "add-check" => add_check_opens_the_form,
         _ => return None,
     })
 }
@@ -1189,7 +1190,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        23,
+        24,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1204,6 +1205,18 @@ fn stored_values_show(verb: &str) {
     assert!(
         brightfield_shell::data_grid::showing_stored(&win.ctx),
         "{verb} did not turn the grid to its stored values"
+    );
+}
+
+fn add_check_opens_the_form(verb: &str) {
+    let mut win = scenes::data_file();
+    // Switch canvas to the grid so `add-check`'s `GridRows` need is met.
+    assert_eq!(choose_on_chart_palette(&mut win, "show-grid"), None);
+    assert!(win.app.making_check().is_none());
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.app.making_check().is_some(),
+        "{verb} did not open the check form in the inspector"
     );
 }
 

@@ -572,7 +572,10 @@ impl MeridianApp {
         if self.save_binding.is_some_and(|t| consume_token(ctx, t)) {
             // An operation being made is kept by Save whatever else is left to write, so it is
             // never refused for having nothing else to save.
-            if self.charts.doc.making().is_none() && self.refuse_key(ctx, SAVE_PROTOCOL) {
+            if self.charts.doc.making().is_none()
+                && self.charts.doc.making_check().is_none()
+                && self.refuse_key(ctx, SAVE_PROTOCOL)
+            {
                 return;
             }
             self.answered(SAVE_PROTOCOL);
@@ -873,6 +876,17 @@ impl MeridianApp {
         let mut bindings = self.grid_bindings.clone();
         bindings.sort_by_key(|(token, _)| !token.starts_with("shift-"));
         for (token, longname) in bindings {
+            // The check form's key opens the check form in the inspector.
+            if longname == crate::check_form::ADD_CHECK_VERB {
+                if self.took(ctx, token, longname) {
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+                    });
+                    self.start_check_form(ctx);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
             // An operation's key starts it, or says what it needs to start.
             if crate::operation_ui::by_verb(longname).is_some() {
                 if self.took(ctx, token, longname) {

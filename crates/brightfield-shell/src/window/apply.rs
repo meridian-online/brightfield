@@ -197,6 +197,10 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == OPEN_VERB => {
                     self.pick_requested = true;
                 }
+                // Opening the check form in the inspector's Operation section.
+                Request::Verb(verb) if verb.as_str() == crate::check_form::ADD_CHECK_VERB => {
+                    taken = self.start_check_form(ctx);
+                }
                 // An operation's verb is the window's: chosen from a palette or a menu, it starts
                 // the operation as its key does, or says what it needs. `open-sources-browser` is
                 // `read-file`'s, so it comes here too and opens the browser over the Protocol the
@@ -603,7 +607,7 @@ impl MeridianApp {
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
                 StepEffect::Operation(_) => Some(Err((step.name.clone(), generated.dir.clone()))),
-                StepEffect::Sql => None,
+                StepEffect::Sql | StepEffect::Check { .. } => None,
             }
         })();
         let (name, dir) = match found {

@@ -545,9 +545,13 @@ pub fn load_protocol_through_arc_with_typed(
     let mut manifest = crate::unknown_operator::load_manifest(dir).map_err(|e| e.to_string())?;
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     for step in typed {
-        manifest
-            .steps
-            .push(crate::one_step::typed_manifest_step(&step.name)?);
+        let manifest_step = match &step.check {
+            Some(check) => {
+                crate::one_step::check_manifest_step(&step.name, &check.risk, check.severity)?
+            }
+            None => crate::one_step::typed_manifest_step(&step.name)?,
+        };
+        manifest.steps.push(manifest_step);
         add_kept_step(&mut reading, step);
     }
     let graph_full = brightfield_protocol::build_graph_from_reading(&manifest, &reading);
@@ -570,10 +574,16 @@ pub fn load_protocol_through_arc_with_typed(
 /// it reads.
 fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_sql::TypedStep) {
     use arc::spec::{AssetReading, Declared, StatementReading, StepKind, StepReading};
+    let is_check = step.check.is_some();
     let table = step.name.to_lowercase();
     let mut reads: Vec<String> = step.reads.iter().map(|t| t.to_lowercase()).collect();
     reads.sort();
     reads.dedup();
+    let creates = if is_check {
+        Vec::new()
+    } else {
+        vec![table.clone()]
+    };
     // Before the hooks arc lists after the pipeline's steps, as a step of the
     // pipeline is.
     let at = reading
@@ -585,28 +595,32 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
         at,
         StepReading {
             name: step.name.clone(),
-            kind: StepKind::Sql,
+            kind: if is_check {
+                StepKind::Check
+            } else {
+                StepKind::Sql
+            },
             operator: None,
             statements: vec![StatementReading {
                 index: 1,
                 line: 1,
                 byte_range: None,
                 reads: reads.clone(),
-                creates: vec![table.clone()],
+                creates: creates.clone(),
                 changes: Vec::new(),
                 internal: Vec::new(),
                 read_by: "brightfield".to_string(),
                 unread: None,
             }],
             reads,
-            creates: vec![table.clone()],
+            creates,
             changes: Vec::new(),
             sources: Vec::new(),
             depends_on: Declared::Absent,
             produces: Declared::Absent,
         },
     );
-    if !reading.assets.iter().any(|a| a.name == table) {
+    if !is_check && !reading.assets.iter().any(|a| a.name == table) {
         reading.assets.push(AssetReading {
             name: table,
             kind: "table".to_string(),

@@ -1304,7 +1304,9 @@ impl MeridianApp {
             }
             // Another operation's step shows no field: the foot row writes a
             // condition or an order, and this step is neither.
-            StepEffect::Sql | StepEffect::Generated(_) => [String::new(), String::new()],
+            StepEffect::Sql | StepEffect::Generated(_) | StepEffect::Check { .. } => {
+                [String::new(), String::new()]
+            }
         };
         Some(crate::data_grid::PreviewRequest {
             step: step.name.clone(),

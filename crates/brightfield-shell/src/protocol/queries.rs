@@ -315,6 +315,12 @@ impl ProtocolModel {
         self.offers_views = offers;
     }
 
+    /// Every step name present in the Protocol's full graph.
+    #[must_use]
+    pub fn step_names(&self) -> Vec<String> {
+        self.graph_full.seams.keys().cloned().collect()
+    }
+
     /// **Every table and view of the Protocol**, for quick open: each node
     /// whose content is rows, in the outline's order, with its DuckDB name
     /// (the node's label) and the step that produces it.

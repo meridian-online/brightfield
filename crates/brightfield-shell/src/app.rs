@@ -368,6 +368,9 @@ pub struct ChartDoc {
     /// The operation being made, from its start until it is kept or dropped
     /// ([`Self::making`]).
     making: Option<Making>,
+    /// The `check:` step being made in the inspector's Operation section, from
+    /// its start until it is kept or dropped ([`Self::making_check`]).
+    making_check: Option<crate::check_form::MakingCheck>,
     /// What a column header's parts and the operations' in-place field did
     /// and drew ([`crate::operation_ui::header`]).
     pub(crate) header: crate::operation_ui::header::HeaderState,
@@ -790,6 +793,7 @@ impl ChartDoc {
             editor_drawn: None,
             editor_saved_notice: false,
             making: None,
+            making_check: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
@@ -901,6 +905,7 @@ impl ChartDoc {
             editor_drawn: None,
             editor_saved_notice: false,
             making: None,
+            making_check: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
