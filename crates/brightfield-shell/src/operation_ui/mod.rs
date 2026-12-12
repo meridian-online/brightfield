@@ -37,22 +37,31 @@ use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
 pub mod cast_column;
+pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
 pub mod fill_nulls;
 pub mod filter_rows;
+mod form;
 pub mod header;
 pub mod hide_column;
 pub mod join_tables;
 pub mod limit_rows;
+pub mod normalise_table;
 pub mod open;
+pub mod pivot_table;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
+pub mod rollup_rows;
 mod scan;
 pub mod sort_rows;
+pub mod split_table;
 pub mod summarise_rows;
+pub mod transpose_table;
+pub mod unpivot_table;
+pub mod window_column;
 
 pub use reads::DraftAnswer;
 
@@ -438,8 +447,13 @@ impl NameRule {
 /// A slot's reader: the operation's [`OperationUi`], or `None` until built.
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
+/// A slot for an operation arc holds whose window form is not built yet.
+fn unbuilt() -> Option<&'static OperationUi> {
+    None
+}
+
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 13] = [
+pub const OPERATIONS: [(&str, Slot); 51] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -449,10 +463,48 @@ pub const OPERATIONS: [(&str, Slot); 13] = [
     ("summarise-rows", summarise_rows::ui),
     ("dedupe-rows", dedupe_rows::ui),
     ("limit-rows", limit_rows::ui),
+    ("sample-rows", unbuilt),
+    ("number-rows", unbuilt),
+    ("fill-rows", unbuilt),
+    ("expand-rows", unbuilt),
+    ("patch-rows", unbuilt),
     ("fill-nulls", fill_nulls::ui),
     ("join-tables", join_tables::ui),
     ("append-rows", append_rows::ui),
+    ("join-positional", unbuilt),
+    ("set-operation", unbuilt),
+    ("compare-tables", unbuilt),
+    ("join-range", unbuilt),
+    ("join-fuzzy", unbuilt),
+    ("group-matches", unbuilt),
+    ("merge-tables", unbuilt),
+    ("pick-survivor", unbuilt),
     ("read-file", read_file::ui),
+    ("pivot-table", pivot_table::ui),
+    ("unpivot-table", unpivot_table::ui),
+    ("transpose-table", transpose_table::ui),
+    ("rollup-rows", rollup_rows::ui),
+    ("window-column", window_column::ui),
+    ("normalise-table", normalise_table::ui),
+    ("split-table", split_table::ui),
+    ("correlate-columns", correlate_columns::ui),
+    ("reorder-columns", unbuilt),
+    ("split-column", unbuilt),
+    ("promote-headers", unbuilt),
+    ("set-column-metadata", unbuilt),
+    ("encode-column", unbuilt),
+    ("scale-column", unbuilt),
+    ("map-schema", unbuilt),
+    ("cluster-values", unbuilt),
+    ("find-similar", unbuilt),
+    ("find-outliers", unbuilt),
+    ("find-itemsets", unbuilt),
+    ("evaluate-model", unbuilt),
+    ("build-features", unbuilt),
+    ("walk-graph", unbuilt),
+    ("fit-regression", unbuilt),
+    ("classify-neighbours", unbuilt),
+    ("resample-series", unbuilt),
 ];
 
 /// The built operation arc calls `long_name`.

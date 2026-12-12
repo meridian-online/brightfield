@@ -78,7 +78,7 @@ fn every_operation_arc_holds_has_one_slot() {
         .iter()
         .map(|(name, _)| (*name).to_string())
         .collect();
-    assert_eq!(slots.len(), 13, "no long name twice");
+    assert_eq!(slots.len(), OPERATIONS.len(), "no long name twice");
     assert_eq!(slots, listed);
     for (name, slot) in OPERATIONS {
         if let Some(ui) = slot() {
@@ -305,7 +305,16 @@ fn every_place_names_an_operation_by_its_title() {
     }
 
     // Header menu rows, inspector Column section, and inspector Operation section headings.
-    let mut win = OpWindow::on_copy_of("with_nulls.csv");
+    // Append a duplicate row so `dedupe-rows` keeps a step and opens its Operation form
+    // rather than stopping with "has no duplicate rows".
+    let mut win = OpWindow::on_copy_prepared("with_nulls.csv", |dir| {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("with_nulls.csv"))
+            .expect("the fixture's copy opens");
+        writeln!(file, "Alameda,28,1,1.5").expect("the duplicate row writes");
+    });
     win.cursor_on("house_age");
     win.header("house_age", HeaderPart::Menu, Gesture::Secondary);
     let menu_words: Vec<String> = win
@@ -389,7 +398,7 @@ fn every_place_names_an_operation_by_its_title() {
             win.settle();
         }
         // `dedupe-rows` keeps at once and then opens its form over its kept step.
-        if win.app.making().is_none() {
+        if ui.keeps == operation_ui::Keeps::AtOnce {
             win.settle_reads();
             win.settle();
         }

@@ -1,0 +1,472 @@
+//! Shared helpers for operation forms in the inspector's Operation section:
+//! column-list parsing and formatting (matching `arc`'s command-line list
+//! encoding), bounded column pickers, choice rows, text fields, and stepped
+//! whole-number fields.
+
+use brightfield_workbench::chrome;
+use egui::{Key, Modifiers};
+use meridian_design::{semantic, spacing};
+use meridian_egui::{list_row, ListRow, RowHeight};
+
+use super::{Begin, Draft, FormCx};
+use crate::protocol::ui_font;
+
+/// Maximum height of a scrollable column picker inside an operation form, so a
+/// wide table keeps the fields below it in reach at narrow viewports.
+pub(super) const COLUMN_LIST_MAX_HEIGHT: f32 = 132.0;
+
+/// Parse a `ValueShape::Columns` draft value as `arc`'s command line reads it:
+/// a JSON list of strings when it opens with `[` after leading whitespace, and
+/// otherwise comma-separated trimmed items with empties dropped.
+#[must_use]
+pub(super) fn parse_column_list(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') {
+        if let Ok(items) = serde_json::from_str::<Vec<String>>(trimmed) {
+            return items
+                .into_iter()
+                .filter(|item| !item.trim().is_empty())
+                .collect();
+        }
+    }
+    text.split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Format column names for a `ValueShape::Columns` draft value so `arc` reads
+/// the exact names back: a JSON list when any name holds a comma, starts with
+/// `[`, or has leading/trailing whitespace, and comma-separated otherwise.
+#[must_use]
+pub(super) fn format_column_list(columns: &[String]) -> String {
+    if columns.is_empty() {
+        return String::new();
+    }
+    let needs_json = columns.iter().any(|name| {
+        name.contains(',') || name.trim_start().starts_with('[') || name.trim() != name.as_str()
+    });
+    if needs_json {
+        serde_json::to_string(columns).unwrap_or_else(|_| columns.join(", "))
+    } else {
+        columns.join(", ")
+    }
+}
+
+/// Whether `list` holds `column`, compared without ASCII case as DuckDB folds
+/// identifiers.
+#[must_use]
+pub(super) fn list_contains(list: &[String], column: &str) -> bool {
+    list.iter().any(|item| item.eq_ignore_ascii_case(column))
+}
+
+/// Toggle `column` in a comma/JSON column list, preserving the order in which
+/// columns were picked (appending on add, removing on drop).
+#[must_use]
+pub(super) fn toggle_in_pick_order(list: &str, column: &str) -> String {
+    let mut items = parse_column_list(list);
+    if let Some(pos) = items.iter().position(|c| c.eq_ignore_ascii_case(column)) {
+        items.remove(pos);
+    } else {
+        items.push(column.to_string());
+    }
+    format_column_list(&items)
+}
+
+/// Toggle `column` in a comma/JSON column list, keeping table columns in
+/// `table_columns` order (and any non-table entry ahead of them).
+#[must_use]
+pub(super) fn toggle_in_table_order(list: &str, column: &str, table_columns: &[String]) -> String {
+    let items = parse_column_list(list);
+    let mut out: Vec<String> = items
+        .iter()
+        .filter(|item| !table_columns.iter().any(|c| c.eq_ignore_ascii_case(item)))
+        .cloned()
+        .collect();
+    for name in table_columns {
+        let held = list_contains(&items, name);
+        if held != name.eq_ignore_ascii_case(column) {
+            out.push(name.clone());
+        }
+    }
+    format_column_list(&out)
+}
+
+/// Remove `column` (case-insensitively) from a comma/JSON column list,
+/// preserving order.
+#[must_use]
+pub(super) fn remove_from_list(list: &str, column: &str) -> String {
+    let items: Vec<String> = parse_column_list(list)
+        .into_iter()
+        .filter(|item| !item.eq_ignore_ascii_case(column))
+        .collect();
+    format_column_list(&items)
+}
+
+/// Whether a DuckDB storage type string represents a numeric type that accepts
+/// arithmetic aggregates (`sum`, `avg`, `corr`, `covar_*`).
+#[must_use]
+pub(super) fn is_numeric_storage(storage: &str) -> bool {
+    let upper = storage.trim().to_ascii_uppercase();
+    let base = upper.split('(').next().unwrap_or_default().trim();
+    matches!(
+        base,
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "INT"
+            | "BIGINT"
+            | "HUGEINT"
+            | "UTINYINT"
+            | "USMALLINT"
+            | "UINTEGER"
+            | "UBIGINT"
+            | "UHUGEINT"
+            | "FLOAT"
+            | "REAL"
+            | "DOUBLE"
+            | "DECIMAL"
+            | "NUMERIC"
+    )
+}
+
+/// Whether `column` is known from `b.facts` to be stored as a number.
+#[must_use]
+pub(super) fn is_numeric_column(b: &Begin<'_>, column: &str) -> bool {
+    b.facts
+        .iter()
+        .find(|f| f.column.eq_ignore_ascii_case(column))
+        .is_some_and(|f| is_numeric_storage(&f.storage))
+}
+
+/// Return `base`, or `<base>_2`, `<base>_3`, … when `existing` already holds
+/// that name (compared without ASCII case).
+#[must_use]
+pub(super) fn free_column_name(base: &str, existing: &[String]) -> String {
+    if !list_contains(existing, base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|candidate| !list_contains(existing, candidate))
+        .unwrap_or_else(|| format!("{base}_2"))
+}
+
+/// Wrap an operation form body in a vertical scroll area that shrinks to its
+/// content height and scrolls when the viewport is narrower than the form.
+pub(super) fn scroll_form<R>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, true])
+        .show(ui, add_contents)
+        .inner
+}
+
+/// A muted section caption inside an operation form.
+pub(super) fn caption(ui: &mut egui::Ui, cx: &FormCx<'_>, text: &str) {
+    let sem = semantic(cx.mode.is_dark());
+    ui.label(
+        egui::RichText::new(text)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+}
+
+/// A muted helper note inside an operation form.
+pub(super) fn note(ui: &mut egui::Ui, cx: &FormCx<'_>, text: &str) {
+    let sem = semantic(cx.mode.is_dark());
+    ui.label(
+        egui::RichText::new(text)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.secondary)),
+    );
+}
+
+/// A full-width single-line text field bound to `draft.value(key)`, returning
+/// `Some(new_text)` when edited.
+pub(super) fn text_field(
+    ui: &mut egui::Ui,
+    draft: &Draft,
+    key: &str,
+    id: &str,
+    hint: &str,
+) -> Option<String> {
+    let mut text = draft.value(key).unwrap_or_default().to_string();
+    ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(egui::Id::new(id))
+            .font(ui_font())
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
+    )
+    .changed()
+    .then_some(text)
+}
+
+/// A wrapped row of selectable choices `(value, label)`. Returns the clicked
+/// value when it differs from `current`.
+pub(super) fn choice_row(
+    ui: &mut egui::Ui,
+    options: &[(&'static str, &str)],
+    current: &str,
+) -> Option<&'static str> {
+    let font = ui_font();
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        for &(value, label) in options {
+            let words = egui::RichText::new(label).font(font.clone());
+            if chrome::selectable_row(ui, current == value, words).clicked() && current != value {
+                chosen = Some(value);
+            }
+        }
+    });
+    chosen
+}
+
+/// A bounded scrollable multi-select list of columns. Returns the column name
+/// clicked this frame, if any.
+pub(super) fn column_checklist(
+    ui: &mut egui::Ui,
+    cx: &FormCx<'_>,
+    id_salt: &str,
+    columns: &[String],
+    selected: &[String],
+) -> Option<String> {
+    let sem = semantic(cx.mode.is_dark());
+    let primary = chrome::colour(sem.text.primary);
+    let mut clicked = None;
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(COLUMN_LIST_MAX_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for column in columns {
+                let on = list_contains(selected, column);
+                let row = list_row(ui, ListRow::new(RowHeight::Dense).selected(on), |ui, _| {
+                    ui.label(egui::RichText::new(column).font(ui_font()).color(primary));
+                });
+                if row.clicked() {
+                    clicked = Some(column.clone());
+                }
+            }
+        });
+    clicked
+}
+
+/// A bounded scrollable single-select list of columns, with an optional
+/// leading "none" choice. Returns `Some(picked)` when a different choice is
+/// clicked this frame.
+pub(super) fn column_single_select(
+    ui: &mut egui::Ui,
+    cx: &FormCx<'_>,
+    id_salt: &str,
+    columns: &[String],
+    current: Option<&str>,
+    none_label: Option<&str>,
+) -> Option<Option<String>> {
+    let sem = semantic(cx.mode.is_dark());
+    let primary = chrome::colour(sem.text.primary);
+    let secondary = chrome::colour(sem.text.secondary);
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(COLUMN_LIST_MAX_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if let Some(none_text) = none_label {
+                let is_none = current.is_none_or(|c| c.trim().is_empty());
+                let row = list_row(
+                    ui,
+                    ListRow::new(RowHeight::Dense).selected(is_none),
+                    |ui, _| {
+                        ui.label(
+                            egui::RichText::new(none_text)
+                                .font(ui_font())
+                                .color(secondary),
+                        );
+                    },
+                );
+                if row.clicked() && !is_none {
+                    picked = Some(None);
+                }
+            }
+            for column in columns {
+                let on = current.is_some_and(|c| c.eq_ignore_ascii_case(column));
+                let row = list_row(ui, ListRow::new(RowHeight::Dense).selected(on), |ui, _| {
+                    ui.label(egui::RichText::new(column).font(ui_font()).color(primary));
+                });
+                if row.clicked() && !on {
+                    picked = Some(Some(column.clone()));
+                }
+            }
+        });
+    picked
+}
+
+/// Read Up/Down (step 1) and Shift+Up/Down (step 10) for a focused whole-number
+/// field. Shift is checked first so egui's unshifted match does not eat it.
+pub(super) fn int_step_input(ui: &egui::Ui) -> i64 {
+    ui.input_mut(|i| {
+        [
+            (Modifiers::SHIFT, Key::ArrowUp, 10),
+            (Modifiers::SHIFT, Key::ArrowDown, -10),
+            (Modifiers::NONE, Key::ArrowUp, 1),
+            (Modifiers::NONE, Key::ArrowDown, -1),
+        ]
+        .into_iter()
+        .filter(|(modifiers, key, _)| i.consume_key(*modifiers, *key))
+        .map(|(.., by)| by)
+        .sum()
+    })
+}
+
+/// Step a whole-number text value by `by`, clamped to `min..=max`. Returns
+/// `None` when `text` is not a valid integer, leaving invalid text as typed.
+#[must_use]
+pub(super) fn step_int(text: &str, by: i64, min: i64, max: i64) -> Option<String> {
+    let now: i64 = text.trim().parse().ok()?;
+    Some(now.saturating_add(by).clamp(min, max).to_string())
+}
+
+/// Specification of a narrow stepped whole-number field drawn by
+/// [`stepped_int_field`].
+pub(super) struct SteppedIntField<'a> {
+    pub(super) key: &'a str,
+    pub(super) id: &'a str,
+    pub(super) prefix: &'a str,
+    pub(super) suffix: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) bounds: (i64, i64),
+}
+
+/// Draw a narrow whole-number field with `prefix` and `suffix` labels,
+/// supporting Up/Down (±1) and Shift+Up/Down (±10) clamped to `bounds`.
+/// Returns `Some(new_text)` when the value changed.
+pub(super) fn stepped_int_field(
+    ui: &mut egui::Ui,
+    cx: &FormCx<'_>,
+    draft: &Draft,
+    spec: &SteppedIntField<'_>,
+) -> Option<String> {
+    let sem = semantic(cx.mode.is_dark());
+    let font = ui_font();
+    let primary = chrome::colour(sem.text.primary);
+    let secondary = chrome::colour(sem.text.secondary);
+    let field_id = egui::Id::new(spec.id);
+    let mut text = draft.value(spec.key).unwrap_or_default().to_string();
+    if ui.memory(|m| m.has_focus(field_id)) {
+        let by = int_step_input(ui);
+        if by != 0 {
+            if let Some(next) = step_int(&text, by, spec.bounds.0, spec.bounds.1) {
+                text = next;
+            }
+        }
+    }
+    ui.horizontal(|ui| {
+        if !spec.prefix.is_empty() {
+            ui.label(
+                egui::RichText::new(spec.prefix)
+                    .font(font.clone())
+                    .color(secondary),
+            );
+        }
+        egui::TextEdit::singleline(&mut text)
+            .id(field_id)
+            .font(font.clone())
+            .text_color(primary)
+            .hint_text(spec.hint)
+            .desired_width(spacing::SPACE_4 * 4.5)
+            .show(ui);
+        if !spec.suffix.is_empty() {
+            ui.label(egui::RichText::new(spec.suffix).font(font).color(secondary));
+        }
+    });
+    (draft.value(spec.key).unwrap_or_default() != text.as_str()).then_some(text)
+}
+
+#[cfg(test)]
+pub(super) fn test_fact(column: &str, storage: &str) -> crate::one_step::ColumnFacts {
+    crate::one_step::ColumnFacts {
+        column: column.to_string(),
+        label: None,
+        leaf: storage.to_string(),
+        storage: storage.to_string(),
+        tile: None,
+        because: String::new(),
+        paired: None,
+        coordinate: false,
+        rows: 10,
+        nulls: 0,
+        invalid: 0,
+        min: None,
+        max: None,
+        moments: None,
+        title: None,
+        icon: None,
+        representation: crate::representation::Representation::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cols(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_string()).collect()
+    }
+
+    #[test]
+    fn column_list_round_trips_plain_and_comma_names() {
+        let plain = cols(&["region", "product"]);
+        let formatted = format_column_list(&plain);
+        assert_eq!(formatted, "region, product");
+        assert_eq!(parse_column_list(&formatted), plain);
+
+        let with_comma = cols(&["price, usd", "region"]);
+        let formatted = format_column_list(&with_comma);
+        assert!(formatted.starts_with('['), "{formatted}");
+        assert_eq!(parse_column_list(&formatted), with_comma);
+
+        let with_bracket = cols(&["[raw]", "a"]);
+        let formatted = format_column_list(&with_bracket);
+        assert!(formatted.starts_with('['), "{formatted}");
+        assert_eq!(parse_column_list(&formatted), with_bracket);
+    }
+
+    #[test]
+    fn toggling_preserves_order_and_matches_case_insensitively() {
+        let list = toggle_in_pick_order("region", "product");
+        assert_eq!(list, "region, product");
+        assert_eq!(toggle_in_pick_order(&list, "REGION"), "product");
+        assert_eq!(remove_from_list("a, b, c", "B"), "a, c");
+
+        let table = cols(&["city", "house_age", "rooms"]);
+        let list = toggle_in_table_order("rooms", "city", &table);
+        assert_eq!(list, "city, rooms");
+        assert_eq!(toggle_in_table_order(&list, "CITY", &table), "rooms");
+    }
+
+    #[test]
+    fn free_column_name_avoids_case_insensitive_clashes() {
+        let existing = cols(&["Name", "value", "name_2"]);
+        assert_eq!(free_column_name("name", &existing), "name_3");
+        assert_eq!(free_column_name("value", &existing), "value_2");
+        assert_eq!(free_column_name("split", &existing), "split");
+    }
+
+    #[test]
+    fn step_int_clamps_to_bounds_and_ignores_non_numbers() {
+        assert_eq!(step_int("3", 1, 1, 1000).as_deref(), Some("4"));
+        assert_eq!(step_int("3", -10, 1, 1000).as_deref(), Some("1"));
+        assert_eq!(step_int("995", 10, 1, 1000).as_deref(), Some("1000"));
+        assert_eq!(step_int("abc", 1, 1, 1000), None);
+    }
+}

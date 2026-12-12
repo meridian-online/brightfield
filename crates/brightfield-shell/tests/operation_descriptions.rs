@@ -12,7 +12,7 @@ use brightfield_shell::operation::{
     self, OperationDescription, Parameter, SqlKind, StepRequest, ValueShape,
 };
 
-/// The 13 operations a window offers, by arc's long names.
+/// The original 13 operations whose parameter shapes are enumerated below.
 const LONG_NAMES: [&str; 13] = [
     "filter-rows",
     "sort-rows",
@@ -131,10 +131,13 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 fn every_operation_arc_lists_is_described() {
     let mut listed = operation::list_operations(&runner()).expect("arc lists its operations");
     listed.sort();
-    let mut want: Vec<String> = LONG_NAMES.iter().map(|n| (*n).to_string()).collect();
+    let mut want: Vec<String> = brightfield_shell::operation_ui::OPERATIONS
+        .iter()
+        .map(|(n, _)| (*n).to_string())
+        .collect();
     want.sort();
     assert_eq!(listed, want);
-    for name in LONG_NAMES {
+    for (name, _) in brightfield_shell::operation_ui::OPERATIONS {
         let d = described(name);
         assert_eq!(d.long_name, name);
         assert!(!d.summary.is_empty(), "{name} has a summary");
@@ -201,7 +204,16 @@ fn each_value_has_the_shape_arc_gives_it() {
                 minimum: Some(0),
                 maximum: Some(i64::MAX),
             },
-            true,
+            false,
+        ),
+        (
+            "limit-rows",
+            "offset",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
         ),
         ("limit-rows", "order_by", Sql(Order), false),
         ("summarise-rows", "aggregates", Sql(SelectList), true),
@@ -239,6 +251,81 @@ fn each_value_has_the_shape_arc_gives_it() {
     );
     assert!(!kind.required);
     assert!(described("append-rows").parameters.is_empty());
+
+    // Parameter shapes for the 8 table-shaping and correlation operations.
+    let table_ops = [
+        ("pivot-table", "on", Columns, true),
+        ("pivot-table", "values", Sql(SelectList), true),
+        ("pivot-table", "group_by", Columns, false),
+        ("unpivot-table", "columns", Columns, true),
+        ("unpivot-table", "name_column", Column, false),
+        ("unpivot-table", "value_column", Column, false),
+        ("transpose-table", "header_column", Column, false),
+        ("transpose-table", "columns", Columns, false),
+        ("transpose-table", "name_column", Column, false),
+        ("transpose-table", "value_type", Sql(Type), false),
+        ("rollup-rows", "aggregates", Sql(SelectList), true),
+        ("rollup-rows", "group_by", Columns, true),
+        ("rollup-rows", "sets", Text, false),
+        ("rollup-rows", "grouping_column", Column, false),
+        ("window-column", "column", Column, true),
+        ("window-column", "expression", Sql(Expression), true),
+        ("window-column", "partition_by", Sql(Partition), false),
+        ("window-column", "order_by", Sql(Order), false),
+        ("window-column", "frame", Text, false),
+        ("normalise-table", "group_by", Columns, true),
+        ("normalise-table", "value", Column, true),
+        (
+            "normalise-table",
+            "count",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(1000),
+            },
+            true,
+        ),
+        ("normalise-table", "order_by", Sql(Order), false),
+        ("normalise-table", "prefix", Text, false),
+        ("split-table", "column", Column, false),
+        ("split-table", "value", Sql(Expression), false),
+        (
+            "split-table",
+            "size",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        (
+            "split-table",
+            "parts",
+            Integer {
+                minimum: Some(2),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        (
+            "split-table",
+            "part",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("split-table", "condition", Sql(Condition), false),
+        ("split-table", "order_by", Sql(Order), false),
+        ("split-table", "split_column", Column, false),
+        ("correlate-columns", "columns", Columns, true),
+    ];
+    for (long_name, key, shape, required) in table_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
 }
 
 #[test]

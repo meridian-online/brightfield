@@ -190,14 +190,16 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // The grid's cursor keys: the home row, beside the arrows below.
         "h" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::H)),
         "j" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)),
-        "k" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K)),
+        "k" => ctx.input_mut(|i| consume_unshifted(i, Key::K)),
+        "shift-k" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::K)),
         "l" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)),
         // The grid's two keys that open a field of the row at its foot, plus
         // Shift+W to keep a brushed condition as `where`. Bare `w` refuses a
         // held Shift so Shift+W never opens the cursor cell's filter instead.
         "w" => ctx.input_mut(|i| consume_unshifted(i, Key::W)),
         "shift-w" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::W)),
-        "o" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::O)),
+        "o" => ctx.input_mut(|i| consume_unshifted(i, Key::O)),
+        "shift-o" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::O)),
         "left" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)),
         "right" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)),
         "up" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)),
@@ -237,8 +239,13 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // The grid's keys that start an operation.
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),
+        "shift-g" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::G)),
         "shift-u" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)),
         "shift-l" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::L)),
+        "shift-m" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::M)),
+        "shift-n" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::N)),
+        "shift-p" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::P)),
+        "shift-s" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::S)),
         // egui 0.35 has no key for `&`, so it is read from the text the keystroke makes,
         // whichever key a layout puts it on.
         "&" => ctx.input_mut(|i| {
