@@ -1542,7 +1542,7 @@ fn warm_page_of(
 }
 
 /// Checked SQL produced by [`validate_local_file_model`]: executing `sql`
-/// directly ensures stripped comment headers are never handed to DuckDB.
+/// directly omits stripped comment headers when handing SQL to DuckDB.
 struct ValidatedLocalModel {
     sql: String,
     reader_arg: Option<String>,
