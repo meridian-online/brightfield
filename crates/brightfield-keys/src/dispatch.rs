@@ -249,6 +249,8 @@ mod tests {
             ("-", "hide-column"),
             // And its zoom-in key derives a column from the cursor's.
             ("=", "derive-column"),
+            // And its axis-lock key builds model features in the grid.
+            ("x", "build-features"),
         ] {
             assert_eq!(
                 t.resolves(keys, DispatchContext::GridFocused),
@@ -261,13 +263,11 @@ mod tests {
             vec!["pan-left"]
         );
         assert!(t.resolves("l", DispatchContext::CanvasFocused).is_empty());
-        // And the axis-lock and reset keys resolve to nothing there.
-        for keys in ["x", "0"] {
-            assert!(
-                t.resolves(keys, DispatchContext::GridFocused).is_empty(),
-                "`{keys}` resolves with the grid focused"
-            );
-        }
+        // And the reset key resolves to nothing there.
+        assert!(
+            t.resolves("0", DispatchContext::GridFocused).is_empty(),
+            "`0` resolves with the grid focused"
+        );
     }
 
     #[test]

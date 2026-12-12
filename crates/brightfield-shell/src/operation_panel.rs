@@ -257,6 +257,7 @@ impl Item<ChartDoc> for OperationPane {
                     let form_cx = crate::operation_ui::FormCx {
                         begin,
                         answer: answer.as_ref(),
+                        other_tables: &with.other_tables,
                         mode: cx.mode,
                     };
                     if let Some(patch) = making.patch.as_mut() {

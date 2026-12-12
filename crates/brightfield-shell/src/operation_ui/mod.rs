@@ -36,17 +36,24 @@ use crate::one_step::ColumnFacts;
 use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
+pub mod build_features;
 pub mod cast_column;
+pub mod classify_neighbours;
 pub mod cluster_values;
 pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
 pub mod encode_column;
+pub mod evaluate_model;
 pub mod expand_rows;
 pub mod fill_nulls;
 pub mod fill_rows;
 pub mod filter_rows;
+pub mod find_itemsets;
+pub mod find_outliers;
+pub mod find_similar;
+pub mod fit_regression;
 mod form;
 pub mod header;
 pub mod hide_column;
@@ -63,6 +70,7 @@ pub mod read_file;
 pub mod reads;
 pub mod rename_column;
 pub mod reorder_columns;
+pub mod resample_series;
 pub mod rollup_rows;
 pub mod sample_rows;
 pub mod scale_column;
@@ -74,6 +82,7 @@ pub mod split_table;
 pub mod summarise_rows;
 pub mod transpose_table;
 pub mod unpivot_table;
+pub mod walk_graph;
 pub mod window_column;
 
 pub use reads::DraftAnswer;
@@ -324,6 +333,9 @@ pub struct BegunWith {
     /// The Protocol's model of its tables' relationships, when it has one and
     /// the operation started from the spine.
     pub model: Option<Model>,
+    /// Other tables in the Protocol (excluding the table in front), each with
+    /// its known columns when available, for forms with optional table roles.
+    pub other_tables: Vec<(String, Vec<String>)>,
 }
 
 /// FineType's vendored transforms, read once for the process.
@@ -368,6 +380,8 @@ pub struct FormCx<'a> {
     pub begin: &'a Begin<'a>,
     /// The answer to the draft as it stands, when one has come.
     pub answer: Option<&'a DraftAnswer>,
+    /// Other tables in the Protocol, each with its known columns when available.
+    pub other_tables: &'a [(String, Vec<String>)],
     /// The theme's mode.
     pub mode: crate::design::Mode,
 }
@@ -552,15 +566,15 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("scale-column", scale_column::ui),
     ("map-schema", map_schema::ui),
     ("cluster-values", cluster_values::ui),
-    ("find-similar", unbuilt),
-    ("find-outliers", unbuilt),
-    ("find-itemsets", unbuilt),
-    ("evaluate-model", unbuilt),
-    ("build-features", unbuilt),
-    ("walk-graph", unbuilt),
-    ("fit-regression", unbuilt),
-    ("classify-neighbours", unbuilt),
-    ("resample-series", unbuilt),
+    ("find-similar", find_similar::ui),
+    ("find-outliers", find_outliers::ui),
+    ("find-itemsets", find_itemsets::ui),
+    ("evaluate-model", evaluate_model::ui),
+    ("build-features", build_features::ui),
+    ("walk-graph", walk_graph::ui),
+    ("fit-regression", fit_regression::ui),
+    ("classify-neighbours", classify_neighbours::ui),
+    ("resample-series", resample_series::ui),
 ];
 
 /// The built operation arc calls `long_name`.

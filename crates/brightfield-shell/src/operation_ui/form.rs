@@ -143,6 +143,56 @@ pub(super) fn is_numeric_column(b: &Begin<'_>, column: &str) -> bool {
         .is_some_and(|f| is_numeric_storage(&f.storage))
 }
 
+/// Whether a DuckDB storage type string represents a date or timestamp type
+/// accepted by `time_bucket` and `generate_series`.
+#[must_use]
+pub(super) fn is_temporal_storage(storage: &str) -> bool {
+    let upper = storage.trim().to_ascii_uppercase();
+    let base = upper.split('(').next().unwrap_or_default().trim();
+    matches!(
+        base,
+        "DATE"
+            | "TIMESTAMP"
+            | "TIMESTAMPTZ"
+            | "TIMESTAMP WITH TIME ZONE"
+            | "TIMESTAMP_S"
+            | "TIMESTAMP_MS"
+            | "TIMESTAMP_NS"
+            | "DATETIME"
+    )
+}
+
+/// Whether `column` is known from `b.facts` to be stored as a DuckDB date or
+/// timestamp (`DATE`, `TIMESTAMP*`) that `time_bucket` and `generate_series`
+/// accept.
+#[must_use]
+pub(super) fn is_temporal_column(b: &Begin<'_>, column: &str) -> bool {
+    b.facts
+        .iter()
+        .find(|f| f.column.eq_ignore_ascii_case(column))
+        .is_some_and(|f| is_temporal_storage(&f.storage))
+}
+
+/// A labelled boolean toggle inside an operation form. Returns `Some(new_val)`
+/// when clicked.
+pub(super) fn bool_toggle(
+    ui: &mut egui::Ui,
+    cx: &FormCx<'_>,
+    label: &str,
+    current: bool,
+) -> Option<bool> {
+    let sem = semantic(cx.mode.is_dark());
+    let mut on = current;
+    let text = egui::RichText::new(label)
+        .font(ui_font())
+        .color(chrome::colour(sem.text.primary));
+    if ui.checkbox(&mut on, text).changed() {
+        Some(on)
+    } else {
+        None
+    }
+}
+
 /// Return `base`, or `<base>_2`, `<base>_3`, … when `existing` already holds
 /// that name (compared without ASCII case).
 #[must_use]
@@ -481,5 +531,15 @@ mod tests {
         assert_eq!(step_int("3", -10, 1, 1000).as_deref(), Some("1"));
         assert_eq!(step_int("995", 10, 1, 1000).as_deref(), Some("1000"));
         assert_eq!(step_int("abc", 1, 1, 1000), None);
+    }
+
+    #[test]
+    fn temporal_storage_matches_dates_and_timestamps_only() {
+        assert!(is_temporal_storage("DATE"));
+        assert!(is_temporal_storage("TIMESTAMP"));
+        assert!(is_temporal_storage("TIMESTAMP WITH TIME ZONE"));
+        assert!(is_temporal_storage("timestamp_ms"));
+        assert!(!is_temporal_storage("BIGINT"));
+        assert!(!is_temporal_storage("VARCHAR"));
     }
 }
