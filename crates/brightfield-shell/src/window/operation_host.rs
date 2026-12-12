@@ -264,7 +264,10 @@ pub(super) struct OperationHost {
     /// pending `patch-rows` cell edit and asked the worker to refresh; completes
     /// `keep_making` once the read answers at that same revision, and disarms if
     /// another edit changes `revision` in the meantime.
-    pending_patch_keep: Option<u64>,
+    pub(super) pending_patch_keep: Option<u64>,
+    /// Whether `save_everything` (Cmd+S) triggered `pending_patch_keep` and
+    /// should finish saving the Protocol once the deferred keep succeeds.
+    pub(super) pending_patch_save: bool,
     /// Whether the latest `DraftReads` request carried `patch-rows`'s
     /// full-table key-uniqueness guard in `PatchMode::Grid`.
     patch_guard_sent: bool,
@@ -291,6 +294,7 @@ impl OperationHost {
             check_began_over: None,
             patch_reads_tables: Vec::new(),
             pending_patch_keep: None,
+            pending_patch_save: false,
             patch_guard_sent: false,
             patch_sent_insert_ids: Vec::new(),
         }
@@ -305,6 +309,7 @@ impl OperationHost {
     pub(super) fn clear_patch_state(&mut self) {
         self.patch_reads_tables.clear();
         self.pending_patch_keep = None;
+        self.pending_patch_save = false;
         self.patch_guard_sent = false;
         self.patch_sent_insert_ids.clear();
     }
@@ -1557,12 +1562,18 @@ impl MeridianApp {
                 .map(|p| p.revision);
             if current_rev != Some(armed_rev) {
                 self.operation.pending_patch_keep = None;
+                self.operation.pending_patch_save = false;
             } else if current.is_some() {
+                let pending_save = self.operation.pending_patch_save;
                 self.operation.pending_patch_keep = None;
-                self.keep_making(ctx);
+                self.operation.pending_patch_save = false;
+                if self.keep_making(ctx) && pending_save {
+                    self.save_everything(ctx);
+                }
                 return;
             } else if refusal.is_some() {
                 self.operation.pending_patch_keep = None;
+                self.operation.pending_patch_save = false;
             }
         }
         // A correction of a step kept at once is kept on Enter, from its form.
@@ -2719,7 +2730,7 @@ impl MeridianApp {
     /// Keep edits button). When a pending edit changes `patch.revision`, sends
     /// the updated draft to the worker and arms `pending_patch_keep` so Keep
     /// completes once the preview answers.
-    fn commit_pending_patch_and_keep(&mut self, ctx: &egui::Context) {
+    pub(super) fn commit_pending_patch_and_keep(&mut self, ctx: &egui::Context) {
         let Some((cols, has_inline, has_pending_insert)) = self.charts.doc.making().and_then(|m| {
             m.patch.as_ref().map(|p| {
                 let pending_insert = p.mode == operation_ui::patch_rows::PatchMode::Grid

@@ -620,14 +620,10 @@ impl PatchState {
     }
 
     /// Whether the discard confirmation prompt itself is currently active and
-    /// visible (not replaced by an error or refusal notice).
+    /// visible (not cleared or replaced via `set_notice`/`clear_notice`).
     #[must_use]
-    pub fn discard_prompt_active(&self) -> bool {
-        self.confirm_discard
-            && self
-                .notice
-                .as_deref()
-                .is_some_and(|n| n.contains("discard") && n.contains("staged edit"))
+    pub const fn discard_prompt_active(&self) -> bool {
+        self.confirm_discard && self.notice.is_some()
     }
 
     /// Ordered `insert_id` values of staged `Insert` rows in `self.edits`.

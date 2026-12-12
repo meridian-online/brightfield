@@ -155,7 +155,17 @@ impl MeridianApp {
         // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
         // and the rest is saved.
         if self.charts.doc.making().is_some() {
-            self.keep_making(ctx);
+            if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+                self.commit_pending_patch_and_keep(ctx);
+                if self.charts.doc.making().is_some() {
+                    if self.operation.pending_patch_keep.is_some() {
+                        self.operation.pending_patch_save = true;
+                    }
+                    return;
+                }
+            } else {
+                self.keep_making(ctx);
+            }
         }
         if self.charts.doc.making_check().is_some() {
             self.keep_check_form(ctx);

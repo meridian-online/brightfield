@@ -1504,4 +1504,88 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
         }),
         "editing a staged Insert while preview read is in flight must not create a base-row edit: {edits2:?}"
     );
+
+    // 7. Cmd+S (save_everything) while `+ Insert row` holds unadded values
+    // must keep the session open and preserve the typed new row instead of
+    // saving without it.
+    win2.click_text("+ Insert row");
+    win2.settle();
+    for (col, val) in [("id", "11"), ("a", "unadded_a")] {
+        win2.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win2.run(Vec::new());
+        win2.type_text(val);
+    }
+    win2.key_with(egui::Key::S, egui::Modifiers::COMMAND);
+    win2.settle();
+    assert!(
+        win2.making().is_some(),
+        "Cmd+S with unadded new-row fields must keep the session open"
+    );
+    assert!(
+        win2.said()
+            .is_some_and(|s| s.contains("Add or cancel the new row first")),
+        "expected pending-insert notice on Cmd+S: {:?}",
+        win2.said()
+    );
+    win2.click_text("Cancel");
+    win2.settle();
+
+    // 8. Cmd+S while an inline cell edit holds uncommitted text must commit
+    // that typed value, keep the patch once the preview answers, and save the
+    // Parquet patch file with the typed value included.
+    double_click_cell_text(&mut win2, "b1");
+    replace_focused_text(&mut win2, "b1_saved_via_cmd_s");
+    win2.key_with(egui::Key::S, egui::Modifiers::COMMAND);
+    win2.settle_reads();
+    win2.settle();
+    assert!(
+        win2.making().is_none(),
+        "Cmd+S with pending inline edit must commit, keep, and save once reads settle: {:?}",
+        win2.said()
+    );
+    assert!(
+        win2.kept().is_empty(),
+        "kept step must be recorded by Cmd+S"
+    );
+    let patch_file = win2.dir().join("patches/with_nulls_patch.parquet");
+    assert!(
+        patch_file.is_file(),
+        "Cmd+S must write patches Parquet file"
+    );
+
+    let run_out = arc_with_args(&runner(), win2.dir(), &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run failed after Cmd+S with inline edit:\nstdout: {}\nstderr: {}",
+        run_out.stdout, run_out.stderr
+    );
+    // Confirm the saved Parquet file holds `b1_saved_via_cmd_s`.
+    let batches = brightfield_engine::preview_first_page(
+        &patch_file,
+        brightfield_engine::FileReader::Parquet,
+        "patch_cmd_s_check",
+        &[],
+        20,
+    )
+    .expect("read saved patch parquet");
+    let mut found_cmd_s_val = false;
+    for batch in batches {
+        if let Ok(idx) = batch.schema().index_of("b") {
+            let col = batch.column(idx);
+            let opts = arrow::util::display::FormatOptions::default();
+            let fmt = arrow::util::display::ArrayFormatter::try_new(col.as_ref(), &opts)
+                .expect("formatter");
+            for r in 0..batch.num_rows() {
+                if fmt.value(r).to_string() == "b1_saved_via_cmd_s" {
+                    found_cmd_s_val = true;
+                }
+            }
+        }
+    }
+    assert!(
+        found_cmd_s_val,
+        "saved Parquet patch file must contain the inline edit typed before Cmd+S"
+    );
 }
