@@ -199,8 +199,12 @@ fn set_vector(draft: &mut Draft, on: bool) {
 
 /// Select or clear the optional `other` candidate table. Clearing `other`
 /// clears `other_id_column` and `other_columns`, which arc refuses without
-/// `other` (`selecting_and_clearing_other_table_syncs_other_columns`).
-fn set_other_table(draft: &mut Draft, other: Option<(&str, &[String])>) {
+/// `other`. When `other`'s columns are known, maps base features by matching
+/// name first and fills any remaining slots only from unused non-ID candidate
+/// columns (excluding columns known from `b.facts` to be non-numeric); when
+/// not enough non-ID candidate columns exist, leaves `other_columns` empty for
+/// the analyst to pick (`selecting_and_clearing_other_table_syncs_other_columns`).
+fn set_other_table(draft: &mut Draft, other: Option<(&str, &[String])>, b: &Begin<'_>) {
     draft.reads.retain(|(role, _)| role != "other");
     match other {
         None => {
@@ -214,22 +218,69 @@ fn set_other_table(draft: &mut Draft, other: Option<(&str, &[String])>) {
             if their_cols.is_empty() {
                 draft.set("other_id_column", String::new());
                 draft.set("other_columns", String::new());
-            } else {
-                let has_id = their_cols.iter().any(|c| c.eq_ignore_ascii_case(id_col));
-                if has_id {
+                return;
+            }
+            let effective_other_id =
+                if let Some(exact) = their_cols.iter().find(|c| c.eq_ignore_ascii_case(id_col)) {
                     draft.set("other_id_column", String::new());
+                    exact.clone()
                 } else {
-                    draft.set("other_id_column", their_cols[0].clone());
+                    let chosen_id = their_cols
+                        .iter()
+                        .find(|c| looks_like_id(c))
+                        .unwrap_or(&their_cols[0])
+                        .clone();
+                    draft.set("other_id_column", chosen_id.clone());
+                    chosen_id
+                };
+            let all_present = cols
+                .iter()
+                .all(|c| their_cols.iter().any(|t| t.eq_ignore_ascii_case(c)));
+            if all_present {
+                draft.set("other_columns", String::new());
+                return;
+            }
+            // Map each base feature to the same-named candidate column where
+            // present (excluding the chosen candidate ID column), then fill
+            // unmatched slots from remaining non-ID candidate columns
+            // (excluding columns known from `b.facts` to be non-numeric).
+            let mut mapped: Vec<Option<String>> = vec![None; cols.len()];
+            let mut used: Vec<String> = vec![effective_other_id.clone()];
+            for (idx, base_col) in cols.iter().enumerate() {
+                if let Some(exact) = their_cols.iter().find(|t| {
+                    t.eq_ignore_ascii_case(base_col)
+                        && !used.iter().any(|u| u.eq_ignore_ascii_case(t))
+                }) {
+                    mapped[idx] = Some(exact.clone());
+                    used.push(exact.clone());
                 }
-                let all_present = cols
+            }
+            let known_non_numeric = |col: &str| {
+                b.facts
                     .iter()
-                    .all(|c| their_cols.iter().any(|t| t.eq_ignore_ascii_case(c)));
-                if all_present {
-                    draft.set("other_columns", String::new());
-                } else {
-                    let chosen: Vec<String> = their_cols.iter().take(cols.len()).cloned().collect();
-                    draft.set("other_columns", format_column_list(&chosen));
+                    .find(|f| f.column.eq_ignore_ascii_case(col))
+                    .is_some_and(|f| !super::form::is_numeric_storage(&f.storage))
+            };
+            let pool: Vec<String> = their_cols
+                .iter()
+                .filter(|t| {
+                    !used.iter().any(|u| u.eq_ignore_ascii_case(t)) && !known_non_numeric(t)
+                })
+                .cloned()
+                .collect();
+            let mut pool_iter = pool.into_iter();
+            for slot in &mut mapped {
+                if slot.is_none() {
+                    if let Some(next) = pool_iter.next() {
+                        *slot = Some(next);
+                    }
                 }
+            }
+            if mapped.iter().all(Option::is_some) {
+                let chosen: Vec<String> = mapped.into_iter().flatten().collect();
+                draft.set("other_columns", format_column_list(&chosen));
+            } else {
+                draft.set("other_columns", String::new());
             }
         }
     }
@@ -376,13 +427,13 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                 Some("(same table)"),
             ) {
                 match picked {
-                    None => set_other_table(draft, None),
+                    None => set_other_table(draft, None, cx.begin),
                     Some(name) => {
                         let cols = candidates
                             .iter()
                             .find(|(n, _)| n.eq_ignore_ascii_case(&name))
                             .map_or(&[][..], |(_, c)| c.as_slice());
-                        set_other_table(draft, Some((&name, cols)));
+                        set_other_table(draft, Some((&name, cols)), cx.begin);
                     }
                 }
                 changed = true;
@@ -430,7 +481,26 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
 
             ui.add_space(spacing::SPACE_4);
             caption(ui, cx, "CANDIDATE FEATURE COLUMNS (OPTIONAL)");
-            note(ui, cx, "Leave blank to match the same column names.");
+            let base_cols = parse_column_list(draft.value("columns").unwrap_or_default());
+            let selected_other =
+                parse_column_list(draft.value("other_columns").unwrap_or_default());
+            let missing_on_other = !other_cols.is_empty()
+                && selected_other.is_empty()
+                && base_cols
+                    .iter()
+                    .any(|c| !other_cols.iter().any(|t| t.eq_ignore_ascii_case(c)));
+            if missing_on_other {
+                note(
+                    ui,
+                    cx,
+                    &format!(
+                        "Pick {} matching candidate column(s) in order.",
+                        base_cols.len()
+                    ),
+                );
+            } else {
+                note(ui, cx, "Leave blank to match the same column names.");
+            }
             if other_cols.is_empty() {
                 if let Some(text) = text_field(
                     ui,
@@ -549,24 +619,60 @@ mod tests {
 
     #[test]
     fn selecting_and_clearing_other_table_syncs_other_columns() {
+        let cols: Vec<String> = ["city", "house_age", "rooms"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts = vec![
+            test_fact("city", "VARCHAR"),
+            test_fact("house_age", "DOUBLE"),
+            test_fact("rooms", "DOUBLE"),
+        ];
+        let d = desc();
+        let q = |s: &str| s.to_string();
+        let b = Begin {
+            start: Start::Cell,
+            table: Some("housing"),
+            column: Some("house_age"),
+            columns: &cols,
+            facts: &facts,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        };
         let mut draft = Draft::empty("find-similar");
         draft.on = Some("housing".to_string());
         draft.set("id_column", "city".to_string());
         draft.set("columns", "house_age, rooms".to_string());
 
-        let their_cols: Vec<String> = ["ref_id", "age", "size"]
+        // Candidate ID column (`ref_id`) is excluded from `other_columns`, and
+        // same-named features (`house_age`) stay aligned in their slot.
+        let their_cols: Vec<String> = ["ref_id", "size", "house_age"]
             .iter()
             .map(|c| (*c).to_string())
             .collect();
-        set_other_table(&mut draft, Some(("candidates", &their_cols)));
+        set_other_table(&mut draft, Some(("candidates", &their_cols)), &b);
         assert_eq!(
             draft.reads,
             vec![("other".to_string(), "candidates".to_string())]
         );
         assert_eq!(draft.value("other_id_column"), Some("ref_id"));
-        assert_eq!(draft.value("other_columns"), Some("ref_id, age"));
+        assert_eq!(draft.value("other_columns"), Some("house_age, size"));
 
-        set_other_table(&mut draft, None);
+        // When candidate lacks enough non-ID numeric columns (e.g. `city` is
+        // VARCHAR and only one feature exists), leave `other_columns` empty for
+        // the analyst to pick rather than inserting `city` or an ID column.
+        let too_few: Vec<String> = ["city", "house_age"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        set_other_table(&mut draft, Some(("narrow", &too_few)), &b);
+        assert_eq!(draft.value("other_id_column"), Some(""));
+        assert_eq!(draft.value("other_columns"), Some(""));
+
+        set_other_table(&mut draft, None, &b);
         assert!(draft.reads.is_empty());
         assert_eq!(draft.value("other_id_column"), Some(""));
         assert_eq!(draft.value("other_columns"), Some(""));

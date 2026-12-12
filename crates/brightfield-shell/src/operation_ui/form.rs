@@ -162,18 +162,15 @@ pub(super) fn is_temporal_storage(storage: &str) -> bool {
     )
 }
 
-/// Whether `column` is known from `b.facts` to hold a date or timestamp.
+/// Whether `column` is known from `b.facts` to be stored as a DuckDB date or
+/// timestamp (`DATE`, `TIMESTAMP*`) that `time_bucket` and `generate_series`
+/// accept.
 #[must_use]
 pub(super) fn is_temporal_column(b: &Begin<'_>, column: &str) -> bool {
     b.facts
         .iter()
         .find(|f| f.column.eq_ignore_ascii_case(column))
-        .is_some_and(|f| {
-            is_temporal_storage(&f.storage)
-                || f.label
-                    .as_deref()
-                    .is_some_and(|label| label.starts_with("datetime."))
-        })
+        .is_some_and(|f| is_temporal_storage(&f.storage))
 }
 
 /// A labelled boolean toggle inside an operation form. Returns `Some(new_val)`

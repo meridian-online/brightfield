@@ -97,6 +97,17 @@ fn looks_like_time(name: &str) -> bool {
         || lower.contains("year")
 }
 
+fn has_datetime_label(b: &Begin<'_>, column: &str) -> bool {
+    b.facts
+        .iter()
+        .find(|f| f.column.eq_ignore_ascii_case(column))
+        .is_some_and(|f| {
+            f.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with("datetime."))
+        })
+}
+
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let table = b.table.ok_or_else(|| {
         format!(
@@ -110,10 +121,19 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
             super::title("resample-series")
         ));
     }
+    // Prefer a genuine DuckDB DATE/TIMESTAMP storage column for `bucket` mode;
+    // FineType `datetime.*` labels (such as `datetime.component.year` BIGINT or
+    // VARCHAR date text) and time-like names are used only as fallback hints
+    // for `time_column` in `difference` mode.
     let temporal_col = b.columns.iter().find(|c| is_temporal_column(b, c)).cloned();
     let time_col = temporal_col
         .clone()
-        .or_else(|| b.columns.iter().find(|c| looks_like_time(c)).cloned())
+        .or_else(|| {
+            b.columns
+                .iter()
+                .find(|c| has_datetime_label(b, c) || looks_like_time(c))
+                .cloned()
+        })
         .unwrap_or_else(|| b.columns[0].clone());
     let value_col = b
         .column
@@ -139,12 +159,12 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
 
     let mut draft = Draft::empty("resample-series");
     draft.on = Some(table.to_string());
-    draft.set("time_column", time_col.clone());
+    draft.set("time_column", time_col);
     draft.set("value_column", value_col);
-    if temporal_col.is_some() || (b.facts.is_empty() && looks_like_time(&time_col)) {
+    if temporal_col.is_some() {
         draft.set("interval", "1 day".to_string());
     } else {
-        // Non-temporal tables open in `difference` so preview starts live.
+        // Non-temporal storage opens in `difference` so preview starts live.
         draft.set("mode", "difference".to_string());
     }
     Ok(draft)
@@ -664,5 +684,65 @@ mod tests {
 
         set_mode(&mut draft, "autocorrelation");
         assert_eq!(draft.value("period"), Some(""));
+    }
+
+    #[test]
+    fn datetime_label_on_non_temporal_storage_does_not_open_bucket_mode() {
+        let mut year_fact = test_fact("year", "BIGINT");
+        year_fact.label = Some("datetime.component.year".to_string());
+        let d = desc();
+        let q = |s: &str| s.to_string();
+
+        // A BIGINT `year` labelled `datetime.component.year` placed ahead of a
+        // real DATE column does not prevent picking the DATE column for bucket.
+        let cols_with_date: Vec<String> = ["year", "obs_date", "revenue"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts_with_date = vec![
+            year_fact.clone(),
+            test_fact("obs_date", "DATE"),
+            test_fact("revenue", "DOUBLE"),
+        ];
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("sales"),
+            column: Some("revenue"),
+            columns: &cols_with_date,
+            facts: &facts_with_date,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins with date");
+        assert_eq!(draft.value("time_column"), Some("obs_date"));
+        assert_eq!(draft.value("mode"), None);
+        assert_eq!(draft.value("interval"), Some("1 day"));
+
+        // With only a BIGINT `year` labelled `datetime.component.year`, `year`
+        // is picked as `time_column` and the form opens in `difference` mode.
+        let cols_no_date: Vec<String> = ["year", "revenue"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts_no_date = vec![year_fact, test_fact("revenue", "DOUBLE")];
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("sales"),
+            column: Some("revenue"),
+            columns: &cols_no_date,
+            facts: &facts_no_date,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins without date");
+        assert_eq!(draft.value("time_column"), Some("year"));
+        assert_eq!(draft.value("mode"), Some("difference"));
+        assert_eq!(draft.value("interval"), None);
     }
 }

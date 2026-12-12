@@ -59,17 +59,30 @@ fn evaluate_model_switches_tasks_previews_live_and_saves() {
         win.grid_columns()
     );
 
-    // Switch to ROC curve (seeds positive_label = "1") and then regression.
+    // Switch to ROC curve (seeds positive_label = "1" and hides GROUP BY),
+    // pick numeric `median income` in PREDICTED COLUMN, then switch to
+    // regression (clears positive_label) and assert live regression metrics (`rmse`).
     win.click_text("ROC curve");
     win.settle_reads();
     assert_eq!(win.making().unwrap().value("task"), Some("roc_curve"));
     assert_eq!(win.making().unwrap().value("positive_label"), Some("1"));
+    win.click_text("median income");
+    win.settle_reads();
+    assert_eq!(
+        win.making().unwrap().value("predicted_column"),
+        Some("median income")
+    );
 
-    // Pick numeric columns for regression (`house_age` vs `order`).
     win.click_text("regression");
     win.settle_reads();
     assert_eq!(win.making().unwrap().value("task"), Some("regression"));
     assert_eq!(win.making().unwrap().value("positive_label"), Some(""));
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert!(
+        win.grid_columns().contains(&"rmse".to_string()),
+        "regression columns: {:?}",
+        win.grid_columns()
+    );
 
     // Return to classification so it previews cleanly on any columns and keep.
     win.click_text("classification");

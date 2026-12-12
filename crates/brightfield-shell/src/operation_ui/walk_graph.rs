@@ -82,18 +82,36 @@ fn pick_edge_columns(b: &Begin<'_>) -> (String, String) {
 }
 
 fn pick_hierarchy_columns(b: &Begin<'_>) -> (String, String) {
+    // Pick the parent column first so `parent_id` or `manager_id` is never
+    // captured by `looks_like_id` (which matches `*_id`).
+    let parent_by_name = b.columns.iter().find(|c| looks_like_parent(c)).cloned();
     let id = b
         .columns
         .iter()
-        .find(|c| looks_like_id(c))
+        .find(|c| {
+            looks_like_id(c)
+                && !looks_like_parent(c)
+                && parent_by_name
+                    .as_deref()
+                    .is_none_or(|p| !c.eq_ignore_ascii_case(p))
+        })
+        .or_else(|| {
+            b.columns.iter().find(|c| {
+                parent_by_name
+                    .as_deref()
+                    .is_none_or(|p| !c.eq_ignore_ascii_case(p))
+            })
+        })
         .unwrap_or(&b.columns[0])
         .clone();
-    let parent = b
-        .columns
-        .iter()
-        .find(|c| looks_like_parent(c) && !c.eq_ignore_ascii_case(&id))
-        .or_else(|| b.columns.iter().find(|c| !c.eq_ignore_ascii_case(&id)))
-        .cloned()
+    let parent = parent_by_name
+        .filter(|p| !p.eq_ignore_ascii_case(&id))
+        .or_else(|| {
+            b.columns
+                .iter()
+                .find(|c| !c.eq_ignore_ascii_case(&id))
+                .cloned()
+        })
         .unwrap_or_else(|| b.columns[1].clone());
     (id, parent)
 }
@@ -618,5 +636,41 @@ mod tests {
         assert_eq!(draft.value("max_depth"), Some(""));
         assert_eq!(draft.value("source_column"), Some("node_id"));
         assert_eq!(draft.value("target_column"), Some("parent_id"));
+    }
+
+    #[test]
+    fn hierarchy_columns_do_not_swap_when_parent_id_precedes_node_id() {
+        let cols: Vec<String> = ["parent_id", "node_id", "amount"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts = vec![
+            test_fact("parent_id", "BIGINT"),
+            test_fact("node_id", "BIGINT"),
+            test_fact("amount", "DOUBLE"),
+        ];
+        let d = desc();
+        let q = |s: &str| s.to_string();
+        let b = Begin {
+            start: Start::Cell,
+            table: Some("org"),
+            column: Some("parent_id"),
+            columns: &cols,
+            facts: &facts,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        };
+        let mut draft = begin(&b).expect("begins");
+        set_mode(&mut draft, "hierarchy_paths", &b);
+        assert_eq!(draft.value("id_column"), Some("node_id"));
+        assert_eq!(draft.value("parent_column"), Some("parent_id"));
+
+        set_mode(&mut draft, "rollup", &b);
+        assert_eq!(draft.value("id_column"), Some("node_id"));
+        assert_eq!(draft.value("parent_column"), Some("parent_id"));
+        assert_eq!(draft.value("value_column"), Some("amount"));
     }
 }
