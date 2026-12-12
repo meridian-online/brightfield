@@ -976,11 +976,11 @@ impl PatchState {
         if let Some(insert_idx) = target_insert {
             let rendered_orig = row_get(row_values, column);
             let staged_orig = row_get(&self.edits[insert_idx].changes, column);
-            if is_noop(rendered_orig, new_value.as_deref())
-                || is_noop(staged_orig, new_value.as_deref())
+            if is_noop(staged_orig, new_value.as_deref())
+                || (cell_values_match(staged_orig, rendered_orig)
+                    && is_noop(rendered_orig, new_value.as_deref()))
             {
-                self.notice = None;
-                self.confirm_discard = false;
+                self.clear_notice();
                 return Ok(());
             }
             let mut next_changes = self.edits[insert_idx].changes.clone();
@@ -997,14 +997,30 @@ impl PatchState {
                 );
             }
             self.edits[insert_idx].changes = next_changes;
-            self.notice = None;
-            self.confirm_discard = false;
+            self.clear_notice();
             self.revision += 1;
             return Ok(());
         }
-        if is_noop(row_get(row_values, column), new_value.as_deref()) {
-            self.notice = None;
-            self.confirm_discard = false;
+        let staged_base_orig: Option<Option<&str>> = if self.keys.is_empty() {
+            None
+        } else {
+            key_tuple(row_values, &self.keys).and_then(|target_key| {
+                self.edits.iter().find_map(|edit| {
+                    if !matches!(edit.action, RowEditAction::Update | RowEditAction::Replace)
+                        || key_tuple(&edit.base_row, &self.keys).as_ref() != Some(&target_key)
+                    {
+                        return None;
+                    }
+                    edit.changes
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(column))
+                        .map(|(_, v)| v.as_deref())
+                })
+            })
+        };
+        let effective_orig = staged_base_orig.unwrap_or_else(|| row_get(row_values, column));
+        if is_noop(effective_orig, new_value.as_deref()) {
+            self.clear_notice();
             return Ok(());
         }
         if let Some(err) = &self.key_uniqueness_error {

@@ -1588,4 +1588,60 @@ fn patch_rows_inline_edit_keeps_row_identity_across_refresh_and_keep_guards_pend
         found_cmd_s_val,
         "saved Parquet patch file must contain the inline edit typed before Cmd+S"
     );
+
+    // 9. When another step is kept and a `patch-rows` session cannot be kept
+    // (such as unadded `+ Insert row` fields), Cmd+S must still record the
+    // other kept step into the manifest while leaving `patch-rows` open with
+    // its notice.
+    let mut win3 = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), two_col_csv).expect("write two-col csv");
+    });
+    win3.cursor_on("b");
+    for _ in 0..600 {
+        win3.press("-");
+        if !reading_description(&win3) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win3.run(Vec::new());
+    }
+    win3.settle_reads();
+    win3.settle();
+    assert_eq!(
+        win3.kept().len(),
+        1,
+        "hide-column should keep a step waiting for Save: {:?}",
+        win3.said()
+    );
+    let kept_step_name = win3.kept()[0].name.clone();
+
+    start_with_key(&mut win3, "a");
+    win3.click_text("+ Insert row");
+    win3.settle();
+    win3.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id("id"));
+    });
+    win3.run(Vec::new());
+    win3.type_text("99");
+    win3.key_with(egui::Key::S, egui::Modifiers::COMMAND);
+    win3.settle();
+    assert!(
+        win3.making().is_some(),
+        "unkeepable patch-rows session must stay open on Cmd+S"
+    );
+    assert!(
+        win3.said()
+            .is_some_and(|s| s.contains("Add or cancel the new row first")),
+        "expected pending-insert notice: {:?}",
+        win3.said()
+    );
+    assert!(
+        win3.kept().is_empty(),
+        "the earlier kept step must still be recorded by Cmd+S"
+    );
+    assert!(
+        win3.manifest_steps().contains(&kept_step_name),
+        "manifest must hold {kept_step_name}: {:?}",
+        win3.manifest_steps()
+    );
 }

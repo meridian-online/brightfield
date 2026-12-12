@@ -157,16 +157,20 @@ impl MeridianApp {
         if self.charts.doc.making().is_some() {
             if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
                 self.commit_pending_patch_and_keep(ctx);
-                if self.charts.doc.making().is_some() {
-                    if self.operation.pending_patch_keep.is_some() {
-                        self.operation.pending_patch_save = true;
-                    }
+                if self.operation.pending_patch_keep.is_some() {
+                    self.operation.pending_patch_save = true;
                     return;
                 }
             } else {
                 self.keep_making(ctx);
             }
         }
+        self.save_everything_after_making(ctx);
+    }
+
+    /// Finish [`Self::save_everything`] after any open operation making has
+    /// either been kept or stayed open with its refusal.
+    pub(super) fn save_everything_after_making(&mut self, ctx: &egui::Context) {
         if self.charts.doc.making_check().is_some() {
             self.keep_check_form(ctx);
         }

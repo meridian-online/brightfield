@@ -1567,13 +1567,18 @@ impl MeridianApp {
                 let pending_save = self.operation.pending_patch_save;
                 self.operation.pending_patch_keep = None;
                 self.operation.pending_patch_save = false;
-                if self.keep_making(ctx) && pending_save {
-                    self.save_everything(ctx);
+                let _kept = self.keep_making(ctx);
+                if pending_save {
+                    self.save_everything_after_making(ctx);
                 }
                 return;
             } else if refusal.is_some() {
+                let pending_save = self.operation.pending_patch_save;
                 self.operation.pending_patch_keep = None;
                 self.operation.pending_patch_save = false;
+                if pending_save {
+                    self.save_everything_after_making(ctx);
+                }
             }
         }
         // A correction of a step kept at once is kept on Enter, from its form.
