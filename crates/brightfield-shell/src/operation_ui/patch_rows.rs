@@ -211,21 +211,48 @@ fn unique_in_sample(col: &str, sample_rows: &[BTreeMap<String, Option<String>>])
     true
 }
 
-/// Propose the best default key column for `columns`:
-/// 1. When `unique_full` is provided (verified over the full base table): a
-///    verified unique non-null column named `id`/`*_id`, else the first
-///    verified unique non-null column
-/// 2. Else when `sample_rows` is non-empty: a sample-unique non-null column
-///    named `id`/`*_id`, else the first sample-unique non-null column
-///    (`propose_key_prefers_id_then_unique_non_null_column`)
-/// 3. Else a column named `id`/`*_id`
+/// Whether `col` is known from `facts` to be non-null and unique across the
+/// full table, disqualified (has nulls or duplicate values), or unknown (e.g.
+/// a non-null text column without an exact distinct count in `facts`).
+enum FactUniqueness {
+    VerifiedUnique,
+    NotUnique,
+    Unknown,
+}
+
+fn fact_uniqueness(col: &str, facts: &[ColumnFacts]) -> FactUniqueness {
+    let Some(fact) = facts.iter().find(|f| f.column.eq_ignore_ascii_case(col)) else {
+        return FactUniqueness::Unknown;
+    };
+    if fact.rows == 0 || fact.nulls > 0 {
+        return FactUniqueness::NotUnique;
+    }
+    match &fact.moments {
+        Some(m) if m.distinct == fact.rows => FactUniqueness::VerifiedUnique,
+        Some(_) => FactUniqueness::NotUnique,
+        None => FactUniqueness::Unknown,
+    }
+}
+
+/// Propose the best default key column for `columns` without blocking the UI
+/// thread:
+/// 1. A column confirmed unique and non-null over the full table by `facts`
+///    (preferring `id`/`*_id`)
+/// 2. A column not disqualified by `facts` whose values in `sample_rows` are
+///    non-null and unique (preferring `id`/`*_id`,
+///    `propose_key_prefers_id_then_unique_non_null_column`)
+/// 3. When `sample_rows` is empty, a column named `id`/`*_id` not disqualified
+///    by `facts`
 /// 4. Fallback: the cursor's column, or the first column of the table.
+///
+/// The warm preview worker independently verifies full-table uniqueness via
+/// [`PatchState::base_key_uniqueness_sql`].
 #[must_use]
 pub fn propose_key_column(
     columns: &[String],
     cursor_column: Option<&str>,
     sample_rows: &[BTreeMap<String, Option<String>>],
-    unique_full: Option<&BTreeSet<String>>,
+    facts: &[ColumnFacts],
 ) -> Option<String> {
     if columns.is_empty() {
         return None;
@@ -234,25 +261,34 @@ pub fn propose_key_column(
         let lower = c.to_ascii_lowercase();
         lower == "id" || lower.ends_with("_id")
     };
-    if let Some(verified) = unique_full {
-        let is_verified = |c: &String| verified.iter().any(|v| v.eq_ignore_ascii_case(c));
-        if let Some(id_col) = columns.iter().find(|c| is_id_name(c) && is_verified(c)) {
-            return Some(id_col.clone());
-        }
-        if let Some(col) = columns.iter().find(|c| is_verified(c)) {
-            return Some(col.clone());
-        }
-    } else if !sample_rows.is_empty() {
+    let is_verified =
+        |c: &String| matches!(fact_uniqueness(c, facts), FactUniqueness::VerifiedUnique);
+    let is_disqualified =
+        |c: &String| matches!(fact_uniqueness(c, facts), FactUniqueness::NotUnique);
+
+    if let Some(id_col) = columns.iter().find(|c| is_id_name(c) && is_verified(c)) {
+        return Some(id_col.clone());
+    }
+    if let Some(col) = columns.iter().find(|c| is_verified(c)) {
+        return Some(col.clone());
+    }
+    if !sample_rows.is_empty() {
         if let Some(id_col) = columns
             .iter()
-            .find(|c| is_id_name(c) && unique_in_sample(c, sample_rows))
+            .find(|c| is_id_name(c) && !is_disqualified(c) && unique_in_sample(c, sample_rows))
         {
             return Some(id_col.clone());
         }
-        if let Some(col) = columns.iter().find(|c| unique_in_sample(c, sample_rows)) {
+        if let Some(col) = columns
+            .iter()
+            .find(|c| !is_disqualified(c) && unique_in_sample(c, sample_rows))
+        {
             return Some(col.clone());
         }
-    } else if let Some(id_col) = columns.iter().find(|c| is_id_name(c)) {
+    } else if let Some(id_col) = columns
+        .iter()
+        .find(|c| is_id_name(c) && !is_disqualified(c))
+    {
         return Some(id_col.clone());
     }
     if let Some(cur) = cursor_column {
@@ -358,14 +394,14 @@ impl PatchState {
         columns: &[String],
         cursor_column: Option<&str>,
         sample_rows: &[BTreeMap<String, Option<String>>],
-        unique_full: Option<&BTreeSet<String>>,
+        facts: &[ColumnFacts],
         column_types: BTreeMap<String, String>,
         taken_tables: &BTreeSet<String>,
         other_tables: Vec<(String, Option<Vec<String>>)>,
     ) -> Self {
         let patch_table = free_patch_table_name(table, taken_tables);
         let patch_rel_path = format!("patches/{patch_table}.parquet");
-        let keys = propose_key_column(columns, cursor_column, sample_rows, unique_full)
+        let keys = propose_key_column(columns, cursor_column, sample_rows, facts)
             .into_iter()
             .collect();
         let existing_table = other_tables.first().map(|(name, _)| name.clone());
@@ -915,7 +951,7 @@ impl PatchState {
                     .filter(|k| list_contains(&shared, k))
                     .collect();
                 let keys = if kept_keys.is_empty() {
-                    propose_key_column(&shared, None, &[], None)
+                    propose_key_column(&shared, None, &[], &[])
                         .into_iter()
                         .collect()
                 } else {
@@ -1512,7 +1548,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let table = b
         .table
         .ok_or_else(|| format!("{} needs a table in front.", super::title("patch-rows")))?;
-    let key = propose_key_column(b.columns, b.column, &[], None)
+    let key = propose_key_column(b.columns, b.column, &[], b.facts)
         .ok_or_else(|| format!("{} needs a column.", super::title("patch-rows")))?;
     let mut draft = Draft::empty("patch-rows");
     draft.on = Some(table.to_string());
@@ -1574,21 +1610,43 @@ mod tests {
             row(&[("city", Some("Marin")), ("house_age", None)]),
         ];
         assert_eq!(
-            propose_key_column(&cols, Some("house_age"), &rows, None).as_deref(),
+            propose_key_column(&cols, Some("house_age"), &rows, &[]).as_deref(),
             Some("city")
         );
 
         let cols_with_id = vec!["name".to_string(), "row_id".to_string()];
         assert_eq!(
-            propose_key_column(&cols_with_id, Some("name"), &[], None).as_deref(),
+            propose_key_column(&cols_with_id, Some("name"), &[], &[]).as_deref(),
             Some("row_id")
         );
 
-        // A non-unique `id` column is skipped in favour of a verified unique column.
+        // A non-unique `id` column (moments.distinct < rows) is skipped in favour
+        // of a verified unique column without any UI-thread query.
         let cols_dup_id = vec!["id".to_string(), "seq".to_string()];
-        let verified: BTreeSet<String> = ["seq".to_string()].into_iter().collect();
+        let moments_with = |distinct: u64| brightfield_engine::ColumnMoments {
+            mean: 35.0,
+            median: 35.0,
+            upper_quartile: None,
+            p5: None,
+            lower_quartile: None,
+            p95: None,
+            skew: None,
+            sd: Some(20.0),
+            distinct,
+            min: 1.0,
+            max: 70.0,
+            distribution: brightfield_engine::Distribution::Bins(Vec::new()),
+        };
+        let mut id_fact = test_fact("id", "BIGINT");
+        id_fact.rows = 70;
+        id_fact.nulls = 0;
+        id_fact.moments = Some(moments_with(69));
+        let mut seq_fact = test_fact("seq", "BIGINT");
+        seq_fact.rows = 70;
+        seq_fact.nulls = 0;
+        seq_fact.moments = Some(moments_with(70));
         assert_eq!(
-            propose_key_column(&cols_dup_id, Some("id"), &[], Some(&verified)).as_deref(),
+            propose_key_column(&cols_dup_id, Some("id"), &[], &[id_fact, seq_fact]).as_deref(),
             Some("seq")
         );
 
@@ -1597,7 +1655,7 @@ mod tests {
             row(&[("id", Some("1")), ("seq", Some("2"))]),
         ];
         assert_eq!(
-            propose_key_column(&cols_dup_id, Some("id"), &dup_rows, None).as_deref(),
+            propose_key_column(&cols_dup_id, Some("id"), &dup_rows, &[]).as_deref(),
             Some("seq")
         );
     }
@@ -1623,7 +1681,7 @@ mod tests {
                 ("house_age", Some("28")),
                 ("rooms", Some("5")),
             ])],
-            None,
+            &[],
             BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),
@@ -1721,7 +1779,7 @@ mod tests {
                 ("house_age", Some("28")),
                 ("income", Some("4.5")),
             ])],
-            None,
+            &[],
             BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),
@@ -1790,7 +1848,7 @@ mod tests {
             &base_cols,
             Some("city"),
             &[],
-            None,
+            &[],
             BTreeMap::new(),
             &BTreeSet::new(),
             other,
@@ -1835,7 +1893,7 @@ mod tests {
             &cols,
             Some("order"),
             &[row(&[("order", Some("1")), ("house_age", Some("28"))])],
-            None,
+            &[],
             col_types,
             &BTreeSet::new(),
             Vec::new(),
@@ -1869,7 +1927,7 @@ mod tests {
             &cols,
             Some("city"),
             &[row_with_val.clone(), row_with_null.clone()],
-            None,
+            &[],
             BTreeMap::new(),
             &BTreeSet::new(),
             Vec::new(),

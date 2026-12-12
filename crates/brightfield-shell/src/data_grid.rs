@@ -3764,7 +3764,8 @@ fn patch_grid_pass_values(
         let prev_rev = patch.revision;
         patch.commit_inline_edit();
         if patch.revision != prev_rev {
-            patch.sync_draft(&mut making.draft, columns);
+            let table_columns = making.with.columns.clone();
+            patch.sync_draft(&mut making.draft, &table_columns);
         }
         ui.ctx()
             .memory_mut(|m| m.surrender_focus(crate::operation_ui::patch_rows::inline_cell_id()));

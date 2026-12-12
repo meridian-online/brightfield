@@ -782,17 +782,12 @@ impl MeridianApp {
                 },
                 None => {
                     let sample_rows = self.sample_grid_rows_for_patch(&front.columns);
-                    let unique_full = if front.loaded {
-                        self.unique_non_null_columns_for_patch(&front.table, &front.columns)
-                    } else {
-                        None
-                    };
                     let state = operation_ui::patch_rows::PatchState::new(
                         &front.table,
                         &front.columns,
                         column.as_deref(),
                         &sample_rows,
-                        unique_full.as_ref(),
+                        &front.facts,
                         column_types,
                         &taken,
                         other_tables,
@@ -912,50 +907,6 @@ impl MeridianApp {
             }
         }
         types
-    }
-
-    /// Columns in `columns` that are verified non-null and unique across the
-    /// full loaded table via a single DuckDB aggregate query.
-    fn unique_non_null_columns_for_patch(
-        &mut self,
-        table: &str,
-        columns: &[String],
-    ) -> Option<BTreeSet<String>> {
-        if columns.is_empty() || columns.len() > 64 {
-            return None;
-        }
-        let coordinator = self.charts.doc.live_coordinator()?;
-        let reader = coordinator.session().region_reader().ok()?;
-        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
-        let exprs: Vec<String> = columns
-            .iter()
-            .enumerate()
-            .map(|(i, col)| {
-                let q = quote(col);
-                format!(
-                    "(count(*) > 0 AND count(*) = count({q}) AND count(*) = count(DISTINCT {q})) AS __u{i}"
-                )
-            })
-            .collect();
-        let sql = format!("SELECT {} FROM {}", exprs.join(", "), quote(table));
-        let batches = reader.query(&sql).ok()?;
-        let batch = batches.first()?;
-        if batch.num_rows() == 0 {
-            return None;
-        }
-        let mut verified = BTreeSet::new();
-        for (i, col) in columns.iter().enumerate() {
-            if let Some(arr) = batch
-                .column(i)
-                .as_any()
-                .downcast_ref::<arrow::array::BooleanArray>()
-            {
-                if !arrow::array::Array::is_null(arr, 0) && arr.value(0) {
-                    verified.insert(col.clone());
-                }
-            }
-        }
-        Some(verified)
     }
 
     /// Sample up to 64 rows from the currently held grid (preview page or live

@@ -97,8 +97,9 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
     let draft = win.making().expect("patch-rows draft");
     assert_eq!(draft.long_name, "patch-rows");
     assert_eq!(draft.on, Some(win.table()));
-    // `city` has unique non-null values in `with_nulls.csv`, so it is proposed as key.
-    assert_eq!(draft.value("keys"), Some("city"));
+    // `order` is verified unique across the full table via ColumnFacts moments,
+    // so it is proposed ahead of unverified text columns.
+    assert_eq!(draft.value("keys"), Some("order"));
     assert_eq!(draft.value("action_column"), Some("__arc_action"));
     assert_eq!(preview_rows(&win), 3, "{:?}", win.said());
     assert!(!win.grid_faded(), "{:?}", win.said());
@@ -197,14 +198,14 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
     );
     assert_eq!(win.grid_cell(0, "house_age").as_deref(), Some("105"));
 
-    // 2. Set a cell to NULL (`replace` action) on row 0's `order`, preserving `house_age = 105`.
+    // 2. Set a cell to NULL (`replace` action) on row 0's `median income`, preserving `house_age = 105`.
     win.app.chart_doc_mut().grid_cursor =
-        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 2 });
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 3 });
     win.settle();
     win.click_text("Set null");
     win.settle_reads();
     assert!(!win.grid_faded(), "{:?}", win.said());
-    assert_eq!(win.grid_cell(0, "order").as_deref(), Some("NULL"));
+    assert_eq!(win.grid_cell(0, "median income").as_deref(), Some("NULL"));
     assert_eq!(
         win.grid_cell(0, "house_age").as_deref(),
         Some("105"),
@@ -301,7 +302,10 @@ fn patch_rows_edits_cells_deletes_and_inserts_rows_saves_patch_file_and_runs() {
     reopened.show_grid_of(&patched_name);
     assert!(!reopened.grid_faded(), "{:?}", reopened.said());
     assert_eq!(reopened.grid_cell(0, "house_age").as_deref(), Some("105"));
-    assert_eq!(reopened.grid_cell(0, "order").as_deref(), Some("NULL"));
+    assert_eq!(
+        reopened.grid_cell(0, "median income").as_deref(),
+        Some("NULL")
+    );
     let reopened_cities: Vec<String> = (0..3)
         .filter_map(|r| reopened.grid_cell(r, "city"))
         .collect();
