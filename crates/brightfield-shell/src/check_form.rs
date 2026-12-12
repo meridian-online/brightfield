@@ -35,8 +35,8 @@ pub const ADD_CHECK_VERB: &str = "add-check";
 /// The heading drawn over the check form in the inspector's Operation section.
 pub const CHECK_TITLE: &str = "Add a check";
 
-/// Synthetic table name used inside `WarmPreview` so the preview never
-/// collides with any table name the check query reads.
+/// Synthetic table name used inside `WarmPreview` to keep the preview table
+/// apart from any table the check query reads.
 const PREVIEW_TABLE_NAME: &str = "__brightfield_check_preview";
 
 /// Quick-start SQL templates offered when the form opened on a column.
