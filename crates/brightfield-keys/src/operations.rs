@@ -309,6 +309,118 @@ fn append_rows() -> VerbEntry {
     )
 }
 
+// ---- join-positional ----
+const JOIN_POSITIONAL_BUILT: bool = true;
+fn join_positional() -> VerbEntry {
+    entry(
+        "join-positional",
+        "Put tables side by side",
+        NEEDS_JOIN_TABLES,
+        "p",
+        "Combine two tables side by side by row position, with optional ordering and column prefix",
+        (1, 4, 2),
+        "p = positional join, paired with shift-p (pivot-table)",
+    )
+}
+
+// ---- set-operation ----
+const SET_OPERATION_BUILT: bool = true;
+fn set_operation() -> VerbEntry {
+    entry(
+        "set-operation",
+        "Intersect or subtract tables",
+        NEEDS_JOIN_TABLES,
+        "n",
+        "Keep rows present in both tables (intersect) or only in the first table (except)",
+        (2, 3, 2),
+        "n = intersection symbol (cap), paired with shift-n (normalise-table)",
+    )
+}
+
+// ---- compare-tables ----
+const COMPARE_TABLES_BUILT: bool = true;
+fn compare_tables() -> VerbEntry {
+    entry(
+        "compare-tables",
+        "Compare two tables",
+        NEEDS_JOIN_TABLES,
+        "d",
+        "Compare two tables to flag added, removed, and changed rows, list differing cells, or summarise counts",
+        (2, 5, 3),
+        "d = diff / compare tables, paired with shift-d (fill-rows)",
+    )
+}
+
+// ---- join-range ----
+const JOIN_RANGE_BUILT: bool = true;
+fn join_range() -> VerbEntry {
+    entry(
+        "join-range",
+        "Join on a range or nearest time",
+        NEEDS_JOIN_TABLES,
+        "r",
+        "Join two tables by nearest ordered key (as-of), value in range, or overlapping intervals",
+        (2, 4, 2),
+        "r = range / as-of join, paired with shift-r (rename-column)",
+    )
+}
+
+// ---- join-fuzzy ----
+const JOIN_FUZZY_BUILT: bool = true;
+fn join_fuzzy() -> VerbEntry {
+    entry(
+        "join-fuzzy",
+        "Join on approximate matches",
+        NEEDS_JOIN_TABLES,
+        "z",
+        "Join two tables on approximate string similarity or edit distance",
+        (2, 4, 2),
+        "z = fuzzy join, paired with shift-z (scale-column)",
+    )
+}
+
+// ---- group-matches ----
+const GROUP_MATCHES_BUILT: bool = true;
+fn group_matches() -> VerbEntry {
+    entry(
+        "group-matches",
+        "Group matched records",
+        NEEDS_TABLE,
+        "g",
+        "Assign one cluster id to each transitively connected group of matched record ids",
+        (1, 4, 2),
+        "g = group matched records, paired with shift-g (rollup-rows)",
+    )
+}
+
+// ---- merge-tables ----
+const MERGE_TABLES_BUILT: bool = true;
+fn merge_tables() -> VerbEntry {
+    entry(
+        "merge-tables",
+        "Merge into a table",
+        NEEDS_JOIN_TABLES,
+        "shift-j",
+        "Merge incoming rows into a target table by upsert, update, insert, sync flag, slice replacement, or history",
+        (2, 3, 2),
+        "J = join-merge / upsert into a table, paired with j (move-cursor-down)",
+    )
+}
+
+// ---- pick-survivor ----
+const PICK_SURVIVOR_BUILT: bool = true;
+fn pick_survivor() -> VerbEntry {
+    entry(
+        "pick-survivor",
+        "Pick a surviving record",
+        NEEDS_TABLE,
+        "c",
+        "Collapse each group of matched records into one surviving record using per-field rules",
+        (1, 3, 2),
+        "c = collapse group to surviving record, paired with shift-c (add-check)",
+    )
+}
+
 // ---- pivot-table ----
 const PIVOT_TABLE_BUILT: bool = true;
 fn pivot_table() -> VerbEntry {
@@ -686,6 +798,14 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (FILL_NULLS_BUILT, fill_nulls()),
         (JOIN_TABLES_BUILT, join_tables()),
         (APPEND_ROWS_BUILT, append_rows()),
+        (JOIN_POSITIONAL_BUILT, join_positional()),
+        (SET_OPERATION_BUILT, set_operation()),
+        (COMPARE_TABLES_BUILT, compare_tables()),
+        (JOIN_RANGE_BUILT, join_range()),
+        (JOIN_FUZZY_BUILT, join_fuzzy()),
+        (GROUP_MATCHES_BUILT, group_matches()),
+        (MERGE_TABLES_BUILT, merge_tables()),
+        (PICK_SURVIVOR_BUILT, pick_survivor()),
         (PIVOT_TABLE_BUILT, pivot_table()),
         (UNPIVOT_TABLE_BUILT, unpivot_table()),
         (TRANSPOSE_TABLE_BUILT, transpose_table()),
@@ -732,6 +852,14 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
         "join-tables"
         | "append-rows"
+        | "join-positional"
+        | "set-operation"
+        | "compare-tables"
+        | "join-range"
+        | "join-fuzzy"
+        | "group-matches"
+        | "merge-tables"
+        | "pick-survivor"
         | "find-similar"
         | "find-outliers"
         | "find-itemsets"
@@ -842,6 +970,14 @@ mod tests {
             "fill-nulls",
             "join-tables",
             "append-rows",
+            "join-positional",
+            "set-operation",
+            "compare-tables",
+            "join-range",
+            "join-fuzzy",
+            "group-matches",
+            "merge-tables",
+            "pick-survivor",
             "pivot-table",
             "unpivot-table",
             "transpose-table",

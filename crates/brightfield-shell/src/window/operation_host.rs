@@ -330,7 +330,8 @@ pub(super) struct OperationHost {
     by_example_began_over: Option<CanvasHolds>,
     /// Upstream tables currently loaded in [`Self::reads`] for the open draft,
     /// so switching or toggling an optional table role (such as `patch-rows`'s
-    /// existing table mode or `find-similar`'s optional `other` table) reopens
+    /// existing table mode, `group-matches`'s optional `nodes` table, or
+    /// `find-similar`'s optional `other` table) reopens
     /// the warm connection over the updated tables.
     reads_tables: Vec<String>,
     /// Armed `PatchState::revision` after Cmd+Enter / Keep edits committed a
@@ -839,20 +840,7 @@ impl MeridianApp {
             .and_then(|step| step.operation.as_ref())
             .map(|request| request.reads.iter().map(|(_, table)| table.clone()));
         names.extend(kept_reads.into_iter().flatten());
-        let base_on = corrects
-            .as_ref()
-            .and_then(|step| step.operation.as_ref())
-            .and_then(|request| request.on.as_deref());
-        let other_tables_for_with: Vec<(String, Vec<String>)> = cx
-            .tables
-            .iter()
-            .filter(|(t, _)| {
-                !t.eq_ignore_ascii_case(&front.table)
-                    && base_on.is_none_or(|on| !t.eq_ignore_ascii_case(on))
-            })
-            .map(|(t, cols)| (t.clone(), cols.clone().unwrap_or_default()))
-            .collect();
-        let with = BegunWith {
+        let mut with = BegunWith {
             start,
             table: Some(front.table.clone()).filter(|t| !t.is_empty()),
             column: column.clone(),
@@ -862,7 +850,7 @@ impl MeridianApp {
             description,
             taken: taken.unwrap_or_default(),
             model,
-            other_tables: other_tables_for_with,
+            other_tables: Vec::new(),
         };
         let draft = match &corrects {
             Some(step) => Ok(correcting(
@@ -878,17 +866,37 @@ impl MeridianApp {
                 return false;
             }
         };
+        let base_table = draft.on.as_deref().unwrap_or(&front.table);
+        let later_steps: BTreeSet<&str> = corrects
+            .as_ref()
+            .map(|step| {
+                self.charts
+                    .doc
+                    .typed_steps()
+                    .iter()
+                    .skip_while(|s| s.name != step.name)
+                    .skip(1)
+                    .map(|s| s.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let available_other_tables: Vec<(String, Option<Vec<String>>)> = cx
+            .tables
+            .iter()
+            .filter(|(t, _)| {
+                !t.eq_ignore_ascii_case(&front.table)
+                    && !t.eq_ignore_ascii_case(base_table)
+                    && !later_steps.contains(t.as_str())
+            })
+            .cloned()
+            .collect();
+        with.other_tables = available_other_tables
+            .iter()
+            .map(|(t, cols)| (t.clone(), cols.clone().unwrap_or_default()))
+            .collect();
         let patch = if spec.long_name == "patch-rows" {
             let taken = self.taken_table_names();
-            let base_table = draft.on.as_deref().unwrap_or(&front.table);
-            let other_tables: Vec<(String, Option<Vec<String>>)> = cx
-                .tables
-                .iter()
-                .filter(|(t, _)| {
-                    !t.eq_ignore_ascii_case(&front.table) && !t.eq_ignore_ascii_case(base_table)
-                })
-                .cloned()
-                .collect();
+            let other_tables = available_other_tables;
             let column_types = self.column_storage_types_for_patch(&front);
             match corrects.as_ref() {
                 Some(step) => match &step.patch {
@@ -1638,29 +1646,38 @@ impl MeridianApp {
             self.operation.clear_patch_state();
             return;
         };
-        // If the open draft changed which upstream tables it reads (such as
-        // `patch-rows` switching to an existing table or `find-similar`
-        // selecting or clearing its optional `other` table), reopen
-        // `DraftReads` so the warm connection loads the updated tables.
-        let want_tables: Vec<String> = if making
-            .patch
-            .as_ref()
-            .is_some_and(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
-        {
-            making.draft.on.clone().into_iter().collect()
-        } else {
-            crate::typed_sql::tables_read(&making.draft.request())
+        // If the draft's upstream tables changed (e.g. `patch-rows` switching
+        // to an existing table, `group-matches` selecting/clearing its optional
+        // `nodes` table, or `find-similar` selecting/clearing its optional
+        // `other` table), ensure any newly read model table has a current grid
+        // copy (honouring the run-in-progress and retry-cooldown policy of
+        // `chain_over_model_tables`) and reopen `DraftReads` once the copies
+        // are current.
+        let want_tables: Vec<String> = match &making.patch {
+            Some(patch) if patch.mode == operation_ui::patch_rows::PatchMode::Grid => {
+                making.draft.on.clone().into_iter().collect()
+            }
+            _ => crate::typed_sql::tables_read(&making.draft.request()),
         };
         if want_tables != self.operation.reads_tables {
             if let Some(source) = self.typed_source(making.corrects.as_deref()) {
-                let wake = ctx.clone();
-                self.operation.reads = Some(DraftReads::start_behind(
-                    source,
-                    want_tables.clone(),
-                    self.charts.doc.preview_hooks().clone(),
-                    move || wake.request_repaint(),
-                ));
-                self.operation.reads_tables = want_tables;
+                let copies_ready = self.ensure_model_grid_copies(&want_tables);
+                let source = if copies_ready {
+                    self.typed_source(making.corrects.as_deref())
+                        .unwrap_or(source)
+                } else {
+                    source
+                };
+                if copies_ready {
+                    let wake = ctx.clone();
+                    self.operation.reads = Some(DraftReads::start_behind(
+                        source,
+                        want_tables.clone(),
+                        self.charts.doc.preview_hooks().clone(),
+                        move || wake.request_repaint(),
+                    ));
+                    self.operation.reads_tables = want_tables;
+                }
             }
         }
         self.send_draft();
@@ -2111,6 +2128,61 @@ impl MeridianApp {
             }
         }
         chain
+    }
+
+    /// Ensure model tables in `tables` beside the grid have current grid
+    /// copies, applying the same run-in-progress deferral and
+    /// [`COPY_AGAIN_AFTER`] retry cooldown as [`Self::chain_over_model_tables`].
+    /// Returns `true` when the needed model table copies are current and ready.
+    fn ensure_model_grid_copies(&self, tables: &[String]) -> bool {
+        let Some(protocol) = self.model_protocol_beside_the_grid() else {
+            return true;
+        };
+        let roots = self.model_file_roots();
+        if roots.is_empty() {
+            return true;
+        }
+        let running = self.model_database_is_being_run();
+        let mut database: Option<Option<std::time::SystemTime>> = None;
+        let mut all_ready = true;
+        for table in tables {
+            let Some((model_name, path)) = roots
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(table))
+            else {
+                continue;
+            };
+            let database =
+                *database.get_or_insert_with(|| crate::own_files::database_changed(protocol));
+            if crate::own_files::grid_copy_is_current(protocol, model_name, database) {
+                continue;
+            }
+            if running {
+                self.operation
+                    .copy_due
+                    .set(Some(std::time::Instant::now() + COPY_AGAIN_AFTER));
+                all_ready = false;
+                continue;
+            }
+            let mut tried = self.operation.copies_tried.borrow_mut();
+            let waiting = tried
+                .get(path)
+                .map(|at| *at + COPY_AGAIN_AFTER)
+                .filter(|due| *due > std::time::Instant::now());
+            if let Some(due) = waiting {
+                self.operation.copy_due.set(Some(due));
+                all_ready = false;
+                continue;
+            }
+            let now = std::time::Instant::now();
+            tried.insert(path.clone(), now);
+            drop(tried);
+            if crate::own_files::grid_copy(protocol, model_name).is_err() {
+                self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
+                all_ready = false;
+            }
+        }
+        all_ready
     }
 
     /// **Open the spine's pick for `spec`**: the rail takes the keys, with its
