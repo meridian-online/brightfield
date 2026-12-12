@@ -52,6 +52,7 @@ pub mod header;
 pub mod hide_column;
 pub mod join_tables;
 pub mod limit_rows;
+pub mod list_files;
 pub mod map_schema;
 pub mod normalise_table;
 pub mod number_rows;
@@ -563,7 +564,7 @@ pub const OPERATIONS: [(&str, Slot); 55] = [
     ("classify-neighbours", unbuilt),
     ("resample-series", unbuilt),
     ("read-delimited", read_delimited::ui),
-    ("list-files", unbuilt),
+    ("list-files", list_files::ui),
     ("generate-rows", unbuilt),
     ("manage-ddl", unbuilt),
 ];

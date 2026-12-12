@@ -239,6 +239,7 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `map-schema` | `m` | 2 / 3 / 2 | `m` = map schema, paired with `shift-m` (`unpivot-table`); bare `m` refuses a held Shift, and "Fit columns to a layout" on a header's menu does the same |
 | `cluster-values` | `v` | 2 / 4 / 2 | `v` = cluster values, paired with `shift-v` (`expand-rows`); bare `v` refuses a held Shift, and "Merge near-duplicate values" on a header's menu does the same |
 | `read-delimited` | `r` | 2 / 4 / 2 | `r` = read delimited file, paired with `shift-r` (`rename-column`); bare `r` refuses a held Shift |
+| `list-files` | `d` | 2 / 4 / 2 | `d` = directory listing, paired with `shift-d` (`fill-rows`); bare `d` refuses a held Shift |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

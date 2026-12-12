@@ -549,6 +549,20 @@ fn read_delimited() -> VerbEntry {
     )
 }
 
+// ---- list-files ----
+const LIST_FILES_BUILT: bool = true;
+fn list_files() -> VerbEntry {
+    entry(
+        "list-files",
+        "List files in a folder",
+        NEEDS_PROTOCOL,
+        "d",
+        "List files matching a path or glob with their sizes, timestamps, and optional raw bytes",
+        (2, 4, 2),
+        "d = directory listing, paired with shift-d (fill-rows)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -587,6 +601,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (MAP_SCHEMA_BUILT, map_schema()),
         (CLUSTER_VALUES_BUILT, cluster_values()),
         (READ_DELIMITED_BUILT, read_delimited()),
+        (LIST_FILES_BUILT, list_files()),
     ]
 }
 
@@ -726,6 +741,7 @@ mod tests {
             "map-schema",
             "cluster-values",
             "read-delimited",
+            "list-files",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

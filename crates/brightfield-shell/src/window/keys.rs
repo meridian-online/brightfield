@@ -241,6 +241,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-r" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::R)),
         // The grid's keys that start an operation. Bare letters refuse a held
         // Shift so shifted operations never trigger them.
+        "d" => ctx.input_mut(|i| consume_unshifted(i, Key::D)),
         "e" => ctx.input_mut(|i| consume_unshifted(i, Key::E)),
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
         "m" => ctx.input_mut(|i| consume_unshifted(i, Key::M)),
