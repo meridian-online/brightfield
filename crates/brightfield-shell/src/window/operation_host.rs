@@ -263,6 +263,9 @@ pub(super) struct OperationHost {
     /// True after Cmd+Enter committed a pending `patch-rows` cell edit and
     /// asked the worker to refresh; completes `keep_making` once the read answers.
     pending_patch_keep: bool,
+    /// Whether the latest `DraftReads` request carried `patch-rows`'s
+    /// full-table key-uniqueness guard in `PatchMode::Grid`.
+    patch_guard_sent: bool,
 }
 
 impl OperationHost {
@@ -283,6 +286,7 @@ impl OperationHost {
             check_began_over: None,
             patch_reads_tables: Vec::new(),
             pending_patch_keep: false,
+            patch_guard_sent: false,
         }
     }
 
@@ -1053,6 +1057,7 @@ impl MeridianApp {
             return;
         };
         let (name, request) = (self.draft_name(making), making.draft.request());
+        let mut guard_sent = false;
         let prelude = making
             .patch
             .as_ref()
@@ -1063,11 +1068,13 @@ impl MeridianApp {
                     if p.needs_key_uniqueness_guard(base_table) {
                         if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
                             sql.push_str(&guard);
+                            guard_sent = true;
                         }
                     }
                 }
                 sql
             });
+        self.operation.patch_guard_sent = guard_sent;
         if let Some(reads) = &mut self.operation.reads {
             reads.edit_with_prelude(&name, request, prelude);
         }
@@ -1101,6 +1108,7 @@ impl MeridianApp {
         self.operation.began_over = None;
         self.operation.patch_reads_tables.clear();
         self.operation.pending_patch_keep = false;
+        self.operation.patch_guard_sent = false;
         self.typed_in_grid = None;
         self.restore_rail_after_ask();
         ctx.request_repaint();
@@ -1262,7 +1270,11 @@ impl MeridianApp {
                     set_and_follow(making, focus, taken);
                 }
             }
-            self.keep_making(ctx);
+            if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+                self.commit_pending_patch_and_keep(ctx);
+            } else {
+                self.keep_making(ctx);
+            }
             return;
         }
         // A form's own text fields hold the keyboard while one is edited.
@@ -1511,25 +1523,29 @@ impl MeridianApp {
         if let Some(making) = self.charts.doc.making_mut() {
             let base_table = making.draft.on.clone();
             if let Some(patch) = making.patch.as_mut() {
-                if current.is_some() {
-                    patch.key_uniqueness_error = None;
-                    if let Some(base_table) = base_table {
-                        if !patch.keys.is_empty()
-                            && patch
-                                .verified_unique_keys
-                                .as_ref()
-                                .is_none_or(|(tbl, keys, _)| {
-                                    !tbl.eq_ignore_ascii_case(&base_table) || *keys != patch.keys
-                                })
-                        {
-                            patch.verified_unique_keys =
-                                Some((base_table, patch.keys.clone(), patch.revision));
+                if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
+                    if current.is_some() {
+                        if self.operation.patch_guard_sent {
+                            patch.key_uniqueness_error = None;
+                            if let Some(base_table) = base_table {
+                                if !patch.keys.is_empty()
+                                    && patch.verified_unique_keys.as_ref().is_none_or(
+                                        |(tbl, keys, _)| {
+                                            !tbl.eq_ignore_ascii_case(&base_table)
+                                                || *keys != patch.keys
+                                        },
+                                    )
+                                {
+                                    patch.verified_unique_keys =
+                                        Some((base_table, patch.keys.clone(), patch.revision));
+                                }
+                            }
                         }
-                    }
-                } else if let Some(why) = refusal.as_deref() {
-                    if why.contains("patch-rows: key (") {
-                        patch.key_uniqueness_error = Some(why.to_string());
-                        patch.verified_unique_keys = None;
+                    } else if let Some(why) = refusal.as_deref() {
+                        if why.contains("patch-rows: key (") {
+                            patch.key_uniqueness_error = Some(why.to_string());
+                            patch.verified_unique_keys = None;
+                        }
                     }
                 }
             }

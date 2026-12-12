@@ -3060,7 +3060,9 @@ impl ChartDoc {
     /// **Show a typed statement's rows in the grid**: `preview`, built by
     /// [`GridPreview::of_typed`]. The caller hands a page over when it changes,
     /// and as with [`Self::show_preview`] that change of what the grid shows
-    /// lets go of the cursor and of any field being edited.
+    /// cancels any foot-row field being edited and lets go of the cursor,
+    /// except while a `patch-rows` session is open so the Selected Cell and
+    /// inline editor stay on the edited cell across preview refreshes.
     pub(crate) fn show_typed_preview(&mut self, preview: GridPreview) {
         self.grid_foot.cancel();
         if self.making().is_none_or(|m| m.patch.is_none()) {

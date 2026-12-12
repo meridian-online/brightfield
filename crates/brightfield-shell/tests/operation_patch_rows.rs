@@ -568,6 +568,37 @@ fn patch_rows_verifies_full_table_key_uniqueness_past_64_rows() {
     win.click_text("Keep edits");
     assert!(win.kept().is_empty(), "non-unique key must block Keep");
 
+    // Switching Grid -> ExistingTable -> Grid must NOT cache `id` as verified:
+    // the full-table guard must still refuse `id` when returning to Grid mode.
+    {
+        let cols = win.grid_columns();
+        let making = win.app.chart_doc_mut().making_mut().expect("making");
+        let patch = making.patch.as_mut().expect("patch");
+        patch.mode = brightfield_shell::operation_ui::patch_rows::PatchMode::ExistingTable;
+        patch.revision += 1;
+        patch.sync_draft(&mut making.draft, &cols);
+    }
+    win.settle();
+    {
+        let cols = win.grid_columns();
+        let making = win.app.chart_doc_mut().making_mut().expect("making");
+        let patch = making.patch.as_mut().expect("patch");
+        patch.mode = brightfield_shell::operation_ui::patch_rows::PatchMode::Grid;
+        patch.revision += 1;
+        patch.sync_draft(&mut making.draft, &cols);
+    }
+    win.settle_reads();
+    win.settle();
+    assert!(
+        win.grid_faded(),
+        "returning to Grid mode with duplicate key must still fade preview"
+    );
+    assert!(
+        win.said().is_some_and(|s| s.contains("not unique")),
+        "returning to Grid mode must still refuse duplicate key: {:?}",
+        win.said()
+    );
+
     // Adding `seq` makes a unique composite key (`id, seq`): warning clears,
     // Delete row removes exactly 1 row (70 -> 69), and Keep + Save + arc run succeed.
     {

@@ -1211,6 +1211,9 @@ pub fn draw_form(
                 patch.inline_edit = None;
                 patch.inserting = None;
                 patch.notice = None;
+                patch.key_uniqueness_error = None;
+                patch.verified_unique_keys = None;
+                patch.confirm_discard = false;
                 patch.revision += 1;
                 patch.sync_draft(draft, cx.begin.columns);
                 if patch.mode == PatchMode::ExistingTable {
