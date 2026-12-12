@@ -672,4 +672,31 @@ fn patch_rows_cmd_enter_commits_and_keeps_and_esc_confirms_discard() {
         "committed value 91 must be in kept patch: {}",
         kept_patch.setup_sql
     );
+
+    // 3. Clicking "Keep edits" with an uncommitted inline edit commits it and keeps too.
+    let mut win2 = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win2, "house_age");
+    double_click_cell_text(&mut win2, "28");
+    replace_focused_text(&mut win2, "73");
+    win2.click_text("Keep edits");
+    for _ in 0..600 {
+        if !win2.kept().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win2.run(Vec::new());
+    }
+    let kept2 = win2.kept();
+    assert_eq!(
+        kept2.len(),
+        1,
+        "Keep edits button must commit pending inline edit and keep: {:?}",
+        win2.said()
+    );
+    let kept_patch2 = kept2[0].patch.as_ref().expect("kept PatchStep 2");
+    assert!(
+        kept_patch2.setup_sql.contains("CAST('73' AS BIGINT)"),
+        "uncommitted inline value 73 must be in kept patch: {}",
+        kept_patch2.setup_sql
+    );
 }

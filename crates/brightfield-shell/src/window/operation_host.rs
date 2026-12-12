@@ -1060,8 +1060,10 @@ impl MeridianApp {
             .map(|p| {
                 let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
                 if let Some(base_table) = making.draft.on.as_deref() {
-                    if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
-                        sql.push_str(&guard);
+                    if p.needs_key_uniqueness_guard(base_table) {
+                        if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
+                            sql.push_str(&guard);
+                        }
                     }
                 }
                 sql
@@ -1412,7 +1414,11 @@ impl MeridianApp {
             });
         match asked {
             Some(operation_ui::FormEvent::Keep) => {
-                self.keep_making(ctx);
+                if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+                    self.commit_pending_patch_and_keep(ctx);
+                } else {
+                    self.keep_making(ctx);
+                }
             }
             Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
             _ => {}
@@ -1502,12 +1508,29 @@ impl MeridianApp {
             reads.refusal().map(str::to_string),
             reads.current().cloned(),
         );
-        if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
-            if current.is_some() {
-                patch.key_uniqueness_error = None;
-            } else if let Some(why) = refusal.as_deref() {
-                if why.contains("patch-rows: key (") {
-                    patch.key_uniqueness_error = Some(why.to_string());
+        if let Some(making) = self.charts.doc.making_mut() {
+            let base_table = making.draft.on.clone();
+            if let Some(patch) = making.patch.as_mut() {
+                if current.is_some() {
+                    patch.key_uniqueness_error = None;
+                    if let Some(base_table) = base_table {
+                        if !patch.keys.is_empty()
+                            && patch
+                                .verified_unique_keys
+                                .as_ref()
+                                .is_none_or(|(tbl, keys, _)| {
+                                    !tbl.eq_ignore_ascii_case(&base_table) || *keys != patch.keys
+                                })
+                        {
+                            patch.verified_unique_keys =
+                                Some((base_table, patch.keys.clone(), patch.revision));
+                        }
+                    }
+                } else if let Some(why) = refusal.as_deref() {
+                    if why.contains("patch-rows: key (") {
+                        patch.key_uniqueness_error = Some(why.to_string());
+                        patch.verified_unique_keys = None;
+                    }
                 }
             }
         }
@@ -2623,6 +2646,80 @@ impl MeridianApp {
         true
     }
 
+    /// Commit any pending inline grid edit or modified Selected Cell editor
+    /// value before keeping a `patch-rows` step (shared by Cmd+Enter and the
+    /// Keep edits button). When a pending edit changes `patch.revision`, sends
+    /// the updated draft to the worker and arms `pending_patch_keep` so Keep
+    /// completes once the preview answers.
+    fn commit_pending_patch_and_keep(&mut self, ctx: &egui::Context) {
+        let Some((cols, has_inline)) = self.charts.doc.making().and_then(|m| {
+            m.patch
+                .as_ref()
+                .map(|p| (m.with.columns.clone(), p.inline_edit.is_some()))
+        }) else {
+            self.keep_making(ctx);
+            return;
+        };
+        let mut commit_failed = false;
+        let mut revision_changed = false;
+        if has_inline {
+            if let Some(making) = self.charts.doc.making_mut() {
+                if let Some(patch) = making.patch.as_mut() {
+                    let before = patch.revision;
+                    patch.commit_inline_edit();
+                    if patch.notice.is_some() {
+                        commit_failed = true;
+                    } else {
+                        revision_changed = patch.revision != before;
+                        patch.sync_draft(&mut making.draft, &cols);
+                    }
+                }
+            }
+            ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::inline_cell_id()));
+        } else {
+            if let Some(making) = self.charts.doc.making_mut() {
+                if let Some(patch) = making.patch.as_mut() {
+                    if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
+                        if let Some(sel) = patch.selected_cell.clone() {
+                            let synced = sel.synced_value.as_deref().unwrap_or("");
+                            let editable = !patch.is_key(&sel.column)
+                                || patch.find_matching_insert(&sel.row_values).is_some();
+                            if editable && sel.editor_text != synced {
+                                let before = patch.revision;
+                                match patch.commit_cell_edit(
+                                    &sel.row_values,
+                                    &sel.column,
+                                    Some(sel.editor_text),
+                                ) {
+                                    Ok(()) => {
+                                        revision_changed = patch.revision != before;
+                                        patch.sync_draft(&mut making.draft, &cols);
+                                    }
+                                    Err(why) => {
+                                        patch.notice = Some(why);
+                                        commit_failed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    patch.cell_value_was_focused = false;
+                }
+            }
+            ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
+        }
+        if !commit_failed {
+            if revision_changed {
+                self.send_draft();
+                self.operation.pending_patch_keep = true;
+            } else {
+                self.operation.pending_patch_keep = false;
+                self.keep_making(ctx);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// Handle keyboard shortcuts specific to inline cell / row editing while
     /// `patch-rows` is open so Enter/Esc commit or cancel the cell edit rather
     /// than keeping or dropping the entire patch session.
@@ -2645,57 +2742,7 @@ impl MeridianApp {
         let cell_focused = ctx.memory(|m| m.has_focus(operation_ui::patch_rows::cell_value_id()))
             || cell_was_focused;
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
-            let mut commit_failed = false;
-            let mut revision_changed = false;
-            if has_inline {
-                if let Some(making) = self.charts.doc.making_mut() {
-                    if let Some(patch) = making.patch.as_mut() {
-                        let before = patch.revision;
-                        patch.commit_inline_edit();
-                        if patch.notice.is_some() {
-                            commit_failed = true;
-                        } else {
-                            revision_changed = patch.revision != before;
-                            patch.sync_draft(&mut making.draft, &cols);
-                        }
-                    }
-                }
-                ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::inline_cell_id()));
-            } else if cell_focused {
-                if let Some(making) = self.charts.doc.making_mut() {
-                    if let Some(patch) = making.patch.as_mut() {
-                        let before = patch.revision;
-                        if let Some(sel) = patch.selected_cell.clone() {
-                            match patch.commit_cell_edit(
-                                &sel.row_values,
-                                &sel.column,
-                                Some(sel.editor_text),
-                            ) {
-                                Ok(()) => {
-                                    revision_changed = patch.revision != before;
-                                    patch.sync_draft(&mut making.draft, &cols);
-                                }
-                                Err(why) => {
-                                    patch.notice = Some(why);
-                                    commit_failed = true;
-                                }
-                            }
-                        }
-                        patch.cell_value_was_focused = false;
-                    }
-                }
-                ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
-            }
-            if !commit_failed {
-                if revision_changed {
-                    self.send_draft();
-                    self.operation.pending_patch_keep = true;
-                } else {
-                    self.operation.pending_patch_keep = false;
-                    self.keep_making(ctx);
-                }
-            }
-            ctx.request_repaint();
+            self.commit_pending_patch_and_keep(ctx);
             return true;
         }
         if has_inline {

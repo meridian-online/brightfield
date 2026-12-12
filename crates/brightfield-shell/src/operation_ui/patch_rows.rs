@@ -170,6 +170,10 @@ pub struct PatchState {
     /// Set when the warm preview reports that the chosen key repeats in the
     /// base table, blocking base-row edits and Keep until a unique key is picked.
     pub key_uniqueness_error: Option<String>,
+    /// Cached `(base_table, keys, verified_revision)` once the warm preview
+    /// worker has confirmed the key set is unique over the full base table, so
+    /// later edits under the same keys skip repeating the full-table guard.
+    pub verified_unique_keys: Option<(String, Vec<String>, u64)>,
     /// True after a first Esc or Cancel press while staged Grid edits exist,
     /// so discarding unsaved edits takes an explicit second confirmation.
     pub confirm_discard: bool,
@@ -418,6 +422,7 @@ impl PatchState {
             existing_table,
             notice: None,
             key_uniqueness_error: None,
+            verified_unique_keys: None,
             confirm_discard: false,
             column_types,
             cell_value_was_focused: false,
@@ -454,6 +459,7 @@ impl PatchState {
             existing_table,
             notice: None,
             key_uniqueness_error: None,
+            verified_unique_keys: None,
             confirm_discard: false,
             column_types,
             cell_value_was_focused: false,
@@ -488,6 +494,7 @@ impl PatchState {
             existing_table: chosen,
             notice: None,
             key_uniqueness_error: None,
+            verified_unique_keys: None,
             confirm_discard: false,
             column_types,
             cell_value_was_focused: false,
@@ -858,8 +865,26 @@ impl PatchState {
         }
         self.notice = None;
         self.key_uniqueness_error = None;
+        self.verified_unique_keys = None;
         self.confirm_discard = false;
         self.revision += 1;
+    }
+
+    /// Whether `send_draft` should append [`Self::base_key_uniqueness_sql`] to
+    /// the warm preview prelude: skipped once `(base_table, self.keys)` has
+    /// already been verified at an earlier revision, while preserving identical
+    /// prelude text on the verification revision itself so `DraftReads` does
+    /// not re-trigger an identical read.
+    #[must_use]
+    pub fn needs_key_uniqueness_guard(&self, base_table: &str) -> bool {
+        match &self.verified_unique_keys {
+            Some((tbl, keys, verified_rev))
+                if tbl.eq_ignore_ascii_case(base_table) && *keys == self.keys =>
+            {
+                self.revision == *verified_rev
+            }
+            _ => true,
+        }
     }
 
     /// Preview-time DuckDB guard checking that `self.keys` are unique across
@@ -1970,6 +1995,27 @@ mod tests {
         assert!(
             guard.contains("GROUP BY \"city\" HAVING count(*) > 1"),
             "{guard}"
+        );
+
+        // Key-uniqueness guard caching skips repeated scans on later edits under
+        // the same keys, and re-arms whenever keys change.
+        state.key_uniqueness_error = None;
+        assert!(state.needs_key_uniqueness_guard("with_nulls"));
+        state.verified_unique_keys =
+            Some(("with_nulls".to_string(), state.keys.clone(), state.revision));
+        assert!(
+            state.needs_key_uniqueness_guard("with_nulls"),
+            "same revision keeps identical prelude for DraftReads deduplication"
+        );
+        state.revision += 1;
+        assert!(
+            !state.needs_key_uniqueness_guard("with_nulls"),
+            "subsequent edits under verified keys skip the full-table guard"
+        );
+        state.toggle_key("house_age", &cols);
+        assert!(
+            state.needs_key_uniqueness_guard("with_nulls"),
+            "toggling keys re-arms the full-table guard"
         );
     }
 }
