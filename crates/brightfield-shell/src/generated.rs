@@ -670,7 +670,9 @@ pub fn preview_chain_reading(
     steps: &[GeneratedStep],
     tables: &[String],
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
-    let read = tables.iter().filter_map(|t| index_of(steps, t));
+    let read = tables
+        .iter()
+        .filter_map(|t| last_writer_before(steps, steps.len(), t));
     chain_of(root_table, steps, with_what_they_read(steps, read), None)
 }
 
@@ -683,7 +685,9 @@ pub fn preview_chain_reading_in(
     steps: &[GeneratedStep],
     tables: &[String],
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
-    let read = tables.iter().filter_map(|t| index_of(steps, t));
+    let read = tables
+        .iter()
+        .filter_map(|t| last_writer_before(steps, steps.len(), t));
     chain_of(
         root_table,
         steps,
@@ -771,38 +775,86 @@ fn manage_ddl_produced_table(step_name: &str, model: &str) -> Option<String> {
     }
     let first_sql = model
         .lines()
-        .skip(1)
-        .find(|line| !line.trim_start().starts_with(OPERATION_RECORD))
-        .unwrap_or("")
-        .trim_start()
-        .to_ascii_uppercase();
-    (first_sql.starts_with("CREATE OR REPLACE TABLE ")
-        || first_sql.starts_with("CREATE TABLE ")
-        || first_sql.starts_with("CREATE OR REPLACE VIEW ")
-        || first_sql.starts_with("CREATE VIEW "))
-    .then(|| step_name.to_string())
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("--"))
+        .unwrap_or("");
+    let upper = first_sql.to_ascii_uppercase();
+    for prefix in [
+        "CREATE OR REPLACE TABLE ",
+        "CREATE TABLE IF NOT EXISTS ",
+        "CREATE TABLE ",
+        "CREATE OR REPLACE VIEW ",
+        "CREATE VIEW IF NOT EXISTS ",
+        "CREATE VIEW ",
+    ] {
+        if upper.starts_with(prefix) {
+            return Some(
+                parse_leading_quoted_ident(&first_sql[prefix.len()..])
+                    .map_or_else(|| step_name.to_string(), |(ident, _)| ident),
+            );
+        }
+    }
+    if upper.starts_with("ALTER TABLE ") {
+        if let Some((_, rest)) = parse_leading_quoted_ident(&first_sql["ALTER TABLE ".len()..]) {
+            let rest_trimmed = rest.trim_start();
+            if rest_trimmed.to_ascii_uppercase().starts_with("RENAME TO ") {
+                return parse_leading_quoted_ident(&rest_trimmed["RENAME TO ".len()..])
+                    .map(|(ident, _)| ident);
+            }
+        }
+    }
+    None
 }
 
 /// Whether a `manage-ddl` step mutates `table` in place (`alter_table` other
 /// than `rename_table`, `truncate_table`, or `create_index`), so a later step
 /// reading `table` must include this DDL step in its preview chain.
 fn manage_ddl_mutates_table(model: &str, table: &str) -> bool {
-    let Some(args) = operation_record_args(model) else {
-        return false;
-    };
-    let Some(target) = json_str_arg(&args, "target") else {
-        return false;
-    };
-    if !target.eq_ignore_ascii_case(table) {
-        return false;
-    }
-    match json_str_arg(&args, "action").as_deref() {
-        Some("alter_table") => {
-            json_str_arg(&args, "alter_action").as_deref() != Some("rename_table")
+    if let Some(args) = operation_record_args(model) {
+        let Some(target) = json_str_arg(&args, "target") else {
+            return false;
+        };
+        if !target.eq_ignore_ascii_case(table) {
+            return false;
         }
-        Some("truncate_table" | "create_index") => true,
-        _ => false,
+        return match json_str_arg(&args, "action").as_deref() {
+            Some("alter_table") => {
+                json_str_arg(&args, "alter_action").as_deref() != Some("rename_table")
+            }
+            Some("truncate_table" | "create_index") => true,
+            _ => false,
+        };
     }
+    let first_sql = model
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("--"))
+        .unwrap_or("");
+    let upper = first_sql.to_ascii_uppercase();
+    if upper.starts_with("ALTER TABLE ") {
+        if let Some((target, rest)) = parse_leading_quoted_ident(&first_sql["ALTER TABLE ".len()..])
+        {
+            return target.eq_ignore_ascii_case(table)
+                && !rest
+                    .trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("RENAME TO ");
+        }
+    }
+    if upper.starts_with("TRUNCATE TABLE ") {
+        if let Some((target, _)) = parse_leading_quoted_ident(&first_sql["TRUNCATE TABLE ".len()..])
+        {
+            return target.eq_ignore_ascii_case(table);
+        }
+    }
+    if upper.starts_with("CREATE INDEX ") || upper.starts_with("CREATE UNIQUE INDEX ") {
+        if let Some(on_pos) = upper.find(" ON ") {
+            if let Some((target, _)) = parse_leading_quoted_ident(&first_sql[on_pos + 4..]) {
+                return target.eq_ignore_ascii_case(table);
+            }
+        }
+    }
+    false
 }
 
 /// Locate the first `<func>('<path>'` literal in `model`, returning the
@@ -2476,10 +2528,29 @@ mod tests {
         };
         let chain = preview_chain_reading(
             "root",
-            &[create, alter, downstream],
+            &[create.clone(), alter.clone(), downstream],
             &["filtered".to_string()],
         );
         let names: Vec<&str> = chain.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["items", "alter_items", "filtered"]);
+
+        // Drafts and typed SQL reading `items` directly also pull the mutating DDL step.
+        let direct =
+            preview_chain_reading("root", &[create.clone(), alter], &["items".to_string()]);
+        let direct_names: Vec<&str> = direct.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(direct_names, ["items", "alter_items"]);
+
+        // Unsaved kept `manage-ddl` steps (no `-- operation:` header) pull in the same way.
+        let unsaved_alter = GeneratedStep {
+            name: "alter_items_unsaved".to_string(),
+            effect: StepEffect::Generated("manage-ddl".to_string()),
+            on: "items".to_string(),
+            reads: vec!["items".to_string()],
+            argument: "ALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n".to_string(),
+        };
+        let unsaved =
+            preview_chain_reading("root", &[create, unsaved_alter], &["items".to_string()]);
+        let unsaved_names: Vec<&str> = unsaved.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(unsaved_names, ["items", "alter_items_unsaved"]);
     }
 }
