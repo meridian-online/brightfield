@@ -244,6 +244,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "d" => ctx.input_mut(|i| consume_unshifted(i, Key::D)),
         "e" => ctx.input_mut(|i| consume_unshifted(i, Key::E)),
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
+        "g" => ctx.input_mut(|i| consume_unshifted(i, Key::G)),
         "m" => ctx.input_mut(|i| consume_unshifted(i, Key::M)),
         "s" => ctx.input_mut(|i| consume_unshifted(i, Key::S)),
         "shift-b" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::B)),

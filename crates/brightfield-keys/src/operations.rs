@@ -563,6 +563,20 @@ fn list_files() -> VerbEntry {
     )
 }
 
+// ---- generate-rows ----
+const GENERATE_ROWS_BUILT: bool = true;
+fn generate_rows() -> VerbEntry {
+    entry(
+        "generate-rows",
+        "Generate rows",
+        NEEDS_PROTOCOL,
+        "g",
+        "Create a table of integer series, date spines, repeated rows, or inline values",
+        (2, 5, 2),
+        "g = generate rows, paired with shift-g (rollup-rows)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -602,6 +616,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (CLUSTER_VALUES_BUILT, cluster_values()),
         (READ_DELIMITED_BUILT, read_delimited()),
         (LIST_FILES_BUILT, list_files()),
+        (GENERATE_ROWS_BUILT, generate_rows()),
     ]
 }
 
@@ -742,6 +757,7 @@ mod tests {
             "cluster-values",
             "read-delimited",
             "list-files",
+            "generate-rows",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

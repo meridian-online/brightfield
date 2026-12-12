@@ -48,6 +48,7 @@ pub mod fill_nulls;
 pub mod fill_rows;
 pub mod filter_rows;
 mod form;
+pub mod generate_rows;
 pub mod header;
 pub mod hide_column;
 pub mod join_tables;
@@ -565,7 +566,7 @@ pub const OPERATIONS: [(&str, Slot); 55] = [
     ("resample-series", unbuilt),
     ("read-delimited", read_delimited::ui),
     ("list-files", list_files::ui),
-    ("generate-rows", unbuilt),
+    ("generate-rows", generate_rows::ui),
     ("manage-ddl", unbuilt),
 ];
 

@@ -164,6 +164,7 @@ mod operation_fill_nulls;
 mod operation_fill_rows;
 mod operation_from_a_word;
 mod operation_from_the_cursor;
+mod operation_generate_rows;
 mod operation_header;
 mod operation_hide_column;
 mod operation_join_tables;
