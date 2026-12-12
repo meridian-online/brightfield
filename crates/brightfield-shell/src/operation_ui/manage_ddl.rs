@@ -5,8 +5,9 @@
 //! menu, or from the palette. When a table is in front it opens on
 //! `create_view` reading that table so the preview renders at once; otherwise
 //! it opens on `create_table` with a starter `id INTEGER` column. Previews run
-//! on an isolated connection so `alter_table`, `truncate_table`, and drops
-//! leave the persistent preview state untouched.
+//! in a rolled-back transaction on the warm connection when it holds the
+//! referenced tables, or on an isolated connection otherwise, leaving the
+//! persistent preview state untouched.
 
 use brightfield_workbench::chrome;
 use meridian_design::{semantic, spacing};
@@ -1019,7 +1020,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         note(
             ui,
             cx,
-            "Previews run in isolation without modifying saved tables. Run applies the step.",
+            "Previews roll back without modifying saved tables. Run applies the step.",
         );
     });
     if changed {

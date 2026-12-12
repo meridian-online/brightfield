@@ -638,4 +638,45 @@ fn warm_read_ddl_rolls_back_mutations_so_the_base_table_stays_whole() {
         .expect("base table remains intact after rolled-back DDL edits");
     assert_eq!(after.rows, 2);
     assert_eq!(after.missing.len(), 2);
+
+    // An interrupted DDL preview drops its watchdog before rolling back, so
+    // the base table stays intact and a subsequent `read_ddl` can open a fresh
+    // transaction cleanly.
+    let stop_slow = PreviewStop::default();
+    let stopper = stop_slow.clone();
+    let timer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        stopper.stop();
+    });
+    let slow_ddl = PreviewOp::Ddl {
+        model: "TRUNCATE TABLE \"t\";\nCREATE OR REPLACE VIEW \"v_slow\" AS SELECT sum(range) AS n FROM range(1000000000000000);\n".to_owned(),
+        inspect: Some("v_slow".to_owned()),
+        summary: "DDL validated.".to_owned(),
+    };
+    let interrupted = warm
+        .read_ddl(&slow_ddl, 10, &stop_slow)
+        .expect_err("slow DDL preview is interrupted");
+    timer.join().expect("timer joins");
+    assert_eq!(interrupted, PreviewRefusal::Superseded);
+
+    let fresh = PreviewStop::default();
+    let still_intact = warm
+        .read(
+            "after_interrupt",
+            Some("t"),
+            &PreviewOp::Model(
+                "CREATE OR REPLACE TABLE \"after_interrupt\" AS SELECT * FROM t;".to_owned(),
+            ),
+            10,
+            &fresh,
+        )
+        .expect("base table is intact after interrupted truncate DDL");
+    assert_eq!(still_intact.rows, 2);
+
+    let follow_up = warm
+        .read_ddl(&alter, 10, &fresh)
+        .expect("subsequent read_ddl starts a fresh transaction cleanly")
+        .expect("alter yields page");
+    assert_eq!(follow_up.rows, 2);
+    assert_eq!(follow_up.missing.len(), 3);
 }

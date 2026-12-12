@@ -331,7 +331,9 @@ fn a_draft_that_reads_a_file_answers_with_arcs_model_and_says_when_it_is_read() 
     let answer = reads.current().expect("the draft is answered");
     assert_eq!(
         answer.unread.as_deref(),
-        Some("Brightfield previews a local CSV or Parquet file; Run reads https://example.com/x.csv.")
+        Some(
+            "Brightfield previews a local CSV, Parquet, or JSON file; Run reads https://example.com/x.csv."
+        )
     );
     assert!(reads.refusal().is_none());
 }
@@ -356,4 +358,52 @@ fn dropping_the_reads_ends_the_work_under_way() {
     assert!(second.current().is_some());
     // The first asked arc for no model and sent no answer.
     assert_eq!(woken.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn standalone_generate_rows_and_create_table_preview_past_an_oversized_root_file() {
+    let dir = TempDir::new("standalone-oversized");
+    // Limit = 1 byte refuses the root CSV file, yet standalone ops that read
+    // no table still preview cleanly on a fresh shut-and-locked connection.
+    let mut reads = DraftReads::start_under(source(&dir), Vec::new(), 1, || {});
+    let series = StepRequest {
+        long_name: "generate-rows".to_string(),
+        on: None,
+        reads: Vec::new(),
+        args: vec![
+            ("mode".to_string(), "series".to_string()),
+            ("start".to_string(), "1".to_string()),
+            ("stop".to_string(), "5".to_string()),
+        ],
+    };
+    reads.edit("table_generated_series", series);
+    settle(&mut reads);
+    let answer = reads
+        .current()
+        .expect("generate-rows answers past oversized root");
+    assert!(answer.unread.is_none(), "{:?}", answer.unread);
+    assert_eq!(answer.rows, 5);
+    assert_eq!(answer.page.columns.len(), 1);
+
+    let create_table = StepRequest {
+        long_name: "manage-ddl".to_string(),
+        on: None,
+        reads: Vec::new(),
+        args: vec![
+            ("action".to_string(), "create_table".to_string()),
+            (
+                "columns".to_string(),
+                "[{\"name\":\"id\",\"type\":\"INTEGER\"}]".to_string(),
+            ),
+        ],
+    };
+    reads.edit("table_ddl_create_table", create_table);
+    settle(&mut reads);
+    let answer = reads
+        .current()
+        .expect("create_table answers past oversized root");
+    assert!(answer.unread.is_none(), "{:?}", answer.unread);
+    assert_eq!(answer.rows, 0);
+    assert_eq!(answer.page.columns.len(), 1);
+    assert_eq!(answer.page.columns[0].name, "id");
 }

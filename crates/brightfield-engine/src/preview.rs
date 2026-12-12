@@ -1310,36 +1310,40 @@ impl WarmPreview {
         };
         let bytes = self.bytes;
         let deadline = PREVIEW_DEADLINE;
-        let watch = Watchdog::start(&self.conn, deadline, stop.clone());
-        let refused = |e: duckdb::Error| {
-            watch
-                .refusal(deadline)
-                .unwrap_or_else(|| refusal(&e.to_string(), bytes))
-        };
-        self.drop_extras(&refused)?;
-        if let Some(last) = self.drafted.take() {
-            drop_relation(&self.conn, &last, &refused)?;
-        }
-        self.conn
-            .execute_batch("BEGIN TRANSACTION;")
-            .map_err(&refused)?;
-        let out = self
-            .conn
-            .execute_batch(model)
-            .map_err(&refused)
-            .and_then(|()| match inspect {
-                Some(target) => {
-                    made_its_table(&self.conn, target).map_err(|e| match e {
-                        Some(e) => refused(e),
-                        None => PreviewRefusal::Engine(no_table_of_its_name(target)),
-                    })?;
-                    warm_page_of(&self.conn, target, None, limit, &refused).map(Some)
+        let (out, fired) = {
+            let watch = Watchdog::start(&self.conn, deadline, stop.clone());
+            let refused = |e: duckdb::Error| {
+                watch
+                    .refusal(deadline)
+                    .unwrap_or_else(|| refusal(&e.to_string(), bytes))
+            };
+            let out = self.drop_extras(&refused).and_then(|()| {
+                if let Some(last) = self.drafted.take() {
+                    drop_relation(&self.conn, &last, &refused)?;
                 }
-                None => Ok(None),
+                self.conn
+                    .execute_batch("BEGIN TRANSACTION;")
+                    .map_err(&refused)?;
+                self.conn.execute_batch(model).map_err(&refused)?;
+                match inspect {
+                    Some(target) => {
+                        made_its_table(&self.conn, target).map_err(|e| match e {
+                            Some(e) => refused(e),
+                            None => PreviewRefusal::Engine(no_table_of_its_name(target)),
+                        })?;
+                        warm_page_of(&self.conn, target, None, limit, &refused).map(Some)
+                    }
+                    None => Ok(None),
+                }
             });
+            (out, watch.refusal(deadline))
+        };
+        // Drop the watch before rolling back: a watch that fired goes on
+        // interrupting the connection until it is dropped, and an interrupted
+        // rollback would leave the next read inside this transaction.
         let _ = self.conn.execute_batch("ROLLBACK;");
         let out = out?;
-        if let Some(why) = watch.refusal(deadline) {
+        if let Some(why) = fired {
             return Err(why);
         }
         Ok(out)
@@ -1432,6 +1436,69 @@ pub fn preview_local_model_stoppable(
         None => PreviewRefusal::Engine(no_table_of_its_name(name)),
     })?;
     let page = warm_page_of(&conn, name, None, limit, &refused)?;
+    if let Some(why) = watch.refusal(bounds.deadline) {
+        return Err(why);
+    }
+    Ok(page)
+}
+
+/// Run a standalone model (`generate-rows`, or `manage-ddl` reading no
+/// upstream table such as `create_table`) on a fresh shut-and-locked in-memory
+/// DuckDB connection without loading the Protocol's root data file.
+///
+/// # Errors
+///
+/// As [`preview_first_page_stoppable`].
+pub fn preview_standalone_model_stoppable(
+    name: &str,
+    op: &PreviewOp,
+    limit: u64,
+    bounds: PreviewBounds<'_>,
+) -> Result<Option<WarmPage>, PreviewRefusal> {
+    if bounds.stop.is_stopped() {
+        return Err(PreviewRefusal::Superseded);
+    }
+    let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), 0))?;
+    let watch = Watchdog::start(&conn, bounds.deadline, bounds.stop.clone());
+    let refused = |e: duckdb::Error| {
+        watch
+            .refusal(bounds.deadline)
+            .unwrap_or_else(|| refusal(&e.to_string(), 0))
+    };
+    conn.execute_batch(&format!(
+        "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B'; \
+         SET enable_external_access = false; SET lock_configuration = true;"
+    ))
+    .map_err(&refused)?;
+    let page = match op {
+        PreviewOp::Model(model) => {
+            conn.execute_batch(model).map_err(&refused)?;
+            made_its_table(&conn, name).map_err(|e| match e {
+                Some(e) => refused(e),
+                None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+            })?;
+            Some(warm_page_of(&conn, name, None, limit, &refused)?)
+        }
+        PreviewOp::Ddl { model, inspect, .. } => {
+            conn.execute_batch(model).map_err(&refused)?;
+            match inspect.as_deref() {
+                Some(target) => {
+                    made_its_table(&conn, target).map_err(|e| match e {
+                        Some(e) => refused(e),
+                        None => PreviewRefusal::Engine(no_table_of_its_name(target)),
+                    })?;
+                    Some(warm_page_of(&conn, target, None, limit, &refused)?)
+                }
+                None => None,
+            }
+        }
+        PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
+        _ => {
+            return Err(PreviewRefusal::Engine(
+                "standalone preview expects a model or DDL operation".to_owned(),
+            ))
+        }
+    };
     if let Some(why) = watch.refusal(bounds.deadline) {
         return Err(why);
     }

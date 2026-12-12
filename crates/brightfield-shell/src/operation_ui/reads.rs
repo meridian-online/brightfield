@@ -37,8 +37,9 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 
 use brightfield_engine::{
-    preview_ddl_stoppable, preview_local_model_stoppable, DdlPreview, PreviewBounds, PreviewOp,
-    PreviewRefusal, PreviewStop, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    preview_ddl_stoppable, preview_local_model_stoppable, preview_standalone_model_stoppable,
+    DdlPreview, PreviewBounds, PreviewOp, PreviewRefusal, PreviewStop, WarmPreview,
+    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use super::draft::{draft_model, DraftModel};
@@ -478,11 +479,27 @@ fn read(
             Err(why) => Some(Err(why.to_string())),
         };
     }
-    // `manage-ddl` may alter, truncate, drop, or index an existing table. Run
-    // inside a rolled-back transaction on the open warm connection when it
-    // already holds the referenced table(s) so each edit skips reloading the
-    // root data file; fall back to an isolated connection when the draft
-    // references another step's table not loaded on `warm`.
+    // `generate-rows` reads no upstream table, so it previews on a fresh
+    // shut-and-locked in-memory connection even when the Protocol's root data
+    // file exceeds the preview size limit.
+    if ask.request.long_name == "generate-rows" {
+        let op = PreviewOp::Model(model.model.clone());
+        return match preview_standalone_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds) {
+            Ok(Some(page)) => answer_page(page),
+            Ok(None) => answer(empty(), 0, 0, Vec::new(), None),
+            Err(PreviewRefusal::Superseded) => None,
+            Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
+                answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
+            }
+            Err(why) => Some(Err(why.to_string())),
+        };
+    }
+    // `manage-ddl` may alter, truncate, drop, or index an existing table.
+    // Table-less DDL (`create_table`, `drop_index` without target, `if_exists`
+    // drops) runs on a fresh shut-and-locked empty connection without loading
+    // the root file; DDL over tables already loaded on `warm` runs inside a
+    // rolled-back transaction; DDL referencing another step's table falls back
+    // to an isolated connection.
     if ask.request.long_name == "manage-ddl" {
         let op = crate::generated::manage_ddl_op_for_request(&ask.name, &ask.request, &model.model);
         let summary = match &op {
@@ -490,28 +507,32 @@ fn read(
             _ => "DDL validated; Run applies this step.".to_string(),
         };
         let tables = crate::typed_sql::tables_read(&ask.request);
-        let result = match warm {
-            Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => {
-                warm.read_ddl(&op, PREVIEW_ROWS, &ask.stop)
-            }
-            Warm::Unread(why) if !tables.is_empty() => {
-                return answer(empty(), 0, 0, Vec::new(), Some(why.clone()));
-            }
-            Warm::Refused(why) if !tables.is_empty() => {
-                return Some(Err(why.clone()));
-            }
-            _ => {
-                let (root, upstream) = source.read_over(source.chain_reading(&tables));
-                preview_ddl_stoppable(DdlPreview {
-                    data: &source.data,
-                    reader: source.reader,
-                    root_table: &root,
-                    upstream: &upstream,
-                    name: &ask.name,
-                    op: &op,
-                    limit: PREVIEW_ROWS,
-                    bounds,
-                })
+        let result = if tables.is_empty() {
+            preview_standalone_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds)
+        } else {
+            match warm {
+                Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => {
+                    warm.read_ddl(&op, PREVIEW_ROWS, &ask.stop)
+                }
+                Warm::Unread(why) => {
+                    return answer(empty(), 0, 0, Vec::new(), Some(why.clone()));
+                }
+                Warm::Refused(why) => {
+                    return Some(Err(why.clone()));
+                }
+                Warm::Open(_) => {
+                    let (root, upstream) = source.read_over(source.chain_reading(&tables));
+                    preview_ddl_stoppable(DdlPreview {
+                        data: &source.data,
+                        reader: source.reader,
+                        root_table: &root,
+                        upstream: &upstream,
+                        name: &ask.name,
+                        op: &op,
+                        limit: PREVIEW_ROWS,
+                        bounds,
+                    })
+                }
             }
         };
         return match result {
