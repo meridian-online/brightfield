@@ -24,6 +24,7 @@ pub enum Reader {
     Csv,
     Tsv,
     Parquet,
+    Json,
     XlsxSheet,
     SqliteTable,
     DuckdbTable,
@@ -131,6 +132,7 @@ fn discover_files(files: Vec<PathBuf>) -> SourceSet {
             "csv" => probe.flat(&file, Reader::Csv),
             "tsv" => probe.flat(&file, Reader::Tsv),
             "parquet" => probe.flat(&file, Reader::Parquet),
+            "json" | "ndjson" => probe.flat(&file, Reader::Json),
             "xlsx" => probe.workbook(&file, &mut set.skipped),
             "duckdb" | "db" | "sqlite" => probe.database(&file),
             _ => Err("not a kind of file Brightfield reads".to_string()),
@@ -247,6 +249,10 @@ pub fn load_sql_for(table: &SourceTable, protocol_dir: &Path, extensions: Extens
             "{target} SELECT {lead}, file_row_number + 1 AS __source_row, * EXCLUDE (file_row_number) \
              FROM read_parquet({file}, file_row_number = true);"
         ),
+        Reader::Json => format!(
+            "SET preserve_insertion_order = true; \
+             {target} SELECT {lead}, {row_number}, * FROM read_json_auto({file}, format = 'auto');"
+        ),
         Reader::XlsxSheet => format!(
             "{excel}SET preserve_insertion_order = true; \
              {target} SELECT {lead}, {row_number}, * \
@@ -361,6 +367,7 @@ impl Probe {
         let from = match reader {
             Reader::Tsv => format!("read_csv({f}, delim = '\\t')"),
             Reader::Parquet => format!("read_parquet({f})"),
+            Reader::Json => format!("read_json_auto({f}, format = 'auto')"),
             _ => format!("read_csv({f})"),
         };
         self.ask(&format!("SELECT * FROM {from} LIMIT 1"))?;

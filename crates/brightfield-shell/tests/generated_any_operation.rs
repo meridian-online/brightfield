@@ -460,7 +460,7 @@ fn a_step_that_reads_a_local_file_previews_and_one_that_reads_a_url_says_run_rea
     assert!(joined.contains(&"extra_label".to_string()), "{joined:?}");
 
     let why =
-        "Brightfield previews a local CSV or Parquet file; Run reads https://example.com/x.csv.";
+        "Brightfield previews a local CSV, Parquet, or JSON file; Run reads https://example.com/x.csv.";
     for step in ["remote", "jr"] {
         match preview(step) {
             Err(brightfield_engine::PreviewRefusal::Engine(said)) => assert_eq!(said, why),

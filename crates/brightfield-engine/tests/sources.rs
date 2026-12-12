@@ -343,3 +343,43 @@ fn apostrophes_survive_the_load_sql() {
         "{sql}"
     );
 }
+
+#[test]
+fn json_and_ndjson_files_discover_and_load_with_lineage() {
+    let dir = tempfile::tempdir().unwrap();
+    let json_path = dir.path().join("events.json");
+    let ndjson_path = dir.path().join("logs.ndjson");
+    std::fs::write(
+        &json_path,
+        "[{\"id\":1,\"kind\":\"click\"},{\"id\":2,\"kind\":\"view\"}]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &ndjson_path,
+        "{\"id\":10,\"level\":\"info\"}\n{\"id\":11,\"level\":\"warn\"}\n",
+    )
+    .unwrap();
+
+    let set = discover(dir.path()).unwrap();
+    assert!(set.skipped.is_empty(), "{:?}", set.skipped);
+    assert_eq!(names(&set), ["events", "logs"]);
+    assert_eq!(set.tables[0].reader, Reader::Json);
+    assert_eq!(set.tables[1].reader, Reader::Json);
+
+    let event_rows = load(&set.tables[0], dir.path(), "id, kind");
+    assert_eq!(
+        event_rows,
+        [
+            ("events.json".into(), None, 1, "1|click".into()),
+            ("events.json".into(), None, 2, "2|view".into()),
+        ]
+    );
+    let log_rows = load(&set.tables[1], dir.path(), "id, level");
+    assert_eq!(
+        log_rows,
+        [
+            ("logs.ndjson".into(), None, 1, "10|info".into()),
+            ("logs.ndjson".into(), None, 2, "11|warn".into()),
+        ]
+    );
+}

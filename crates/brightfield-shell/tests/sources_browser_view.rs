@@ -1238,3 +1238,73 @@ fn sources_browser_modal_uses_sheet_rung_and_card_frame() {
         "clicking the ModalLayer backdrop closes the sources browser"
     );
 }
+
+#[test]
+fn json_and_ndjson_files_list_and_preview_in_the_sources_browser() {
+    let dir = scratch().join("input").join("json_sources_preview");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("json fixture dir");
+    let json_file = dir.join("events.json");
+    let ndjson_file = dir.join("logs.ndjson");
+    std::fs::write(
+        &json_file,
+        "[{\"id\":1,\"kind\":\"click\"},{\"id\":2,\"kind\":\"view\"}]\n",
+    )
+    .expect("json fixture");
+    std::fs::write(
+        &ndjson_file,
+        "{\"id\":10,\"level\":\"info\"}\n{\"id\":11,\"level\":\"warn\"}\n",
+    )
+    .expect("ndjson fixture");
+
+    let json_page = view::read_first_page(&json_file).expect("json previews");
+    assert_eq!(json_page.columns, ["id", "kind"]);
+    assert_eq!(json_page.rows.len(), 2);
+
+    let ndjson_page = view::read_first_page(&ndjson_file).expect("ndjson previews");
+    assert_eq!(ndjson_page.columns, ["id", "level"]);
+    assert_eq!(ndjson_page.rows.len(), 2);
+
+    let browser = Browser::open_among(
+        vec![Place::new("Json", &dir)],
+        &dir,
+        Some(&json_file),
+        &Disk,
+    );
+    let mut sheet = Sheet::new(
+        browser,
+        Previews::new(
+            Arc::new(view::read_first_page),
+            Arc::new(|_: &Path| Ok(Vec::new())),
+        ),
+    );
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1200.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = view::show(ui, &mut sheet, Mode::Light);
+            });
+        });
+        if matches!(sheet.drawn().preview, Shown::Rows { .. }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        sheet.drawn().preview,
+        Shown::Rows {
+            columns: vec!["id".into(), "kind".into()],
+            rows: 2,
+        }
+    );
+    let effect = sheet.browser.press("enter", &Disk);
+    assert_eq!(effect, Effect::Add(vec![json_file], Vec::new()));
+}

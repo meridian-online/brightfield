@@ -93,16 +93,19 @@ pub enum FileReader {
     Csv,
     /// `read_parquet`, for `.parquet`.
     Parquet,
+    /// `read_json_auto`, for `.json` and `.ndjson`.
+    Json,
 }
 
 impl FileReader {
-    /// The reader for `path`'s extension, or `None` for one neither reads.
+    /// The reader for `path`'s extension, or `None` for one none of these reads.
     #[must_use]
     pub fn for_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "parquet" => Some(Self::Parquet),
             "csv" | "tsv" => Some(Self::Csv),
+            "json" | "ndjson" => Some(Self::Json),
             _ => None,
         }
     }
@@ -113,6 +116,7 @@ impl FileReader {
         match self {
             Self::Csv => "read_csv",
             Self::Parquet => "read_parquet",
+            Self::Json => "read_json_auto",
         }
     }
 }

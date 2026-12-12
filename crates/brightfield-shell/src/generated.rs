@@ -926,13 +926,12 @@ fn read_file_path(model: &str) -> Option<String> {
     Some(spelled.replace("''", "'"))
 }
 
-/// **How a `read-file` step previews**: a local CSV or Parquet file is loaded
-/// as a further root, its path read against `dir` when it is relative
-/// ([`brightfield_engine::PreviewOp::ReadFile`]). A URL, a glob or a file of
-/// another kind, or a path from the home folder (`~`), is left to a run, and
-/// the preview says so: the preview's
-/// connection is shut to the network, and the reader for another format is not
-/// one the preview loads with.
+/// **How a `read-file` step previews**: a local CSV, Parquet, or JSON/NDJSON
+/// file is loaded as a further root, its path read against `dir` when it is
+/// relative ([`brightfield_engine::PreviewOp::ReadFile`]). A URL, a glob or a
+/// file of another kind, or a path from the home folder (`~`), is left to a
+/// run, and the preview says so: the preview's connection is shut to the
+/// network, and the reader for another format is not one the preview loads with.
 pub(crate) fn read_file_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
     use brightfield_engine::{FileReader, PreviewOp};
     let Some(spelled) = read_file_path(model) else {
@@ -955,7 +954,7 @@ pub(crate) fn read_file_op(model: &str, dir: Option<&Path>) -> brightfield_engin
             reader,
         },
         None => PreviewOp::NotPreviewed(format!(
-            "Brightfield previews a local CSV or Parquet file; Run reads {spelled}."
+            "Brightfield previews a local CSV, Parquet, or JSON file; Run reads {spelled}."
         )),
     }
 }
@@ -1941,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_file_step_previews_a_local_csv_or_parquet_and_leaves_the_rest_to_a_run() {
+    fn a_read_file_step_previews_a_local_csv_parquet_or_json_and_leaves_the_rest_to_a_run() {
         use brightfield_engine::{FileReader, PreviewOp};
         let model = |path: &str| {
             format!("-- generated: read-file\nCREATE OR REPLACE TABLE \"f\" AS\nSELECT *\nFROM '{path}';\n")
@@ -1961,16 +1960,30 @@ mod tests {
                 reader: FileReader::Parquet,
             }
         );
+        assert_eq!(
+            read_file_op(&model("events.json"), Some(dir)),
+            PreviewOp::ReadFile {
+                path: dir.join("events.json"),
+                reader: FileReader::Json,
+            }
+        );
+        assert_eq!(
+            read_file_op(&model("events.ndjson"), Some(dir)),
+            PreviewOp::ReadFile {
+                path: dir.join("events.ndjson"),
+                reader: FileReader::Json,
+            }
+        );
         for other in [
             "https://example.com/x.csv",
             "data/*.csv",
-            "x.json",
+            "x.xlsx",
             "~/data/x.csv",
         ] {
             assert_eq!(
                 read_file_op(&model(other), Some(dir)),
                 PreviewOp::NotPreviewed(format!(
-                    "Brightfield previews a local CSV or Parquet file; Run reads {other}."
+                    "Brightfield previews a local CSV, Parquet, or JSON file; Run reads {other}."
                 )),
             );
         }

@@ -85,12 +85,18 @@ pub enum PreviewMode {
     Files,
 }
 
+/// JSON source file extensions listed as data in the sources browser (kept
+/// outside [`crate::data_file::OPENABLE_EXTENSIONS`] so `.json` on the front
+/// door still routes to the chart spec parser).
+const JSON_SOURCE_EXTENSIONS: &[&str] = &["json", "ndjson"];
+
 /// What a row of a folder's list is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// A folder, which `l` and `Enter` go into and `a` adds whole.
     Folder,
-    /// A file Brightfield reads as a source: a CSV, TSV or Parquet file, a workbook, or a database.
+    /// A file Brightfield reads as a source: a CSV, TSV, Parquet, JSON or NDJSON file, a workbook,
+    /// or a database.
     Data,
     /// Any other file, listed so the folder reads as the Finder shows it, and not added.
     Other,
@@ -98,14 +104,17 @@ pub enum Kind {
 
 impl Kind {
     /// The kind of the file at `path`, by its extension: one of the extensions the front door
-    /// opens ([`crate::data_file::OPENABLE_EXTENSIONS`]) is data.
+    /// opens ([`crate::data_file::OPENABLE_EXTENSIONS`]) or JSON/NDJSON source files is data.
     #[must_use]
     pub fn of_file(path: &Path) -> Self {
         let data = path
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
-            .is_some_and(|e| crate::data_file::OPENABLE_EXTENSIONS.contains(&e.as_str()));
+            .is_some_and(|e| {
+                crate::data_file::OPENABLE_EXTENSIONS.contains(&e.as_str())
+                    || JSON_SOURCE_EXTENSIONS.contains(&e.as_str())
+            });
         if data {
             Self::Data
         } else {
@@ -1659,6 +1668,8 @@ mod tests {
         std::fs::create_dir(dir.path().join("Zed")).unwrap();
         std::fs::write(dir.path().join("a.csv"), "x\n1\n").unwrap();
         std::fs::write(dir.path().join("B.txt"), "").unwrap();
+        std::fs::write(dir.path().join("c.json"), "[{\"x\":1}]\n").unwrap();
+        std::fs::write(dir.path().join("d.ndjson"), "{\"x\":1}\n").unwrap();
         std::fs::write(dir.path().join(".hidden.csv"), "").unwrap();
         let listed: Vec<(String, Kind)> = Disk
             .list(dir.path())
@@ -1671,6 +1682,8 @@ mod tests {
                 ("Zed".to_string(), Kind::Folder),
                 ("a.csv".to_string(), Kind::Data),
                 ("B.txt".to_string(), Kind::Other),
+                ("c.json".to_string(), Kind::Data),
+                ("d.ndjson".to_string(), Kind::Data),
             ]
         );
         assert!(Disk.list(&dir.path().join("missing")).is_empty());
