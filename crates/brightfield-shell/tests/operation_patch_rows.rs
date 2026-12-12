@@ -916,3 +916,194 @@ id,created_at,active
         "deleting base row 0 must stage 1 Delete while keeping the 1 Insert"
     );
 }
+
+#[test]
+fn patch_rows_partly_visible_cell_keeps_inline_editor_open() {
+    let mut csv = String::from("id,val\n");
+    for i in 1..=40 {
+        csv.push_str(&format!("{i},val_{i:02}\n"));
+    }
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), &csv).expect("write 40-row fixture");
+    })
+    .with_height(420.0);
+    start_with_key(&mut win, "val");
+
+    let row0_before = win
+        .app
+        .chart_doc()
+        .controls
+        .iter()
+        .find(|c| c.name == "val_01")
+        .expect("val_01 cell drawn")
+        .rect;
+
+    // Scroll the grid down by half a row so `val_01` is partly behind the sticky
+    // header (clipped at its top edge, visible at its bottom edge).
+    let hover = egui::pos2(row0_before.center().x, row0_before.max.y + 40.0);
+    win.run(vec![
+        egui::Event::PointerMoved(hover),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -12.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        },
+    ]);
+    win.settle();
+
+    let row0_after = win
+        .app
+        .chart_doc()
+        .controls
+        .iter()
+        .find(|c| c.name == "val_01")
+        .expect("val_01 still drawn while partly visible")
+        .rect;
+    assert!(
+        row0_after.height() < row0_before.height() - 2.0,
+        "expected grid to scroll so val_01 is partly clipped: before={row0_before:?}, after={row0_after:?}"
+    );
+
+    // Double-click the visible portion of `val_01` and verify the inline
+    // editor stays open across frames and commits an edit.
+    double_click_cell_text(&mut win, "val_01");
+
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_some()),
+        "double-clicking a partly visible cell must keep the inline editor open"
+    );
+
+    replace_focused_text(&mut win, "val_edited");
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    win.settle();
+    assert_eq!(win.grid_cell(0, "val").as_deref(), Some("val_edited"));
+
+    // Reopen inline edit on `val_edited`, then scroll wholly past row 0 and
+    // verify the inline editor closes once the cell leaves the viewport.
+    double_click_cell_text(&mut win, "val_edited");
+    assert!(win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .is_some_and(|p| p.inline_edit.is_some()));
+
+    win.run(vec![
+        egui::Event::PointerMoved(hover),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        },
+    ]);
+    win.settle();
+    assert!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_none()),
+        "scrolling the edited cell wholly out of view must close the inline editor"
+    );
+}
+
+#[test]
+fn patch_rows_from_table_previews_keeps_and_saves() {
+    let base_csv = "id,name,val\n1,Alice,10\n2,Bob,20\n";
+    let patch_csv = "id,val\n1,999\n";
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), base_csv).expect("write base csv");
+        std::fs::write(dir.join("corrections.csv"), patch_csv).expect("write patch csv");
+        let opened = brightfield_shell::data_file::open(&dir.join(WITH_NULLS).to_string_lossy())
+            .expect("open base csv");
+        opened.protocol.save_to(dir).expect("save Protocol");
+        let req = brightfield_shell::operation::StepRequest {
+            long_name: "read-file".to_string(),
+            on: None,
+            reads: Vec::new(),
+            args: vec![("path".to_string(), "corrections.csv".to_string())],
+        };
+        brightfield_shell::operation::record_step(&runner(), dir, "corrections", &req)
+            .expect("record corrections read-file step");
+    });
+
+    // Reopening a data-file Protocol with a recorded step puts the last step
+    // (`corrections`) in front; switch back to `with_nulls` to patch it.
+    win.show_grid_of("with_nulls");
+    win.settle();
+
+    start_with_key(&mut win, "val");
+    win.click_text("from table");
+    win.settle_reads();
+    win.settle();
+
+    // Tick `val` under `COLUMNS TO UPDATE` so the existing patch table updates `val`.
+    let cols_header = win
+        .text_rects
+        .iter()
+        .find(|(text, _)| text == "COLUMNS TO UPDATE")
+        .expect("COLUMNS TO UPDATE heading drawn")
+        .1;
+    let val_in_update = win
+        .text_rects
+        .iter()
+        .find(|(text, rect)| {
+            text == "val" && rect.min.y > cols_header.max.y && rect.min.x >= cols_header.min.x - 4.0
+        })
+        .expect("val checkbox under COLUMNS TO UPDATE")
+        .1
+        .center();
+    win.click(val_in_update);
+    win.settle_reads();
+    win.settle();
+    let draft_now = win.making().expect("from-table draft");
+    assert_eq!(
+        draft_now.value("columns"),
+        Some("val"),
+        "draft={draft_now:?}, said={:?}",
+        win.said()
+    );
+
+    assert!(
+        !win.grid_faded(),
+        "from-table preview must succeed without fading: {:?}",
+        win.said()
+    );
+    assert_eq!(
+        win.grid_cell(0, "val").as_deref(),
+        Some("999"),
+        "row 0 val must reflect the existing `corrections` patch table"
+    );
+    assert_eq!(
+        win.grid_cell(1, "val").as_deref(),
+        Some("20"),
+        "unmatched row 1 val must keep its base value"
+    );
+
+    win.click_text("Keep patch");
+    assert_eq!(win.kept().len(), 1, "{:?}", win.said());
+    assert!(
+        win.kept()[0].patch.is_none(),
+        "ExistingTable patch step must not carry an unsaved PatchStep"
+    );
+
+    win.save().expect("save from-table patch");
+    assert!(
+        !win.dir().join("patches").exists(),
+        "from-table patch must not write a patches/ Parquet file"
+    );
+
+    let run_out = arc_with_args(&runner(), win.dir(), &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run failed on from-table patch Protocol:\nstdout: {}\nstderr: {}",
+        run_out.stdout, run_out.stderr
+    );
+}

@@ -1000,10 +1000,12 @@ impl PatchState {
         }
     }
 
-    /// Toggle `column` in `self.keys`, keeping `keys` in `table_columns` order,
-    /// refusing to add a key column that is `NULL` on any staged base-row edit
-    /// (`toggle_key_refuses_adding_column_that_is_null_on_staged_edit`), and
-    /// removing staged cell edits on a column that just became a key.
+    /// Toggle `column` in `self.keys`, keeping `keys` in `table_columns` order.
+    /// Adding a column is refused with a notice when a staged base-row edit has
+    /// `NULL` in that column
+    /// (`toggle_key_refuses_adding_column_that_is_null_on_staged_edit`) or
+    /// stages a change to that column
+    /// (`toggle_key_refuses_adding_column_with_staged_edits`).
     pub fn toggle_key(&mut self, column: &str, table_columns: &[String]) {
         let formatted = format_column_list(&self.keys);
         let toggled = toggle_in_table_order(&formatted, column, table_columns);
@@ -1024,33 +1026,32 @@ impl PatchState {
                 ));
                 return;
             }
+            let changed_affected = self
+                .edits
+                .iter()
+                .filter(|edit| {
+                    matches!(edit.action, RowEditAction::Update | RowEditAction::Replace)
+                        && edit
+                            .changes
+                            .keys()
+                            .any(|col| col.eq_ignore_ascii_case(column))
+                })
+                .count();
+            if changed_affected > 0 {
+                self.notice = Some(format!(
+                    "Cannot add {column} as a key column: {changed_affected} staged edit(s) change {column}. Undo those edits first."
+                ));
+                return;
+            }
         }
         self.keys = next_keys;
-        if self.is_key(column) {
-            for edit in &mut self.edits {
-                if edit.action != RowEditAction::Insert {
-                    edit.changes
-                        .retain(|col, _| !col.eq_ignore_ascii_case(column));
-                    if matches!(edit.action, RowEditAction::Update | RowEditAction::Replace) {
-                        edit.action = if edit.changes.values().any(Option::is_none) {
-                            RowEditAction::Replace
-                        } else {
-                            RowEditAction::Update
-                        };
-                    }
-                }
-            }
-            self.edits.retain(|edit| {
-                !matches!(edit.action, RowEditAction::Update | RowEditAction::Replace)
-                    || !edit.changes.is_empty()
-            });
-            if self
+        if self.is_key(column)
+            && self
                 .inline_edit
                 .as_ref()
                 .is_some_and(|inline| inline.column.eq_ignore_ascii_case(column))
-            {
-                self.inline_edit = None;
-            }
+        {
+            self.inline_edit = None;
         }
         self.notice = None;
         self.key_uniqueness_error = None;
@@ -1802,8 +1803,13 @@ pub fn draw_form(
                                 ui,
                                 ListRow::new(RowHeight::Dense).selected(selected),
                                 |ui, _| {
-                                    ui.label(
-                                        egui::RichText::new(name).font(font.clone()).color(primary),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(name)
+                                                .font(font.clone())
+                                                .color(primary),
+                                        )
+                                        .selectable(false),
                                     );
                                 },
                             );
@@ -2315,6 +2321,7 @@ mod tests {
             !state.needs_key_uniqueness_guard("with_nulls"),
             "subsequent edits under verified keys skip the full-table guard"
         );
+        state.clear_edits();
         state.toggle_key("house_age", &cols);
         assert!(
             state.needs_key_uniqueness_guard("with_nulls"),
@@ -2479,6 +2486,46 @@ mod tests {
         );
 
         // Once the edit is removed, `house_age` can be toggled as a key.
+        state.clear_edits();
+        state.toggle_key("house_age", &cols);
+        assert_eq!(state.keys, vec!["city", "house_age"]);
+    }
+
+    #[test]
+    fn toggle_key_refuses_adding_column_with_staged_edits() {
+        let cols = vec!["city".to_string(), "house_age".to_string()];
+        let r = row(&[("city", Some("Berkeley")), ("house_age", Some("30"))]);
+        let mut state = PatchState::new(PatchSeed {
+            table: "with_nulls",
+            columns: &cols,
+            cursor_column: Some("city"),
+            sample_rows: std::slice::from_ref(&r),
+            facts: &[],
+            column_types: BTreeMap::new(),
+            taken_tables: &BTreeSet::new(),
+            other_tables: Vec::new(),
+        });
+        state
+            .commit_cell_edit(&r, "house_age", Some("99".to_string()))
+            .expect("stage edit");
+        assert_eq!(state.keys, vec!["city"]);
+        assert_eq!(state.edits.len(), 1);
+
+        // Adding `house_age` as a key while a staged edit changes it is refused
+        // with a notice rather than silently dropping the edit.
+        state.toggle_key("house_age", &cols);
+        assert_eq!(state.keys, vec!["city"]);
+        assert_eq!(state.edits.len(), 1);
+        assert!(
+            state
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("change house_age")),
+            "expected staged-edit key notice: {:?}",
+            state.notice
+        );
+
+        // After clearing the edit, `house_age` can be added as a key.
         state.clear_edits();
         state.toggle_key("house_age", &cols);
         assert_eq!(state.keys, vec!["city", "house_age"]);

@@ -1283,11 +1283,19 @@ impl MeridianTableDelegate<'_> {
             CellInk::Muted => sem.text.muted,
         };
         self.cell_layout(ui, numeric, |ui| {
-            ui.label(
+            let label = egui::Label::new(
                 egui::RichText::new(value.drawn(self.stored))
                     .font(cell_font())
                     .color(chrome::colour(ink)),
             );
+            // When the cell itself is a click/double-click target, keep the
+            // text non-selectable so clicks on the words reach `"cell-press"`
+            // instead of starting label text selection.
+            ui.add(if self.pointable {
+                label.selectable(false)
+            } else {
+                label
+            });
         });
     }
 }
@@ -3763,15 +3771,19 @@ fn patch_grid_pass_values(
         // onto it; the ring (and inline editor rect) draws on the next frame.
         return;
     }
-    let fully_visible = match (ring, ring_clip) {
-        (Some((rect, _)), Some(clip)) => clip.contains_rect(rect.shrink(CLIP_SLACK)),
+    let visible = match (ring, ring_clip) {
+        (Some((rect, _)), Some(clip)) => {
+            let overlap = rect.intersect(clip);
+            overlap.width() > CLIP_SLACK && overlap.height() > CLIP_SLACK
+        }
         (Some(_), None) => true,
         (None, _) => false,
     };
-    if cursor != Some(inline_pos) || !fully_visible {
-        // Cursor left the edited cell or the cell is clipped by the sticky
-        // header / viewport edge: close the inline editor so no clipped or
-        // hidden widget draws over neighbouring chrome or captures Enter/Esc.
+    if cursor != Some(inline_pos) || !visible {
+        // Cursor left the edited cell or the cell scrolled wholly out of its
+        // viewport clip: close the inline editor so a hidden widget does not
+        // capture Enter/Esc. Partly visible cells stay open and are clipped by
+        // `ui.set_clip_rect(clip)` inside the Area below.
         let prev_rev = patch.revision;
         patch.commit_inline_edit();
         if patch.revision != prev_rev {
