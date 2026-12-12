@@ -2103,6 +2103,8 @@ impl MeridianApp {
         self.typed_in_grid = None;
         self.typed_where_in_grid = None;
         self.typed_counts.clear();
+        self.charts.doc.take_making_check();
+        self.operation.clear_check_state();
         // The places were the document that left; the next frame's
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).

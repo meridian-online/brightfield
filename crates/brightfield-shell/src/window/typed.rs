@@ -463,6 +463,7 @@ impl MeridianApp {
                 reads,
                 rows: None,
                 operation: None,
+                check: None,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -566,6 +567,7 @@ impl MeridianApp {
                 reads: crate::typed_sql::tables_read(&request),
                 rows: None,
                 operation: Some(request),
+                check: None,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -640,7 +642,7 @@ impl MeridianApp {
             .doc
             .typed_steps()
             .iter()
-            .filter(|s| s.rows.is_none())
+            .filter(|s| s.rows.is_none() && s.check.is_none())
         {
             let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
                 continue;

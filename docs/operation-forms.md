@@ -147,3 +147,18 @@ An operation that reads a second table lists `Start::Spine { role }` first in it
 An operation that is kept at once and has a form (`keeps: Keeps::AtOnce` with `form: Some(..)`) needs nothing more: the window opens its kept step in the form as a correction.
 
 An operation whose `starts` is `[Start::SourcesBrowser]` begins no draft: its command opens the sources browser, as `read-file`'s does, and `tests/operation_registry.rs` asks no draft of it.
+
+## Recording a check step
+
+A `check:` step is a first-class step kind in `arcform.yaml` rather than an entry in arc's SQL operation catalogue, so it lives beside the operation forms rather than inside `OPERATIONS`.
+
+- **Starting (`add-check`, `⇧C`).** Reachable from `⇧C` in the grid, Data › Add a check…, the Shape ribbon tab, and the command palette (`crates/brightfield-shell/src/check_form.rs`). Its needs match table-level operations (`ProtocolSource`, `GridRows`, `ViewRecorded`).
+- **The form in the Operation section.** Opens in the inspector's Operation section (`operation_panel.rs`) with editable step name (defaulting to `check_<table>_<column>` or `check_<table>`), quick-start templates when a column is selected (`Not null`, `Unique`, `Non-negative`), a multiline failing-rows SQL editor, a live pass/warn/fail verdict line, a required single-line `risk:` input, `Error` / `Warn` severity choices, and Keep check / Cancel buttons (`⌘↵` keeps; `Esc` cancels).
+- **Live preview.** `CheckReads` evaluates the query on an isolated `WarmPreview` connection as the SQL is edited, reopening the warm connection if the query reads additional tables (such as a cross-table comparison check). The grid shows the failing rows returned by the query (0 rows = passing), and invalid or non-query SQL keeps the last good rows faded with the refusal on the form and status band.
+- **Keeping, saving, reopening, and removing.** Keeping adds an unsaved `check:` step (`TypedStep::check`) listed on the spine as `check` with the not-recorded mark. Save (`⌘S`) writes `checks/<name>.sql` and appends the `check:` entry to `arcform.yaml` through `arc edit-protocol` (`operation::record_check`), cleaning up the new SQL file if arc refuses. Saved data-file Protocols containing `check:` steps reopen cleanly (`generated::parse_check_step`), do not treat checks as table-producing steps, and `remove_step` deletes both the manifest step and its `checks/` SQL file.
+
+**Reversible calls made on the owner's behalf:**
+
+- `⇧C` in the Grid context (`C` = check; `Workspace` `shift-c` remains `change-join-keys` in its own context).
+- Quick-start column templates (`Not null`, `Unique`, `Non-negative`) beside full SQL editing so common row rules take one click while arbitrary SQL checks (table metrics, cross-table `NOT EXISTS`, structure and outlier rules) remain directly editable.
+- `risk:` starts empty and is required before keeping, matching arc's contract that every check carries a human-readable risk line rather than placeholder text.

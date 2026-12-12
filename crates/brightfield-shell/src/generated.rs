@@ -124,8 +124,47 @@ impl KnownOperation {
     }
 }
 
-/// What a step does to make its table: an operation arc generated, or a SQL
-/// statement.
+/// How seriously a failing `check:` step is taken, matching arc's `severity:`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckSeverity {
+    /// Returning any row fails the check and stops the run (arc's default).
+    #[default]
+    Error,
+    /// Returning any row warns and lets the run carry on.
+    Warn,
+}
+
+impl CheckSeverity {
+    /// arc's YAML spelling for this severity.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+        }
+    }
+
+    /// Display label in the check form.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::Warn => "Warn",
+        }
+    }
+
+    /// Convert arc's manifest severity enum (`None` means arc's default `error`).
+    #[must_use]
+    pub fn from_arc(severity: Option<arc::spec::Severity>) -> Self {
+        match severity {
+            Some(arc::spec::Severity::Warn) => Self::Warn,
+            Some(arc::spec::Severity::Error) | None => Self::Error,
+        }
+    }
+}
+
+/// What a step does to make its table: an operation arc generated, a SQL
+/// statement, or a `check:` step returning failing rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepEffect {
     /// A `filter-rows` or `sort-rows` arc generated, on the one table it reads.
@@ -135,6 +174,13 @@ pub enum StepEffect {
     Generated(String),
     /// A statement, which reads the tables it names.
     Sql,
+    /// A `check:` step: one query returning the rows that break a rule, making no table.
+    Check {
+        /// One line saying what goes wrong if the check fails.
+        risk: String,
+        /// `error` or `warn`.
+        severity: CheckSeverity,
+    },
 }
 
 /// One step after the load: one arc generated, as its model says, or one made
@@ -448,6 +494,48 @@ pub fn parse_sql_step(step_name: &str, model_sql: &str) -> Result<GeneratedStep,
     })
 }
 
+/// Read a `check:` step's SQL file: one read-only query returning the rows that
+/// break the check's rule, with its `risk:` and `severity:` from the manifest.
+///
+/// # Errors
+///
+/// A message naming the step when the step lacks a non-empty single-line `risk:`
+/// or its file is not one read-only query.
+pub fn parse_check_step(
+    step: &brightfield_protocol::Step,
+    check_sql: &str,
+) -> Result<GeneratedStep, String> {
+    let step_name = &step.name;
+    let refuse = |what: &str| Err(format!("step {step_name:?} is not a check step: {what}"));
+    let risk = step
+        .risk
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && !r.contains('\n') && !r.contains('\r'))
+        .ok_or_else(|| {
+            format!("step {step_name:?} is not a check step: risk must be one non-empty line")
+        })?;
+    let sql = check_sql.replace("\r\n", "\n");
+    let query = sql.strip_suffix('\n').unwrap_or(&sql);
+    if let Err(e) = brightfield_engine::read_only_statement(query) {
+        return refuse(&e);
+    }
+    let reads = match brightfield_engine::statement_reading(query) {
+        Ok(reading) => reading.tables,
+        Err(e) => return refuse(&e),
+    };
+    Ok(GeneratedStep {
+        name: step_name.clone(),
+        effect: StepEffect::Check {
+            risk: risk.to_string(),
+            severity: CheckSeverity::from_arc(step.severity),
+        },
+        on: reads.first().cloned().unwrap_or_default(),
+        reads,
+        argument: query.to_string(),
+    })
+}
+
 /// **The steps a preview of `step` makes**: the steps it reads, and theirs,
 /// in manifest order, ending with `step` itself, each with what it does. A
 /// step `step` does not read, directly or through another, is left out, so a
@@ -627,10 +715,13 @@ pub(crate) fn with_file_roots(
     loaded
 }
 
-/// The index of the step of `steps` named `name`, in any case.
+/// The index of the table-producing step of `steps` named `name`, in any case.
+/// A `check:` step makes no table and is skipped.
 fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
     let name = name.to_lowercase();
-    steps.iter().position(|s| s.name.to_lowercase() == name)
+    steps.iter().position(|s| {
+        !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == name
+    })
 }
 
 /// The indices `from`, and those of each step of `steps` they read, directly
@@ -701,6 +792,7 @@ fn chain_of(
                 read_file_op(&s.argument, dir)
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
+            StepEffect::Check { .. } => continue,
         };
         chain.push((s.name.clone(), op));
         previous = &s.name;
@@ -811,12 +903,13 @@ fn read_generated(
         .map(|s| {
             s.sql
                 .as_ref()
+                .or(s.check.as_ref())
                 .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
         })
         .collect();
-    // A step of either shape makes the folder one of these; with none, it is
-    // a hand-written Protocol, decided before any step is refused. A SQL
-    // step's parse is kept for the walk below, so no step is parsed twice
+    // A step of any known shape makes the folder one of these; with none, it is
+    // a hand-written Protocol, decided before any step is refused. A SQL or
+    // check step's parse is kept for the walk below, so no step is parsed twice
     // (`a_folder_parses_each_sql_step_once`).
     let mut sql_parsed: Vec<Option<Result<GeneratedStep, String>>> = vec![None; rest.len()];
     let mut of_a_shape = false;
@@ -824,6 +917,15 @@ fn read_generated(
         let Some(model) = model.as_deref() else {
             continue;
         };
+        if step.check.is_some() {
+            let check = parse_check_step(step, model);
+            of_a_shape = check.is_ok();
+            *parsed = Some(check);
+            if of_a_shape {
+                break;
+            }
+            continue;
+        }
         if has_header(model) {
             of_a_shape = true;
             break;
@@ -902,7 +1004,9 @@ fn read_steps<'a>(
                 step.name
             ));
         };
-        let mut parsed = if has_header(&model) {
+        let mut parsed = if step.check.is_some() {
+            sql.unwrap_or_else(|| parse_check_step(step, &model))?
+        } else if has_header(&model) {
             parse_generated(&step.name, &model)?
         } else {
             sql.unwrap_or_else(|| parse_sql_step(&step.name, &model))?
@@ -921,18 +1025,23 @@ fn read_steps<'a>(
                 parsed.reads = vec![whole];
             }
         }
-        // DuckDB resolves a table name without regard to case.
-        if let Some(table) = parsed
-            .reads
-            .iter()
-            .find(|table| !made.contains(&table.to_lowercase()))
-        {
+        // DuckDB resolves a table name without regard to case. A `check:` step
+        // may also read arc's virtual `measures` and `measure_history` tables.
+        let is_check = matches!(parsed.effect, StepEffect::Check { .. });
+        if let Some(table) = parsed.reads.iter().find(|table| {
+            let lower = table.to_lowercase();
+            let virtual_check_table =
+                is_check && matches!(lower.as_str(), "measures" | "measure_history");
+            !virtual_check_table && !made.contains(&lower)
+        }) {
             return Err(format!(
                 "step {:?} reads {table:?}, which no earlier step makes",
                 step.name
             ));
         }
-        made.insert(step.name.to_lowercase());
+        if !is_check {
+            made.insert(step.name.to_lowercase());
+        }
         read.push(parsed);
     }
     Ok(read)
@@ -982,6 +1091,7 @@ pub fn generated_protocol_of_one_source(
     let models = recorded.iter().map(|s| {
         s.sql
             .as_ref()
+            .or(s.check.as_ref())
             .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
     });
     let steps = read_steps(
@@ -1031,11 +1141,14 @@ pub fn generated_protocol_of_folder_table(
         let Some(model) = step
             .sql
             .as_ref()
+            .or(step.check.as_ref())
             .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
         else {
             continue;
         };
-        let parsed = if has_header(&model) {
+        let parsed = if step.check.is_some() {
+            parse_check_step(step, &model)
+        } else if has_header(&model) {
             parse_generated(&step.name, &model)
         } else {
             parse_sql_step(&step.name, &model)
@@ -1048,7 +1161,9 @@ pub fn generated_protocol_of_folder_table(
             .iter()
             .any(|table| chain.contains(&table.to_lowercase()))
         {
-            chain.insert(step.name.to_lowercase());
+            if !matches!(parsed.effect, StepEffect::Check { .. }) {
+                chain.insert(step.name.to_lowercase());
+            }
             listed.push(read.len());
         }
         read.push(parsed);
@@ -1135,6 +1250,26 @@ fn slug(text: &str) -> String {
         }
     }
     out.trim_matches('_').to_string()
+}
+
+/// A name for a `check:` step: `check_<table>_<column>` when started on a
+/// column, `check_<table>` otherwise, slugged, lower-cased, and made free of
+/// `taken`.
+#[must_use]
+pub fn check_step_name_for(
+    table: Option<&str>,
+    column: Option<&str>,
+    taken: &BTreeSet<String>,
+) -> String {
+    let table = match slug(table.unwrap_or("")) {
+        s if s.is_empty() => "table".to_string(),
+        s => s,
+    };
+    let base = match column.map(slug) {
+        Some(col) if !col.is_empty() => format!("check_{table}_{col}"),
+        _ => format!("check_{table}"),
+    };
+    free_name(base, taken)
 }
 
 /// A name for a step made from typed SQL: `<table>_sql_by_<column>` when the

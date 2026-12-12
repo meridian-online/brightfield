@@ -151,10 +151,14 @@ impl MeridianApp {
     /// to write ([`Self::anything_to_save`]). With no work pending it writes no file
     /// (`cmd_s_with_nothing_pending_writes_nothing`).
     pub(super) fn save_everything(&mut self, ctx: &egui::Context) {
-        // An operation being made is kept first, when Enter would keep it, and recorded with
-        // the rest. One that cannot be kept stays open, saying why, and the rest is saved.
+        // An operation or check form being made is kept first, when Enter / Cmd+Enter would
+        // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
+        // and the rest is saved.
         if self.charts.doc.making().is_some() {
             self.keep_making(ctx);
+        }
+        if self.charts.doc.making_check().is_some() {
+            self.keep_check_form(ctx);
         }
         if !self.anything_to_save() {
             return;
@@ -302,11 +306,16 @@ impl MeridianApp {
         // What a refusal left unrecorded leads the pending work, since what
         // was made before it was recorded and left it.
         let refused_first = self.charts.doc.pending_in_order().first().cloned();
-        // Whether that work is a step an operation made, which is named a step and not SQL.
+        // Whether that work is a step an operation made, or a check step.
         let refused_operation = matches!(
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.operation.is_some())
+        );
+        let refused_check = matches!(
+            &refused_first,
+            Some(crate::app::PendingWork::Typed(name))
+                if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.check.is_some())
         );
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
@@ -337,6 +346,9 @@ impl MeridianApp {
                         }
                         Some(crate::app::PendingWork::Remove(_)) => {
                             ("Could not remove the step", why)
+                        }
+                        Some(crate::app::PendingWork::Typed(_)) if refused_check => {
+                            ("Could not record the check step", why)
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_operation => {
                             ("Could not record the step", why)
@@ -401,25 +413,27 @@ impl MeridianApp {
                     else {
                         continue;
                     };
-                    // A step an operation made is recorded as that operation, so the file is
-                    // the one arc writes for it however it is recorded; a statement as typed.
-                    match &step.operation {
-                        Some(request) => {
-                            crate::operation::record_step(
-                                &runner,
-                                &source.dir,
-                                &step.name,
-                                request,
-                            )?;
-                        }
-                        None => {
-                            crate::operation::record_sql(
-                                &runner,
-                                &source.dir,
-                                &step.statement,
-                                &step.name,
-                            )?;
-                        }
+                    // A check step writes its SQL file and appends a `check:` entry through
+                    // arc; an operation step records through `arc operation record`; a SQL
+                    // statement records through `arc sql record`.
+                    if let Some(check) = &step.check {
+                        crate::operation::record_check(
+                            &runner,
+                            &source.dir,
+                            &step.name,
+                            &step.statement,
+                            &check.risk,
+                            check.severity,
+                        )?;
+                    } else if let Some(request) = &step.operation {
+                        crate::operation::record_step(&runner, &source.dir, &step.name, request)?;
+                    } else {
+                        crate::operation::record_sql(
+                            &runner,
+                            &source.dir,
+                            &step.statement,
+                            &step.name,
+                        )?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
                     // A step this edition cannot run is recorded as typed, and said so as it is

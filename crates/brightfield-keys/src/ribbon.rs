@@ -129,7 +129,7 @@ const CONNECT: &[Group] = &[&[
     entry("open", "folder"),
     entry("open-sources-browser", "database"),
 ]];
-const SHAPE: &[Group] = &[];
+const SHAPE: &[Group] = &[&[entry("add-check", "check")]];
 const MODEL: &[Group] = &[&[
     entry("organise-joins", "hierarchy"),
     entry("relate", "arrows-join"),

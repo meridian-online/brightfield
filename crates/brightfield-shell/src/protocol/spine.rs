@@ -667,6 +667,7 @@ fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
     match graph.seams.get(step).map(|seam| &seam.kind) {
         Some(SeamKind::Op { name, .. }) => Some(name.clone()),
         Some(SeamKind::Sql { .. }) => Some("sql".to_string()),
+        Some(SeamKind::Check { .. }) => Some("check".to_string()),
         Some(SeamKind::Command | SeamKind::Opaque) | None => None,
     }
 }
@@ -677,6 +678,7 @@ pub(super) fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str 
     match graph.seams.get(step).map(|seam| &seam.kind) {
         Some(SeamKind::Op { .. }) => "op",
         Some(SeamKind::Sql { .. }) => "sql",
+        Some(SeamKind::Check { .. }) => "check",
         Some(SeamKind::Command) => "command",
         Some(SeamKind::Opaque) | None => "?",
     }
@@ -692,6 +694,7 @@ pub(super) fn synth_sheet_rows(graph: &AssetGraph) -> Vec<StepRow> {
             let (kind, detail) = match &seam.kind {
                 SeamKind::Op { name, .. } => ("op", name.clone()),
                 SeamKind::Sql { model } => ("sql", model.clone()),
+                SeamKind::Check { model } => ("check", model.clone()),
                 SeamKind::Command => ("command", String::new()),
                 SeamKind::Opaque => ("?", String::new()),
             };
@@ -1265,6 +1268,37 @@ impl ProtocolModel {
             let mut indexed: Vec<(usize, SpineUnit)> = units.into_iter().enumerate().collect();
             indexed.sort_by_key(|(pos, unit)| unit_key(unit, *pos));
             units = indexed.into_iter().map(|(_, unit)| unit).collect();
+        } else {
+            // A `check:` step makes no table, so it is not among the outline's
+            // asset rows; list it as a step-only row in manifest order so the
+            // spine shows kept and recorded checks on a data-file Protocol too.
+            let mut checks: Vec<_> = graph
+                .seams
+                .values()
+                .filter(|seam| {
+                    matches!(seam.kind, SeamKind::Check { .. })
+                        && !listed_steps.contains(&seam.step)
+                })
+                .collect();
+            checks.sort_by_key(|seam| seam.index);
+            for seam in checks {
+                let status = self
+                    .statuses
+                    .get(&seam.step)
+                    .copied()
+                    .unwrap_or(SeamStatus::NotRun);
+                let typed = self.typed.get(&seam.step);
+                let struck = self.removing.contains(&seam.step);
+                let step_row =
+                    self.make_step_row(graph, &timings, &seam.step, status, typed, struck);
+                units.push(SpineUnit {
+                    node: format!("step-only.{}", seam.step),
+                    label: seam.step.clone(),
+                    tabular: false,
+                    at: 0,
+                    rows: vec![step_row],
+                });
+            }
         }
         units
     }

@@ -345,6 +345,13 @@ const NEEDS_GRID_CELL: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::GridCell)),
     Requirement::of(Need::Condition(Condition::LoadedTable)),
 ];
+// Recording a check step needs a Protocol of the analyst's own and a table's
+// rows in the grid with no unrecorded view over them.
+const NEEDS_CHECK: &[Requirement] = &[
+    Requirement::of(Need::Condition(Condition::ProtocolSource)),
+    Requirement::of(Need::Selected(Selected::GridRows)),
+    Requirement::of(Need::Condition(Condition::ViewRecorded)),
+];
 const NEEDS_MODEL: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Model))];
 // The ribbon is drawn only over an open Protocol: the front door has none.
 const NEEDS_RIBBON: &[Requirement] = &[A_PROTOCOL];
@@ -1652,6 +1659,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Sort the grid's rows: the order by field opens with the cursor's column",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 3, motor_note: "o = order by, the clause the field writes; w beside it for where" }),
+        },
+        VerbEntry {
+            longname: "add-check",
+            label: "Add a check",
+            needs: NEEDS_CHECK,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("shift-c")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Validate a table with a SQL check step that returns failing rows, with a risk line and severity",
+            scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 2, motor_note: "C = check; bare c is free and Workspace shift-c is change-join-keys in its own context" }),
         },
         // ---- the Versions panel's cursor: one row of the ledger's list of a
         //      chart's saved versions. The chart is drawn as the version under
@@ -2973,6 +2993,7 @@ mod tests {
             "move-cursor-right",
             "filter-rows-at-cursor",
             "sort-rows-at-cursor",
+            "add-check",
             "move-version-cursor-down",
             "move-version-cursor-up",
             "step-back-to-version",
@@ -3292,6 +3313,7 @@ mod tests {
             ("w", "filter-rows-at-cursor"),
             ("shift-w", "keep-selection-as-filter"),
             ("o", "sort-rows-at-cursor"),
+            ("shift-c", "add-check"),
         ];
         // Each built operation's key in the grid, read from its own entry.
         let operations = crate::operations::operation_verbs();

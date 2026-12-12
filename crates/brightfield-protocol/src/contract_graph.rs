@@ -301,10 +301,15 @@ fn seam_kind(step: &Step) -> SeamKind {
                 .and_then(|b| b.model_path.clone())
                 .unwrap_or_else(|| step.name.clone()),
         },
+        StepKind::Check => SeamKind::Check {
+            model: step
+                .sql
+                .as_ref()
+                .and_then(|b| b.model_path.clone())
+                .unwrap_or_else(|| step.name.clone()),
+        },
         StepKind::Command => SeamKind::Command,
-        StepKind::Hook | StepKind::Check | StepKind::Measure | StepKind::Unknown => {
-            SeamKind::Opaque
-        }
+        StepKind::Hook | StepKind::Measure | StepKind::Unknown => SeamKind::Opaque,
     }
 }
 

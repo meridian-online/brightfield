@@ -6,7 +6,7 @@ The right rail is one inspector. It describes the selection in titled, collapsib
 
 `crate::inspector::sections_for` chooses the sections from what the window holds, most specific first:
 
-1. **Operation**, while a foot field or an operation form is asking. Its body is the operation panel (`operation_panel.rs`). A key that asks a field, or a form that opens, opens this section at the top of the rail, opening the rail if it was shut; Esc, or keeping or dropping the operation, puts the rail and the section back as they stood.
+1. **Operation**, while a foot field, an operation form, or the `add-check` check form is asking. Its body is the operation panel (`operation_panel.rs`). A key that asks a field, or a form that opens, opens this section at the top of the rail, opening the rail if it was shut; Esc, or keeping or dropping the operation or check form, puts the rail and the section back as they stood.
 2. **Column**, in a window with a chart, while a column is selected or the canvas holds a table a later step makes. Its body is the chart's inspector pane (`inspector.rs`), which describes the column or the table. A window with no chart draws no Column section, as the chart's pane drew only its empty state there before the rail was one inspector.
 
    Under a selected number or date column it draws a **format** drop-down among its facts, which sets the column's preferred format in its record, and *FineType's default*, which clears it (`docs/column-formats.md`).

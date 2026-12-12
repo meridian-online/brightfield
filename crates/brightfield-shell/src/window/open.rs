@@ -410,6 +410,9 @@ impl MeridianApp {
         let mut from_the_table = vec![generated.root_table.to_lowercase()];
         let mut last = None;
         for step in &generated.steps {
+            if matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
+                continue;
+            }
             if step
                 .reads
                 .iter()
