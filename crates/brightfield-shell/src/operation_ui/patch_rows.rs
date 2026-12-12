@@ -186,6 +186,8 @@ pub struct PatchState {
     /// Whether the Selected Cell editor held keyboard focus on the last drawn frame
     /// (preserved across egui's `begin_pass` focus surrender on `Escape`).
     pub cell_value_was_focused: bool,
+    /// Whether the inline grid cell editor held keyboard focus on the last drawn frame.
+    pub inline_was_focused: bool,
     /// Whether an insert-row field held keyboard focus on the last drawn frame.
     pub insert_was_focused: bool,
     /// Monotonically incremented whenever edits, keys, or mode change.
@@ -317,20 +319,34 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Whether `ty` is a concrete DuckDB type accepted as a `CAST(... AS <ty>)`
+/// target. `GridColumn::storage` spells nested Arrow types as bare `"LIST"`,
+/// `"STRUCT"`, `"MAP"`, `"UNION"`, or `"ARRAY"`, which DuckDB rejects in `CAST`.
+#[must_use]
+pub fn is_castable_duckdb_type(ty: &str) -> bool {
+    let upper = ty.trim().to_ascii_uppercase();
+    !upper.is_empty()
+        && !matches!(
+            upper.as_str(),
+            "LIST" | "STRUCT" | "MAP" | "UNION" | "ARRAY"
+        )
+}
+
 /// DuckDB storage type for `column` from `facts` or `column_types`, defaulting
-/// to `"VARCHAR"`.
+/// to `Some("VARCHAR")` when no schema information exists, or `None` when the
+/// only known type is an incomplete nested container name (`LIST`, `STRUCT`, `MAP`).
 fn storage_for(
     column: &str,
     facts: &[ColumnFacts],
     column_types: &BTreeMap<String, String>,
-) -> String {
+) -> Option<String> {
     if let Some(storage) = facts
         .iter()
         .find(|f| f.column.eq_ignore_ascii_case(column))
         .map(|f| f.storage.trim())
         .filter(|s| !s.is_empty())
     {
-        return storage.to_string();
+        return is_castable_duckdb_type(storage).then(|| storage.to_string());
     }
     if let Some(storage) = column_types
         .iter()
@@ -338,9 +354,9 @@ fn storage_for(
         .map(|(_, v)| v.trim())
         .filter(|s| !s.is_empty())
     {
-        return storage.to_string();
+        return is_castable_duckdb_type(storage).then(|| storage.to_string());
     }
-    "VARCHAR".to_string()
+    Some("VARCHAR".to_string())
 }
 
 /// Whether a staged insert cell value matches a cell rendered back from DuckDB
@@ -361,11 +377,14 @@ fn cell_values_match(staged: Option<&str>, rendered: Option<&str>) -> bool {
     }
 }
 
-/// SQL expression producing `value` cast to `storage`.
-fn typed_expr(value: Option<&str>, storage: &str) -> String {
-    match value {
-        Some(text) => format!("CAST({} AS {storage})", quote_literal(text)),
-        None => format!("CAST(NULL AS {storage})"),
+/// SQL expression producing `value` cast to `storage`, or bare `NULL` / string
+/// literal when `storage` is `None` (incomplete nested container type).
+fn typed_expr(value: Option<&str>, storage: Option<&str>) -> String {
+    match (value, storage) {
+        (Some(text), Some(ty)) => format!("CAST({} AS {ty})", quote_literal(text)),
+        (None, Some(ty)) => format!("CAST(NULL AS {ty})"),
+        (Some(text), None) => quote_literal(text),
+        (None, None) => "NULL".to_string(),
     }
 }
 
@@ -431,6 +450,7 @@ impl PatchState {
             column_types,
             preview_rows_at_rev: None,
             cell_value_was_focused: false,
+            inline_was_focused: false,
             insert_was_focused: false,
             revision: 0,
         }
@@ -469,6 +489,7 @@ impl PatchState {
             column_types,
             preview_rows_at_rev: None,
             cell_value_was_focused: false,
+            inline_was_focused: false,
             insert_was_focused: false,
             revision: 0,
         }
@@ -505,6 +526,7 @@ impl PatchState {
             column_types,
             preview_rows_at_rev: None,
             cell_value_was_focused: false,
+            inline_was_focused: false,
             insert_was_focused: false,
             revision: 0,
         }
@@ -699,6 +721,7 @@ impl PatchState {
     /// Commit the open inline cell edit into `self.edits`. Returns `true` if an
     /// inline edit was open (and handled).
     pub fn commit_inline_edit(&mut self) -> bool {
+        self.inline_was_focused = false;
         let Some(inline) = self.inline_edit.take() else {
             return false;
         };
@@ -715,6 +738,7 @@ impl PatchState {
 
     /// Cancel the open inline cell edit without recording a change.
     pub fn cancel_inline_edit(&mut self) -> bool {
+        self.inline_was_focused = false;
         self.inline_edit.take().is_some()
     }
 
@@ -959,6 +983,66 @@ impl PatchState {
         self.revision += 1;
     }
 
+    /// Update key-uniqueness and row-position state from a `Grid`-mode preview
+    /// answer. An unread answer (table over preview limit or `TookTooLong`,
+    /// where the prelude did not run) leaves `verified_unique_keys` unset and
+    /// sets `key_uniqueness_error` so Keep stays blocked
+    /// (`unread_preview_does_not_verify_keys_and_sets_error`).
+    pub fn apply_preview_answer(
+        &mut self,
+        base_table: Option<&str>,
+        rows: u64,
+        unread: Option<&str>,
+        guard_sent: bool,
+    ) {
+        if self.mode != PatchMode::Grid {
+            return;
+        }
+        if let Some(reason) = unread {
+            self.preview_rows_at_rev = None;
+            self.verified_unique_keys = None;
+            let keys = self.keys.join(", ");
+            self.key_uniqueness_error = Some(format!(
+                "patch-rows: could not verify key ({keys}) uniqueness because preview was unread ({reason}); narrow the table first or apply an existing patch table."
+            ));
+            return;
+        }
+        self.preview_rows_at_rev = Some((rows, self.revision));
+        if guard_sent {
+            self.key_uniqueness_error = None;
+            if let Some(base_table) = base_table {
+                if !self.keys.is_empty()
+                    && self
+                        .verified_unique_keys
+                        .as_ref()
+                        .is_none_or(|(tbl, keys, _)| {
+                            !tbl.eq_ignore_ascii_case(base_table) || *keys != self.keys
+                        })
+                {
+                    self.verified_unique_keys =
+                        Some((base_table.to_string(), self.keys.clone(), self.revision));
+                }
+            }
+        }
+    }
+
+    /// Whether `self.keys` has been verified unique on `base_table` (either by
+    /// an earlier answered guarded preview or by the current answered read).
+    #[must_use]
+    pub fn keys_verified_for(&self, base_table: Option<&str>, current_guarded_read: bool) -> bool {
+        if current_guarded_read {
+            return true;
+        }
+        let Some(base_table) = base_table else {
+            return false;
+        };
+        self.verified_unique_keys
+            .as_ref()
+            .is_some_and(|(tbl, keys, _)| {
+                tbl.eq_ignore_ascii_case(base_table) && *keys == self.keys
+            })
+    }
+
     /// Whether `send_draft` should append [`Self::base_key_uniqueness_sql`] to
     /// the warm preview prelude: skipped once `(base_table, self.keys)` has
     /// already been verified at an earlier revision, while preserving identical
@@ -1109,7 +1193,11 @@ impl PatchState {
                 .iter()
                 .map(|col| {
                     let ty = storage_for(col, facts, &self.column_types);
-                    format!("CAST(NULL AS {ty}) AS {}", quote_ident(col))
+                    format!(
+                        "{} AS {}",
+                        typed_expr(None, ty.as_deref()),
+                        quote_ident(col)
+                    )
                 })
                 .collect();
             select_items.push(format!(
@@ -1160,7 +1248,11 @@ impl PatchState {
                         }
                     }
                 };
-                items.push(format!("{} AS {}", typed_expr(val, &ty), quote_ident(col)));
+                items.push(format!(
+                    "{} AS {}",
+                    typed_expr(val, ty.as_deref()),
+                    quote_ident(col)
+                ));
             }
             items.push(format!(
                 "CAST({} AS VARCHAR) AS {}",
@@ -2116,6 +2208,66 @@ mod tests {
         assert!(
             state.needs_key_uniqueness_guard("with_nulls"),
             "toggling keys re-arms the full-table guard"
+        );
+    }
+
+    #[test]
+    fn unread_preview_does_not_verify_keys_and_sets_error() {
+        let cols = vec!["id".to_string(), "val".to_string()];
+        let mut state = PatchState::new(
+            "big_table",
+            &cols,
+            Some("id"),
+            &[],
+            &[],
+            BTreeMap::new(),
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        state.apply_preview_answer(Some("big_table"), 0, Some("preview took too long"), true);
+        assert!(state.verified_unique_keys.is_none());
+        assert!(state.key_uniqueness_error.is_some());
+        assert!(state.needs_key_uniqueness_guard("big_table"));
+        assert!(!state.keys_verified_for(Some("big_table"), false));
+
+        // Once a normal read answers cleanly, keys are verified and error clears.
+        state.apply_preview_answer(Some("big_table"), 100, None, true);
+        assert!(state.verified_unique_keys.is_some());
+        assert!(state.key_uniqueness_error.is_none());
+        assert!(state.keys_verified_for(Some("big_table"), false));
+    }
+
+    #[test]
+    fn setup_sql_avoids_invalid_cast_for_incomplete_nested_types() {
+        let cols = vec!["id".to_string(), "tags".to_string(), "meta".to_string()];
+        let mut col_types = BTreeMap::new();
+        col_types.insert("id".to_string(), "BIGINT".to_string());
+        col_types.insert("tags".to_string(), "LIST".to_string());
+        col_types.insert("meta".to_string(), "STRUCT".to_string());
+        let mut state = PatchState::new(
+            "nested_step",
+            &cols,
+            Some("id"),
+            &[],
+            &[],
+            col_types,
+            &BTreeSet::new(),
+            Vec::new(),
+        );
+        state
+            .insert_row(row(&[("id", Some("1")), ("tags", None), ("meta", None)]))
+            .expect("insert");
+        let sql = state.setup_sql(&cols, &[]);
+        assert!(sql.contains("CAST('1' AS BIGINT) AS \"id\""), "{sql}");
+        assert!(sql.contains("NULL AS \"tags\""), "{sql}");
+        assert!(sql.contains("NULL AS \"meta\""), "{sql}");
+        assert!(
+            !sql.contains("AS LIST"),
+            "must not emit CAST(... AS LIST): {sql}"
+        );
+        assert!(
+            !sql.contains("AS STRUCT"),
+            "must not emit CAST(... AS STRUCT): {sql}"
         );
     }
 }

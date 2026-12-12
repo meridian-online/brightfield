@@ -1158,6 +1158,23 @@ impl MeridianApp {
             self.say_operation(ctx, why);
             return false;
         };
+        if let Some(patch) = &making.patch {
+            if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
+                let current_guarded = answer.unread.is_none() && self.operation.patch_guard_sent;
+                if answer.unread.is_some()
+                    || !patch.keys_verified_for(making.draft.on.as_deref(), current_guarded)
+                {
+                    let why = patch.key_uniqueness_error.clone().unwrap_or_else(|| {
+                        format!(
+                            "patch-rows: could not verify key ({}) uniqueness in preview; keep is disabled until the key is verified.",
+                            patch.keys.join(", ")
+                        )
+                    });
+                    self.say_operation(ctx, why);
+                    return false;
+                }
+            }
+        }
         let patch_step = making
             .patch
             .as_ref()
@@ -1525,23 +1542,12 @@ impl MeridianApp {
             if let Some(patch) = making.patch.as_mut() {
                 if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
                     if let Some(ans) = current.as_ref() {
-                        patch.preview_rows_at_rev = Some((ans.rows, patch.revision));
-                        if self.operation.patch_guard_sent {
-                            patch.key_uniqueness_error = None;
-                            if let Some(base_table) = base_table {
-                                if !patch.keys.is_empty()
-                                    && patch.verified_unique_keys.as_ref().is_none_or(
-                                        |(tbl, keys, _)| {
-                                            !tbl.eq_ignore_ascii_case(&base_table)
-                                                || *keys != patch.keys
-                                        },
-                                    )
-                                {
-                                    patch.verified_unique_keys =
-                                        Some((base_table, patch.keys.clone(), patch.revision));
-                                }
-                            }
-                        }
+                        patch.apply_preview_answer(
+                            base_table.as_deref(),
+                            ans.rows,
+                            ans.unread.as_deref(),
+                            self.operation.patch_guard_sent,
+                        );
                     } else if let Some(why) = refusal.as_deref() {
                         if why.contains("patch-rows: key (") {
                             patch.key_uniqueness_error = Some(why.to_string());
@@ -2729,8 +2735,13 @@ impl MeridianApp {
             ctx.memory_mut(|m| m.surrender_focus(operation_ui::patch_rows::cell_value_id()));
         }
         if !commit_failed {
-            if revision_changed {
-                self.send_draft();
+            self.send_draft();
+            let waiting = self
+                .operation
+                .reads
+                .as_ref()
+                .is_some_and(|r| r.current().is_none() && r.refusal().is_none());
+            if revision_changed || waiting {
                 self.operation.pending_patch_keep = true;
             } else {
                 self.operation.pending_patch_keep = false;
@@ -2745,27 +2756,39 @@ impl MeridianApp {
     /// than keeping or dropping the entire patch session.
     fn handle_patch_edit_keys(&mut self, ctx: &egui::Context) -> bool {
         use egui::{Key, Modifiers};
-        let (has_inline, has_inserting, cell_was_focused, insert_was_focused, cols) =
-            match self.charts.doc.making() {
-                Some(making) => match &making.patch {
-                    Some(patch) => (
-                        patch.inline_edit.is_some(),
-                        patch.inserting.is_some(),
-                        patch.cell_value_was_focused,
-                        patch.insert_was_focused,
-                        making.with.columns.clone(),
-                    ),
-                    None => return false,
-                },
+        let (
+            has_inline,
+            inline_was_focused,
+            has_inserting,
+            cell_was_focused,
+            insert_was_focused,
+            cols,
+        ) = match self.charts.doc.making() {
+            Some(making) => match &making.patch {
+                Some(patch) => (
+                    patch.inline_edit.is_some(),
+                    patch.inline_was_focused,
+                    patch.inserting.is_some(),
+                    patch.cell_value_was_focused,
+                    patch.insert_was_focused,
+                    making.with.columns.clone(),
+                ),
                 None => return false,
-            };
-        let cell_focused = ctx.memory(|m| m.has_focus(operation_ui::patch_rows::cell_value_id()))
-            || cell_was_focused;
+            },
+            None => return false,
+        };
+        let cell_has_focus_now =
+            ctx.memory(|m| m.has_focus(operation_ui::patch_rows::cell_value_id()));
+        let inline_has_focus_now =
+            ctx.memory(|m| m.has_focus(operation_ui::patch_rows::inline_cell_id()));
+        let inline_focused =
+            has_inline && !cell_has_focus_now && (inline_has_focus_now || inline_was_focused);
+        let cell_focused = cell_has_focus_now || cell_was_focused;
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
             self.commit_pending_patch_and_keep(ctx);
             return true;
         }
-        if has_inline {
+        if inline_focused {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 if let Some(patch) = self.charts.doc.making_mut().and_then(|m| m.patch.as_mut()) {
                     patch.cancel_inline_edit();

@@ -730,6 +730,33 @@ fn patch_rows_cmd_enter_commits_and_keeps_and_esc_confirms_discard() {
         "uncommitted inline value 73 must be in kept patch: {}",
         kept_patch2.setup_sql
     );
+
+    // 4. Focusing Selected Cell while an inline editor is open closes the inline
+    // editor and routes Enter to Selected Cell so Selected Cell's value wins.
+    let mut win3 = OpWindow::on_copy_of(WITH_NULLS);
+    start_with_key(&mut win3, "house_age");
+    double_click_cell_text(&mut win3, "28");
+    replace_focused_text(&mut win3, "105");
+    win3.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win3.settle();
+    assert!(
+        win3.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .is_some_and(|p| p.inline_edit.is_none()),
+        "moving focus to Selected Cell must close the inline editor"
+    );
+    replace_focused_text(&mut win3, "50");
+    win3.key(egui::Key::Enter);
+    win3.settle_reads();
+    assert_eq!(
+        win3.grid_cell(0, "house_age").as_deref(),
+        Some("50"),
+        "Enter in Selected Cell must commit 50, not the closed inline editor's text"
+    );
 }
 
 #[test]

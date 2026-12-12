@@ -3748,6 +3748,7 @@ fn patch_grid_pass_values(
         row: i.row,
         col: i.col,
     }) else {
+        patch.inline_was_focused = false;
         return;
     };
     let ring = drawn
@@ -3785,6 +3786,8 @@ fn patch_grid_pass_values(
     let fg = chrome::colour(sem.text.primary);
     let stroke = egui::Stroke::new(CURSOR_RING_WIDTH, focus_ink(mode));
     let id = crate::operation_ui::patch_rows::inline_cell_id();
+    let mut still_focused = false;
+    let mut should_close = false;
     egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
@@ -3802,9 +3805,28 @@ fn patch_grid_pass_values(
                 );
                 if std::mem::take(&mut inline.needs_focus) {
                     resp.request_focus();
+                    still_focused = true;
+                } else if resp.has_focus() {
+                    still_focused = true;
+                } else {
+                    should_close = true;
                 }
             });
         });
+    if should_close {
+        // Focus moved to another widget (such as Selected Cell or an insert
+        // field): commit any changed text and close the inline editor so
+        // Enter/Esc route to the widget that actually holds focus.
+        let prev_rev = patch.revision;
+        patch.commit_inline_edit();
+        if patch.revision != prev_rev {
+            let table_columns = making.with.columns.clone();
+            patch.sync_draft(&mut making.draft, &table_columns);
+        }
+        cx.request_repaint();
+    } else {
+        patch.inline_was_focused = still_focused;
+    }
 }
 
 impl Default for DataGridItem {
