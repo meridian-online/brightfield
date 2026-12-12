@@ -1111,7 +1111,8 @@ impl MeridianApp {
                 let selection = crate::inspector::InspectorSelection {
                     operation: doc.operation_in_hand().is_some()
                         || doc.making().is_some_and(|making| making.form().is_some())
-                        || doc.making_check().is_some(),
+                        || doc.making_check().is_some()
+                        || doc.making_by_example().is_some(),
                     column: doc.selected_column().is_some()
                         || self.charts.inspector_inspected.get().is_some(),
                     chart: !doc.is_empty(),

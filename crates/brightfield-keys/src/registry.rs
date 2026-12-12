@@ -1673,6 +1673,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Validate a table with a SQL check step that returns failing rows, with a risk line and severity",
             scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 2, motor_note: "C = check; bare c is free and Workspace shift-c is change-join-keys in its own context" }),
         },
+        VerbEntry {
+            longname: "derive-by-example",
+            label: "Derive column by example",
+            needs: NEEDS_CHECK,
+            tier: CommandTier::View,
+            binding_specs: vec![grid("shift-b")],
+            scope_applicability: vec![View],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Propose a derive-column SQL expression from typed output examples for sample rows",
+            scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "B = by example; proposes a derive-column SQL expression from typed examples" }),
+        },
         // ---- the Versions panel's cursor: one row of the ledger's list of a
         //      chart's saved versions. The chart is drawn as the version under
         //      the cursor; Enter steps the chart back to it as an unsaved edit,
@@ -2994,6 +3007,7 @@ mod tests {
             "filter-rows-at-cursor",
             "sort-rows-at-cursor",
             "add-check",
+            "derive-by-example",
             "move-version-cursor-down",
             "move-version-cursor-up",
             "step-back-to-version",
@@ -3314,6 +3328,7 @@ mod tests {
             ("shift-w", "keep-selection-as-filter"),
             ("o", "sort-rows-at-cursor"),
             ("shift-c", "add-check"),
+            ("shift-b", "derive-by-example"),
         ];
         // Each built operation's key in the grid, read from its own entry.
         let operations = crate::operations::operation_verbs();

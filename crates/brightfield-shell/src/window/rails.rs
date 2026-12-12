@@ -738,6 +738,7 @@ impl MeridianApp {
                 .making()
                 .is_none_or(|making| making.form().is_none())
                 && self.charts.doc.making_check().is_none()
+                && self.charts.doc.making_by_example().is_none()
             {
                 self.rail_before_ask = None;
             }

@@ -590,6 +590,7 @@ impl MeridianApp {
             // never refused for having nothing else to save.
             if self.charts.doc.making().is_none()
                 && self.charts.doc.making_check().is_none()
+                && self.charts.doc.making_by_example().is_none()
                 && self.refuse_key(ctx, SAVE_PROTOCOL)
             {
                 return;
@@ -899,6 +900,17 @@ impl MeridianApp {
                         i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
                     });
                     self.start_check_form(ctx);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
+            // The derive-by-example form's key opens the example form in the inspector.
+            if longname == crate::by_example::DERIVE_BY_EXAMPLE_VERB {
+                if self.took(ctx, token, longname) {
+                    ctx.input_mut(|i| {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+                    });
+                    self.start_by_example_form(ctx);
                     ctx.request_repaint();
                 }
                 continue;

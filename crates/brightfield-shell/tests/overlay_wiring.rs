@@ -1170,6 +1170,7 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "quit" => quit_closes,
         "show-stored-values" => stored_values_show,
         "add-check" => add_check_opens_the_form,
+        "derive-by-example" => derive_by_example_opens_the_form,
         _ => return None,
     })
 }
@@ -1190,7 +1191,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        24,
+        25,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1217,6 +1218,18 @@ fn add_check_opens_the_form(verb: &str) {
     assert!(
         win.app.making_check().is_some(),
         "{verb} did not open the check form in the inspector"
+    );
+}
+
+fn derive_by_example_opens_the_form(verb: &str) {
+    let mut win = scenes::data_file();
+    // Switch canvas to the grid so `derive-by-example`'s `GridRows` need is met.
+    assert_eq!(choose_on_chart_palette(&mut win, "show-grid"), None);
+    assert!(win.app.making_by_example().is_none());
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.app.making_by_example().is_some(),
+        "{verb} did not open the derive-by-example form in the inspector"
     );
 }
 

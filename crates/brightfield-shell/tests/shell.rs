@@ -36,6 +36,7 @@ mod bar_aggregate_highlight;
 mod boundaries;
 mod brand_mark;
 mod brush_data_area;
+mod by_example_form;
 mod canvas_pane_group;
 mod chart_contract;
 mod chart_module;

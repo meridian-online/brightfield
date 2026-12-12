@@ -50,7 +50,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
 }
 
 /// Switch `method`, clearing `min`/`max` outside `minmax` and `partition_by`
-/// in logarithm modes so arc never refuses stale options.
+/// in logarithm modes (`method_switches_clear_bounds_and_partition_when_forbidden`).
 fn set_method(draft: &mut Draft, method: &str) {
     if method == "zscore" {
         draft.set("method", String::new());

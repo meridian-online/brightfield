@@ -199,6 +199,7 @@ Under the table sits a band with a `where` field and an `order by` field. A key 
 | `keep-selection-as-filter` | `shift-w` | 4 / 5 / 3 | `shift-w` = promote the current brushed selection into the grid's `where` filter (pairs with `w` for where) |
 | `sort-rows-at-cursor` | `o` | 3 / 5 / 3 | `o` = order by, the clause the field writes; `w` beside it for where |
 | `add-check` | `shift-c` | 2 / 4 / 2 | `C` = check; bare `c` is free and Workspace `shift-c` is `change-join-keys` in its own context |
+| `derive-by-example` | `shift-b` | 2 / 5 / 3 | `B` = by example; proposes a `derive-column` SQL expression from typed examples |
 
 ### The operations started from the grid's cursor — arc's operations on the cursor's column
 

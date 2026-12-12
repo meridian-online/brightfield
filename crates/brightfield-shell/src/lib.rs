@@ -120,6 +120,7 @@ pub mod assets;
 pub mod beyond_edition;
 pub mod boundaries;
 pub mod brand;
+pub mod by_example;
 pub mod canvas;
 pub mod capture;
 pub mod chart_files;

@@ -201,6 +201,12 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == crate::check_form::ADD_CHECK_VERB => {
                     taken = self.start_check_form(ctx);
                 }
+                // Opening the derive-by-example form in the inspector's Operation section.
+                Request::Verb(verb)
+                    if verb.as_str() == crate::by_example::DERIVE_BY_EXAMPLE_VERB =>
+                {
+                    taken = self.start_by_example_form(ctx);
+                }
                 // An operation's verb is the window's: chosen from a palette or a menu, it starts
                 // the operation as its key does, or says what it needs. `open-sources-browser` is
                 // `read-file`'s, so it comes here too and opens the browser over the Protocol the

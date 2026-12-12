@@ -162,6 +162,80 @@ impl ChartDoc {
         self.making_check.take()
     }
 
+    /// The derive-by-example form currently open, if any.
+    #[must_use]
+    pub const fn making_by_example(&self) -> Option<&crate::by_example::MakingByExample> {
+        self.making_by_example.as_ref()
+    }
+
+    /// Mutable access to the open derive-by-example form.
+    pub fn making_by_example_mut(&mut self) -> Option<&mut crate::by_example::MakingByExample> {
+        self.making_by_example.as_mut()
+    }
+
+    /// Open a derive-by-example form on the document.
+    pub(crate) fn set_making_by_example(&mut self, making: crate::by_example::MakingByExample) {
+        self.making_by_example = Some(making);
+    }
+
+    /// Close the open derive-by-example form and return it.
+    pub(crate) fn take_making_by_example(&mut self) -> Option<crate::by_example::MakingByExample> {
+        self.making_by_example.take()
+    }
+
+    /// Sample up to `max_rows` rows from the table currently in front in the
+    /// grid (either the active preview page or the live session's rows), as
+    /// `(columns, rows)` of stored cell strings (`None` for SQL `NULL`).
+    #[must_use]
+    pub fn sample_rows_for_by_example(
+        &mut self,
+        max_rows: usize,
+    ) -> (Vec<String>, Vec<Vec<Option<String>>>) {
+        let extract = |page: &crate::data_grid::GridPage| {
+            let cols: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+            let rows: Vec<Vec<Option<String>>> = page
+                .rows
+                .iter()
+                .take(max_rows)
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| {
+                            if cell.ink == crate::data_grid::CellInk::Muted && cell.text == "NULL" {
+                                None
+                            } else {
+                                Some(cell.full().to_string())
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            (cols, rows)
+        };
+        if let Some(page) = self
+            .grid_preview
+            .as_ref()
+            .and_then(crate::data_grid::GridPreview::page)
+        {
+            return extract(page);
+        }
+        let mark = self
+            .live_dashboard()
+            .map_or(0, super::LiveDashboard::rows_mark);
+        let view = self.grid_read_view().clone();
+        if let Some(coordinator) = self.live_coordinator() {
+            if let Ok(page) = crate::data_grid::fetch_page(
+                coordinator.session(),
+                mark,
+                0..max_rows as u64,
+                brightfield_engine::RowsAudience::Reader,
+                &view,
+            ) {
+                return extract(&page);
+            }
+        }
+        (Vec::new(), Vec::new())
+    }
+
     /// What the Editor drew on the last frame it drew text: `None` before it
     /// has. It is left as it was while another tab is in front of the Editor.
     #[must_use]

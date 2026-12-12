@@ -159,7 +159,7 @@ pub fn menu_bar() -> Vec<Menu> {
             items: [
                 vec![asks("filter-rows-at-cursor"), asks("sort-rows-at-cursor")],
                 operations(Stage::Shape),
-                vec![asks("add-check"), Separator],
+                vec![asks("derive-by-example"), asks("add-check"), Separator],
                 operations(Stage::Model),
                 vec![Separator],
             ]
