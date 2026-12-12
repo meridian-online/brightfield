@@ -535,6 +535,138 @@ fn cluster_values() -> VerbEntry {
     )
 }
 
+// ---- find-similar ----
+const FIND_SIMILAR_BUILT: bool = true;
+fn find_similar() -> VerbEntry {
+    entry(
+        "find-similar",
+        "Find similar rows",
+        NEEDS_TABLE,
+        "[",
+        "Measure vector distance or similarity across rows and return top-k matches or pairwise scores",
+        (2, 3, 2),
+        "[ = vector literal for similarity search, paired beside ] (classify-neighbours)",
+    )
+}
+
+// ---- find-outliers ----
+const FIND_OUTLIERS_BUILT: bool = true;
+fn find_outliers() -> VerbEntry {
+    entry(
+        "find-outliers",
+        "Find outliers",
+        NEEDS_COLUMN,
+        "a",
+        "Detect numeric outliers by IQR fence, z-score, or modified z-score and flag, keep, or drop them",
+        (2, 5, 2),
+        "a = anomaly / outlier detection, paired with shift-a (append-rows)",
+    )
+}
+
+// ---- find-itemsets ----
+const FIND_ITEMSETS_BUILT: bool = true;
+fn find_itemsets() -> VerbEntry {
+    entry(
+        "find-itemsets",
+        "Find items that occur together",
+        NEEDS_TABLE,
+        "b",
+        "Find co-occurring item pairs or directed association rules with support, confidence, and lift",
+        (1, 4, 2),
+        "b = basket analysis, paired with shift-b (derive-by-example)",
+    )
+}
+
+// ---- evaluate-model ----
+const EVALUATE_MODEL_BUILT: bool = true;
+fn evaluate_model() -> VerbEntry {
+    entry(
+        "evaluate-model",
+        "Evaluate a model",
+        NEEDS_TABLE,
+        "q",
+        "Compute classification metrics, a confusion matrix, regression errors, or a ROC curve",
+        (2, 4, 2),
+        "q = model quality evaluation, paired with shift-q (reorder-columns)",
+    )
+}
+
+// ---- build-features ----
+const BUILD_FEATURES_BUILT: bool = true;
+fn build_features() -> VerbEntry {
+    entry(
+        "build-features",
+        "Build features for a model",
+        NEEDS_TABLE,
+        "x",
+        "Add scaled, encoded, lagged, rolling, weighted, or binned model feature columns",
+        (2, 4, 2),
+        "x = feature matrix X, paired with shift-x (transpose-table)",
+    )
+}
+
+// ---- walk-graph ----
+const WALK_GRAPH_BUILT: bool = true;
+fn walk_graph() -> VerbEntry {
+    entry(
+        "walk-graph",
+        "Analyse a network",
+        NEEDS_TABLE,
+        "u",
+        "Walk edges or parent-child hierarchies for reachability, paths, closure, rollup, or degree",
+        (1, 3, 2),
+        "u = graph node u -> v traversal, paired with shift-u (dedupe-rows)",
+    )
+}
+
+// ---- fit-regression ----
+const FIT_REGRESSION_BUILT: bool = true;
+fn fit_regression() -> VerbEntry {
+    entry(
+        "fit-regression",
+        "Fit a regression",
+        NEEDS_TABLE,
+        "y",
+        "Fit an ordinary least-squares linear regression and return fit summary or predicted rows",
+        (2, 5, 2),
+        "y = regress target y on x, paired with shift-y (sample-rows)",
+    )
+}
+
+// ---- classify-neighbours ----
+const CLASSIFY_NEIGHBOURS_BUILT: bool = true;
+const NEEDS_CLASSIFY_NEIGHBOURS: &[Requirement] = &[
+    SOURCE,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+fn classify_neighbours() -> VerbEntry {
+    entry(
+        "classify-neighbours",
+        "Classify by nearest neighbours",
+        NEEDS_CLASSIFY_NEIGHBOURS,
+        "]",
+        "Classify or predict each row from its k nearest labelled neighbours in a training table",
+        (1, 3, 2),
+        "] = k-nearest-neighbours vector distance, paired beside [ (find-similar)",
+    )
+}
+
+// ---- resample-series ----
+const RESAMPLE_SERIES_BUILT: bool = true;
+fn resample_series() -> VerbEntry {
+    entry(
+        "resample-series",
+        "Resample a time series",
+        NEEDS_TABLE,
+        "t",
+        "Bucket a time series, fill missing periods, difference, decompose, or compute autocorrelation",
+        (2, 5, 2),
+        "t = time series transform, paired with shift-t (cast-column)",
+    )
+}
+
 // ---- read-delimited ----
 const READ_DELIMITED_BUILT: bool = true;
 fn read_delimited() -> VerbEntry {
@@ -584,10 +716,10 @@ fn manage_ddl() -> VerbEntry {
         "manage-ddl",
         "Create or change tables",
         NEEDS_PROTOCOL,
-        "t",
+        "c",
         "Create, alter, truncate, drop, or index tables and views",
         (2, 4, 2),
-        "t = table DDL, paired with shift-t (cast-column)",
+        "c = create or change tables, paired with shift-c (add-check)",
     )
 }
 
@@ -628,6 +760,15 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (SCALE_COLUMN_BUILT, scale_column()),
         (MAP_SCHEMA_BUILT, map_schema()),
         (CLUSTER_VALUES_BUILT, cluster_values()),
+        (FIND_SIMILAR_BUILT, find_similar()),
+        (FIND_OUTLIERS_BUILT, find_outliers()),
+        (FIND_ITEMSETS_BUILT, find_itemsets()),
+        (EVALUATE_MODEL_BUILT, evaluate_model()),
+        (BUILD_FEATURES_BUILT, build_features()),
+        (WALK_GRAPH_BUILT, walk_graph()),
+        (FIT_REGRESSION_BUILT, fit_regression()),
+        (CLASSIFY_NEIGHBOURS_BUILT, classify_neighbours()),
+        (RESAMPLE_SERIES_BUILT, resample_series()),
         (READ_DELIMITED_BUILT, read_delimited()),
         (LIST_FILES_BUILT, list_files()),
         (GENERATE_ROWS_BUILT, generate_rows()),
@@ -652,7 +793,17 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
         "read-delimited" | "list-files" | "generate-rows" => Some(Stage::Connect),
-        "join-tables" | "append-rows" => Some(Stage::Model),
+        "join-tables"
+        | "append-rows"
+        | "find-similar"
+        | "find-outliers"
+        | "find-itemsets"
+        | "evaluate-model"
+        | "build-features"
+        | "walk-graph"
+        | "fit-regression"
+        | "classify-neighbours"
+        | "resample-series" => Some(Stage::Model),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -770,6 +921,15 @@ mod tests {
             "scale-column",
             "map-schema",
             "cluster-values",
+            "find-similar",
+            "find-outliers",
+            "find-itemsets",
+            "evaluate-model",
+            "build-features",
+            "walk-graph",
+            "fit-regression",
+            "classify-neighbours",
+            "resample-series",
             "read-delimited",
             "list-files",
             "generate-rows",

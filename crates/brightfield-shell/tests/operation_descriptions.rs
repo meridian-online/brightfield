@@ -460,6 +460,162 @@ fn each_value_has_the_shape_arc_gives_it() {
         assert_eq!(p.shape, shape, "{long_name} {key}");
         assert_eq!(p.required, required, "{long_name} {key} required");
     }
+
+    // Parameter shapes for the 9 SQL modelling operations.
+    let model_ops = [
+        ("find-similar", "id_column", Column, true),
+        ("find-similar", "other_id_column", Column, false),
+        ("find-similar", "columns", Columns, true),
+        ("find-similar", "other_columns", Columns, false),
+        ("find-similar", "vector", Text, false),
+        (
+            "find-similar",
+            "k",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("find-similar", "threshold", Text, false),
+        ("find-similar", "score_column", Column, false),
+        ("find-outliers", "column", Column, true),
+        ("find-outliers", "threshold", Text, false),
+        ("find-outliers", "partition_by", Sql(Partition), false),
+        ("find-outliers", "flag_column", Column, false),
+        ("find-outliers", "score_column", Column, false),
+        ("find-itemsets", "transaction_column", Column, true),
+        ("find-itemsets", "item_column", Column, true),
+        (
+            "find-itemsets",
+            "min_count",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("find-itemsets", "min_support", Text, false),
+        ("find-itemsets", "min_confidence", Text, false),
+        ("find-itemsets", "min_lift", Text, false),
+        ("find-itemsets", "normalise", Text, false),
+        ("evaluate-model", "actual_column", Column, true),
+        ("evaluate-model", "predicted_column", Column, true),
+        ("evaluate-model", "positive_label", Text, false),
+        ("evaluate-model", "group_by", Columns, false),
+        ("build-features", "columns", Columns, false),
+        ("build-features", "column", Column, false),
+        ("build-features", "suffix", Text, false),
+        ("build-features", "categories", Text, false),
+        ("build-features", "prefix", Text, false),
+        ("build-features", "into", Column, false),
+        ("build-features", "partition_by", Sql(Partition), false),
+        ("build-features", "order_by", Sql(Order), false),
+        ("build-features", "lags", Text, false),
+        ("build-features", "windows", Text, false),
+        (
+            "build-features",
+            "buckets",
+            Integer {
+                minimum: Some(2),
+                maximum: None,
+            },
+            false,
+        ),
+        ("walk-graph", "source_column", Column, false),
+        ("walk-graph", "target_column", Column, false),
+        ("walk-graph", "start", Sql(Expression), false),
+        ("walk-graph", "directed", Text, false),
+        ("walk-graph", "id_column", Column, false),
+        ("walk-graph", "parent_column", Column, false),
+        ("walk-graph", "label_column", Column, false),
+        ("walk-graph", "separator", Text, false),
+        ("walk-graph", "value_column", Column, false),
+        (
+            "walk-graph",
+            "max_depth",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(1000),
+            },
+            false,
+        ),
+        ("fit-regression", "target_column", Column, true),
+        ("fit-regression", "predictor_column", Column, true),
+        ("fit-regression", "group_by", Columns, false),
+        ("fit-regression", "predicted_column", Column, false),
+        ("fit-regression", "residual_column", Column, false),
+        ("classify-neighbours", "features", Columns, true),
+        ("classify-neighbours", "train_features", Columns, false),
+        ("classify-neighbours", "label_column", Column, true),
+        (
+            "classify-neighbours",
+            "k",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("classify-neighbours", "standardise", Text, false),
+        ("classify-neighbours", "prediction_column", Column, false),
+        ("resample-series", "time_column", Column, true),
+        ("resample-series", "value_column", Column, true),
+        ("resample-series", "interval", Text, false),
+        ("resample-series", "inserted_column", Column, false),
+        (
+            "resample-series",
+            "lag",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        (
+            "resample-series",
+            "window",
+            Integer {
+                minimum: Some(2),
+                maximum: None,
+            },
+            false,
+        ),
+        ("resample-series", "into", Column, false),
+        (
+            "resample-series",
+            "period",
+            Integer {
+                minimum: Some(2),
+                maximum: None,
+            },
+            false,
+        ),
+        (
+            "resample-series",
+            "max_lag",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("resample-series", "group_by", Columns, false),
+    ];
+    for (long_name, key, shape, required) in model_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
+    let knn_desc = described("classify-neighbours");
+    let train_role = knn_desc
+        .reads
+        .iter()
+        .find(|r| r.name == "train")
+        .expect("train role");
+    assert!(train_role.required && !train_role.list, "{train_role:?}");
+    assert_eq!(train_role.kind, "table");
 }
 
 #[test]

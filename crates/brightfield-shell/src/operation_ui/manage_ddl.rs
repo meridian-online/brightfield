@@ -1,7 +1,7 @@
 //! `manage-ddl` in the window: create, alter, truncate, drop, or index tables
 //! and views, asked in a form in the inspector's Operation section.
 //!
-//! It starts from `t` in the grid, from the Shape ribbon tab, from the Data
+//! It starts from `c` in the grid, from the Shape ribbon tab, from the Data
 //! menu, or from the palette. When a table is in front it opens on
 //! `create_view` reading that table so the preview renders at once; otherwise
 //! it opens on `create_table` with a starter `id INTEGER` column. Previews run
