@@ -215,6 +215,14 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `dedupe-rows` | `shift-u` | 2 / 3 / 2 | `U` = unique; bare `u` is undo elsewhere, and "Remove duplicate rows" on a header's menu does the same |
 | `append-rows` | `shift-a` | 2 / 4 / 3 | `A` = append; the tables are picked in the spine next, and "Append rows of other tables" on a header's menu does the same |
 | `join-tables` | `&` | 2 / 4 / 5 | `&` is VisiData's join; it first picks the other table in the spine, and "Join on this column" on a header's menu does the same |
+| `pivot-table` | `shift-p` | 2 / 4 / 3 | `P` = pivot; `shift-w` is `keep-selection-as-filter`, and "Pivot a table" on a header's menu does the same |
+| `unpivot-table` | `shift-m` | 2 / 4 / 4 | `M` = melt, VisiData's and Polars' word for unpivot; "Unpivot a table" on a header's menu does the same |
+| `transpose-table` | `shift-x` | 2 / 3 / 2 | `X` = transpose; `leave-out-table` is the model's, in its own context, and "Transpose a table" on a header's menu does the same |
+| `rollup-rows` | `shift-g` | 2 / 4 / 2 | `G` = grouping sets and grand totals; "Add subtotals" on a header's menu does the same |
+| `window-column` | `shift-o` | 2 / 4 / 2 | `O` = `OVER` window; bare `o` sorts rows, and "Calculate across rows" on a header's menu does the same |
+| `normalise-table` | `shift-n` | 1 / 4 / 2 | `N` = normalise; "Gather rows into columns" on a header's menu does the same |
+| `split-table` | `shift-s` | 2 / 4 / 2 | `S` = split; "Split a table" on a header's menu does the same |
+| `correlate-columns` | `shift-c` | 2 / 4 / 2 | `C` = correlate; `change-join-keys` is the model's, in its own context, and "Measure correlation" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

@@ -239,6 +239,118 @@ fn append_rows() -> VerbEntry {
     )
 }
 
+// ---- pivot-table ----
+const PIVOT_TABLE_BUILT: bool = true;
+fn pivot_table() -> VerbEntry {
+    entry(
+        "pivot-table",
+        "Pivot a table",
+        NEEDS_COLUMN,
+        "shift-p",
+        "Turn distinct values of a column into new columns, aggregating a measure",
+        (2, 4, 3),
+        "P = pivot; shift-w is keep-selection-as-filter",
+    )
+}
+
+// ---- unpivot-table ----
+const UNPIVOT_TABLE_BUILT: bool = true;
+fn unpivot_table() -> VerbEntry {
+    entry(
+        "unpivot-table",
+        "Unpivot a table",
+        NEEDS_COLUMN,
+        "shift-m",
+        "Melt chosen columns into name and value rows",
+        (2, 4, 4),
+        "M = melt, VisiData's and Polars' word for unpivot",
+    )
+}
+
+// ---- transpose-table ----
+const TRANSPOSE_TABLE_BUILT: bool = true;
+fn transpose_table() -> VerbEntry {
+    entry(
+        "transpose-table",
+        "Transpose a table",
+        NEEDS_TABLE,
+        "shift-x",
+        "Swap the table's rows and columns",
+        (2, 3, 2),
+        "X = transpose; leave-out-table is the model's, in its own context",
+    )
+}
+
+// ---- rollup-rows ----
+const ROLLUP_ROWS_BUILT: bool = true;
+fn rollup_rows() -> VerbEntry {
+    entry(
+        "rollup-rows",
+        "Add subtotals",
+        NEEDS_COLUMN,
+        "shift-g",
+        "Summarise rows with hierarchical subtotals, a cube, or custom grouping sets",
+        (2, 4, 2),
+        "G = grouping sets and grand totals",
+    )
+}
+
+// ---- window-column ----
+const WINDOW_COLUMN_BUILT: bool = true;
+fn window_column() -> VerbEntry {
+    entry(
+        "window-column",
+        "Calculate across rows",
+        NEEDS_COLUMN,
+        "shift-o",
+        "Add a column computed across a SQL OVER window",
+        (2, 4, 2),
+        "O = OVER window; bare o sorts rows",
+    )
+}
+
+// ---- normalise-table ----
+const NORMALISE_TABLE_BUILT: bool = true;
+fn normalise_table() -> VerbEntry {
+    entry(
+        "normalise-table",
+        "Gather rows into columns",
+        NEEDS_COLUMN,
+        "shift-n",
+        "Flatten each group's values from a column into numbered columns",
+        (1, 4, 2),
+        "N = normalise",
+    )
+}
+
+// ---- split-table ----
+const SPLIT_TABLE_BUILT: bool = true;
+fn split_table() -> VerbEntry {
+    entry(
+        "split-table",
+        "Split a table",
+        NEEDS_COLUMN,
+        "shift-s",
+        "Divide a table into branches or chunks by key, size, parts, or condition",
+        (2, 4, 2),
+        "S = split",
+    )
+}
+
+// ---- correlate-columns ----
+const CORRELATE_COLUMNS_BUILT: bool = true;
+fn correlate_columns() -> VerbEntry {
+    entry(
+        "correlate-columns",
+        "Measure correlation",
+        NEEDS_TABLE,
+        "shift-c",
+        "Compute pairwise correlations, covariances, or a cross-tabulation",
+        (2, 4, 2),
+        "C = correlate; change-join-keys is the model's, in its own context",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -255,6 +367,14 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (FILL_NULLS_BUILT, fill_nulls()),
         (JOIN_TABLES_BUILT, join_tables()),
         (APPEND_ROWS_BUILT, append_rows()),
+        (PIVOT_TABLE_BUILT, pivot_table()),
+        (UNPIVOT_TABLE_BUILT, unpivot_table()),
+        (TRANSPOSE_TABLE_BUILT, transpose_table()),
+        (ROLLUP_ROWS_BUILT, rollup_rows()),
+        (WINDOW_COLUMN_BUILT, window_column()),
+        (NORMALISE_TABLE_BUILT, normalise_table()),
+        (SPLIT_TABLE_BUILT, split_table()),
+        (CORRELATE_COLUMNS_BUILT, correlate_columns()),
     ]
 }
 
@@ -371,6 +491,14 @@ mod tests {
             "fill-nulls",
             "join-tables",
             "append-rows",
+            "pivot-table",
+            "unpivot-table",
+            "transpose-table",
+            "rollup-rows",
+            "window-column",
+            "normalise-table",
+            "split-table",
+            "correlate-columns",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

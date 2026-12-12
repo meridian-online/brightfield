@@ -197,7 +197,8 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // held Shift so Shift+W never opens the cursor cell's filter instead.
         "w" => ctx.input_mut(|i| consume_unshifted(i, Key::W)),
         "shift-w" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::W)),
-        "o" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::O)),
+        "o" => ctx.input_mut(|i| consume_unshifted(i, Key::O)),
+        "shift-o" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::O)),
         "left" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)),
         "right" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)),
         "up" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)),
@@ -237,8 +238,13 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         // The grid's keys that start an operation.
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),
+        "shift-g" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::G)),
         "shift-u" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)),
         "shift-l" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::L)),
+        "shift-m" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::M)),
+        "shift-n" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::N)),
+        "shift-p" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::P)),
+        "shift-s" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::S)),
         // egui 0.35 has no key for `&`, so it is read from the text the keystroke makes,
         // whichever key a layout puts it on.
         "&" => ctx.input_mut(|i| {

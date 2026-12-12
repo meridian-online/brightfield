@@ -37,22 +37,31 @@ use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
 pub mod cast_column;
+pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
 pub mod fill_nulls;
 pub mod filter_rows;
+mod form;
 pub mod header;
 pub mod hide_column;
 pub mod join_tables;
 pub mod limit_rows;
+pub mod normalise_table;
 pub mod open;
+pub mod pivot_table;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
+pub mod rollup_rows;
 mod scan;
 pub mod sort_rows;
+pub mod split_table;
 pub mod summarise_rows;
+pub mod transpose_table;
+pub mod unpivot_table;
+pub mod window_column;
 
 pub use reads::DraftAnswer;
 
@@ -471,14 +480,14 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("merge-tables", unbuilt),
     ("pick-survivor", unbuilt),
     ("read-file", read_file::ui),
-    ("pivot-table", unbuilt),
-    ("unpivot-table", unbuilt),
-    ("transpose-table", unbuilt),
-    ("rollup-rows", unbuilt),
-    ("window-column", unbuilt),
-    ("normalise-table", unbuilt),
-    ("split-table", unbuilt),
-    ("correlate-columns", unbuilt),
+    ("pivot-table", pivot_table::ui),
+    ("unpivot-table", unpivot_table::ui),
+    ("transpose-table", transpose_table::ui),
+    ("rollup-rows", rollup_rows::ui),
+    ("window-column", window_column::ui),
+    ("normalise-table", normalise_table::ui),
+    ("split-table", split_table::ui),
+    ("correlate-columns", correlate_columns::ui),
     ("reorder-columns", unbuilt),
     ("split-column", unbuilt),
     ("promote-headers", unbuilt),
