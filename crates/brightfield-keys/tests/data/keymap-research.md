@@ -238,6 +238,11 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `scale-column` | `shift-z` | 2 / 4 / 2 | `Z` = z-score and numeric scaling, and "Rescale a number column" on a header's menu does the same |
 | `map-schema` | `m` | 2 / 3 / 2 | `m` = map schema, paired with `shift-m` (`unpivot-table`); bare `m` refuses a held Shift, and "Fit columns to a layout" on a header's menu does the same |
 | `cluster-values` | `v` | 2 / 4 / 2 | `v` = cluster values, paired with `shift-v` (`expand-rows`); bare `v` refuses a held Shift, and "Merge near-duplicate values" on a header's menu does the same |
+| `find-similar` | `[` | 2 / 3 / 2 | `[` = vector literal for similarity search, paired beside `]` (`classify-neighbours`); bare `[` refuses a held Shift, and "Find similar rows" on a header's menu does the same |
+| `find-outliers` | `a` | 2 / 5 / 2 | `a` = anomaly / outlier detection, paired with `shift-a` (`append-rows`); bare `a` refuses a held Shift, and "Find outliers" on a header's menu does the same |
+| `find-itemsets` | `b` | 1 / 4 / 2 | `b` = basket analysis, paired with `shift-b` (`derive-by-example`); bare `b` refuses a held Shift, and "Find items that occur together" on a header's menu does the same |
+| `evaluate-model` | `q` | 2 / 4 / 2 | `q` = model quality evaluation, paired with `shift-q` (`reorder-columns`); bare `q` refuses a held Shift, and "Evaluate a model" on a header's menu does the same |
+| `build-features` | `x` | 2 / 4 / 2 | `x` = feature matrix X, paired with `shift-x` (`transpose-table`); bare `x` refuses a held Shift, and "Build features for a model" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

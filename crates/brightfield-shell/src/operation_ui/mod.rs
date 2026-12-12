@@ -36,6 +36,7 @@ use crate::one_step::ColumnFacts;
 use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
+pub mod build_features;
 pub mod cast_column;
 pub mod cluster_values;
 pub mod correlate_columns;
@@ -43,10 +44,14 @@ pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
 pub mod encode_column;
+pub mod evaluate_model;
 pub mod expand_rows;
 pub mod fill_nulls;
 pub mod fill_rows;
 pub mod filter_rows;
+pub mod find_itemsets;
+pub mod find_outliers;
+pub mod find_similar;
 mod form;
 pub mod header;
 pub mod hide_column;
@@ -557,11 +562,11 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("scale-column", scale_column::ui),
     ("map-schema", map_schema::ui),
     ("cluster-values", cluster_values::ui),
-    ("find-similar", unbuilt),
-    ("find-outliers", unbuilt),
-    ("find-itemsets", unbuilt),
-    ("evaluate-model", unbuilt),
-    ("build-features", unbuilt),
+    ("find-similar", find_similar::ui),
+    ("find-outliers", find_outliers::ui),
+    ("find-itemsets", find_itemsets::ui),
+    ("evaluate-model", evaluate_model::ui),
+    ("build-features", build_features::ui),
     ("walk-graph", unbuilt),
     ("fit-regression", unbuilt),
     ("classify-neighbours", unbuilt),

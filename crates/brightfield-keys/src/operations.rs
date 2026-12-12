@@ -533,6 +533,76 @@ fn cluster_values() -> VerbEntry {
     )
 }
 
+// ---- find-similar ----
+const FIND_SIMILAR_BUILT: bool = true;
+fn find_similar() -> VerbEntry {
+    entry(
+        "find-similar",
+        "Find similar rows",
+        NEEDS_TABLE,
+        "[",
+        "Measure vector distance or similarity across rows and return top-k matches or pairwise scores",
+        (2, 3, 2),
+        "[ = vector literal for similarity search, paired beside ] (classify-neighbours)",
+    )
+}
+
+// ---- find-outliers ----
+const FIND_OUTLIERS_BUILT: bool = true;
+fn find_outliers() -> VerbEntry {
+    entry(
+        "find-outliers",
+        "Find outliers",
+        NEEDS_COLUMN,
+        "a",
+        "Detect numeric outliers by IQR fence, z-score, or modified z-score and flag, keep, or drop them",
+        (2, 5, 2),
+        "a = anomaly / outlier detection, paired with shift-a (append-rows)",
+    )
+}
+
+// ---- find-itemsets ----
+const FIND_ITEMSETS_BUILT: bool = true;
+fn find_itemsets() -> VerbEntry {
+    entry(
+        "find-itemsets",
+        "Find items that occur together",
+        NEEDS_TABLE,
+        "b",
+        "Find co-occurring item pairs or directed association rules with support, confidence, and lift",
+        (1, 4, 2),
+        "b = basket analysis, paired with shift-b (derive-by-example)",
+    )
+}
+
+// ---- evaluate-model ----
+const EVALUATE_MODEL_BUILT: bool = true;
+fn evaluate_model() -> VerbEntry {
+    entry(
+        "evaluate-model",
+        "Evaluate a model",
+        NEEDS_TABLE,
+        "q",
+        "Compute classification metrics, a confusion matrix, regression errors, or a ROC curve",
+        (2, 4, 2),
+        "q = model quality evaluation, paired with shift-q (reorder-columns)",
+    )
+}
+
+// ---- build-features ----
+const BUILD_FEATURES_BUILT: bool = true;
+fn build_features() -> VerbEntry {
+    entry(
+        "build-features",
+        "Build features for a model",
+        NEEDS_TABLE,
+        "x",
+        "Add scaled, encoded, lagged, rolling, weighted, or binned model feature columns",
+        (2, 4, 2),
+        "x = feature matrix X, paired with shift-x (transpose-table)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -570,6 +640,11 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (SCALE_COLUMN_BUILT, scale_column()),
         (MAP_SCHEMA_BUILT, map_schema()),
         (CLUSTER_VALUES_BUILT, cluster_values()),
+        (FIND_SIMILAR_BUILT, find_similar()),
+        (FIND_OUTLIERS_BUILT, find_outliers()),
+        (FIND_ITEMSETS_BUILT, find_itemsets()),
+        (EVALUATE_MODEL_BUILT, evaluate_model()),
+        (BUILD_FEATURES_BUILT, build_features()),
     ]
 }
 
@@ -589,7 +664,8 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "join-tables" | "append-rows" => Some(Stage::Model),
+        "join-tables" | "append-rows" | "find-similar" | "find-outliers" | "find-itemsets"
+        | "evaluate-model" | "build-features" => Some(Stage::Model),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -707,6 +783,11 @@ mod tests {
             "scale-column",
             "map-schema",
             "cluster-values",
+            "find-similar",
+            "find-outliers",
+            "find-itemsets",
+            "evaluate-model",
+            "build-features",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

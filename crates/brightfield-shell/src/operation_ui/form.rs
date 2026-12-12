@@ -143,6 +143,26 @@ pub(super) fn is_numeric_column(b: &Begin<'_>, column: &str) -> bool {
         .is_some_and(|f| is_numeric_storage(&f.storage))
 }
 
+/// A labelled boolean toggle inside an operation form. Returns `Some(new_val)`
+/// when clicked.
+pub(super) fn bool_toggle(
+    ui: &mut egui::Ui,
+    cx: &FormCx<'_>,
+    label: &str,
+    current: bool,
+) -> Option<bool> {
+    let sem = semantic(cx.mode.is_dark());
+    let mut on = current;
+    let text = egui::RichText::new(label)
+        .font(ui_font())
+        .color(chrome::colour(sem.text.primary));
+    if ui.checkbox(&mut on, text).changed() {
+        Some(on)
+    } else {
+        None
+    }
+}
+
 /// Return `base`, or `<base>_2`, `<base>_3`, … when `existing` already holds
 /// that name (compared without ASCII case).
 #[must_use]
