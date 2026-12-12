@@ -1524,7 +1524,8 @@ impl MeridianApp {
             let base_table = making.draft.on.clone();
             if let Some(patch) = making.patch.as_mut() {
                 if patch.mode == operation_ui::patch_rows::PatchMode::Grid {
-                    if current.is_some() {
+                    if let Some(ans) = current.as_ref() {
+                        patch.preview_rows_at_rev = Some((ans.rows, patch.revision));
                         if self.operation.patch_guard_sent {
                             patch.key_uniqueness_error = None;
                             if let Some(base_table) = base_table {
@@ -2699,10 +2700,13 @@ impl MeridianApp {
                         if let Some(sel) = patch.selected_cell.clone() {
                             let synced = sel.synced_value.as_deref().unwrap_or("");
                             let editable = !patch.is_key(&sel.column)
-                                || patch.find_matching_insert(&sel.row_values).is_some();
+                                || patch
+                                    .resolve_insert_index(Some(sel.row), &sel.row_values)
+                                    .is_some();
                             if editable && sel.editor_text != synced {
                                 let before = patch.revision;
-                                match patch.commit_cell_edit(
+                                match patch.commit_cell_edit_at(
+                                    Some(sel.row),
                                     &sel.row_values,
                                     &sel.column,
                                     Some(sel.editor_text),
@@ -2799,7 +2803,8 @@ impl MeridianApp {
             if let Some(making) = self.charts.doc.making_mut() {
                 if let Some(patch) = making.patch.as_mut() {
                     if let Some(sel) = patch.selected_cell.clone() {
-                        match patch.commit_cell_edit(
+                        match patch.commit_cell_edit_at(
+                            Some(sel.row),
                             &sel.row_values,
                             &sel.column,
                             Some(sel.editor_text),

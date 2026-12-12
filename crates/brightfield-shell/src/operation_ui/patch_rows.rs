@@ -179,6 +179,10 @@ pub struct PatchState {
     pub confirm_discard: bool,
     /// DuckDB storage type per column captured from the base table's schema.
     pub column_types: BTreeMap<String, String>,
+    /// `(total_rows, revision)` of the latest answered `patch-rows` preview,
+    /// used to identify appended `Insert` rows by row position (`total - k .. total`)
+    /// once the preview matches `self.revision`, regardless of DuckDB formatting.
+    pub preview_rows_at_rev: Option<(u64, u64)>,
     /// Whether the Selected Cell editor held keyboard focus on the last drawn frame
     /// (preserved across egui's `begin_pass` focus surrender on `Escape`).
     pub cell_value_was_focused: bool,
@@ -425,6 +429,7 @@ impl PatchState {
             verified_unique_keys: None,
             confirm_discard: false,
             column_types,
+            preview_rows_at_rev: None,
             cell_value_was_focused: false,
             insert_was_focused: false,
             revision: 0,
@@ -462,6 +467,7 @@ impl PatchState {
             verified_unique_keys: None,
             confirm_discard: false,
             column_types,
+            preview_rows_at_rev: None,
             cell_value_was_focused: false,
             insert_was_focused: false,
             revision: 0,
@@ -497,10 +503,60 @@ impl PatchState {
             verified_unique_keys: None,
             confirm_discard: false,
             column_types,
+            preview_rows_at_rev: None,
             cell_value_was_focused: false,
             insert_was_focused: false,
             revision: 0,
         }
+    }
+
+    /// Index in `self.edits` of the staged `Insert` rendered at grid row `row`.
+    /// `patch-rows` appends staged inserts after surviving base rows via
+    /// `UNION ALL BY NAME` in `self.edits` order, so once `preview_rows_at_rev`
+    /// matches `self.revision`, rows `total - k .. total` map 1-to-1 to staged
+    /// `Insert`s and rows `0 .. total - k` are base rows even if values collide
+    /// or DuckDB formats typed literals differently (`TIMESTAMP`, `BOOLEAN`).
+    #[must_use]
+    pub fn insert_index_at_row(&self, row: u64) -> Option<usize> {
+        let (total, rev) = self.preview_rows_at_rev?;
+        if rev != self.revision {
+            return None;
+        }
+        let insert_indices: Vec<usize> = self
+            .edits
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, edit)| (edit.action == RowEditAction::Insert).then_some(idx))
+            .collect();
+        let count = insert_indices.len() as u64;
+        if count == 0 || total < count {
+            return None;
+        }
+        let first_insert_row = total - count;
+        if row < first_insert_row || row >= total {
+            return None;
+        }
+        insert_indices
+            .get((row - first_insert_row) as usize)
+            .copied()
+    }
+
+    /// Resolve whether the grid row `(row, row_values)` is a staged `Insert`:
+    /// uses exact row-position identity when `preview_rows_at_rev` matches
+    /// `self.revision`, and falls back to value matching when called without a
+    /// current preview row count.
+    #[must_use]
+    pub fn resolve_insert_index(
+        &self,
+        row: Option<u64>,
+        row_values: &BTreeMap<String, Option<String>>,
+    ) -> Option<usize> {
+        if let (Some(r), Some((_, rev))) = (row, self.preview_rows_at_rev) {
+            if rev == self.revision {
+                return self.insert_index_at_row(r);
+            }
+        }
+        self.find_matching_insert(row_values)
     }
 
     /// Index in `self.edits` of a staged `Insert` whose values match
@@ -616,7 +672,11 @@ impl PatchState {
         let Some(column) = columns.get(cell.col).cloned() else {
             return;
         };
-        if self.is_key(&column) && self.find_matching_insert(&row_values).is_none() {
+        if self.is_key(&column)
+            && self
+                .resolve_insert_index(Some(cell.row), &row_values)
+                .is_none()
+        {
             self.notice = Some(format!(
                 "{column} is a key column: uncheck it under Key columns to edit it."
             ));
@@ -642,9 +702,12 @@ impl PatchState {
         let Some(inline) = self.inline_edit.take() else {
             return false;
         };
-        if let Err(why) =
-            self.commit_cell_edit(&inline.row_values, &inline.column, Some(inline.text))
-        {
+        if let Err(why) = self.commit_cell_edit_at(
+            Some(inline.row),
+            &inline.row_values,
+            &inline.column,
+            Some(inline.text),
+        ) {
             self.notice = Some(why);
         }
         true
@@ -656,12 +719,25 @@ impl PatchState {
     }
 
     /// Stage a cell update (`Some(value)`) or explicit null (`None`) on the
-    /// row described by `row_values`. Editing a cell on a staged inserted row
-    /// updates that `Insert` directly instead of creating a base-row patch.
-    /// Committing an unchanged value (including empty text on a `NULL` cell) is
-    /// a no-op and stages no edit (`committing_unchanged_or_empty_null_cell_stages_no_edit`).
+    /// row described by `row_values` (without a known grid row index).
     pub fn commit_cell_edit(
         &mut self,
+        row_values: &BTreeMap<String, Option<String>>,
+        column: &str,
+        new_value: Option<String>,
+    ) -> Result<(), String> {
+        self.commit_cell_edit_at(None, row_values, column, new_value)
+    }
+
+    /// Stage a cell update (`Some(value)`) or explicit null (`None`) on the
+    /// row at `row` described by `row_values`. Editing a cell on a staged
+    /// inserted row updates that `Insert` directly instead of creating a
+    /// base-row patch. Committing an unchanged value (including empty text on a
+    /// `NULL` cell) is a no-op and stages no edit
+    /// (`committing_unchanged_or_empty_null_cell_stages_no_edit`).
+    pub fn commit_cell_edit_at(
+        &mut self,
+        row: Option<u64>,
         row_values: &BTreeMap<String, Option<String>>,
         column: &str,
         new_value: Option<String>,
@@ -671,9 +747,12 @@ impl PatchState {
             (Some(a), Some(b)) => a == b,
             _ => false,
         };
-        if let Some(insert_idx) = self.find_matching_insert(row_values) {
-            let orig = row_get(&self.edits[insert_idx].changes, column);
-            if is_noop(orig, new_value.as_deref()) {
+        if let Some(insert_idx) = self.resolve_insert_index(row, row_values) {
+            let rendered_orig = row_get(row_values, column);
+            let staged_orig = row_get(&self.edits[insert_idx].changes, column);
+            if is_noop(rendered_orig, new_value.as_deref())
+                || is_noop(staged_orig, new_value.as_deref())
+            {
                 self.notice = None;
                 return Ok(());
             }
@@ -750,14 +829,24 @@ impl PatchState {
         Ok(())
     }
 
-    /// Stage deletion of the row described by `row_values`. Deleting a staged
-    /// inserted row removes that `Insert` directly instead of staging a base-row
-    /// `Delete`.
+    /// Stage deletion of the row described by `row_values` (without a known
+    /// grid row index).
     pub fn delete_row(
         &mut self,
         row_values: &BTreeMap<String, Option<String>>,
     ) -> Result<(), String> {
-        if let Some(insert_idx) = self.find_matching_insert(row_values) {
+        self.delete_row_at(None, row_values)
+    }
+
+    /// Stage deletion of the row at `row` described by `row_values`. Deleting a
+    /// staged inserted row removes that `Insert` directly instead of staging a
+    /// base-row `Delete`.
+    pub fn delete_row_at(
+        &mut self,
+        row: Option<u64>,
+        row_values: &BTreeMap<String, Option<String>>,
+    ) -> Result<(), String> {
+        if let Some(insert_idx) = self.resolve_insert_index(row, row_values) {
             self.edits.remove(insert_idx);
             self.notice = None;
             self.confirm_discard = false;
@@ -1234,7 +1323,9 @@ pub fn draw_form(
                             .font(font.clone())
                             .color(primary),
                     );
-                    let is_inserted = patch.find_matching_insert(&sel.row_values).is_some();
+                    let is_inserted = patch
+                        .resolve_insert_index(Some(sel.row), &sel.row_values)
+                        .is_some();
                     if patch.is_key(&sel.column) && !is_inserted {
                         note(
                             ui,
@@ -1267,7 +1358,8 @@ pub fn draw_form(
                                 .button(egui::RichText::new("Apply").font(font.clone()))
                                 .clicked()
                             {
-                                match patch.commit_cell_edit(
+                                match patch.commit_cell_edit_at(
+                                    Some(sel.row),
                                     &sel.row_values,
                                     &sel.column,
                                     Some(text.clone()),
@@ -1283,7 +1375,12 @@ pub fn draw_form(
                                 .button(egui::RichText::new("Set null").font(font.clone()))
                                 .clicked()
                             {
-                                match patch.commit_cell_edit(&sel.row_values, &sel.column, None) {
+                                match patch.commit_cell_edit_at(
+                                    Some(sel.row),
+                                    &sel.row_values,
+                                    &sel.column,
+                                    None,
+                                ) {
                                     Ok(()) => {
                                         if let Some(s) = patch.selected_cell.as_mut() {
                                             s.editor_text.clear();
@@ -1302,7 +1399,7 @@ pub fn draw_form(
                             .button(egui::RichText::new("Delete row").font(font.clone()))
                             .clicked()
                         {
-                            match patch.delete_row(&sel.row_values) {
+                            match patch.delete_row_at(Some(sel.row), &sel.row_values) {
                                 Ok(()) => {
                                     patch.sync_draft(draft, cx.begin.columns);
                                     changed = true;

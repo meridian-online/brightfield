@@ -731,3 +731,119 @@ fn patch_rows_cmd_enter_commits_and_keeps_and_esc_confirms_discard() {
         kept_patch2.setup_sql
     );
 }
+
+#[test]
+fn patch_rows_identifies_inserted_rows_by_position_for_formatted_types_and_duplicates() {
+    // Fixture with TIMESTAMP and BOOLEAN columns whose DuckDB formatted text
+    // differs from user-typed input (`2024-01-01` -> `2024-01-01 00:00:00`,
+    // `TRUE` -> `true`).
+    let csv = "\
+id,created_at,active
+1,2023-05-01 00:00:00,true
+2,2023-06-01 00:00:00,false
+";
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(dir.join(WITH_NULLS), csv).expect("write typed fixture");
+    });
+    start_with_key(&mut win, "active");
+    assert_eq!(preview_rows(&win), 2);
+
+    // 1. Insert a row typing `2024-01-01` into TIMESTAMP and `TRUE` into BOOLEAN.
+    win.click_text("+ Insert row");
+    win.settle();
+    for (col, val) in [
+        ("id", "3"),
+        ("created_at", "2024-01-01"),
+        ("active", "TRUE"),
+    ] {
+        win.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win.run(Vec::new());
+        win.type_text(val);
+    }
+    win.click_text("Add row");
+    win.settle_reads();
+    win.settle();
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(preview_rows(&win), 3);
+
+    // Cursor on the inserted row (row 2): editing its key column `id` succeeds
+    // and mutates the Insert rather than refusing "is a key column".
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 2, col: 0 });
+    win.settle();
+    win.ctx.memory_mut(|m| {
+        m.request_focus(brightfield_shell::operation_ui::patch_rows::cell_value_id());
+    });
+    win.run(Vec::new());
+    replace_focused_text(&mut win, "30");
+    win.click_text("Apply");
+    win.settle_reads();
+    win.settle();
+    assert_eq!(win.grid_cell(2, "id").as_deref(), Some("30"));
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .map(|p| p.edits.len()),
+        Some(1)
+    );
+
+    // Clicking Delete row on that inserted row removes the Insert cleanly
+    // (0 staged edits, 2 preview rows) even though DuckDB reformatted TIMESTAMP/BOOLEAN.
+    win.click_text("Delete row");
+    win.settle_reads();
+    win.settle();
+    assert_eq!(preview_rows(&win), 2);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .making()
+            .and_then(|m| m.patch.as_ref())
+            .map(|p| p.edits.len()),
+        Some(0),
+        "deleting inserted TIMESTAMP/BOOLEAN row must remove the staged Insert"
+    );
+
+    // 2. Insert a row with values identical to base row 0, then delete base row 0:
+    // row-position identity must stage a base-row Delete on row 0 instead of
+    // removing the staged Insert at row 2.
+    win.click_text("+ Insert row");
+    win.settle();
+    for (col, val) in [
+        ("id", "1"),
+        ("created_at", "2023-05-01 00:00:00"),
+        ("active", "true"),
+    ] {
+        win.ctx.memory_mut(|m| {
+            m.request_focus(brightfield_shell::operation_ui::patch_rows::insert_field_id(col));
+        });
+        win.run(Vec::new());
+        win.type_text(val);
+    }
+    win.click_text("Add row");
+    win.settle_reads();
+    win.settle();
+    assert_eq!(preview_rows(&win), 3);
+
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 2 });
+    win.settle();
+    win.click_text("Delete row");
+    win.settle_reads();
+    win.settle();
+    assert_eq!(preview_rows(&win), 2);
+    let counts = win
+        .app
+        .chart_doc()
+        .making()
+        .and_then(|m| m.patch.as_ref())
+        .map(|p| p.edit_counts());
+    assert_eq!(
+        counts,
+        Some((0, 1, 1)),
+        "deleting base row 0 must stage 1 Delete while keeping the 1 Insert"
+    );
+}
