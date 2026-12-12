@@ -4,7 +4,7 @@
 //!
 //! It starts from `shift-s` on a cell, from "Split a table" on a column
 //! header's menu, or from the palette. It opens in `by_key` mode on the
-//! cursor's column, tagging every row with its split number, so the preview
+//! cursor's column, tagging rows with their split number, so the preview
 //! renders at once and Enter keeps the step (`<table>_split_by_<column>`, or
 //! `<table>_split` when the active mode names no column).
 

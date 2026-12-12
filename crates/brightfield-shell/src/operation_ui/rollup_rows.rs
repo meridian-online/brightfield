@@ -68,7 +68,8 @@ fn default_sets(group_by: &str, quote: &dyn Fn(&str) -> String) -> String {
 
 /// Switch `mode`: clear `sets` when leaving `grouping_sets` (since `arc`
 /// refuses `sets` on `rollup` and `cube`), and prefill `sets` when entering
-/// `grouping_sets` with none typed yet.
+/// `grouping_sets` with an empty field
+/// (`switching_mode_seeds_and_clears_grouping_sets`).
 fn set_mode(draft: &mut Draft, mode: &str, quote: &dyn Fn(&str) -> String) {
     draft.set("mode", mode.to_string());
     if mode == "grouping_sets" {
