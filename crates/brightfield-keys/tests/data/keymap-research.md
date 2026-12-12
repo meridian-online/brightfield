@@ -246,6 +246,15 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `group-matches` | `g` | 1 / 4 / 2 | `g` = group matched records, paired with `shift-g` (`rollup-rows`); bare `g` refuses a held Shift, and "Group matched records" on a header's menu does the same |
 | `merge-tables` | `shift-j` | 2 / 3 / 2 | `J` = join-merge / upsert into a table, paired with `j` (`move-cursor-down`); bare `j` refuses a held Shift, and "Merge into a table" on a header's menu does the same |
 | `pick-survivor` | `c` | 1 / 3 / 2 | `c` = collapse group to surviving record, paired with `shift-c` (`add-check`); bare `c` refuses a held Shift, and "Pick a surviving record" on a header's menu does the same |
+| `find-similar` | `[` | 2 / 3 / 2 | `[` = vector literal for similarity search, paired beside `]` (`classify-neighbours`); bare `[` refuses a held Shift, and "Find similar rows" on a header's menu does the same |
+| `find-outliers` | `a` | 2 / 5 / 2 | `a` = anomaly / outlier detection, paired with `shift-a` (`append-rows`); bare `a` refuses a held Shift, and "Find outliers" on a header's menu does the same |
+| `find-itemsets` | `b` | 1 / 4 / 2 | `b` = basket analysis, paired with `shift-b` (`derive-by-example`); bare `b` refuses a held Shift, and "Find items that occur together" on a header's menu does the same |
+| `evaluate-model` | `q` | 2 / 4 / 2 | `q` = model quality evaluation, paired with `shift-q` (`reorder-columns`); bare `q` refuses a held Shift, and "Evaluate a model" on a header's menu does the same |
+| `build-features` | `x` | 2 / 4 / 2 | `x` = feature matrix X, paired with `shift-x` (`transpose-table`); bare `x` refuses a held Shift, and "Build features for a model" on a header's menu does the same |
+| `walk-graph` | `u` | 1 / 3 / 2 | `u` = graph node `u -> v` traversal, paired with `shift-u` (`dedupe-rows`); bare `u` refuses a held Shift, and "Analyse a network" on a header's menu does the same |
+| `fit-regression` | `y` | 2 / 5 / 2 | `y` = regress target `y` on `x`, paired with `shift-y` (`sample-rows`); bare `y` refuses a held Shift, and "Fit a regression" on a header's menu does the same |
+| `classify-neighbours` | `]` | 1 / 3 / 2 | `]` = k-nearest-neighbours vector distance, paired beside `[` (`find-similar`); bare `]` refuses a held Shift, picks the `train` table in the spine, and "Classify by nearest neighbours" on a header's menu does the same |
+| `resample-series` | `t` | 2 / 5 / 2 | `t` = time series transform, paired with `shift-t` (`cast-column`); bare `t` refuses a held Shift, and "Resample a time series" on a header's menu does the same |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

@@ -358,6 +358,8 @@ fn egui_key(token: &str) -> Option<egui::Key> {
         "end" => Some(egui::Key::End),
         "pageup" => Some(egui::Key::PageUp),
         "pagedown" => Some(egui::Key::PageDown),
+        "[" => Some(egui::Key::OpenBracket),
+        "]" => Some(egui::Key::CloseBracket),
         _ => egui::Key::from_name(token).or_else(|| egui::Key::from_name(&token.to_uppercase())),
     };
     assert!(

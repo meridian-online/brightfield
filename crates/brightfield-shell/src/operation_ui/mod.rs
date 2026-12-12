@@ -36,7 +36,9 @@ use crate::one_step::ColumnFacts;
 use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
+pub mod build_features;
 pub mod cast_column;
+pub mod classify_neighbours;
 pub mod cluster_values;
 pub mod compare_tables;
 pub mod correlate_columns;
@@ -44,10 +46,15 @@ pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
 pub mod encode_column;
+pub mod evaluate_model;
 pub mod expand_rows;
 pub mod fill_nulls;
 pub mod fill_rows;
 pub mod filter_rows;
+pub mod find_itemsets;
+pub mod find_outliers;
+pub mod find_similar;
+pub mod fit_regression;
 mod form;
 pub mod group_matches;
 pub mod header;
@@ -70,6 +77,7 @@ pub mod read_file;
 pub mod reads;
 pub mod rename_column;
 pub mod reorder_columns;
+pub mod resample_series;
 pub mod rollup_rows;
 pub mod sample_rows;
 pub mod scale_column;
@@ -82,6 +90,7 @@ pub mod split_table;
 pub mod summarise_rows;
 pub mod transpose_table;
 pub mod unpivot_table;
+pub mod walk_graph;
 pub mod window_column;
 
 pub use reads::DraftAnswer;
@@ -516,11 +525,6 @@ impl NameRule {
 /// A slot's reader: the operation's [`OperationUi`], or `None` until built.
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
-/// A slot for an operation arc holds whose window form is not built yet.
-fn unbuilt() -> Option<&'static OperationUi> {
-    None
-}
-
 /// Every operation arc holds with its slot, in the order arc lists them.
 pub const OPERATIONS: [(&str, Slot); 51] = [
     ("filter-rows", filter_rows::ui),
@@ -565,15 +569,15 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("scale-column", scale_column::ui),
     ("map-schema", map_schema::ui),
     ("cluster-values", cluster_values::ui),
-    ("find-similar", unbuilt),
-    ("find-outliers", unbuilt),
-    ("find-itemsets", unbuilt),
-    ("evaluate-model", unbuilt),
-    ("build-features", unbuilt),
-    ("walk-graph", unbuilt),
-    ("fit-regression", unbuilt),
-    ("classify-neighbours", unbuilt),
-    ("resample-series", unbuilt),
+    ("find-similar", find_similar::ui),
+    ("find-outliers", find_outliers::ui),
+    ("find-itemsets", find_itemsets::ui),
+    ("evaluate-model", evaluate_model::ui),
+    ("build-features", build_features::ui),
+    ("walk-graph", walk_graph::ui),
+    ("fit-regression", fit_regression::ui),
+    ("classify-neighbours", classify_neighbours::ui),
+    ("resample-series", resample_series::ui),
 ];
 
 /// The built operation arc calls `long_name`.

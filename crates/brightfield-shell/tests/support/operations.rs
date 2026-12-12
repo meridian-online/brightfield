@@ -812,6 +812,8 @@ impl OpWindow {
             "cmd-s" => self.key_with(egui::Key::S, egui::Modifiers::COMMAND),
             "-" => self.letter(egui::Key::Minus, "-"),
             "=" => self.letter(egui::Key::Equals, "="),
+            "[" => self.letter(egui::Key::OpenBracket, "["),
+            "]" => self.letter(egui::Key::CloseBracket, "]"),
             "&" => self.type_text("&"),
             shifted if shifted.starts_with("shift-") => {
                 let c = shifted.chars().last().expect("a letter");

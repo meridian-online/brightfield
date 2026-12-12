@@ -215,8 +215,8 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
                 || i.consume_key(Modifiers::NONE, Key::Plus)
         }),
         "-" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Minus)),
-        "x" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::X)),
-        "u" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::U)),
+        "x" => ctx.input_mut(|i| consume_unshifted(i, Key::X)),
+        "u" => ctx.input_mut(|i| consume_unshifted(i, Key::U)),
         "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
         // The model pane's view keys.
         "v" => ctx.input_mut(|i| consume_unshifted(i, Key::V)),
@@ -241,6 +241,8 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-r" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::R)),
         // The grid's keys that start an operation. Bare letters refuse a held
         // Shift so shifted operations never trigger them.
+        "a" => ctx.input_mut(|i| consume_unshifted(i, Key::A)),
+        "b" => ctx.input_mut(|i| consume_unshifted(i, Key::B)),
         "c" => ctx.input_mut(|i| consume_unshifted(i, Key::C)),
         "d" => ctx.input_mut(|i| consume_unshifted(i, Key::D)),
         "e" => ctx.input_mut(|i| consume_unshifted(i, Key::E)),
@@ -249,7 +251,11 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "m" => ctx.input_mut(|i| consume_unshifted(i, Key::M)),
         "n" => ctx.input_mut(|i| consume_unshifted(i, Key::N)),
         "p" => ctx.input_mut(|i| consume_unshifted(i, Key::P)),
+        "q" => ctx.input_mut(|i| consume_unshifted(i, Key::Q)),
         "s" => ctx.input_mut(|i| consume_unshifted(i, Key::S)),
+        "t" => ctx.input_mut(|i| consume_unshifted(i, Key::T)),
+        "[" => ctx.input_mut(|i| consume_unshifted(i, Key::OpenBracket)),
+        "]" => ctx.input_mut(|i| consume_unshifted(i, Key::CloseBracket)),
         "shift-b" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::B)),
         "shift-e" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)),
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),

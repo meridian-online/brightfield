@@ -330,7 +330,8 @@ pub(super) struct OperationHost {
     by_example_began_over: Option<CanvasHolds>,
     /// Upstream tables currently loaded in [`Self::reads`] for the open draft,
     /// so switching or toggling an optional table role (such as `patch-rows`'s
-    /// existing table mode or `group-matches`'s optional `nodes` table) reopens
+    /// existing table mode, `group-matches`'s optional `nodes` table, or
+    /// `find-similar`'s optional `other` table) reopens
     /// the warm connection over the updated tables.
     reads_tables: Vec<String>,
     /// Armed `PatchState::revision` after Cmd+Enter / Keep edits committed a
@@ -1646,11 +1647,12 @@ impl MeridianApp {
             return;
         };
         // If the draft's upstream tables changed (e.g. `patch-rows` switching
-        // to an existing table or `group-matches` selecting/clearing its
-        // optional `nodes` table), ensure any newly read model table has a
-        // current grid copy (honouring the run-in-progress and retry-cooldown
-        // policy of `chain_over_model_tables`) and reopen `DraftReads` once
-        // the copies are current.
+        // to an existing table, `group-matches` selecting/clearing its optional
+        // `nodes` table, or `find-similar` selecting/clearing its optional
+        // `other` table), ensure any newly read model table has a current grid
+        // copy (honouring the run-in-progress and retry-cooldown policy of
+        // `chain_over_model_tables`) and reopen `DraftReads` once the copies
+        // are current.
         let want_tables: Vec<String> = match &making.patch {
             Some(patch) if patch.mode == operation_ui::patch_rows::PatchMode::Grid => {
                 making.draft.on.clone().into_iter().collect()
