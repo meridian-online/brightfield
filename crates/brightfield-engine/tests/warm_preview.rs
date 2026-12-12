@@ -574,3 +574,68 @@ fn redrafting_a_step_that_previously_made_a_view_drops_the_view_cleanly() {
         .expect("redrafting over a prior view drops the view and makes the table");
     assert_eq!(second.rows, 1);
 }
+
+#[test]
+fn warm_read_ddl_rolls_back_mutations_so_the_base_table_stays_whole() {
+    let dir = TempDir::new("warm-ddl-rollback");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let mut warm = open(&data, &[]);
+    let stop = PreviewStop::default();
+    assert!(warm.has_table("t"));
+
+    let alter = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" ADD COLUMN \"extra\" INTEGER DEFAULT (7);\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run alters the table.".to_owned(),
+    };
+    let page = warm
+        .read_ddl(&alter, 10, &stop)
+        .expect("alter previews")
+        .expect("alter returns page");
+    assert_eq!(page.rows, 2);
+    assert_eq!(page.missing.len(), 3);
+
+    let truncate = PreviewOp::Ddl {
+        model: "TRUNCATE TABLE \"t\";\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run truncates the table.".to_owned(),
+    };
+    let trunc_page = warm
+        .read_ddl(&truncate, 10, &stop)
+        .expect("truncate previews")
+        .expect("truncate returns page");
+    assert_eq!(trunc_page.rows, 0);
+
+    let drop = PreviewOp::Ddl {
+        model: "DROP TABLE \"t\";\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run drops the table.".to_owned(),
+    };
+    assert!(warm
+        .read_ddl(&drop, 10, &stop)
+        .expect("drop validates")
+        .is_none());
+
+    let idx = PreviewOp::Ddl {
+        model: "CREATE INDEX \"idx_t\" ON \"t\" (\"a\");\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run creates the index.".to_owned(),
+    };
+    assert!(warm
+        .read_ddl(&idx, 10, &stop)
+        .expect("index validates")
+        .is_none());
+
+    // After all four rolled-back DDL edits, `t` still holds its original 2 rows and 2 columns.
+    let after = warm
+        .read(
+            "check_t",
+            Some("t"),
+            &PreviewOp::Model("CREATE OR REPLACE TABLE \"check_t\" AS SELECT * FROM t;".to_owned()),
+            10,
+            &stop,
+        )
+        .expect("base table remains intact after rolled-back DDL edits");
+    assert_eq!(after.rows, 2);
+    assert_eq!(after.missing.len(), 2);
+}

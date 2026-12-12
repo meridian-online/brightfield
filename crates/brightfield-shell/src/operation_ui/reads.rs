@@ -478,9 +478,11 @@ fn read(
             Err(why) => Some(Err(why.to_string())),
         };
     }
-    // `manage-ddl` may alter, truncate, drop, or index an existing table, so it
-    // previews on an isolated connection built from the upstream chain rather
-    // than mutating the persistent warm connection.
+    // `manage-ddl` may alter, truncate, drop, or index an existing table. Run
+    // inside a rolled-back transaction on the open warm connection when it
+    // already holds the referenced table(s) so each edit skips reloading the
+    // root data file; fall back to an isolated connection when the draft
+    // references another step's table not loaded on `warm`.
     if ask.request.long_name == "manage-ddl" {
         let op = crate::generated::manage_ddl_op_for_request(&ask.name, &ask.request, &model.model);
         let summary = match &op {
@@ -488,17 +490,31 @@ fn read(
             _ => "DDL validated; Run applies this step.".to_string(),
         };
         let tables = crate::typed_sql::tables_read(&ask.request);
-        let (root, upstream) = source.read_over(source.chain_reading(&tables));
-        return match preview_ddl_stoppable(DdlPreview {
-            data: &source.data,
-            reader: source.reader,
-            root_table: &root,
-            upstream: &upstream,
-            name: &ask.name,
-            op: &op,
-            limit: PREVIEW_ROWS,
-            bounds,
-        }) {
+        let result = match warm {
+            Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => {
+                warm.read_ddl(&op, PREVIEW_ROWS, &ask.stop)
+            }
+            Warm::Unread(why) if !tables.is_empty() => {
+                return answer(empty(), 0, 0, Vec::new(), Some(why.clone()));
+            }
+            Warm::Refused(why) if !tables.is_empty() => {
+                return Some(Err(why.clone()));
+            }
+            _ => {
+                let (root, upstream) = source.read_over(source.chain_reading(&tables));
+                preview_ddl_stoppable(DdlPreview {
+                    data: &source.data,
+                    reader: source.reader,
+                    root_table: &root,
+                    upstream: &upstream,
+                    name: &ask.name,
+                    op: &op,
+                    limit: PREVIEW_ROWS,
+                    bounds,
+                })
+            }
+        };
+        return match result {
             Ok(Some(page)) => answer_page(page),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), Some(summary)),
             Err(PreviewRefusal::Superseded) => None,

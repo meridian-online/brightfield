@@ -404,42 +404,54 @@ fn draw_fixed_width_fields(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>
                     }
                 });
                 ui.horizontal(|ui| {
-                    let mut start_text = field.start.to_string();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut start_text)
-                                .id(egui::Id::new(format!("read-delimited-field-start-{idx}")))
-                                .font(font.clone())
-                                .hint_text("start")
-                                .desired_width(48.0),
-                        )
-                        .changed()
-                    {
+                    let start_id = egui::Id::new(format!("read-delimited-field-start-{idx}"));
+                    let mut start_text = ui.data(|d| {
+                        d.get_temp::<String>(start_id)
+                            .unwrap_or_else(|| field.start.to_string())
+                    });
+                    let start_resp = ui.add(
+                        egui::TextEdit::singleline(&mut start_text)
+                            .id(start_id)
+                            .font(font.clone())
+                            .hint_text("start")
+                            .desired_width(48.0),
+                    );
+                    if start_resp.changed() {
+                        ui.data_mut(|d| d.insert_temp(start_id, start_text.clone()));
                         if let Ok(parsed) = start_text.trim().parse::<i64>() {
-                            if parsed >= 1 {
+                            if parsed >= 1 && parsed != field.start {
                                 field.start = parsed;
                                 changed = true;
                             }
                         }
+                    } else if !start_resp.has_focus() {
+                        ui.data_mut(|d| d.remove_temp::<String>(start_id));
                     }
-                    let mut width_text = field.width.to_string();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut width_text)
-                                .id(egui::Id::new(format!("read-delimited-field-width-{idx}")))
-                                .font(font.clone())
-                                .hint_text("width")
-                                .desired_width(48.0),
-                        )
-                        .changed()
-                    {
+
+                    let width_id = egui::Id::new(format!("read-delimited-field-width-{idx}"));
+                    let mut width_text = ui.data(|d| {
+                        d.get_temp::<String>(width_id)
+                            .unwrap_or_else(|| field.width.to_string())
+                    });
+                    let width_resp = ui.add(
+                        egui::TextEdit::singleline(&mut width_text)
+                            .id(width_id)
+                            .font(font.clone())
+                            .hint_text("width")
+                            .desired_width(48.0),
+                    );
+                    if width_resp.changed() {
+                        ui.data_mut(|d| d.insert_temp(width_id, width_text.clone()));
                         if let Ok(parsed) = width_text.trim().parse::<i64>() {
-                            if parsed >= 1 {
+                            if parsed >= 1 && parsed != field.width {
                                 field.width = parsed;
                                 changed = true;
                             }
                         }
+                    } else if !width_resp.has_focus() {
+                        ui.data_mut(|d| d.remove_temp::<String>(width_id));
                     }
+
                     let mut ty = field.ty.clone().unwrap_or_default();
                     if ui
                         .add(

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_engine::sources::{
-    discover, extensions_needed, load_sql, Reader, SourceSet, SourceTable,
+    discover, discover_all, extensions_needed, load_sql, Reader, SourceSet, SourceTable,
 };
 use duckdb::Connection;
 
@@ -360,7 +360,8 @@ fn json_and_ndjson_files_discover_and_load_with_lineage() {
     )
     .unwrap();
 
-    let set = discover(dir.path()).unwrap();
+    // Explicit file selection loads both `.json` and `.ndjson` via `Reader::Json`.
+    let set = discover_all(&[json_path.clone(), ndjson_path.clone()]).unwrap();
     assert!(set.skipped.is_empty(), "{:?}", set.skipped);
     assert_eq!(names(&set), ["events", "logs"]);
     assert_eq!(set.tables[0].reader, Reader::Json);
@@ -381,5 +382,25 @@ fn json_and_ndjson_files_discover_and_load_with_lineage() {
             ("logs.ndjson".into(), None, 1, "10|info".into()),
             ("logs.ndjson".into(), None, 2, "11|warn".into()),
         ]
+    );
+}
+
+#[test]
+fn folder_discovery_skips_metadata_json_files_while_keeping_csv_and_ndjson() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sales.csv"), "id,amount\n1,10\n").unwrap();
+    std::fs::write(
+        dir.path().join("datapackage.json"),
+        "{\"name\":\"sales\",\"resources\":[]}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("stream.ndjson"), "{\"id\":1}\n").unwrap();
+
+    let set = discover(dir.path()).unwrap();
+    assert_eq!(names(&set), ["sales", "stream"]);
+    assert_eq!(set.skipped.len(), 1);
+    assert_eq!(
+        set.skipped[0].0.file_name().and_then(|n| n.to_str()),
+        Some("datapackage.json")
     );
 }

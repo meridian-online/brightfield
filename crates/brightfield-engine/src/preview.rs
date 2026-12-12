@@ -496,7 +496,20 @@ pub fn preview_row_count_stoppable(
         root_table,
         chain,
         bounds,
-        |conn, last, refused, _| count_rows(conn, last, refused),
+        |conn, last, refused, _| {
+            if let Some((
+                _,
+                PreviewOp::Ddl {
+                    inspect: None,
+                    summary,
+                    ..
+                },
+            )) = chain.last()
+            {
+                return Err(PreviewRefusal::Engine(summary.clone()));
+            }
+            count_rows(conn, last, refused)
+        },
     )
 }
 
@@ -529,7 +542,22 @@ pub fn preview_profile_stoppable(
         root_table,
         chain,
         bounds,
-        |conn, _last, _, refused_in| profile_of_table(conn, table, refused_in),
+        |conn, _last, _, refused_in| {
+            if let Some((
+                name,
+                PreviewOp::Ddl {
+                    inspect: None,
+                    summary,
+                    ..
+                },
+            )) = chain.last()
+            {
+                if name.eq_ignore_ascii_case(table) {
+                    return Err(PreviewRefusal::Engine(summary.clone()));
+                }
+            }
+            profile_of_table(conn, table, refused_in)
+        },
     )
 }
 
@@ -608,10 +636,11 @@ fn size_within(file: &Path, limit: u64) -> Result<u64, PreviewRefusal> {
     Ok(bytes)
 }
 
-/// Sets the connection's limits, loads `data` as `root_table` and each
-/// [`PreviewOp::ReadFile`] of `steps` as its step's table, then shuts the
-/// connection to what is outside it and locks it shut. No step's text has
-/// run when this returns.
+/// Sets the connection's limits, loads `data` as `root_table`, each
+/// [`PreviewOp::ReadFile`] of `steps`, and each AST-validated
+/// [`PreviewOp::ReadDelimited`] or [`PreviewOp::ListFiles`] model
+/// ([`validate_local_file_model`]), then shuts the connection to what is
+/// outside it and locks it shut. Every other step's text runs after the shut.
 fn load_and_shut(
     conn: &Connection,
     data: &Path,
@@ -644,22 +673,27 @@ fn load_and_shut(
             }
             PreviewOp::ReadDelimited { path, model } => {
                 size_within(path, file_limit_bytes)?;
-                validate_local_file_model(
+                let validated = validate_local_file_model(
                     conn,
                     name,
                     model,
                     &["read_csv", "read_text"],
                     Some(path),
                 )?;
-                conn.execute_batch(model).map_err(refused)?;
+                conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
                     None => PreviewRefusal::Engine(no_table_of_its_name(name)),
                 })?;
             }
             PreviewOp::ListFiles { model } => {
-                validate_local_file_model(conn, name, model, &["read_blob"], None)?;
-                conn.execute_batch(model).map_err(refused)?;
+                let validated = validate_local_file_model(conn, name, model, &["read_blob"], None)?;
+                if validated.selects_content {
+                    if let Some(pattern) = validated.reader_arg.as_deref() {
+                        check_list_files_size(conn, pattern, file_limit_bytes, refused)?;
+                    }
+                }
+                conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
                     None => PreviewRefusal::Engine(no_table_of_its_name(name)),
@@ -668,7 +702,7 @@ fn load_and_shut(
             _ => {}
         }
     }
-    // Shut, and locked shut, before any step's text runs.
+    // Shut, and locked shut, before any other step's text runs.
     conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")
         .map_err(refused)
 }
@@ -754,8 +788,9 @@ pub struct WarmPage {
 ///
 /// [`WarmPreview::open`] loads the data file and makes the steps the draft
 /// reads once, on the terms the cold reads hold to: a connection of its own,
-/// the files held to the size limit, the memory limit with spilling off, and
-/// external access shut and locked before a step's text runs. Each
+/// the files held to the size limit, the memory limit with spilling off,
+/// AST-validated `read-delimited`/`list-files` loads before the shut, and
+/// external access shut and locked before any other step's text runs. Each
 /// [`WarmPreview::read`] then makes the draft's table from what is there and
 /// reads it, under the deadline and a [`PreviewStop`] of its own.
 ///
@@ -1241,6 +1276,74 @@ impl WarmPreview {
 
         warm_page_of(&self.conn, name, on, limit, refused)
     }
+
+    /// Whether the warm connection already holds `table` (case-insensitively).
+    #[must_use]
+    pub fn has_table(&self, table: &str) -> bool {
+        self.made.contains(&table.to_lowercase())
+    }
+
+    /// Run a `manage-ddl` draft inside a rolled-back transaction on the warm
+    /// connection so each form edit avoids reloading the root data file while
+    /// leaving the warm connection's tables intact.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn read_ddl(
+        &mut self,
+        op: &PreviewOp,
+        limit: u64,
+        stop: &PreviewStop,
+    ) -> Result<Option<WarmPage>, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        let (model, inspect) = match op {
+            PreviewOp::Ddl { model, inspect, .. } => (model.as_str(), inspect.as_deref()),
+            PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
+            _ => {
+                return Err(PreviewRefusal::Engine(
+                    "DDL preview expects a manage-ddl operation".to_owned(),
+                ))
+            }
+        };
+        let bytes = self.bytes;
+        let deadline = PREVIEW_DEADLINE;
+        let watch = Watchdog::start(&self.conn, deadline, stop.clone());
+        let refused = |e: duckdb::Error| {
+            watch
+                .refusal(deadline)
+                .unwrap_or_else(|| refusal(&e.to_string(), bytes))
+        };
+        self.drop_extras(&refused)?;
+        if let Some(last) = self.drafted.take() {
+            drop_relation(&self.conn, &last, &refused)?;
+        }
+        self.conn
+            .execute_batch("BEGIN TRANSACTION;")
+            .map_err(&refused)?;
+        let out = self
+            .conn
+            .execute_batch(model)
+            .map_err(&refused)
+            .and_then(|()| match inspect {
+                Some(target) => {
+                    made_its_table(&self.conn, target).map_err(|e| match e {
+                        Some(e) => refused(e),
+                        None => PreviewRefusal::Engine(no_table_of_its_name(target)),
+                    })?;
+                    warm_page_of(&self.conn, target, None, limit, &refused).map(Some)
+                }
+                None => Ok(None),
+            });
+        let _ = self.conn.execute_batch("ROLLBACK;");
+        let out = out?;
+        if let Some(why) = watch.refusal(deadline) {
+            return Err(why);
+        }
+        Ok(out)
+    }
 }
 
 /// Parameters for [`preview_ddl_stoppable`].
@@ -1302,12 +1405,23 @@ pub fn preview_local_model_stoppable(
     .map_err(&refused)?;
     match op {
         PreviewOp::ReadDelimited { path, model } => {
-            validate_local_file_model(&conn, name, model, &["read_csv", "read_text"], Some(path))?;
-            conn.execute_batch(model).map_err(&refused)?;
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                &["read_csv", "read_text"],
+                Some(path),
+            )?;
+            conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
         PreviewOp::ListFiles { model } => {
-            validate_local_file_model(&conn, name, model, &["read_blob"], None)?;
-            conn.execute_batch(model).map_err(&refused)?;
+            let validated = validate_local_file_model(&conn, name, model, &["read_blob"], None)?;
+            if validated.selects_content {
+                if let Some(pattern) = validated.reader_arg.as_deref() {
+                    check_list_files_size(&conn, pattern, bounds.file_limit_bytes, &refused)?;
+                }
+            }
+            conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
         _ => unreachable!(),
     }
@@ -1427,11 +1541,46 @@ fn warm_page_of(
     })
 }
 
+/// Checked SQL produced by [`validate_local_file_model`]: executing `sql`
+/// directly ensures stripped comment headers are never handed to DuckDB.
+struct ValidatedLocalModel {
+    sql: String,
+    reader_arg: Option<String>,
+    selects_content: bool,
+}
+
+/// Check that the total size of files matching a `list-files` glob fits within
+/// `file_limit_bytes` before reading raw bytes via `read_blob`.
+fn check_list_files_size(
+    conn: &Connection,
+    pattern: &str,
+    file_limit_bytes: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<(), PreviewRefusal> {
+    let mut stmt = conn.prepare("SELECT file FROM glob(?)").map_err(refused)?;
+    let paths: Vec<String> = stmt
+        .query_map([pattern], |r| r.get::<_, String>(0))
+        .map_err(refused)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(refused)?;
+    let mut total: u64 = 0;
+    for path in paths {
+        if let Ok(meta) = std::fs::metadata(&path) {
+            total = total.saturating_add(meta.len());
+            if total > file_limit_bytes {
+                return Err(PreviewRefusal::TooLarge { bytes: total });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Verify that a pre-shut local acquisition model (`read-delimited` or
 /// `list-files`) is strictly `CREATE OR REPLACE TABLE "<name>" AS` followed by
 /// one read-only `SELECT` whose sole external table function is in
 /// `allowed_funcs` (reading `expected_path` when supplied), with no other base
-/// table, side-effect statement, or unexpected external-access function call
+/// table, side-effect statement, bare carriage return, or unexpected
+/// external-access function call
 /// (`a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file`
 /// in `tests/preview_model.rs`).
 fn validate_local_file_model(
@@ -1440,8 +1589,13 @@ fn validate_local_file_model(
     model: &str,
     allowed_funcs: &[&str],
     expected_path: Option<&Path>,
-) -> Result<(), PreviewRefusal> {
+) -> Result<ValidatedLocalModel, PreviewRefusal> {
     let normalised = model.replace("\r\n", "\n");
+    if normalised.contains('\r') {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model cannot contain bare carriage returns"
+        )));
+    }
     let mut lines = normalised.lines().peekable();
     while lines.peek().is_some_and(|l| {
         let t = l.trim();
@@ -1517,7 +1671,41 @@ fn validate_local_file_model(
             )));
         }
     }
-    Ok(())
+    let selects_content = ast_references_content(&tree);
+    Ok(ValidatedLocalModel {
+        sql: format!("{want_create}\n{query}"),
+        reader_arg: first_arg.clone(),
+        selects_content,
+    })
+}
+
+/// Whether `tree` selects `content` or `*` (which includes `read_blob`'s
+/// `content` column).
+fn ast_references_content(node: &serde_json::Value) -> bool {
+    match node {
+        serde_json::Value::Object(map) => {
+            match map.get("type").and_then(serde_json::Value::as_str) {
+                Some("STAR") => return true,
+                Some("COLUMN_REF")
+                    if map
+                        .get("column_names")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|names| {
+                            names.iter().any(|n| {
+                                n.as_str()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("content"))
+                            })
+                        }) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+            map.values().any(ast_references_content)
+        }
+        serde_json::Value::Array(items) => items.iter().any(ast_references_content),
+        _ => false,
+    }
 }
 
 fn collect_ctes(node: &serde_json::Value, ctes: &mut std::collections::BTreeSet<String>) {

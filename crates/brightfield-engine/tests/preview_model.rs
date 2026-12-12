@@ -230,11 +230,74 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         preview_local_model_stoppable("m", &ok_op, 10, tiny),
         Err(PreviewRefusal::TooLarge { .. })
     ));
+
+    // A bare CR inside a leading `-- operation:` header line cannot hide a
+    // statement before external access is shut.
+    let cr_target = dir.path().join("cr_escaped.csv");
+    let cr_model = format!(
+        "-- generated: read-delimited\n-- operation: {{\"operation\":\"read-delimited\"}}\rCOPY (SELECT 1) TO '{}';\nCREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\n",
+        cr_target.display(),
+        src.display()
+    );
+    let cr_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: cr_model,
+    };
+    assert!(preview_local_model_stoppable("m", &cr_op, 10, bounds).is_err());
+    assert!(
+        !cr_target.exists(),
+        "CR-hidden COPY must not run before external access is shut"
+    );
+
+    // AST checks refuse unexpected base tables, forbidden functions, and path mismatches.
+    let other_path = dir.path().join("other.csv");
+    std::fs::write(&other_path, "a,b\n9,z\n").expect("write other csv");
+    let bad_path_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\n",
+            other_path.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &bad_path_op, 10, bounds).is_err());
+
+    let bad_table_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}') CROSS JOIN t;\n",
+            src.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &bad_table_op, 10, bounds).is_err());
+
+    let bad_func_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_parquet('{}');\n",
+            src.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &bad_func_op, 10, bounds).is_err());
+
+    // `ListFiles` with `content` enforces `file_limit_bytes` via glob metadata before reading bytes.
+    let list_with_content = PreviewOp::ListFiles {
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified, content FROM read_blob('{}/*.csv') ORDER BY filename;\n",
+            dir.path().display()
+        ),
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("f", &list_with_content, 10, tiny),
+        Err(PreviewRefusal::TooLarge { .. })
+    ));
 }
 
 #[test]
 fn ddl_preview_supports_views_renames_and_drop_validation() {
-    use brightfield_engine::{preview_ddl_stoppable, DdlPreview, PreviewBounds, PreviewStop};
+    use brightfield_engine::{
+        preview_ddl_stoppable, preview_profile_stoppable, preview_row_count_stoppable, DdlPreview,
+        PreviewBounds, PreviewStop,
+    };
     let dir = TempDir::new("ddl-preview");
     let stop = PreviewStop::default();
     let bounds = PreviewBounds::new(&stop);
@@ -280,7 +343,7 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
     assert_eq!(rename_page.rows, 2);
 
     // drop_table validates and returns Ok(None) in preview_ddl_stoppable, and
-    // returns its calm summary in preview_first_page.
+    // returns its calm summary across first_page, row_count, and profile.
     let drop_op = PreviewOp::Ddl {
         model: "DROP TABLE \"t\";\n".to_owned(),
         inspect: None,
@@ -298,16 +361,28 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
     })
     .expect("drop_table validates")
     .is_none());
-    let refused = preview_first_page(
-        &dir.csv(),
-        FileReader::Csv,
-        "t",
-        &[("drop_t".to_owned(), drop_op)],
-        10,
-    )
-    .expect_err("drop_table returns summary instead of rows");
+    let drop_chain = [("drop_t".to_owned(), drop_op)];
+    let want = PreviewRefusal::Engine("DDL validated; Run drops the table.".to_owned());
     assert_eq!(
-        refused,
-        PreviewRefusal::Engine("DDL validated; Run drops the table.".to_owned())
+        preview_first_page(&dir.csv(), FileReader::Csv, "t", &drop_chain, 10)
+            .expect_err("drop_table returns summary instead of rows"),
+        want
+    );
+    assert_eq!(
+        preview_row_count_stoppable(&dir.csv(), FileReader::Csv, "t", &drop_chain, bounds)
+            .expect_err("drop_table row count returns summary"),
+        want
+    );
+    assert_eq!(
+        preview_profile_stoppable(
+            &dir.csv(),
+            FileReader::Csv,
+            "t",
+            &drop_chain,
+            "drop_t",
+            bounds
+        )
+        .expect_err("drop_table profile returns summary"),
+        want
     );
 }
