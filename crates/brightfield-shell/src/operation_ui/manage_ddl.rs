@@ -6,7 +6,7 @@
 //! `create_view` reading that table so the preview renders at once; otherwise
 //! it opens on `create_table` with a starter `id INTEGER` column. Previews run
 //! on an isolated connection so `alter_table`, `truncate_table`, and drops
-//! never mutate the persistent preview state.
+//! leave the persistent preview state untouched.
 
 use brightfield_workbench::chrome;
 use meridian_design::{semantic, spacing};
