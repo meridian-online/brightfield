@@ -223,7 +223,7 @@ fn pick_keys_of(longname: &str) -> String {
 
 /// One-shot background read sampling up to [`crate::by_example::MAX_SAMPLE_ROWS`]
 /// rows of an unrun step table when its non-typed grid preview was displaced,
-/// so opening `derive-by-example` never blocks the UI thread on DuckDB.
+/// keeping DuckDB off the UI thread.
 struct ByExampleSampleRead {
     rx: std::sync::mpsc::Receiver<crate::by_example::ByExampleSample>,
     stop: std::sync::Arc<brightfield_engine::PreviewStop>,
