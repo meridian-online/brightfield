@@ -59,6 +59,7 @@ pub mod open;
 pub mod patch_rows;
 pub mod pivot_table;
 pub mod promote_headers;
+pub mod read_delimited;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
@@ -561,7 +562,7 @@ pub const OPERATIONS: [(&str, Slot); 55] = [
     ("fit-regression", unbuilt),
     ("classify-neighbours", unbuilt),
     ("resample-series", unbuilt),
-    ("read-delimited", unbuilt),
+    ("read-delimited", read_delimited::ui),
     ("list-files", unbuilt),
     ("generate-rows", unbuilt),
     ("manage-ddl", unbuilt),

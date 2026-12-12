@@ -176,6 +176,7 @@ mod operation_panel;
 mod operation_patch_rows;
 mod operation_pivot_table;
 mod operation_promote_headers;
+mod operation_read_delimited;
 mod operation_read_file;
 mod operation_reads;
 mod operation_registry;

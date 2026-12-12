@@ -45,7 +45,6 @@ const COLUMN: Requirement = Requirement::of(Need::Selected(Selected::GridColumn)
 const RECORDED: Requirement = Requirement::of(Need::Condition(Condition::ViewRecorded));
 
 /// An operation on the Protocol as a whole, reading no cursor table.
-#[allow(dead_code)]
 const NEEDS_PROTOCOL: &[Requirement] = &[SOURCE];
 /// An operation on the table in front as a whole.
 const NEEDS_TABLE: &[Requirement] = &[SOURCE, ROWS, RECORDED];
@@ -536,6 +535,20 @@ fn cluster_values() -> VerbEntry {
     )
 }
 
+// ---- read-delimited ----
+const READ_DELIMITED_BUILT: bool = true;
+fn read_delimited() -> VerbEntry {
+    entry(
+        "read-delimited",
+        "Read a CSV or delimited file",
+        NEEDS_PROTOCOL,
+        "r",
+        "Read a delimited or fixed-width text file with explicit dialect or column slices",
+        (2, 4, 2),
+        "r = read delimited file, paired with shift-r (rename-column)",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -573,6 +586,7 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (SCALE_COLUMN_BUILT, scale_column()),
         (MAP_SCHEMA_BUILT, map_schema()),
         (CLUSTER_VALUES_BUILT, cluster_values()),
+        (READ_DELIMITED_BUILT, read_delimited()),
     ]
 }
 
@@ -711,6 +725,7 @@ mod tests {
             "scale-column",
             "map-schema",
             "cluster-values",
+            "read-delimited",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();
