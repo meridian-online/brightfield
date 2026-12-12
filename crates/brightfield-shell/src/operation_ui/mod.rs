@@ -438,8 +438,13 @@ impl NameRule {
 /// A slot's reader: the operation's [`OperationUi`], or `None` until built.
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
+/// A slot for an operation arc holds whose window form is not built yet.
+fn unbuilt() -> Option<&'static OperationUi> {
+    None
+}
+
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 13] = [
+pub const OPERATIONS: [(&str, Slot); 51] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -449,10 +454,48 @@ pub const OPERATIONS: [(&str, Slot); 13] = [
     ("summarise-rows", summarise_rows::ui),
     ("dedupe-rows", dedupe_rows::ui),
     ("limit-rows", limit_rows::ui),
+    ("sample-rows", unbuilt),
+    ("number-rows", unbuilt),
+    ("fill-rows", unbuilt),
+    ("expand-rows", unbuilt),
+    ("patch-rows", unbuilt),
     ("fill-nulls", fill_nulls::ui),
     ("join-tables", join_tables::ui),
     ("append-rows", append_rows::ui),
+    ("join-positional", unbuilt),
+    ("set-operation", unbuilt),
+    ("compare-tables", unbuilt),
+    ("join-range", unbuilt),
+    ("join-fuzzy", unbuilt),
+    ("group-matches", unbuilt),
+    ("merge-tables", unbuilt),
+    ("pick-survivor", unbuilt),
     ("read-file", read_file::ui),
+    ("pivot-table", unbuilt),
+    ("unpivot-table", unbuilt),
+    ("transpose-table", unbuilt),
+    ("rollup-rows", unbuilt),
+    ("window-column", unbuilt),
+    ("normalise-table", unbuilt),
+    ("split-table", unbuilt),
+    ("correlate-columns", unbuilt),
+    ("reorder-columns", unbuilt),
+    ("split-column", unbuilt),
+    ("promote-headers", unbuilt),
+    ("set-column-metadata", unbuilt),
+    ("encode-column", unbuilt),
+    ("scale-column", unbuilt),
+    ("map-schema", unbuilt),
+    ("cluster-values", unbuilt),
+    ("find-similar", unbuilt),
+    ("find-outliers", unbuilt),
+    ("find-itemsets", unbuilt),
+    ("evaluate-model", unbuilt),
+    ("build-features", unbuilt),
+    ("walk-graph", unbuilt),
+    ("fit-regression", unbuilt),
+    ("classify-neighbours", unbuilt),
+    ("resample-series", unbuilt),
 ];
 
 /// The built operation arc calls `long_name`.

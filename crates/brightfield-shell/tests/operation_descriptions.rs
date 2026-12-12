@@ -131,10 +131,13 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 fn every_operation_arc_lists_is_described() {
     let mut listed = operation::list_operations(&runner()).expect("arc lists its operations");
     listed.sort();
-    let mut want: Vec<String> = LONG_NAMES.iter().map(|n| (*n).to_string()).collect();
+    let mut want: Vec<String> = brightfield_shell::operation_ui::OPERATIONS
+        .iter()
+        .map(|(n, _)| (*n).to_string())
+        .collect();
     want.sort();
     assert_eq!(listed, want);
-    for name in LONG_NAMES {
+    for (name, _) in brightfield_shell::operation_ui::OPERATIONS {
         let d = described(name);
         assert_eq!(d.long_name, name);
         assert!(!d.summary.is_empty(), "{name} has a summary");
@@ -201,7 +204,16 @@ fn each_value_has_the_shape_arc_gives_it() {
                 minimum: Some(0),
                 maximum: Some(i64::MAX),
             },
-            true,
+            false,
+        ),
+        (
+            "limit-rows",
+            "offset",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
         ),
         ("limit-rows", "order_by", Sql(Order), false),
         ("summarise-rows", "aggregates", Sql(SelectList), true),

@@ -78,7 +78,7 @@ fn every_operation_arc_holds_has_one_slot() {
         .iter()
         .map(|(name, _)| (*name).to_string())
         .collect();
-    assert_eq!(slots.len(), 13, "no long name twice");
+    assert_eq!(slots.len(), OPERATIONS.len(), "no long name twice");
     assert_eq!(slots, listed);
     for (name, slot) in OPERATIONS {
         if let Some(ui) = slot() {
