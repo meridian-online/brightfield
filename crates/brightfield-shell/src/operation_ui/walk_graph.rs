@@ -5,9 +5,10 @@
 //! It starts from `u` on a cell, from "Analyse a network" on a column header's
 //! menu, from the Model ribbon tab, or from the palette. It opens in `degree`
 //! mode with disjoint `source_column` and `target_column` picks so the preview
-//! runs live at once without guessing a `start` expression, clears every
-//! mode-forbidden parameter when switching modes, and Enter keeps the step
-//! (`<table>_graph`).
+//! runs live at once without guessing a `start` expression, clears
+//! mode-forbidden parameters when switching modes
+//! (`mode_switches_clear_forbidden_arguments_and_seed_columns`), and Enter
+//! keeps the step (`<table>_graph`).
 
 use meridian_design::spacing;
 

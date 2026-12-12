@@ -33,7 +33,7 @@ fn start_with_key(win: &mut OpWindow, column: &str) {
 #[test]
 fn walk_graph_previews_degree_and_hierarchy_modes_keeps_and_saves() {
     // Prepare a small parent-child table with a root (NULL parent) so
-    // `degree`, `hierarchy_paths`, `closure`, and `rollup` all preview live.
+    // `degree`, `hierarchy_paths`, `closure`, and `rollup` preview live.
     let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
         std::fs::write(
             dir.join(WITH_NULLS),
