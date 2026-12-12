@@ -629,10 +629,10 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
 }
 
 /// Format `text` as a safe single-line YAML scalar: bare when it starts with
-/// an ASCII letter or underscore, contains only plain identifier/path bytes,
-/// and is not a YAML boolean or null keyword; single-quoted otherwise (so
-/// numeric-looking strings such as `2024`, `1.5`, `0x10`, or `1e3` stay
-/// strings rather than deserialising as numbers).
+/// an ASCII letter or underscore, uses plain identifier/path bytes, and is not
+/// a YAML boolean or null keyword; single-quoted otherwise so numeric-looking
+/// strings such as `2024`, `1.5`, `0x10`, or `1e3` stay strings rather than
+/// deserialising as numbers.
 fn yaml_scalar(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let reserved = matches!(
