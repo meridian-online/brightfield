@@ -136,3 +136,99 @@ fn by_example_opens_from_palette_and_escape_cancels_cleanly() {
     assert!(win.app.making_by_example().is_none());
     assert!(win.kept().is_empty());
 }
+
+#[test]
+fn by_example_casts_date_columns_and_clears_stale_preview_when_unmatched() {
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(
+            dir.join(WITH_NULLS),
+            "order_date,amount\n2024-01-05,10\n2025-11-30,25\n",
+        )
+        .expect("csv writes");
+    });
+    win.cursor_on("order_date");
+    win.press("shift-b");
+
+    {
+        let making = win
+            .app
+            .making_by_example_mut()
+            .expect("derive-by-example opens on orders");
+        making.rows[0].target = "2024".to_string();
+        making.rows[1].target = "2025".to_string();
+        making.resynthesize();
+        assert_eq!(making.expression, "left(CAST(order_date AS VARCHAR), 4)");
+    }
+    win.settle();
+    settle_by_example(&mut win);
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    let derived_col = win
+        .app
+        .making_by_example()
+        .expect("still open")
+        .column_name
+        .clone();
+    assert!(
+        win.grid_columns().iter().any(|c| c == &derived_col),
+        "DATE preview includes derived year column: {:?}",
+        win.grid_columns()
+    );
+
+    // Changing row 1 to an impossible example clears the expression and drops
+    // the stale preview from the grid instead of leaving the old column shown.
+    {
+        let making = win.app.making_by_example_mut().unwrap();
+        making.rows[1].target = "not-a-matching-rule-xyz".to_string();
+        making.resynthesize();
+        assert!(making.expression.is_empty());
+    }
+    win.settle();
+    assert!(
+        !win.grid_columns().iter().any(|c| c == &derived_col),
+        "stale derived column cleared when expression empties: {:?}",
+        win.grid_columns()
+    );
+}
+
+#[test]
+fn by_example_samples_base_table_when_opened_over_another_draft_preview() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    let base_cols = vec![
+        "city".to_string(),
+        "house_age".to_string(),
+        "order".to_string(),
+        "median income".to_string(),
+    ];
+    win.cursor_on("city");
+
+    // Start split-column so a typed draft preview with extra columns is in the grid.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        win.press("s");
+        if win.making().is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "split-column never started: {:?}",
+            win.said()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        win.settle();
+    }
+    win.settle_reads();
+    assert!(win.app.making().is_some());
+    assert!(
+        win.grid_columns().len() > base_cols.len(),
+        "split-column draft preview adds columns: {:?}",
+        win.grid_columns()
+    );
+
+    // Opening derive-by-example drops split-column and samples only the base table.
+    win.press("shift-b");
+    let making = win
+        .app
+        .making_by_example()
+        .expect("derive-by-example opens cleanly");
+    assert_eq!(making.columns, base_cols);
+}

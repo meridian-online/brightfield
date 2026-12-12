@@ -73,6 +73,7 @@ struct Ask {
     number: u64,
     name: String,
     request: StepRequest,
+    prelude: Option<String>,
     stop: PreviewStop,
 }
 
@@ -87,8 +88,9 @@ pub struct DraftReads {
     told: Receiver<Told>,
     /// The number of the newest request sent; 0 before the first.
     newest: u64,
-    /// The newest request sent, with its name and the switch that stops it.
-    asked: Option<(String, StepRequest, PreviewStop)>,
+    /// The newest request sent, with its name, optional prelude SQL, and the
+    /// switch that stops it.
+    asked: Option<(String, StepRequest, Option<String>, PreviewStop)>,
     current: Option<DraftAnswer>,
     shown: Option<DraftAnswer>,
     refusal: Option<String>,
@@ -238,8 +240,15 @@ impl DraftReads {
     /// not read again. A read under way for the request before it is stopped,
     /// and its answer is dropped when it comes.
     pub fn edit(&mut self, name: &str, request: StepRequest) {
-        if let Some((last_name, last, stop)) = &self.asked {
-            if last_name == name && *last == request {
+        self.edit_with_prelude(name, request, None);
+    }
+
+    /// [`Self::edit`], with optional in-memory DuckDB SQL (`prelude`) executed
+    /// ahead of arc's model on the warm connection (used by `patch-rows` to
+    /// materialise staged grid edits without writing to disk).
+    pub fn edit_with_prelude(&mut self, name: &str, request: StepRequest, prelude: Option<String>) {
+        if let Some((last_name, last, last_prelude, stop)) = &self.asked {
+            if last_name == name && *last == request && *last_prelude == prelude {
                 return;
             }
             stop.stop();
@@ -248,7 +257,12 @@ impl DraftReads {
         self.current = None;
         self.refusal = None;
         let stop = PreviewStop::default();
-        self.asked = Some((name.to_string(), request.clone(), stop.clone()));
+        self.asked = Some((
+            name.to_string(),
+            request.clone(),
+            prelude.clone(),
+            stop.clone(),
+        ));
         // A worker that has gone leaves the request unanswered, which the
         // window shows as a read still under way.
         if let Some(asks) = &self.asks {
@@ -256,6 +270,7 @@ impl DraftReads {
                 number: self.newest,
                 name: name.to_string(),
                 request,
+                prelude,
                 stop,
             });
         }
@@ -328,7 +343,7 @@ impl DraftReads {
     /// for it.
     pub(crate) fn stop(&mut self) {
         self.over.stop();
-        if let Some((_, _, stop)) = &self.asked {
+        if let Some((_, _, _, stop)) = &self.asked {
             stop.stop();
         }
         self.asks.take();
@@ -423,7 +438,10 @@ fn read(
         Warm::Unread(why) => return answer(empty(), 0, 0, Vec::new(), Some(why.clone())),
         Warm::Refused(why) => return Some(Err(why.clone())),
     };
-    let op = PreviewOp::Model(model.model.clone());
+    let op = match &ask.prelude {
+        Some(prelude) => PreviewOp::Model(format!("{prelude}\n{}", model.model)),
+        None => PreviewOp::Model(model.model.clone()),
+    };
     match warm.read(
         &ask.name,
         ask.request.on.as_deref(),

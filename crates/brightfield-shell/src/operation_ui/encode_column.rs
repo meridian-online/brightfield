@@ -2,7 +2,7 @@
 //! integer codes, or target means, or collapse indicators back into one
 //! column, asked in a form in the inspector's Operation section.
 //!
-//! It starts from `shift-e` on a cell, from "Encode categories as numbers" on
+//! It starts from `e` on a cell, from "Encode categories as numbers" on
 //! a column header's menu, or from the palette. It opens in `one_hot` mode on
 //! the cursor's column, so the preview renders at once and Enter keeps the
 //! step (`<table>_encoded_<column>`, or `<table>_encoded` in `collapse` mode).

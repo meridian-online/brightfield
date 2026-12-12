@@ -27,7 +27,7 @@ fn until_making(win: &mut OpWindow, mut start: impl FnMut(&mut OpWindow)) {
 
 fn start_with_key(win: &mut OpWindow, column: &str) {
     win.cursor_on(column);
-    until_making(win, |win| win.press("shift-v"));
+    until_making(win, |win| win.press("v"));
     win.settle_reads();
 }
 
@@ -86,7 +86,7 @@ fn cluster_values_starts_from_header_menu_and_palette_with_the_same_draft() {
     start_with_key(&mut win, "city");
     let from_key = win.making().expect("draft from key");
 
-    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    let mut win = OpWindow::on_copy_of(WITH_NULLS).with_height(1400.0);
     win.cursor_on("city");
     until_making(&mut win, |win| {
         win.header_menu("city", "Merge near-duplicate values");

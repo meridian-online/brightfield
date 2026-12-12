@@ -445,27 +445,36 @@ pub fn header_pass(
             response.context_menu(|ui| {
                 let rows = menu_rows(&ops, context.as_ref(), name);
                 out.menu = rows.iter().map(|(_, row)| row.clone()).collect();
-                for (op, row) in rows {
-                    let text = match &row.key {
-                        Some(key) => format!("{}  {key}", row.words),
-                        None => row.words.clone(),
-                    };
-                    let enabled = row.sentence.is_none();
-                    if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
-                        hit = Some(HeaderHit {
-                            column: Some(name.clone()),
-                            part: HeaderPart::Menu,
-                            gesture: Gesture::Click,
-                            verb: Some(op.verb),
-                        });
-                        ui.close();
-                    }
-                    if let Some(sentence) = &row.sentence {
-                        ui.label(
-                            egui::RichText::new(sentence).color(chrome::colour(sem.text.muted)),
-                        );
-                    }
-                }
+                let max_h = (ui.ctx().content_rect().height() - 24.0).max(240.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(("header-menu", name.as_str()))
+                    .min_scrolled_height(max_h)
+                    .max_height(max_h)
+                    .auto_shrink([true, true])
+                    .show(ui, |ui| {
+                        for (op, row) in rows {
+                            let text = match &row.key {
+                                Some(key) => format!("{}  {key}", row.words),
+                                None => row.words.clone(),
+                            };
+                            let enabled = row.sentence.is_none();
+                            if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+                                hit = Some(HeaderHit {
+                                    column: Some(name.clone()),
+                                    part: HeaderPart::Menu,
+                                    gesture: Gesture::Click,
+                                    verb: Some(op.verb),
+                                });
+                                ui.close();
+                            }
+                            if let Some(sentence) = &row.sentence {
+                                ui.label(
+                                    egui::RichText::new(sentence)
+                                        .color(chrome::colour(sem.text.muted)),
+                                );
+                            }
+                        }
+                    });
             });
             // The cell senses a click, and the column's name it draws is the name a
             // stranger reads it by.

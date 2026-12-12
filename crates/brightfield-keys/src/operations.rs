@@ -172,9 +172,79 @@ fn limit_rows() -> VerbEntry {
         "Limit rows",
         NEEDS_COLUMN,
         "shift-l",
-        "Keep the top rows by the cursor's column: ten, largest first, until changed",
+        "Keep the top rows or skip leading rows by the cursor's column: ten, largest first, until changed",
         (2, 4, 2),
         "L = limit; bare l moves the cursor right",
+    )
+}
+
+// ---- sample-rows ----
+const SAMPLE_ROWS_BUILT: bool = true;
+fn sample_rows() -> VerbEntry {
+    entry(
+        "sample-rows",
+        "Sample rows",
+        NEEDS_TABLE,
+        "shift-y",
+        "Take a repeatable random or stratified sample of rows, or label train and test splits",
+        (2, 3, 2),
+        "Y = sample; shift-s is split-table and shift-r is rename-column",
+    )
+}
+
+// ---- number-rows ----
+const NUMBER_ROWS_BUILT: bool = true;
+fn number_rows() -> VerbEntry {
+    entry(
+        "number-rows",
+        "Number or rank rows",
+        NEEDS_TABLE,
+        "shift-i",
+        "Add a row number, rank, dense rank, ntile bucket, or distribution column",
+        (2, 4, 2),
+        "I = index / row number; shift-n is normalise-table",
+    )
+}
+
+// ---- fill-rows ----
+const FILL_ROWS_BUILT: bool = true;
+fn fill_rows() -> VerbEntry {
+    entry(
+        "fill-rows",
+        "Fill down or up",
+        NEEDS_TABLE,
+        "shift-d",
+        "Fill missing values down or up across rows, or blank consecutive repeated values",
+        (2, 4, 2),
+        "D = fill down; f is fill-nulls and shift-f is summarise-rows",
+    )
+}
+
+// ---- expand-rows ----
+const EXPAND_ROWS_BUILT: bool = true;
+fn expand_rows() -> VerbEntry {
+    entry(
+        "expand-rows",
+        "Split a list into rows",
+        NEEDS_TABLE,
+        "shift-v",
+        "Unnest a list column, split delimited text, or expand a per-row range into rows",
+        (2, 3, 2),
+        "V = vertical expand into rows; shift-e is patch-rows and shift-x is transpose-table",
+    )
+}
+
+// ---- patch-rows ----
+const PATCH_ROWS_BUILT: bool = true;
+fn patch_rows() -> VerbEntry {
+    entry(
+        "patch-rows",
+        "Edit cells by hand",
+        NEEDS_TABLE,
+        "shift-e",
+        "Edit cells, delete rows, or insert new rows in the grid, saved as a patch file",
+        (2, 5, 3),
+        "E = edit cells by hand (VisiData e); shifted to stay beside the grid operation family",
     )
 }
 
@@ -372,10 +442,10 @@ fn split_column() -> VerbEntry {
         "split-column",
         "Split a column",
         NEEDS_COLUMN,
-        "shift-d",
+        "s",
         "Split the cursor's column into several columns by delimiter, position, or list",
         (2, 4, 2),
-        "D = divide a column; shift-s is split-table",
+        "s = split a column, paired with shift-s (split-table)",
     )
 }
 
@@ -400,10 +470,10 @@ fn set_column_metadata() -> VerbEntry {
         "set-column-metadata",
         "Set column metadata or role",
         NEEDS_COLUMN,
-        "shift-i",
+        "i",
         "Attach an analytical role, description, display format, or unit to the cursor's column",
         (2, 4, 2),
-        "I = info and metadata for a column",
+        "i = info and metadata for a column, paired with shift-i (number-rows)",
     )
 }
 
@@ -414,10 +484,10 @@ fn encode_column() -> VerbEntry {
         "encode-column",
         "Encode categories as numbers",
         NEEDS_COLUMN,
-        "shift-e",
+        "e",
         "Turn categorical values into 0/1 indicators, integer codes, or target means, or collapse indicators",
         (2, 5, 2),
-        "E = encode categories",
+        "e = encode categories, paired with shift-e (patch-rows)",
     )
 }
 
@@ -442,10 +512,10 @@ fn map_schema() -> VerbEntry {
         "map-schema",
         "Fit columns to a layout",
         NEEDS_TABLE,
-        "shift-y",
+        "m",
         "Map, rename, cast, and fill columns so a table fits a target schema",
         (2, 3, 2),
-        "Y = layout; shift-m is unpivot-table and shift-s is split-table",
+        "m = map schema, paired with shift-m (unpivot-table)",
     )
 }
 
@@ -456,10 +526,10 @@ fn cluster_values() -> VerbEntry {
         "cluster-values",
         "Merge near-duplicate values",
         NEEDS_COLUMN,
-        "shift-v",
+        "v",
         "Group near-duplicate text values by fingerprint, Soundex, or edit distance",
         (2, 4, 2),
-        "V = cluster values; shift-c is add-check",
+        "v = cluster values, paired with shift-v (expand-rows)",
     )
 }
 
@@ -476,6 +546,11 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (SUMMARISE_ROWS_BUILT, summarise_rows()),
         (DEDUPE_ROWS_BUILT, dedupe_rows()),
         (LIMIT_ROWS_BUILT, limit_rows()),
+        (SAMPLE_ROWS_BUILT, sample_rows()),
+        (NUMBER_ROWS_BUILT, number_rows()),
+        (FILL_ROWS_BUILT, fill_rows()),
+        (EXPAND_ROWS_BUILT, expand_rows()),
+        (PATCH_ROWS_BUILT, patch_rows()),
         (FILL_NULLS_BUILT, fill_nulls()),
         (JOIN_TABLES_BUILT, join_tables()),
         (APPEND_ROWS_BUILT, append_rows()),
@@ -608,6 +683,11 @@ mod tests {
             "summarise-rows",
             "dedupe-rows",
             "limit-rows",
+            "sample-rows",
+            "number-rows",
+            "fill-rows",
+            "expand-rows",
+            "patch-rows",
             "fill-nulls",
             "join-tables",
             "append-rows",

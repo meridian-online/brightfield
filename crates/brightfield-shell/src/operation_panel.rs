@@ -254,15 +254,21 @@ impl Item<ChartDoc> for OperationPane {
                 );
                 let (with, answer) = (making.with.clone(), making.answer.clone());
                 let event = with.with_begin(|begin| {
-                    form(
-                        &mut making.draft,
-                        ui,
-                        &crate::operation_ui::FormCx {
-                            begin,
-                            answer: answer.as_ref(),
-                            mode: cx.mode,
-                        },
-                    )
+                    let form_cx = crate::operation_ui::FormCx {
+                        begin,
+                        answer: answer.as_ref(),
+                        mode: cx.mode,
+                    };
+                    if let Some(patch) = making.patch.as_mut() {
+                        crate::operation_ui::patch_rows::draw_form(
+                            &mut making.draft,
+                            patch,
+                            ui,
+                            &form_cx,
+                        )
+                    } else {
+                        form(&mut making.draft, ui, &form_cx)
+                    }
                 });
                 if event != crate::operation_ui::FormEvent::None {
                     making.form_event = event;

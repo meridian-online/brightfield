@@ -42,6 +42,18 @@ const EXAMPLES_MAX_HEIGHT: f32 = 190.0;
 /// Maximum height of the scrollable source-column picker.
 const COLUMN_PICKER_MAX_HEIGHT: f32 = 108.0;
 
+/// Sampled table columns, storage types, and rows for starting a
+/// derive-by-example session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ByExampleSample {
+    /// Column names in table order.
+    pub columns: Vec<String>,
+    /// DuckDB storage type name per column (`None` when unknown).
+    pub column_types: Vec<Option<String>>,
+    /// Sample rows of stored cell strings (`None` for SQL `NULL`).
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
 /// One sample row paired with the analyst's optional target output text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExampleRow {
@@ -82,6 +94,8 @@ pub struct MakingByExample {
     pub table: String,
     /// All column names of the table, in order.
     pub columns: Vec<String>,
+    /// DuckDB storage type name per column (`None` when unknown).
+    pub column_types: Vec<Option<String>>,
     /// SQL-spelled column names (`column` -> `column` or `"column name"`).
     pub quoted: BTreeMap<String, String>,
     /// Preferred primary column (initially the cursor's column).
@@ -111,12 +125,14 @@ pub struct MakingByExample {
 }
 
 impl MakingByExample {
-    /// Begin a derive-by-example session over `table` with `columns`, SQL
-    /// spellings `quoted`, optional `primary_column`, and `sample_rows`.
+    /// Begin a derive-by-example session over `table` with `columns`, their
+    /// DuckDB storage types `column_types`, SQL spellings `quoted`, optional
+    /// `primary_column`, and `sample_rows`.
     #[must_use]
     pub fn begin(
         table: String,
         columns: Vec<String>,
+        column_types: Vec<Option<String>>,
         quoted: BTreeMap<String, String>,
         primary_column: Option<String>,
         sample_rows: Vec<Vec<Option<String>>>,
@@ -141,6 +157,7 @@ impl MakingByExample {
         Self {
             table,
             columns,
+            column_types,
             quoted,
             primary_column: primary,
             rows,
@@ -163,29 +180,32 @@ impl MakingByExample {
         self.rows.iter().filter(|r| !r.target.is_empty()).count()
     }
 
-    /// Re-run synthesis over the current examples and update the active
-    /// expression and auto-generated column name.
+    /// Re-run synthesis over the current examples and update the candidate list.
+    /// When the analyst has manually edited the expression, that text is kept
+    /// until they click a candidate or clear the expression field.
     pub fn resynthesize(&mut self) {
         self.candidates = synthesize(
             &self.columns,
+            &self.column_types,
             &self.quoted,
             self.primary_column.as_deref(),
             &self.rows,
         );
         self.selected_candidate = 0;
+        if self.expression_manual && !self.expression.trim().is_empty() {
+            return;
+        }
         self.expression_manual = false;
         if let Some(best) = self.candidates.first() {
             self.expression = best.sql.clone();
             if !self.column_name_manual {
                 self.column_name = suggest_column_name(&self.expression, &self.columns);
             }
-        } else if self.example_count() == 0 {
-            self.expression.clear();
-            if !self.column_name_manual {
-                self.column_name = free_name("derived", &self.columns);
-            }
         } else {
             self.expression.clear();
+            if self.example_count() == 0 && !self.column_name_manual {
+                self.column_name = free_name("derived", &self.columns);
+            }
         }
     }
 
@@ -277,8 +297,46 @@ fn quote_col(name: &str, quoted: &BTreeMap<String, String>) -> String {
         .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
 }
 
-fn col_as_varchar(col_sql: &str, is_numeric: bool) -> String {
-    if is_numeric {
+/// Whether a DuckDB storage type name is a string column that needs no
+/// `CAST(... AS VARCHAR)` before string functions in DuckDB 1.2+.
+fn is_varchar_storage(storage: &str) -> bool {
+    matches!(
+        storage.trim().to_ascii_uppercase().as_str(),
+        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR"
+    )
+}
+
+/// Whether a DuckDB storage type name is numeric and supports arithmetic.
+fn is_numeric_storage(storage: &str) -> bool {
+    let upper = storage.trim().to_ascii_uppercase();
+    let base = upper.split('(').next().unwrap_or(&upper).trim();
+    matches!(
+        base,
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "INT"
+            | "INT4"
+            | "BIGINT"
+            | "INT8"
+            | "HUGEINT"
+            | "UTINYINT"
+            | "USMALLINT"
+            | "UINTEGER"
+            | "UBIGINT"
+            | "UHUGEINT"
+            | "FLOAT"
+            | "FLOAT4"
+            | "REAL"
+            | "DOUBLE"
+            | "FLOAT8"
+            | "DECIMAL"
+            | "NUMERIC"
+    )
+}
+
+fn col_as_varchar(col_sql: &str, needs_cast: bool) -> String {
+    if needs_cast {
         format!("CAST({col_sql} AS VARCHAR)")
     } else {
         col_sql.to_string()
@@ -541,11 +599,14 @@ fn render_template(segments: &[Segment], atoms: &[Atom]) -> (String, u32) {
 }
 
 /// **Infer ranked DuckDB SQL expressions** matching every non-empty example in
-/// `rows`. Returns up to [`MAX_CANDIDATES`] deduplicated candidates ordered
-/// from simplest to most complex.
+/// `rows`. `column_types` carries each column's DuckDB storage type so text
+/// families cast non-VARCHAR columns explicitly for DuckDB 1.2+ and numeric
+/// families run on numeric storage types. Returns up to [`MAX_CANDIDATES`]
+/// deduplicated candidates ordered from simplest to most complex.
 #[must_use]
 pub fn synthesize(
     columns: &[String],
+    column_types: &[Option<String>],
     quoted: &BTreeMap<String, String>,
     primary_column: Option<&str>,
     rows: &[ExampleRow],
@@ -555,18 +616,20 @@ pub fn synthesize(
         return Vec::new();
     }
     let targets: Vec<&str> = active.iter().map(|r| r.target.as_str()).collect();
+    let needs_varchar_cast: Vec<bool> = (0..columns.len())
+        .map(|col_idx| {
+            column_types
+                .get(col_idx)
+                .and_then(Option::as_deref)
+                .is_none_or(|storage| !is_varchar_storage(storage))
+        })
+        .collect();
     let is_numeric_col: Vec<bool> = (0..columns.len())
         .map(|col_idx| {
-            let mut saw_any = false;
-            for row in rows {
-                if let Some(val) = row.values.get(col_idx).and_then(Option::as_deref) {
-                    saw_any = true;
-                    if val.trim().parse::<f64>().is_err() {
-                        return false;
-                    }
-                }
-            }
-            saw_any
+            column_types
+                .get(col_idx)
+                .and_then(Option::as_deref)
+                .is_some_and(is_numeric_storage)
         })
         .collect();
 
@@ -598,7 +661,7 @@ pub fn synthesize(
             15
         };
         let col_sql = quote_col(col_name, quoted);
-        let text_sql = col_as_varchar(&col_sql, is_numeric_col[col_idx]);
+        let text_sql = col_as_varchar(&col_sql, needs_varchar_cast[col_idx]);
 
         // Family A: Unary string transforms.
         for op in UnaryOp::ALL {
@@ -1049,7 +1112,7 @@ pub fn synthesize(
                 continue;
             };
             let col_sql = quote_col(col_name, quoted);
-            let text_sql = col_as_varchar(&col_sql, is_numeric_col[col_idx]);
+            let text_sql = col_as_varchar(&col_sql, needs_varchar_cast[col_idx]);
             let vals: Vec<String> = inputs.iter().map(|s| (*s).to_string()).collect();
             col_atoms.push(Atom {
                 sql: text_sql.clone(),
@@ -1359,7 +1422,9 @@ pub fn draw_by_example_form(
                             .font(font.clone())
                             .color(chrome::tone_colour(Tone::Good, mode)),
                     );
-                    if making.candidates.len() > 1 {
+                    if making.candidates.len() > 1
+                        || (making.expression_manual && !making.candidates.is_empty())
+                    {
                         let mut pick = None;
                         ui.horizontal_wrapped(|ui| {
                             for (idx, cand) in making.candidates.iter().take(3).enumerate() {
@@ -1397,8 +1462,8 @@ pub fn draw_by_example_form(
                 .desired_width(f32::INFINITY)
                 .show(ui);
             if making.expression != expr_before {
-                making.expression_manual = true;
-                if !making.column_name_manual {
+                making.expression_manual = !making.expression.trim().is_empty();
+                if !making.column_name_manual && !making.expression.trim().is_empty() {
                     making.column_name = suggest_column_name(&making.expression, &making.columns);
                 }
                 changed = true;
@@ -1473,13 +1538,19 @@ mod tests {
         names.iter().map(|c| (*c).to_string()).collect()
     }
 
+    fn types(names: &[&str]) -> Vec<Option<String>> {
+        names.iter().map(|t| Some((*t).to_string())).collect()
+    }
+
     #[test]
     fn synthesizes_case_prefix_and_slice_expressions() {
         let c = cols(&["city"]);
+        let t = types(&["VARCHAR"]);
         let q = quoted_map(&["city"]);
 
         let lower = synthesize(
             &c,
+            &t,
             &q,
             Some("city"),
             &[
@@ -1491,6 +1562,7 @@ mod tests {
 
         let prefix3 = synthesize(
             &c,
+            &t,
             &q,
             Some("city"),
             &[
@@ -1504,10 +1576,12 @@ mod tests {
     #[test]
     fn synthesizes_delimiter_split_and_recombination() {
         let c = cols(&["full_name"]);
+        let t = types(&["VARCHAR"]);
         let q = quoted_map(&["full_name"]);
 
         let swapped = synthesize(
             &c,
+            &t,
             &q,
             Some("full_name"),
             &[
@@ -1526,6 +1600,7 @@ mod tests {
         let email_q = quoted_map(&["email"]);
         let domain = synthesize(
             &email_cols,
+            &t,
             &email_q,
             Some("email"),
             &[
@@ -1539,10 +1614,12 @@ mod tests {
     #[test]
     fn synthesizes_multi_column_templates_and_numeric_transforms() {
         let c = cols(&["city", "house_age"]);
+        let t = types(&["VARCHAR", "BIGINT"]);
         let q = quoted_map(&["city", "house_age"]);
 
         let combined = synthesize(
             &c,
+            &t,
             &q,
             Some("city"),
             &[
@@ -1557,6 +1634,7 @@ mod tests {
 
         let linear = synthesize(
             &c,
+            &t,
             &q,
             Some("house_age"),
             &[
@@ -1568,12 +1646,49 @@ mod tests {
     }
 
     #[test]
-    fn resynthesize_updates_expression_and_free_column_name() {
+    fn non_varchar_columns_cast_to_varchar_and_varchar_skips_numeric_ops() {
+        let c = cols(&["order_date", "code"]);
+        let t = types(&["DATE", "VARCHAR"]);
+        let q = quoted_map(&["order_date", "code"]);
+
+        let year = synthesize(
+            &c,
+            &t,
+            &q,
+            Some("order_date"),
+            &[
+                row(&[Some("2024-01-05"), Some("007")], "2024"),
+                row(&[Some("2025-11-30"), Some("042")], "2025"),
+            ],
+        );
+        assert_eq!(year[0].sql, "left(CAST(order_date AS VARCHAR), 4)");
+
+        // VARCHAR column holding numeric-looking text must not propose arithmetic.
+        let doubled = synthesize(
+            &c,
+            &t,
+            &q,
+            Some("code"),
+            &[
+                row(&[Some("2024-01-05"), Some("10")], "20"),
+                row(&[Some("2025-11-30"), Some("15")], "30"),
+            ],
+        );
+        assert!(
+            doubled.iter().all(|cand| !cand.sql.contains('*')),
+            "VARCHAR column must not propose multiplication: {doubled:?}"
+        );
+    }
+
+    #[test]
+    fn resynthesize_updates_expression_and_preserves_manual_edits() {
         let c = cols(&["city", "house_age"]);
+        let t = types(&["VARCHAR", "BIGINT"]);
         let q = quoted_map(&["city", "house_age"]);
         let mut making = MakingByExample::begin(
             "housing".to_string(),
             c,
+            t,
             q,
             Some("city".to_string()),
             vec![
@@ -1589,5 +1704,14 @@ mod tests {
         assert_eq!(draft.long_name, "derive-column");
         assert_eq!(draft.value("column"), Some("lower_city"));
         assert_eq!(draft.value("expression"), Some("lower(city)"));
+
+        // Manual SQL edits stay intact when another example is added.
+        making.expression = "upper(city) || '!'".to_string();
+        making.expression_manual = true;
+        making.rows[1].target = "fresno".to_string();
+        making.resynthesize();
+        assert_eq!(making.expression, "upper(city) || '!'");
+        assert!(making.expression_manual);
+        assert_eq!(making.candidates[0].sql, "lower(city)");
     }
 }

@@ -2,7 +2,7 @@
 //! delimiter or character position, or into a list column, asked in a form in
 //! the inspector's Operation section.
 //!
-//! It starts from `shift-d` on a cell, from "Split a column" on a column
+//! It starts from `s` on a cell, from "Split a column" on a column
 //! header's menu, or from the palette. It opens in `delimiter` mode on the
 //! cursor's column splitting on `,` into two free output names
 //! (`<column>_1`, `<column>_2`), so the preview renders at once and Enter

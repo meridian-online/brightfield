@@ -2,7 +2,7 @@
 //! fingerprint, Soundex, or edit distance and merge each cluster or add a
 //! matching key column, asked in a form in the inspector's Operation section.
 //!
-//! It starts from `shift-v` on a cell, from "Merge near-duplicate values" on a
+//! It starts from `v` on a cell, from "Merge near-duplicate values" on a
 //! column header's menu, or from the palette. It opens in `fingerprint` +
 //! `merge` mode on the cursor's column, so the preview renders at once and
 //! Enter keeps the step (`<table>_clustered_<column>`).

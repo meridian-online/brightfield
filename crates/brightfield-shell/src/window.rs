@@ -2107,6 +2107,7 @@ impl MeridianApp {
         self.operation.clear_check_state();
         self.charts.doc.take_making_by_example();
         self.operation.clear_by_example_state();
+        self.operation.clear_patch_state();
         // The places were the document that left; the next frame's
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).

@@ -78,6 +78,7 @@ fn typed(name: &str, statement: &str, reads: &[&str]) -> TypedStep {
         rows: None,
         operation: None,
         check: None,
+        patch: None,
     }
 }
 

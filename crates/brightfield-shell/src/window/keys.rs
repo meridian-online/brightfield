@@ -219,7 +219,7 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "u" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::U)),
         "0" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num0)),
         // The model pane's view keys.
-        "v" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)),
+        "v" => ctx.input_mut(|i| consume_unshifted(i, Key::V)),
         "1" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num1)),
         "2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num2)),
         "3" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Num3)),
@@ -239,8 +239,12 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "shift-t" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::T)),
         // Rediscover, the shifted form of the role key.
         "shift-r" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::R)),
-        // The grid's keys that start an operation.
+        // The grid's keys that start an operation. Bare letters refuse a held
+        // Shift so shifted operations never trigger them.
+        "e" => ctx.input_mut(|i| consume_unshifted(i, Key::E)),
         "f" => ctx.input_mut(|i| consume_unshifted(i, Key::F)),
+        "m" => ctx.input_mut(|i| consume_unshifted(i, Key::M)),
+        "s" => ctx.input_mut(|i| consume_unshifted(i, Key::S)),
         "shift-b" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::B)),
         "shift-e" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)),
         "shift-f" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F)),

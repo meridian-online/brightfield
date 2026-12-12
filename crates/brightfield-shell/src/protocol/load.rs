@@ -576,7 +576,14 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
     use arc::spec::{AssetReading, Declared, StatementReading, StepKind, StepReading};
     let is_check = step.check.is_some();
     let table = step.name.to_lowercase();
-    let mut reads: Vec<String> = step.reads.iter().map(|t| t.to_lowercase()).collect();
+    // Before Save, a grid-edited `patch-rows` step's companion `read-file` step
+    // does not exist yet, so match `lineage_model` and list the base table.
+    let raw_reads: &[String] = if step.patch.is_some() {
+        &step.reads[..step.reads.len().min(1)]
+    } else {
+        &step.reads
+    };
+    let mut reads: Vec<String> = raw_reads.iter().map(|t| t.to_lowercase()).collect();
     reads.sort();
     reads.dedup();
     let creates = if is_check {

@@ -327,6 +327,81 @@ fn each_value_has_the_shape_arc_gives_it() {
         assert_eq!(p.required, required, "{long_name} {key} required");
     }
 
+    // Parameter shapes for the 5 new row-shaping operations (limit-rows offset
+    // is already checked above).
+    let row_ops = [
+        (
+            "sample-rows",
+            "count",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("sample-rows", "percent", Text, false),
+        (
+            "sample-rows",
+            "seed",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("sample-rows", "stratify_by", Sql(Partition), false),
+        ("sample-rows", "split_column", Column, false),
+        ("sample-rows", "validation_percent", Text, false),
+        ("number-rows", "column", Column, true),
+        ("number-rows", "order_by", Sql(Order), false),
+        ("number-rows", "partition_by", Sql(Partition), false),
+        (
+            "number-rows",
+            "buckets",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        (
+            "number-rows",
+            "start",
+            Integer {
+                minimum: Some(i64::MIN),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("fill-rows", "columns", Columns, true),
+        ("fill-rows", "order_by", Sql(Order), false),
+        ("fill-rows", "partition_by", Sql(Partition), false),
+        ("expand-rows", "column", Column, false),
+        ("expand-rows", "separator", Text, false),
+        ("expand-rows", "range_start", Sql(Expression), false),
+        ("expand-rows", "range_stop", Sql(Expression), false),
+        ("expand-rows", "range_step", Sql(Expression), false),
+        ("expand-rows", "into", Column, false),
+        ("expand-rows", "keep_empty", Text, false),
+        ("patch-rows", "keys", Columns, true),
+        ("patch-rows", "columns", Columns, false),
+        ("patch-rows", "action_column", Column, false),
+    ];
+    for (long_name, key, shape, required) in row_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
+    let patch_desc = described("patch-rows");
+    let patch_role = patch_desc
+        .reads
+        .iter()
+        .find(|r| r.name == "patch")
+        .expect("patch role");
+    assert!(patch_role.required && !patch_role.list, "{patch_role:?}");
+    assert_eq!(patch_role.kind, "table");
+
     // Parameter shapes for the 8 column-shaping operations.
     let column_ops = [
         ("reorder-columns", "columns", Columns, true),

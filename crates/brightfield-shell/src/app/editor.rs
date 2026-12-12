@@ -36,6 +36,8 @@ pub struct Making {
     pub answer: Option<crate::operation_ui::DraftAnswer>,
     /// What its form asked for on the last frame it was drawn.
     pub form_event: crate::operation_ui::FormEvent,
+    /// Interactive grid-editing state while making `patch-rows`.
+    pub patch: Option<crate::operation_ui::patch_rows::PatchState>,
 }
 
 impl Making {
@@ -184,15 +186,18 @@ impl ChartDoc {
     }
 
     /// Sample up to `max_rows` rows from the table currently in front in the
-    /// grid (either the active preview page or the live session's rows), as
-    /// `(columns, rows)` of stored cell strings (`None` for SQL `NULL`).
+    /// grid (the step's non-typed preview page if showing one, else the live
+    /// session). Draft and typed previews are skipped so an abandoned form's
+    /// preview never leaks columns into a new session.
     #[must_use]
     pub fn sample_rows_for_by_example(
         &mut self,
         max_rows: usize,
-    ) -> (Vec<String>, Vec<Vec<Option<String>>>) {
+    ) -> crate::by_example::ByExampleSample {
         let extract = |page: &crate::data_grid::GridPage| {
-            let cols: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+            let columns: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+            let column_types: Vec<Option<String>> =
+                page.columns.iter().map(|c| c.storage.clone()).collect();
             let rows: Vec<Vec<Option<String>>> = page
                 .rows
                 .iter()
@@ -209,11 +214,16 @@ impl ChartDoc {
                         .collect()
                 })
                 .collect();
-            (cols, rows)
+            crate::by_example::ByExampleSample {
+                columns,
+                column_types,
+                rows,
+            }
         };
         if let Some(page) = self
             .grid_preview
             .as_ref()
+            .filter(|preview| !preview.is_typed())
             .and_then(crate::data_grid::GridPreview::page)
         {
             return extract(page);
@@ -233,7 +243,7 @@ impl ChartDoc {
                 return extract(&page);
             }
         }
-        (Vec::new(), Vec::new())
+        crate::by_example::ByExampleSample::default()
     }
 
     /// What the Editor drew on the last frame it drew text: `None` before it
@@ -429,6 +439,7 @@ impl ChartDoc {
         step.reads = reads;
         // A statement typed over it is a statement, whatever made the step.
         step.operation = None;
+        step.patch = None;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
@@ -443,6 +454,7 @@ impl ChartDoc {
         name: &str,
         request: crate::operation::StepRequest,
         model: String,
+        patch: Option<crate::typed_sql::PatchStep>,
     ) {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return;
@@ -451,6 +463,7 @@ impl ChartDoc {
         step.statement = model;
         step.reads = crate::typed_sql::tables_read(&request);
         step.operation = Some(request);
+        step.patch = patch;
         for step in &mut self.typed[at..] {
             step.rows = None;
         }

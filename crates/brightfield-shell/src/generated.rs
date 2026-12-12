@@ -410,9 +410,9 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// values. What is checked is that it makes the step's own table: after the
 /// header and arc's optional `-- operation:` record line, the model opens with
 /// `CREATE OR REPLACE TABLE "<step_name>" AS`, `BEGIN TRANSACTION;` (with
-/// optional pre-checks ahead of the `CREATE`, as `encode-column` writes), or
-/// `SET VARIABLE …` (as `promote-headers` writes), and its sole `CREATE OR
-/// REPLACE TABLE` line makes `step_name`
+/// optional pre-checks ahead of the `CREATE`, as `patch-rows` and
+/// `encode-column` write), or `SET VARIABLE …` (as `promote-headers` writes),
+/// and its sole `CREATE OR REPLACE TABLE` line makes `step_name`
 /// (`parse_any_generated_accepts_set_variable_and_guarded_transactions`).
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.

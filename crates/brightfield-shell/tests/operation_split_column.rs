@@ -26,7 +26,7 @@ fn until_making(win: &mut OpWindow, mut start: impl FnMut(&mut OpWindow)) {
 
 fn start_with_key(win: &mut OpWindow, column: &str) {
     win.cursor_on(column);
-    until_making(win, |win| win.press("shift-d"));
+    until_making(win, |win| win.press("s"));
     win.settle_reads();
 }
 

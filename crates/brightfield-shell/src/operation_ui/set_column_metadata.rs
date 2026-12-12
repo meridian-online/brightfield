@@ -2,7 +2,7 @@
 //! description, display format, or unit to a column without changing its
 //! values, asked in a form in the inspector's Operation section.
 //!
-//! It starts from `shift-i` on a cell, from "Set column metadata or role" on a
+//! It starts from `i` on a cell, from "Set column metadata or role" on a
 //! column header's menu, or from the palette. It opens on the cursor's column
 //! with a default analytical role (`measure` for numeric columns, `dimension`
 //! otherwise), so the preview renders at once and Enter keeps the step

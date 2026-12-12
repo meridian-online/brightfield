@@ -1,7 +1,7 @@
 //! `map-schema` in the window: map, rename, cast, and fill columns so a table
 //! fits a target schema, asked in a form in the inspector's Operation section.
 //!
-//! It starts from `shift-y` on a cell, from "Fit columns to a layout" on a
+//! It starts from `m` on a cell, from "Fit columns to a layout" on a
 //! column header's menu, or from the palette. It opens with a 1-to-1 mapping
 //! of the table's existing columns, so the preview renders at once and Enter
 //! keeps the step (`<table>_mapped`).
