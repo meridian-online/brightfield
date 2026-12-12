@@ -323,3 +323,75 @@ fn check_form_rejects_non_query_sql() {
     );
     assert!(win.kept().is_empty());
 }
+
+#[test]
+fn failed_keep_with_empty_risk_does_not_swallow_arriving_preview_answer() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    let table = win.table();
+    win.cursor_on("house_age");
+    win.press("shift-c");
+    settle_check(&mut win);
+    assert_eq!(
+        win.app
+            .making_check()
+            .unwrap()
+            .answer
+            .as_ref()
+            .unwrap()
+            .failing_rows,
+        0
+    );
+
+    // Edit SQL without running `check_frame`, then call `keep_check_form` with
+    // an empty risk line: the first call submits the new SQL, and a later call
+    // drains the worker's answer inside `keep_check_form` while validation
+    // still fails on the empty risk line.
+    let new_sql = format!("SELECT * FROM {table} WHERE house_age > 40");
+    win.app.making_check_mut().unwrap().draft.sql = new_sql.clone();
+
+    let ctx = win.ctx.clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(!win.app.keep_check_form(&ctx));
+        if win
+            .app
+            .making_check()
+            .and_then(|m| m.answer.as_ref())
+            .is_some_and(|a| a.sql == new_sql)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "arriving preview answer was swallowed by failed keep_check_form"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // After the next frame, both the form verdict and the grid preview reflect
+    // the newly arrived failing rows.
+    win.settle();
+    let failing = win
+        .app
+        .making_check()
+        .unwrap()
+        .answer
+        .as_ref()
+        .expect("new preview answer retained")
+        .failing_rows;
+    assert!(failing > 0);
+    assert!(
+        win.texts.iter().any(|t| t.contains("Would fail")),
+        "form verdict should update after failed keep"
+    );
+    let preview_rows = win
+        .app
+        .chart_doc()
+        .grid_preview()
+        .and_then(|p| p.page())
+        .map_or(0, |p| p.rows.len());
+    assert!(
+        preview_rows > 0,
+        "grid preview should update with the new failing rows after failed keep"
+    );
+}

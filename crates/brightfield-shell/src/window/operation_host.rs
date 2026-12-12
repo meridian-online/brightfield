@@ -2172,17 +2172,40 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Submit the open check form's SQL and drain any completed preview answers
+    /// into `MakingCheck` and `check_answers`. Returns `true` when a new answer
+    /// or refusal landed.
+    fn poll_check_reads(&mut self) -> bool {
+        let Some(making) = self.charts.doc.making_check().cloned() else {
+            return false;
+        };
+        let Some(reads) = &mut self.operation.check_reads else {
+            return false;
+        };
+        reads.edit(&making.draft.table, &making.draft.sql);
+        if !reads.poll() {
+            return false;
+        }
+        self.operation.check_answers += 1;
+        let answer = reads.current().cloned();
+        let refusal = reads.refusal().map(str::to_string);
+        if let Some(m) = self.charts.doc.making_check_mut() {
+            m.answer = answer;
+            m.refusal = refusal;
+        }
+        true
+    }
+
     /// Validate and keep the open check form as an unsaved `check:` step.
     /// Returns `true` if kept; otherwise leaves the form open with the reason
     /// on the status band.
     pub fn keep_check_form(&mut self, ctx: &egui::Context) -> bool {
+        if self.poll_check_reads() {
+            ctx.request_repaint();
+        }
         let Some(making) = self.charts.doc.making_check().cloned() else {
             return false;
         };
-        if let Some(reads) = &mut self.operation.check_reads {
-            reads.edit(&making.draft.table, &making.draft.sql);
-            reads.poll();
-        }
         let taken = self.taken_step_names();
         if let Err(why) = making.draft.validate_fields(&taken) {
             self.say_operation(ctx, why);
@@ -2288,18 +2311,10 @@ impl MeridianApp {
             self.operation.check_reads = None;
             return;
         };
-        if let Some(reads) = &mut self.operation.check_reads {
-            reads.edit(&making.draft.table, &making.draft.sql);
-            if reads.poll() {
-                self.operation.check_answers += 1;
-                let answer = reads.current().cloned();
-                let refusal = reads.refusal().map(str::to_string);
-                if let Some(making) = self.charts.doc.making_check_mut() {
-                    making.answer = answer;
-                    making.refusal = refusal;
-                }
-                ctx.request_repaint();
-            }
+        if self.poll_check_reads() {
+            ctx.request_repaint();
+        }
+        if let Some(reads) = &self.operation.check_reads {
             if let Some(shown) = reads.shown() {
                 let step_name = making.draft.name.clone();
                 let stamp = (
@@ -2328,25 +2343,16 @@ impl MeridianApp {
     pub fn finish_check_reads(&mut self, patience: std::time::Duration) -> bool {
         let until = std::time::Instant::now() + patience;
         loop {
-            if let Some(making) = self.charts.doc.making_check().cloned() {
-                if let Some(reads) = &mut self.operation.check_reads {
-                    reads.edit(&making.draft.table, &making.draft.sql);
-                    if reads.poll() {
-                        self.operation.check_answers += 1;
-                        let answer = reads.current().cloned();
-                        let refusal = reads.refusal().map(str::to_string);
-                        if let Some(m) = self.charts.doc.making_check_mut() {
-                            m.answer = answer;
-                            m.refusal = refusal;
-                        }
-                    }
-                    if reads.settled() {
-                        return true;
-                    }
-                } else {
-                    return true;
-                }
-            } else {
+            if self.charts.doc.making_check().is_none() {
+                return true;
+            }
+            let _ = self.poll_check_reads();
+            let settled = self
+                .operation
+                .check_reads
+                .as_ref()
+                .is_none_or(crate::check_form::CheckReads::settled);
+            if settled {
                 return true;
             }
             if std::time::Instant::now() >= until {
