@@ -5,7 +5,7 @@
 //!
 //! It starts from `p` on a cell, from "Put tables side by side" on a column
 //! header's menu, or from the palette, and each opens the spine's pick first.
-//! Once a table is taken, `begin` leaves all optional arguments unset so the
+//! Once a table is taken, `begin` leaves optional arguments unset so the
 //! preview renders at once and Enter keeps the step (`<table>_beside_<other>`).
 
 use brightfield_workbench::chrome;

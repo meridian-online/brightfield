@@ -18,8 +18,8 @@ const FILE: &str = "with_nulls.csv";
 const ROOT: &str = "with_nulls";
 
 /// Prepare a target table with `valid_from` / `valid_to` columns so `upsert`,
-/// `update_only`, `insert_new`, `replace_slice`, and `history` all preview
-/// live cleanly against `incoming`.
+/// `update_only`, `insert_new`, `replace_slice`, and `history` preview live
+/// cleanly against `incoming`.
 fn prepare_merge(dir: &Path) {
     std::fs::write(
         dir.join(FILE),

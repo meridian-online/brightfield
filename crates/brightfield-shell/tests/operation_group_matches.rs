@@ -16,7 +16,7 @@ use operations::{runner, OpWindow};
 const FILE: &str = "with_nulls.csv";
 const ROOT: &str = "with_nulls";
 
-/// Prepare a matched-pairs table `(a, b)` and an `all_ids` table holding all
+/// Prepare a matched-pairs table `(a, b)` and an `all_ids` table holding the
 /// record ids (including unmatched singleton `6`).
 fn prepare_pairs(dir: &Path) {
     std::fs::write(dir.join(FILE), "a,b\n1,2\n2,3\n4,5\n").expect("pairs write");
