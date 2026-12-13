@@ -145,7 +145,7 @@ These need the open panel, Finder or the Run control, which a script cannot driv
 - make Brightfield the default app for CSV;
 - install the managed edition beside the full edition under one bundle identifier.
 
-The default-app and shared-identifier cases change the Mac's own settings, so they were left for the TestFlight build and the isolated macOS VM re-check below. Adding a Downloads CSV as a source inside an existing Protocol through the sources browser remains to be checked by hand on the signed TestFlight build.
+The default-app and shared-identifier cases change the Mac's own settings, so they were left for the TestFlight build, below. That run also covered opening files through the panel, saving, relaunching and running. The fresh macOS VM run below covered opening a Downloads CSV, opening `arcform.yaml` alone, proposing joins on a folder of tables, and confirming Launch Services (`NSWorkspace.shared.urlsForApplications(toOpen:)`) lists both editions under their separate bundle identifiers; adding a Downloads CSV as a source inside an existing Protocol and invoking Finder's Open With menu by hand on a folder remain to be checked on a signed TestFlight build.
 
 ## The first TestFlight build, by hand
 
@@ -179,7 +179,7 @@ What it showed:
 
 ## Re-check of the fixes in a fresh macOS VM
 
-On 2026-12-14, the ad-hoc Store package (`online.meridian.brightfield`, `LSApplicationCategoryType` set to `public.app-category.productivity`, FineType v0.6.69 compiled into DuckDB v2.0.1) and the full-edition package (`online.meridian.brightfield.direct`) were built from `main` (`bb046c7f`) and checked side by side in a clean macOS 26.6.2 (arm64) VM that had never run either edition. The Store bundle was installed in `/Applications/Brightfield.app` and the full edition in `~/Applications/Brightfield.app`. Every scripted probe (`scripts/package-store-selftest.sh`, `scripts/sandbox-measure.sh baseline --package`, `premises`, and `assets --package`) passed against the same Store package on the host.
+On 2026-12-14, the ad-hoc Store package (`online.meridian.brightfield`, `LSApplicationCategoryType` set to `public.app-category.productivity`, FineType v0.6.69 compiled into DuckDB v2.0.1) and the full-edition package (`online.meridian.brightfield.direct`) were built from this branch's tree (`main` at `bb046c7f` with the `LSApplicationCategoryType` change in `scripts/package-store.sh` and its self-test check) and checked side by side in a clean macOS 26.6.2 (arm64) VM that had never run either edition. The Store bundle was installed in `/Applications/Brightfield.app` and the full edition in `~/Applications/Brightfield.app`. On the host, `scripts/package-store-selftest.sh`, `scripts/sandbox-measure.sh baseline --package`, and `premises` passed against the same Store package, and `assets --package` passed its non-run rows while skipping the two debug-only `pack_probe` rows (exit 3, as recorded above).
 
 | Case | Result |
 | --- | --- |
