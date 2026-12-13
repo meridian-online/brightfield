@@ -14,7 +14,6 @@ use meridian_egui::{Notification, NotificationId, Severity};
 
 use crate::app::{CHART, CONTROLS};
 use crate::column_header::GridDensity;
-use crate::column_profiles::ColumnProfiles;
 use crate::data_grid::DATA;
 use crate::editor::EDITOR;
 use crate::panel_tiles::TilesAction;
@@ -1187,10 +1186,7 @@ impl MeridianApp {
                 };
                 let table_name = node.and_then(|n| model.label_of(n)).unwrap_or(&req.step);
                 let hash = node.and_then(|n| model.content_hash_of(n));
-                Some((
-                    ColumnProfiles::key_for_step(&req.step, table_name, hash, &source),
-                    source,
-                ))
+                Some((self.profile_key_for(table_name, hash, &source), source))
             });
             let grid_title = match (&typed, &preview) {
                 (Some(step), _) => format!("Grid \u{b7} {step}"),

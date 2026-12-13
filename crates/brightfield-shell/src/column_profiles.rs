@@ -949,6 +949,32 @@ mod tests {
         .expect("pre-DDL step profiles without running later truncate_table");
         assert_eq!(rows, 1);
 
+        // `key_for_step` (used by `MeridianApp::profile_key_for` when `is_typed`
+        // excludes an unsaved replacing DDL step) keeps the chain ending at the
+        // earlier step rather than executing the unsaved replacement view.
+        let replacing = crate::generated::parse_generated(
+            "table_ddl_create_view",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_view\",\"source\":\"items\",\"target\":\"filtered\"}}\nCREATE OR REPLACE VIEW \"filtered\" AS SELECT a FROM \"items\";\n",
+        )
+        .expect("replacing view parses");
+        let source_with_replacing = TypedSource {
+            steps: vec![source_with_trunc.steps[0].clone(), replacing],
+            ..source_with_trunc
+        };
+        let exact_k =
+            ColumnProfiles::key_for_step("filtered", "filtered", None, &source_with_replacing);
+        let (rows, cols) = preview_profile_stoppable(
+            &source_with_replacing.data,
+            source_with_replacing.reader,
+            &exact_k.chain.0,
+            &exact_k.chain.1,
+            &exact_k.table,
+            bounds,
+        )
+        .expect("key_for_step profiles earlier filtered step without unsaved replacement");
+        assert_eq!(rows, 1);
+        assert_eq!(cols.len(), 2);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

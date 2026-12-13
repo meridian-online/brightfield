@@ -63,6 +63,30 @@ impl MeridianApp {
         }
     }
 
+    /// Build a [`crate::column_profiles::ProfileKey`] for a displayed graph
+    /// node labelled `table`, resolving the exact step through
+    /// [`crate::generated::find_step_for_label`] with `model.is_typed` so an
+    /// unsaved replacing `manage-ddl` step does not shadow an earlier step's
+    /// node label across the Grid, Inspector, Outline, and parked sessions.
+    pub(super) fn profile_key_for(
+        &self,
+        table: &str,
+        hash: Option<&str>,
+        source: &crate::typed_sql::TypedSource,
+    ) -> crate::column_profiles::ProfileKey {
+        if !table.eq_ignore_ascii_case(&source.root_table) {
+            let model = &self.protocol.doc.model;
+            if let Some(step) = model.generated().and_then(|g| {
+                crate::generated::find_step_for_label(&g.steps, &table.to_lowercase(), |s| {
+                    model.is_typed(&s.name)
+                })
+            }) {
+                return ColumnProfiles::key_for_step(&step.name, table, hash, source);
+            }
+        }
+        ColumnProfiles::key(table, hash, source)
+    }
+
     /// Where the profile of `table` stands, starting its read under `ask`
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
@@ -73,7 +97,7 @@ impl MeridianApp {
         let hash = model
             .node_of_step_table(table)
             .and_then(|node| model.content_hash_of(node));
-        let key = ColumnProfiles::key(table, hash, &source);
+        let key = self.profile_key_for(table, hash, &source);
         let profiles = &mut self.charts.column_profiles;
         match ask {
             // Until the inspector draws the table, nothing is read, and what
