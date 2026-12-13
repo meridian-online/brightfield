@@ -19,8 +19,8 @@ pub(crate) use anchor::anchor_scale;
 pub use anchor::anchor_scales;
 use colour::folds_into_other;
 pub use colour::{
-    diverging_pivot, diverging_scale, diverging_stops, is_own_diverging_range, own_diverging_range,
-    ColourScale, SequentialScheme, OTHER_CATEGORY,
+    diverging_pivot, diverging_scale, diverging_stops, is_harbour_palette, is_own_diverging_range,
+    own_diverging_range, ColourScale, SequentialScheme, OTHER_CATEGORY,
 };
 #[cfg(test)]
 pub(crate) use infer::decimal_twin_batch;

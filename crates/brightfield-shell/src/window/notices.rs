@@ -38,6 +38,10 @@ impl MeridianApp {
         for id in std::mem::take(&mut self.diagnostic_banners) {
             self.notifications.dismiss(id);
         }
+        for id in std::mem::take(&mut self.check_banners) {
+            self.notifications.dismiss(id);
+        }
+        self.last_check_state.clear();
         // The dismissed-fault memory belongs to the document that raised it.
         // Two documents can produce a byte-identical fault, and without this a
         // fault dismissed on the first would open the second already silenced —
@@ -98,6 +102,61 @@ impl MeridianApp {
             );
             self.diagnostic_banners.push(id);
         }
+
+        self.sync_check_banners();
+    }
+
+    /// Synchronise the neutral-blue (`Info`) chart-quality check banners with
+    /// the current composition's check diagnostics.
+    ///
+    /// Called at document load (below blocking and no-effect banners) and on
+    /// each frame beside [`Self::say_interaction_fault`] so shelf edits, undo,
+    /// and worker-loaded pages raise new check rules, update changed lines, and
+    /// dismiss cleared rules immediately without re-raising a dismissed
+    /// no-effect banner or an unchanged dismissed check banner.
+    pub(super) fn sync_check_banners(&mut self) {
+        let diagnostics = &self.charts.doc.composed.diagnostics;
+        let mut current: Vec<(brightfield_conformance::CheckRule, Vec<String>)> = Vec::new();
+        for rule in diagnostics.check_rules() {
+            let mut lines: Vec<String> = Vec::new();
+            for d in diagnostics.checks_for(rule) {
+                let line = d.to_string();
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            if !lines.is_empty() {
+                current.push((rule, lines));
+            }
+        }
+        if current == self.last_check_state {
+            return;
+        }
+        for (old_rule, _) in &self.last_check_state {
+            if !current.iter().any(|(rule, _)| rule == old_rule) {
+                self.notifications.dismiss(NotificationId::composite(
+                    "spec-check",
+                    old_rule.id_suffix(),
+                ));
+            }
+        }
+        let mut active_ids = Vec::with_capacity(current.len());
+        for (rule, lines) in &current {
+            let id = NotificationId::composite("spec-check", rule.id_suffix());
+            active_ids.push(id);
+            let unchanged = self
+                .last_check_state
+                .iter()
+                .find(|(old_rule, _)| old_rule == rule)
+                .is_some_and(|(_, old_lines)| old_lines == lines);
+            if !unchanged {
+                self.notifications.raise(
+                    Notification::new(id, Severity::Info, rule.heading()).body(lines.join("\n")),
+                );
+            }
+        }
+        self.check_banners = active_ids;
+        self.last_check_state = current;
     }
 
     /// Raise a banner for a chart the engine would not fully draw, and take it

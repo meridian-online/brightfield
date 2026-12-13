@@ -452,6 +452,21 @@ pub trait MarkRenderer {
     }
 }
 
+/// The channel whose value-axis domain must include zero for `kind`
+/// (`barY`/`areaY`/`rectY` on `Y`, `barX`/`areaX`/`rectX` on `X`).
+///
+/// Shared between the mark renderers, composition-time checks, and the
+/// builder's shelf so all three agree on which mark kinds carry a zero
+/// baseline and on which axis.
+#[must_use]
+pub fn zero_baseline_channel_for(kind: MarkKind) -> Option<Channel> {
+    match kind {
+        MarkKind::BarY | MarkKind::AreaY | MarkKind::RectY => Some(Channel::Y),
+        MarkKind::BarX | MarkKind::AreaX | MarkKind::RectX => Some(Channel::X),
+        _ => None,
+    }
+}
+
 /// Default dot radius in pixels.
 const DOT_RADIUS: f64 = 4.0;
 
@@ -2031,6 +2046,26 @@ mod tests {
         // Unimplemented kinds should return None (no silent fallback). Voronoi is
         // the always-unimplemented census stand-in (geo's former role).
         assert!(find_renderer(&registry, MarkKind::Voronoi).is_none());
+    }
+
+    #[test]
+    fn zero_baseline_channel_for_matches_every_registered_renderer() {
+        for (kind, renderer) in default_renderers() {
+            assert_eq!(
+                zero_baseline_channel_for(kind),
+                renderer.zero_baseline_channel(),
+                "{kind:?} disagreed with its renderer's zero_baseline_channel"
+            );
+        }
+        assert_eq!(zero_baseline_channel_for(MarkKind::BarY), Some(Channel::Y));
+        assert_eq!(zero_baseline_channel_for(MarkKind::BarX), Some(Channel::X));
+        assert_eq!(zero_baseline_channel_for(MarkKind::AreaY), Some(Channel::Y));
+        assert_eq!(zero_baseline_channel_for(MarkKind::AreaX), Some(Channel::X));
+        assert_eq!(zero_baseline_channel_for(MarkKind::RectY), Some(Channel::Y));
+        assert_eq!(zero_baseline_channel_for(MarkKind::RectX), Some(Channel::X));
+        assert_eq!(zero_baseline_channel_for(MarkKind::Rect), None);
+        assert_eq!(zero_baseline_channel_for(MarkKind::Dot), None);
+        assert_eq!(zero_baseline_channel_for(MarkKind::Line), None);
     }
 
     // -----------------------------------------------------------------------

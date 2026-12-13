@@ -88,8 +88,8 @@ indexmap = "2"
 # its default features on, which Cargo unifies into this build.
 jsonschema = { version = "0.42", default-features = false }
 kurbo = "0.13"
-meridian-design = { git = "https://github.com/meridian-online/design", rev = "092a234ee584db91686f10ec6b2d63be6a3b6f54" }
-meridian-egui = { git = "https://github.com/meridian-online/design", rev = "092a234ee584db91686f10ec6b2d63be6a3b6f54" }
+meridian-design = { git = "https://github.com/meridian-online/design", rev = "4302c6dd419fb508d126f8db64c074aa729c6429" }
+meridian-egui = { git = "https://github.com/meridian-online/design", rev = "4302c6dd419fb508d126f8db64c074aa729c6429" }
 peniko = "0.6"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }

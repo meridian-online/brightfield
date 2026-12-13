@@ -1164,6 +1164,16 @@ pub struct MeridianApp {
     /// the banner, then opens a clean one would go on being warned about a
     /// document they are no longer looking at.
     diagnostic_banners: Vec<NotificationId>,
+    /// The banner ids currently raised for chart-quality checks, tracked
+    /// separately from `diagnostic_banners` so in-place shelf edits and undo
+    /// refresh the check banners without re-raising a dismissed no-effect
+    /// banner (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
+    check_banners: Vec<NotificationId>,
+    /// Snapshot of the last check-banner rules and lines rendered, so
+    /// [`Self::sync_check_banners`] skips unchanged frames (leaving a dismissed
+    /// check banner dismissed) and updates live on shelf edits
+    /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
+    last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,
     /// The title the banner of the refusal [`Self::record_pending`] just answered is said under,
@@ -1817,6 +1827,8 @@ impl MeridianApp {
             notifications: NotificationLayer::new(),
             last_chart_fault: None,
             diagnostic_banners: Vec::new(),
+            check_banners: Vec::new(),
+            last_check_state: Vec::new(),
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
@@ -2816,6 +2828,11 @@ impl MeridianApp {
     pub fn dismiss_chart_fault(&mut self) -> bool {
         self.notifications
             .dismiss(NotificationId::new("chart-interaction-fault"))
+    }
+
+    /// Dismiss the notification identified by `id`, as clicking its × does.
+    pub fn dismiss_notification(&mut self, id: NotificationId) -> bool {
+        self.notifications.dismiss(id)
     }
 
     /// The transient toast layer, read-only.
