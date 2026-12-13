@@ -975,6 +975,47 @@ mod tests {
         assert_eq!(rows, 1);
         assert_eq!(cols.len(), 2);
 
+        // A recorded replacing DDL step targeting `root_table` matches through
+        // `find_step_for_label(..., |_| false)` and profiles that step, while a
+        // mutating `truncate_table` or unsaved (`is_typed`) replacing step
+        // targeting `root_table` does not match and keeps the empty root chain.
+        let replace_root = crate::generated::parse_generated(
+            "table_ddl_replace_root",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_table\",\"target\":\"items\",\"columns\":[{\"name\":\"only_col\",\"type\":\"INTEGER\"}]}}\nCREATE OR REPLACE TABLE \"items\" (\"only_col\" INTEGER);\n",
+        )
+        .expect("replace root parses");
+        let root_steps = vec![replace_root];
+        assert_eq!(
+            crate::generated::find_step_for_label(&root_steps, "items", |_| false)
+                .map(|s| s.name.as_str()),
+            Some("table_ddl_replace_root")
+        );
+        assert_eq!(
+            crate::generated::find_step_for_label(&root_steps, "items", |_| true),
+            None
+        );
+        let source_replacing_root = TypedSource {
+            steps: root_steps,
+            ..source_with_replacing
+        };
+        let replaced_k = ColumnProfiles::key_for_step(
+            "table_ddl_replace_root",
+            "items",
+            None,
+            &source_replacing_root,
+        );
+        let (_, replaced_cols) = preview_profile_stoppable(
+            &source_replacing_root.data,
+            source_replacing_root.reader,
+            &replaced_k.chain.0,
+            &replaced_k.chain.1,
+            &replaced_k.table,
+            bounds,
+        )
+        .expect("recorded replacing DDL on root_table profiles the replacement schema");
+        let replaced_names: Vec<&str> = replaced_cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(replaced_names, ["only_col"]);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

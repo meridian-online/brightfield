@@ -74,15 +74,13 @@ impl MeridianApp {
         hash: Option<&str>,
         source: &crate::typed_sql::TypedSource,
     ) -> crate::column_profiles::ProfileKey {
-        if !table.eq_ignore_ascii_case(&source.root_table) {
-            let model = &self.protocol.doc.model;
-            if let Some(step) = model.generated().and_then(|g| {
-                crate::generated::find_step_for_label(&g.steps, &table.to_lowercase(), |s| {
-                    model.is_typed(&s.name)
-                })
-            }) {
-                return ColumnProfiles::key_for_step(&step.name, table, hash, source);
-            }
+        let model = &self.protocol.doc.model;
+        if let Some(step) = model.generated().and_then(|g| {
+            crate::generated::find_step_for_label(&g.steps, &table.to_lowercase(), |s| {
+                model.is_typed(&s.name)
+            })
+        }) {
+            return ColumnProfiles::key_for_step(&step.name, table, hash, source);
         }
         ColumnProfiles::key(table, hash, source)
     }
