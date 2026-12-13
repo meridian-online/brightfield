@@ -129,7 +129,7 @@ What follows from the rows:
 - **The store has to be in the container.** The same pull into a folder outside it is refused, which is why the managed edition hands arc a path inside its container rather than leaving arc's default, `~/.arcform/assets`, to the home folder.
 - **A sandboxed app started straight from a shell begins in its container.** Its current directory is the container's `Data` folder, whatever directory it was started from, so the probe writes its Protocol there. The window's own arc children are started with the Protocol's folder as their directory and run there, as the TestFlight run below shows.
 
-The managed edition's binary was not in this run: the probe gives arc the store path that binary would hand it, and `managed_assets_dir_override` is unit-tested for that edition. `scripts/sandbox-measure.sh assets --package dist/store/Brightfield.app` runs the package's own binary when one is built.
+The managed edition's binary was not in the 2026-12-09 run: the probe gave arc the store path that binary would hand it, and `managed_assets_dir_override` is unit-tested for that edition. On 2026-12-14, `scripts/sandbox-measure.sh assets --package dist/store/Brightfield.app` ran against the ad-hoc Store package's own binary (FineType v0.6.69, DuckDB v2.0.1) and passed every non-run row (`pull`, `backup-excluded`, `verify`, `verify-tampered`, `remove`, `outside-container`), skipping the two debug-only `pack_probe` rows (exit 3) as expected for a release binary.
 
 ## Hand cases
 
@@ -145,7 +145,7 @@ These need the open panel, Finder or the Run control, which a script cannot driv
 - make Brightfield the default app for CSV;
 - install the managed edition beside the full edition under one bundle identifier.
 
-The default-app and shared-identifier cases change the Mac's own settings, so they were left for the TestFlight build, below. That run also covered opening files through the panel, saving, relaunching and running; adding a Downloads CSV as a source, opening `arcform.yaml` alone, Finder's Open With on a folder, and proposing joins are still to be done.
+The default-app and shared-identifier cases change the Mac's own settings, so they were left for the TestFlight build, below. That run also covered opening files through the panel, saving, relaunching and running. The fresh macOS VM run below covered opening a Downloads CSV, opening `arcform.yaml` alone, proposing joins on a folder of tables, and confirming Launch Services (`NSWorkspace.shared.urlsForApplications(toOpen:)`) lists both editions under their separate bundle identifiers; adding a Downloads CSV as a source inside an existing Protocol and invoking Finder's Open With menu by hand on a folder remain to be checked on a signed TestFlight build.
 
 ## The first TestFlight build, by hand
 
@@ -176,3 +176,21 @@ What it showed:
 - **A folder that does not exist is asked for.** A Protocol whose source points at a deleted folder showed the grant panel, opened on `/Volumes`, before failing to read the file.
 
   A grant can only help a path that exists but is out of reach, so a missing source is no longer asked for. The open check passes over a source file that is not there, and reopening the Protocol names that file as missing before anything runs, in place of DuckDB's "No files found that match the pattern" (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`). The full edition gives the same message. This works under App Sandbox because the sandbox refuses a read outside the grants but not a lookup. Measured on 2026-11-29 with an ad-hoc signed probe holding `app-sandbox` and `files.user-selected.read-write`: `stat` on an ungranted folder that exists answered that it is a folder, and on paths that do not exist, ungranted ones included, it answered `No such file or directory`, while `open` on an existing ungranted file was refused with `Operation not permitted`. The panel opened on `/Volumes` because the machine in that run has no `/Volumes/Dev`, the volume the deleted folder was on.
+
+## Re-check of the fixes in a fresh macOS VM
+
+On 2026-12-14, the ad-hoc Store package (`online.meridian.brightfield`, `LSApplicationCategoryType` set to `public.app-category.productivity`, FineType v0.6.69 compiled into DuckDB v2.0.1) and the full-edition package (`online.meridian.brightfield.direct`) were built from this branch's tree (`main` at `bb046c7f` with the `LSApplicationCategoryType` change in `scripts/package-store.sh` and its self-test check) and checked side by side in a clean macOS 26.6.2 (arm64) VM that had never run either edition. The Store bundle was installed in `/Applications/Brightfield.app` and the full edition in `~/Applications/Brightfield.app`. On the host, `scripts/package-store-selftest.sh`, `scripts/sandbox-measure.sh baseline --package`, and `premises` passed against the same Store package, and `assets --package` passed its non-run rows while skipping the two debug-only `pack_probe` rows (exit 3, as recorded above).
+
+| Case | Result |
+| --- | --- |
+| Launch Services Open With, both editions installed | `NSWorkspace.shared.urlsForApplications(toOpen:)` listed both `/Applications/Brightfield.app` and `~/Applications/Brightfield.app` for both CSV files and Protocol folders. |
+| First launch and opt-in telemetry in the sandbox container | The Protocols-folder sheet opened on `~/Documents/Protocols` and saved a security-scoped bookmark to `grants.json` inside `~/Library/Containers/online.meridian.brightfield/Data/Library/Application Support/Brightfield/`. No `telemetry/` directory existed while undecided; choosing **Send usage** persisted `telemetry_consent: "enabled"`, a random UUID v4 `telemetry_install_id`, and `telemetry/sessions/` inside the container (an unkeyed ad-hoc build writes no `telemetry.log` and sends nothing). |
+| CSV in `~/Downloads` | Opened with no grant panel, wrote its Protocol to `~/Documents/Protocols`, typed every column with FineType v0.6.69, and rendered the chart beside the grid. |
+| Quit and relaunch with a step's SQL file at mode `000` | Reopened the Protocol with no folder prompt over its last run's tables, marked the step `unreadable` on the spine, and showed the `Brightfield was refused access` banner naming `models/02_silver_penguins_sample.sql`. |
+| Finder drag-and-drop of a CSV inside an ungranted Protocol folder onto the front door | Opened the grant panel as a sheet (`Brightfield needs access to the folder drop_test`) with no crash and zero entries in `~/Library/Logs/DiagnosticReports/`. Confirming Open opened the Protocol and showed the `The file's Protocol was opened` banner. |
+| Protocol whose source folder does not exist (`/Volumes/Nonexistent/gone.csv`) | Opened with no grant panel. |
+| Folder of two joinable CSVs (`customers.csv` and `orders.csv`) | Sandboxed `Contents/Helpers/brightfield-helper` ran dovetail and wrote `model.ossie.yaml` proposing `orders_customers` (`N:1`, 0 orphans). |
+| Opening `arcform.yaml` alone (`edgar_gleif`) | Opened the grant sheet for the enclosing folder rather than the file alone; confirming Open opened `edgar_gleif` restricted, naming `fetch_gleif_sec_registrations` as the step this edition cannot run. |
+| Running the full edition beside the Store edition | Both processes ran concurrently with isolated state directories (`~/Library/Containers/online.meridian.brightfield/Data/Library/Application Support/Brightfield/` versus `~/Library/Application Support/Brightfield/`). |
+
+Because macOS virtual machines cannot sign into Apple Accounts, iCloud Drive and installing the signed `.pkg` through TestFlight remain physical-Mac checks before submitting to App Review.
