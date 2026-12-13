@@ -47,11 +47,24 @@ const OVERLAY_ALLOW: &[Allow] = &[
          while Popover::show_reason is a fixed-240px single-string tooltip. This \
          readout takes its frame and shadow from chrome::overlay_frame and \
          Elevation::Overlay rather than inventing either. The entry is anchored to \
-         this Area's id salt, so a second hand-rolled overlay in this file is still \
-         a violation \
+         this Area's id salt, so an unsanctioned hand-rolled overlay in this file is \
+         still a violation \
          (a_second_hand_rolled_overlay_in_the_chart_pane_is_still_a_violation). \
          The standing fix is a non-interactable, non-dismissable pointer-anchored \
          layer in meridian-egui.",
+    ),
+    (
+        "src/chart_item.rs",
+        r#"egui::Area::new(egui::Id::new("chart-axis-tooltip"))"#,
+        "The axis hover action tooltip is a non-interactable, non-dismissable \
+         label-plus-key-chip card anchored outside the plot's data area. Like \
+         chart-hover-readout, meridian-egui's Popover::show is dismissable and \
+         interactable, while Popover::show_reason is fixed-240px plain text without \
+         a key chip. This tooltip takes its frame and shadow from overlay_card_frame \
+         (chrome::overlay_frame and Elevation::Overlay). The entry is anchored to \
+         this Area's id salt, so an unsanctioned hand-rolled overlay in this file is \
+         still a violation \
+         (a_second_hand_rolled_overlay_in_the_chart_pane_is_still_a_violation).",
     ),
     (
         "src/shelf/card.rs",
@@ -218,39 +231,46 @@ fn allowlists_stay_small_and_justified() {
     }
 }
 
-/// **The one sanctioned overlay is sanctioned by its id, not by its file.**
+/// **Each sanctioned chart-pane overlay is sanctioned by its id, not by its file.**
 ///
 /// An allowlist entry is a hole in a gate, and a hole the width of a file is a
-/// different thing from a hole the width of one call. `OVERLAY_ALLOW`'s entry
-/// names the hover readout's own id salt, so this asks the matcher directly:
-/// the sanctioned line passes, and the same construction in the same file
-/// under a different id does not.
+/// different thing from a hole the width of one call. `OVERLAY_ALLOW`'s entries
+/// for `src/chart_item.rs` name each overlay's own id salt (`chart-hover-readout`
+/// and `chart-axis-tooltip`), so this asks the matcher directly: both sanctioned
+/// lines pass, and the same construction in the same file under a different id
+/// does not.
 ///
-/// Written because the entry's justification claims exactly this, and a
+/// Written because the entries' justifications claim exactly this, and a
 /// justification nothing checks is a sentence.
 #[test]
 fn a_second_hand_rolled_overlay_in_the_chart_pane_is_still_a_violation() {
-    let sanctioned = r#"        egui::Area::new(egui::Id::new("chart-hover-readout"))"#;
-    assert!(
-        allowed(OVERLAY_ALLOW, "src/chart_item.rs", sanctioned),
-        "the hover readout's own Area is not matched by the entry that exists \
-         for it — the gate is red on the line it was widened for"
-    );
+    for sanctioned in [
+        r#"        egui::Area::new(egui::Id::new("chart-hover-readout"))"#,
+        r#"        egui::Area::new(egui::Id::new("chart-axis-tooltip"))"#,
+    ] {
+        assert!(
+            allowed(OVERLAY_ALLOW, "src/chart_item.rs", sanctioned),
+            "the sanctioned chart overlay `{sanctioned}` is not matched by the entry \
+             that exists for it — the gate is red on the line it was widened for"
+        );
+        assert!(
+            !allowed(OVERLAY_ALLOW, "src/inspector.rs", sanctioned),
+            "the allowlist admits `{sanctioned}` in another file"
+        );
+    }
     for other in [
         r#"        egui::Area::new(egui::Id::new("chart-second-overlay"))"#,
         r#"        egui::Window::new("chart-hover-readout")"#,
+        r#"        egui::Window::new("chart-axis-tooltip")"#,
         r#"        let m = egui::Modal::new(egui::Id::new("chart-hover-readout"));"#,
+        r#"        let m = egui::Modal::new(egui::Id::new("chart-axis-tooltip"));"#,
     ] {
         assert!(
             !allowed(OVERLAY_ALLOW, "src/chart_item.rs", other),
-            "the allowlist admits `{other}` — the entry is wider than the one \
-             call it was written for"
+            "the allowlist admits `{other}` — the entry is wider than the \
+             sanctioned calls it was written for"
         );
     }
-    assert!(
-        !allowed(OVERLAY_ALLOW, "src/inspector.rs", sanctioned),
-        "the allowlist admits the readout's line in another file"
-    );
 }
 
 /// **The shelf's card is sanctioned by its id, as the hover readout is.**

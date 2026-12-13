@@ -835,6 +835,18 @@ fn archive_top_name(manifest_name: &str, canonical_dir: &Path) -> String {
         clean.trim().to_string()
     };
     let named = sanitize(manifest_name);
+    if let Some(dir_name) = canonical_dir.file_name().and_then(|n| n.to_str()) {
+        // arc requires `arcform.yaml`'s `name:` to match `[a-z][a-z0-9_]*`, so a
+        // Protocol folder carrying spaces or non-ASCII letters stores the
+        // normalised form in the manifest while keeping the human name on the
+        // folder. Keep that folder name when it normalises to the manifest's.
+        if !named.is_empty() && crate::one_step::protocol_name(dir_name) == manifest_name {
+            let folder = sanitize(dir_name);
+            if !folder.is_empty() {
+                return folder;
+            }
+        }
+    }
     if !named.is_empty() {
         return named;
     }
@@ -4840,6 +4852,19 @@ mod tests {
                 "local.sqlite",
                 "data/seed_dump",
             ]
+        );
+    }
+
+    #[test]
+    fn archive_top_name_keeps_spaced_unicode_folder_matching_manifest() {
+        assert_eq!(
+            archive_top_name("ventes__t__2026", Path::new("/tmp/Ventes été 2026")),
+            "Ventes été 2026"
+        );
+        assert_eq!(archive_top_name("sales", Path::new("/tmp/source")), "sales");
+        assert_eq!(
+            archive_top_name("", Path::new("/tmp/Ventes été 2026")),
+            "Ventes été 2026"
         );
     }
 }

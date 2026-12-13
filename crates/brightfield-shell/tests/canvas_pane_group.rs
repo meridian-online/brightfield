@@ -1566,6 +1566,12 @@ fn landing_of(
     for _ in 0..2 {
         frame(&mut app, Vec::new());
     }
+    assert_eq!(
+        app.chart_doc().selection_sql(),
+        None,
+        "the setup click at {hero:?} (scrolled {scrolled}) committed a selection \
+         before the probe ran — pick a hero point clear of dense regions"
+    );
 
     frame(
         &mut app,
@@ -1636,7 +1642,10 @@ fn a_press_over_no_pane_of_the_group_is_over_no_page() {
         .chart_doc()
         .raster_rect
         .expect("the page was laid out");
-    let hero = hero_data_point(&reference, 0.30, 0.30);
+    // Bottom-left of the California Housing map (southwest ocean, clear of any
+    // dense region) so the setup click selects the hero tile without committing
+    // a region selection once the background regions worker lands.
+    let hero = hero_data_point(&reference, 0.10, 0.90);
     let hero_column = reference.chart_doc().tile_columns()[0].column.clone();
 
     // The leftover, as the sweeps that stay inside it: across the band below
