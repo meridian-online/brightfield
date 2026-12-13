@@ -984,6 +984,11 @@ mod tests {
             "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_table\",\"target\":\"items\",\"columns\":[{\"name\":\"only_col\",\"type\":\"INTEGER\"}]}}\nCREATE OR REPLACE TABLE \"items\" (\"only_col\" INTEGER);\n",
         )
         .expect("replace root parses");
+        let trunc_root = crate::generated::parse_generated(
+            "table_ddl_trunc_root",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"truncate_table\",\"target\":\"items\"}}\nTRUNCATE TABLE \"items\";\n",
+        )
+        .expect("truncate root parses");
         let root_steps = vec![replace_root];
         assert_eq!(
             crate::generated::find_step_for_label(&root_steps, "items", |_| false)
@@ -994,10 +999,36 @@ mod tests {
             crate::generated::find_step_for_label(&root_steps, "items", |_| true),
             None
         );
+        assert_eq!(
+            crate::generated::find_step_for_label(
+                std::slice::from_ref(&trunc_root),
+                "items",
+                |_| false
+            ),
+            None
+        );
         let source_replacing_root = TypedSource {
             steps: root_steps,
             ..source_with_replacing
         };
+        assert!(
+            ColumnProfiles::key("items", None, &source_replacing_root)
+                .chain
+                .1
+                .is_empty(),
+            "fallback ColumnProfiles::key keeps empty root chain for root_table"
+        );
+        let source_trunc_root = TypedSource {
+            steps: vec![trunc_root],
+            ..source_replacing_root.clone()
+        };
+        assert!(
+            ColumnProfiles::key("items", None, &source_trunc_root)
+                .chain
+                .1
+                .is_empty(),
+            "root-targeted truncate_table keeps empty root chain in ColumnProfiles::key"
+        );
         let replaced_k = ColumnProfiles::key_for_step(
             "table_ddl_replace_root",
             "items",
