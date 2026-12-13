@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::{ChartImage, ListedChart, ReportedRun};
+use crate::{
+    BoundTable, ChartImage, GuardNotice, ListedChart, Provenance, ReportSegment, ReportedRun,
+};
 
 /// The heading of the section arc writes each chart's list item into.
 const CHARTS_HEADING: &str = "Charts";
@@ -369,6 +371,115 @@ fn is_hash(word: &str) -> bool {
     word.len() >= HASH_DIGITS && word.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// One body cell in a Typst table, ready to emit.
+struct TableCell {
+    markup: String,
+    is_numeric: bool,
+}
+
+/// A Typst table ready to emit, shared between Markdown tables and bound tables.
+struct TypstTableSpec<'a> {
+    columns: usize,
+    alignments: &'a [&'static str],
+    header: &'a [String],
+    rows: &'a [Vec<TableCell>],
+    at_top_level: bool,
+    caption: Option<&'a str>,
+}
+
+/// Emit a Typst `#table(...)`, turning wide top-level tables landscape and
+/// keeping numbers whole inside `#box[...]`.
+fn emit_typst_table(spec: &TypstTableSpec<'_>) -> String {
+    if spec.columns == 0 {
+        return String::new();
+    }
+    let size = if spec.columns >= SMALL_TABLE_COLUMNS {
+        "8pt"
+    } else {
+        "9pt"
+    };
+    // Typst refuses to configure a page inside a container, so a wide
+    // table inside a list item, quote or failed-guard callout stays portrait.
+    let landscape = spec.columns >= LANDSCAPE_TABLE_COLUMNS && spec.at_top_level;
+
+    let mut t = String::new();
+    if landscape {
+        t.push_str("#page(flipped: true)[\n");
+    }
+    let below = if spec.caption.is_some() {
+        "0.45em"
+    } else {
+        "1.4em"
+    };
+    // The table breaks across pages, and `table.header` repeats its header
+    // on each.
+    t.push_str(&format!(
+        "#block(above: 1.2em, below: {below})[#set text(size: {size})\n#table(\n  columns: {},\n  align: ({}),\n  stroke: (x, y) => (bottom: if y == 0 {{ 0.7pt + rgb(\"#5f6870\") }} else {{ 0.4pt + rgb(\"#dde0e3\") }}),\n  inset: (x: 5pt, y: 3.5pt),\n",
+        spec.columns,
+        spec.alignments.join(", ")
+    ));
+    let header_cells: Vec<String> = (0..spec.columns)
+        .map(|c| match spec.header.get(c) {
+            Some(markup) => format!("[#text(weight: \"semibold\")[{markup}]]"),
+            None => "[]".to_string(),
+        })
+        .collect();
+    t.push_str(&format!("  table.header({}),\n", header_cells.join(", ")));
+
+    for row in spec.rows {
+        let cells: Vec<String> = (0..spec.columns)
+            .map(|c| {
+                let Some(cell) = row.get(c) else {
+                    return "[]".to_string();
+                };
+                // A number is boxed so it never wraps; a number in a column
+                // of words is right-aligned on its own.
+                if cell.is_numeric {
+                    let boxed = format!("#box[{}]", cell.markup);
+                    if spec.alignments[c] == "left" {
+                        format!("table.cell(align: right)[{boxed}]")
+                    } else {
+                        format!("[{boxed}]")
+                    }
+                } else {
+                    format!("[{}]", cell.markup)
+                }
+            })
+            .collect();
+        t.push_str(&format!("  {},\n", cells.join(", ")));
+    }
+    t.push_str(")];\n");
+    if let Some(caption) = spec.caption {
+        t.push_str(&format!(
+            "#block(above: 0pt, below: 1.4em)[#text(size: 8.5pt, fill: rgb(\"#6b737b\"), weight: \"medium\")[{}]];\n",
+            escape_markup(caption, None)
+        ));
+    }
+    if landscape {
+        t.push_str("];\n");
+    }
+    t.push('\n');
+    t
+}
+
+/// Emit `#bf-chart` for `charts[index]`, overriding its caption when
+/// `caption_override` is non-blank.
+fn format_chart(index: usize, chart: &ChartImage, caption_override: Option<&str>) -> String {
+    let caption = caption_override
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or(&chart.title);
+    let ratio = f64::from(chart.height_px) / f64::from(chart.width_px.max(1));
+    let note = chart.note.as_deref().map_or_else(
+        || "none".to_string(),
+        |note| format!("[{}]", escape_markup(note, None)),
+    );
+    format!(
+        "#v(1.4em, weak: true)\n#bf-chart([{}], {note}, {}, {ratio:.6});\n\n",
+        escape_markup(caption, None),
+        string_literal(&crate::chart_file(index)),
+    )
+}
+
 /// One table cell: its markup and its plain text.
 struct Cell {
     markup: String,
@@ -389,8 +500,11 @@ struct Writer<'c> {
     charts: &'c [ChartImage],
     notice: Option<String>,
     section: Section,
+    /// Whether legacy `## Charts` and `## Run` sections are interpreted.
+    legacy_sections: bool,
     /// Whether this writer's markup goes inside a container of another's: a
-    /// table cell or a list item. A page cannot be configured there.
+    /// table cell, a list item or a failed-guard callout. A page cannot be
+    /// configured there.
     contained: bool,
     /// The lists, items and quotes open in this writer.
     depth: usize,
@@ -407,6 +521,7 @@ impl Writer<'_> {
             charts: self.charts,
             notice: None,
             section: self.section,
+            legacy_sections: self.legacy_sections,
             contained: true,
             depth: 0,
             links: Vec::new(),
@@ -427,12 +542,12 @@ impl Writer<'_> {
 
     fn write(&mut self, events: &[Event], top_level: bool) {
         // A report with no Charts section still says the tables changed, first.
-        if top_level && !has_charts_heading(events) {
+        if top_level && self.legacy_sections && !has_charts_heading(events) {
             self.write_notice();
         }
         let mut i = 0;
         while i < events.len() {
-            if top_level {
+            if top_level && self.legacy_sections {
                 if let Some((level, text)) = heading_at(events, i) {
                     if level <= HeadingLevel::H2 {
                         self.section = match (level, text.as_str()) {
@@ -447,7 +562,9 @@ impl Writer<'_> {
                 }
             }
             match &events[i] {
-                Event::Start(Tag::List(first)) if self.section == Section::Charts => {
+                Event::Start(Tag::List(first))
+                    if self.legacy_sections && self.section == Section::Charts =>
+                {
                     let end = matching_end(events, i);
                     self.write_chart_list(&events[i..=end], *first);
                     i = end + 1;
@@ -526,7 +643,7 @@ impl Writer<'_> {
 
     /// Code: in the Run section an id, set small; elsewhere inline code.
     fn write_code(&mut self, code: &str) {
-        let call = if self.section == Section::Run {
+        let call = if self.legacy_sections && self.section == Section::Run {
             "bf-id"
         } else {
             "raw"
@@ -608,7 +725,9 @@ impl Writer<'_> {
                     _ => {}
                 }
             }
-            Event::Text(t) if self.section == Section::Run => self.write_run_text(t),
+            Event::Text(t) if self.legacy_sections && self.section == Section::Run => {
+                self.write_run_text(t)
+            }
             Event::Text(t) => self.push_text(t),
             // A comment is a note to the file's reader, and a block of HTML
             // such as `<details>` has nothing to draw in a PDF: both are left
@@ -667,17 +786,8 @@ impl Writer<'_> {
     /// caption, any note under it, and the picture, in a block that does not
     /// break.
     fn write_chart(&mut self, index: usize) {
-        let chart = &self.charts[index];
-        let ratio = f64::from(chart.height_px) / f64::from(chart.width_px.max(1));
-        let note = chart.note.as_deref().map_or_else(
-            || "none".to_string(),
-            |note| format!("[{}]", escape_markup(note, None)),
-        );
-        self.out.push_str(&format!(
-            "#v(1.4em, weak: true)\n#bf-chart([{}], {note}, {}, {ratio:.6});\n\n",
-            escape_markup(&chart.title, None),
-            string_literal(&crate::chart_file(index)),
-        ));
+        self.out
+            .push_str(&format_chart(index, &self.charts[index], None));
     }
 
     fn write_table(&mut self, table: &[Event], alignments: &[Alignment]) {
@@ -731,60 +841,31 @@ impl Writer<'_> {
                 _ => "left",
             })
             .collect();
-        let size = if columns >= SMALL_TABLE_COLUMNS {
-            "8pt"
-        } else {
-            "9pt"
-        };
-        // Typst refuses to configure a page inside a container, so a wide
-        // table in a list item or a quote stays on the portrait page.
-        let landscape = columns >= LANDSCAPE_TABLE_COLUMNS && self.at_top_level();
-
-        let mut t = String::new();
-        if landscape {
-            t.push_str("#page(flipped: true)[\n");
-        }
-        // The table breaks across pages, and `table.header` repeats its header
-        // on each.
-        t.push_str(&format!(
-            "#block(above: 1.2em, below: 1.4em)[#set text(size: {size})\n#table(\n  columns: {columns},\n  align: ({}),\n  stroke: (x, y) => (bottom: if y == 0 {{ 0.7pt + rgb(\"#5f6870\") }} else {{ 0.4pt + rgb(\"#dde0e3\") }}),\n  inset: (x: 5pt, y: 3.5pt),\n",
-            align.join(", ")
-        ));
-        for (r, row) in rows.iter().enumerate() {
-            let cells: Vec<String> = (0..columns)
-                .map(|c| {
-                    let Some(cell) = row.get(c) else {
-                        return "[]".to_string();
-                    };
-                    if r == 0 {
-                        return format!("[#text(weight: \"semibold\")[{}]]", cell.markup);
-                    }
-                    // A number is boxed so it never wraps; a number in a column
-                    // of words is right-aligned on its own.
-                    if is_numeric(&cell.text) {
-                        let boxed = format!("#box[{}]", cell.markup);
-                        if align[c] == "left" {
-                            format!("table.cell(align: right)[{boxed}]")
-                        } else {
-                            format!("[{boxed}]")
-                        }
-                    } else {
-                        format!("[{}]", cell.markup)
-                    }
-                })
-                .collect();
-            if r == 0 {
-                t.push_str(&format!("  table.header({}),\n", cells.join(", ")));
-            } else {
-                t.push_str(&format!("  {},\n", cells.join(", ")));
-            }
-        }
-        t.push_str(")];\n");
-        if landscape {
-            t.push_str("];\n");
-        }
-        t.push('\n');
-        self.out.push_str(&t);
+        let header: Vec<String> = rows
+            .first()
+            .map(|row| row.iter().map(|cell| cell.markup.clone()).collect())
+            .unwrap_or_default();
+        let body_rows: Vec<Vec<TableCell>> = rows
+            .iter()
+            .skip(1)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| TableCell {
+                        markup: cell.markup.clone(),
+                        is_numeric: is_numeric(&cell.text),
+                    })
+                    .collect()
+            })
+            .collect();
+        let emitted = emit_typst_table(&TypstTableSpec {
+            columns,
+            alignments: &align,
+            header: &header,
+            rows: &body_rows,
+            at_top_level: self.at_top_level(),
+            caption: None,
+        });
+        self.out.push_str(&emitted);
     }
 }
 
@@ -797,12 +878,229 @@ pub(crate) fn body(markdown: &str, charts: &[ChartImage], notice: Option<&str>) 
         charts,
         notice: notice.map(str::to_string),
         section: Section::Other,
+        legacy_sections: true,
         contained: false,
         depth: 0,
         links: Vec::new(),
     };
     writer.write(&events(markdown), true);
     writer.out
+}
+
+/// Bound-report Markdown fragment to Typst markup, with legacy `## Charts` and
+/// `## Run` parsing disabled.
+fn bound_markdown(markdown: &str, in_container: bool) -> String {
+    let mut writer = Writer {
+        out: String::new(),
+        charts: &[],
+        notice: None,
+        section: Section::Other,
+        legacy_sections: false,
+        contained: in_container,
+        depth: 0,
+        links: Vec::new(),
+    };
+    writer.write(&events(markdown), true);
+    writer.out
+}
+
+/// Render a bound table using the shared Typst table layout rules.
+fn render_bound_table(table: &BoundTable, at_top_level: bool) -> String {
+    let columns = table
+        .columns
+        .len()
+        .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
+    if columns == 0 {
+        return String::new();
+    }
+    let alignments: Vec<&'static str> = (0..columns)
+        .map(|c| {
+            if table.numeric_columns.get(c).copied().unwrap_or(false) {
+                "right"
+            } else {
+                "left"
+            }
+        })
+        .collect();
+    let header: Vec<String> = table
+        .columns
+        .iter()
+        .map(|col| escape_markup(col, None))
+        .collect();
+    let body_rows: Vec<Vec<TableCell>> = table
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| TableCell {
+                    markup: escape_markup(cell, None),
+                    is_numeric: is_numeric(cell),
+                })
+                .collect()
+        })
+        .collect();
+    let caption = table.truncated.then(|| {
+        format!(
+            "Showing first {} of {} rows from {}.",
+            table.rows.len(),
+            table.total_rows,
+            table.name
+        )
+    });
+    emit_typst_table(&TypstTableSpec {
+        columns,
+        alignments: &alignments,
+        header: &header,
+        rows: &body_rows,
+        at_top_level,
+        caption: caption.as_deref(),
+    })
+}
+
+fn format_guard_notice(notice: &GuardNotice) -> String {
+    let detail = if notice.not_run {
+        "(not run)".to_string()
+    } else if let Some(rows) = notice.rows_returned {
+        if rows == 1 {
+            "(1 row)".to_string()
+        } else {
+            format!("({rows} rows)")
+        }
+    } else {
+        "(failed)".to_string()
+    };
+    let line = if notice.risk.trim().is_empty() {
+        format!("Premise failed \u{00b7} {} {detail}", notice.name)
+    } else {
+        format!(
+            "Premise failed \u{00b7} {} {detail}: {}",
+            notice.name, notice.risk
+        )
+    };
+    escape_markup(&line, None)
+}
+
+fn format_guard_header(failed: &[GuardNotice]) -> String {
+    failed
+        .iter()
+        .map(format_guard_notice)
+        .collect::<Vec<_>>()
+        .join("#linebreak();\n")
+}
+
+/// Render a sequence of resolved bound-report segments to Typst markup.
+pub(crate) fn render_segments(
+    segments: &[ReportSegment],
+    charts: &[ChartImage],
+    in_container: bool,
+) -> String {
+    let mut out = String::new();
+    for segment in segments {
+        match segment {
+            ReportSegment::Markdown(md) => {
+                out.push_str(&bound_markdown(md, in_container));
+            }
+            ReportSegment::Table(table) => {
+                out.push_str(&render_bound_table(table, !in_container));
+            }
+            ReportSegment::Chart { path, caption } => {
+                if let Some(index) = charts.iter().position(|c| c.path == *path) {
+                    out.push_str(&format_chart(index, &charts[index], Some(caption.as_str())));
+                } else {
+                    let label = if caption.trim().is_empty() {
+                        path.as_str()
+                    } else {
+                        caption.as_str()
+                    };
+                    out.push_str(&escape_markup(label, None));
+                    out.push_str("\n\n");
+                }
+            }
+            ReportSegment::Guarded { failed, children } => {
+                if failed.is_empty() {
+                    out.push_str(&render_segments(children, charts, in_container));
+                } else {
+                    let header = format_guard_header(failed);
+                    let body = render_segments(children, charts, true);
+                    let body = body.trim_end_matches('\n');
+                    out.push_str(&format!("#bf-guard-failed([{header}], [{body}]);\n\n"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Render the top-of-page-1 banner inside `#bf-notice`.
+pub(crate) fn render_banner(banner: &str) -> String {
+    let lines: Vec<String> = banner
+        .trim()
+        .lines()
+        .map(|line| escape_markup(line, None))
+        .collect();
+    let body = lines.join("#linebreak();\n");
+    format!("#bf-notice[{body}];\n\n")
+}
+
+/// Render the `## How this was derived` and `## Run` appendix sections from `prov`.
+pub(crate) fn render_provenance(prov: &Provenance) -> String {
+    let mut out = String::new();
+    out.push_str("#heading(level: 2)[How this was derived];\n\n");
+    if prov.steps.is_empty() {
+        out.push_str("No steps recorded.\n\n");
+    } else {
+        out.push_str("#list(\n");
+        for step in &prov.steps {
+            let mut item = format!(
+                "#text(weight: \"semibold\")[{}]; ({})",
+                escape_markup(&step.name, None),
+                escape_markup(&step.state, None),
+            );
+            if let Some(desc) = step.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                item.push_str(": ");
+                item.push_str(&escape_markup(desc, None));
+            }
+            if !step.made.is_empty() {
+                let made: Vec<String> = step.made.iter().map(|m| escape_markup(m, None)).collect();
+                item.push_str(&format!(" (made: {})", made.join(", ")));
+            }
+            out.push_str(&format!("[{item}],\n"));
+        }
+        out.push_str(");\n\n");
+    }
+
+    out.push_str("#heading(level: 2)[Run];\n\n");
+    out.push_str("#list(\n");
+    out.push_str(&format!(
+        "[Run: #bf-id({});],\n",
+        string_literal(&prov.run_id)
+    ));
+    if let Some(finished) = prov.finished.as_deref().filter(|f| !f.trim().is_empty()) {
+        out.push_str(&format!("[Finished: {}],\n", escape_markup(finished, None)));
+    }
+    out.push_str(&format!(
+        "[Outcome: {}],\n",
+        escape_markup(&prov.outcome, None)
+    ));
+    if !prov.assets.is_empty() {
+        out.push_str("[Assets, by content hash:\n#list(\n");
+        for asset in &prov.assets {
+            match asset.hash.as_deref().filter(|h| !h.trim().is_empty()) {
+                Some(hash) => out.push_str(&format!(
+                    "[#bf-id({});: #bf-id({});],\n",
+                    string_literal(&asset.id),
+                    string_literal(hash)
+                )),
+                None => out.push_str(&format!(
+                    "[#bf-id({});: not measured],\n",
+                    string_literal(&asset.id)
+                )),
+            }
+        }
+        out.push_str(");],\n");
+    }
+    out.push_str(");\n\n");
+    out
 }
 
 /// `text` escaped for markup with nothing before it.
