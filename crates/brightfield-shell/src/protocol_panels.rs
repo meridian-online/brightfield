@@ -727,7 +727,7 @@ pub(crate) fn load_shipped_in(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReportChartSource<'a> {
     /// Validate with `arc::spec::check_chart` and snapshot tables from the Protocol's DuckDB
-    /// database (never used in confined mode).
+    /// database for unconfined reports.
     Database(&'a Path),
     /// Confined mode: copy shipped Parquet files strictly from `.results/` inside the Protocol
     /// folder and compose with DuckDB confined to that snapshot.
