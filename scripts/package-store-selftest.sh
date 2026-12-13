@@ -28,15 +28,18 @@
 #     into FineType's command line;
 #   - Info.plist names the Store edition's identifier,
 #     online.meridian.brightfield, not the full edition's;
-#   - Info.plist answers App Store Connect's encryption question, and its
-#     LSMinimumSystemVersion is no lower than any binary in the bundle needs,
-#     and at least 12.0 when no binary carries an Intel slice;
+#   - Info.plist answers App Store Connect's encryption question, declares
+#     LSApplicationCategoryType as public.app-category.productivity to match
+#     the Store listing's Primary Category, and its LSMinimumSystemVersion is
+#     no lower than any binary in the bundle needs, and at least 12.0 when no
+#     binary carries an Intel slice;
 #   - codesign --verify --strict --deep passes on the app.
 #
 # Then it shows the checks can fail: a copy of the bundle with one helper
 # re-signed with the app's entitlements, a copy carrying an extension file, a
-# copy whose GEOS notice is gone, a copy declaring macOS 11.0, and a copy
-# carrying the full edition's identifier, are each refused.
+# copy whose GEOS notice is gone, a copy declaring macOS 11.0, a copy carrying
+# the full edition's identifier, and a copy declaring the wrong category are
+# each refused.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -178,6 +181,11 @@ check() {
     ok "Info.plist sets ITSAppUsesNonExemptEncryption to false"
   else bad "Info.plist does not set ITSAppUsesNonExemptEncryption to false"; fi
 
+  got="$(plutil -extract LSApplicationCategoryType raw "$app/Contents/Info.plist" 2>/dev/null)"
+  if [ "$got" = public.app-category.productivity ]; then
+    ok "Info.plist's LSApplicationCategoryType is public.app-category.productivity"
+  else bad "Info.plist's LSApplicationCategoryType is '${got}', not public.app-category.productivity"; fi
+
   # App Store Connect refuses an Apple-silicon-only Mac app that declares a
   # floor below macOS 12.0, and a binary that needs a later macOS than the
   # bundle declares would be launched where it cannot run.
@@ -248,6 +256,14 @@ refused="$(check "$SCRATCH/full-id.app")"
 if grep -q "^FAIL Info.plist's CFBundleIdentifier" <<<"$refused"; then
   echo "ok   refused"
 else echo "FAIL a bundle carrying the full edition's identifier passed"; status=1; fi
+
+echo "== the checks refuse a bundle declaring the wrong app category"
+cp -R "$APP" "$SCRATCH/wrong-category.app"
+plutil -replace LSApplicationCategoryType -string public.app-category.developer-tools "$SCRATCH/wrong-category.app/Contents/Info.plist"
+refused="$(check "$SCRATCH/wrong-category.app")"
+if grep -q "^FAIL Info.plist's LSApplicationCategoryType" <<<"$refused"; then
+  echo "ok   refused"
+else echo "FAIL a bundle declaring the wrong app category passed"; status=1; fi
 
 if [ "$status" -eq 0 ]; then echo "package-store-selftest: all checks passed"
 else echo "package-store-selftest: FAILED" >&2; fi

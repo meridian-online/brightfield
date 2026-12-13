@@ -255,7 +255,8 @@ plist -replace LSMinimumSystemVersion -string "$MINOS"
 # App Store Connect asks every upload these two. The app uses only the
 # encryption the OS provides (HTTPS through DuckDB's httpfs), which is exempt.
 plist -replace ITSAppUsesNonExemptEncryption -bool NO
-plist -replace LSApplicationCategoryType -string public.app-category.developer-tools
+# Matches the Primary Category (Productivity) in App Store Connect.
+plist -replace LSApplicationCategoryType -string public.app-category.productivity
 plutil -lint "$APP/Contents/Info.plist"
 
 echo "== sign: inside out ($([ -n "$signed" ] && echo "for the Store" || echo ad-hoc))"
