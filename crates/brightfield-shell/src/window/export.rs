@@ -821,8 +821,8 @@ impl MeridianApp {
         true
     }
 
-    /// Resolve the bound report off the UI thread, writing the PDF directly when all narrative
-    /// guards pass or returning [`Overlay::ExportReportConfirm`] state when confirmation is needed.
+    /// Resolve the bound report off the UI thread, writing the PDF directly when its narrative
+    /// guards pass or opening [`Overlay::ExportReportConfirm`] when confirmation is needed.
     pub(super) fn start_report_pdf_prepare_job(
         &mut self,
         ctx: &egui::Context,
