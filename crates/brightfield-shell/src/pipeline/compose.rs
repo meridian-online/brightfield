@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use arrow::record_batch::RecordBatch;
-use brightfield_conformance::LoadDiagnostics;
+use brightfield_conformance::{CheckRule, Diagnostic, LoadDiagnostics};
 use brightfield_engine::error::EngineError;
 use brightfield_engine::facts::MarkFacts;
 use brightfield_engine::{assemble_batches, Session};
@@ -15,15 +15,17 @@ use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{ChartLayout, Margins};
-use brightfield_render::mark::{default_renderers_scaled, find_renderer, MarkRenderer};
+use brightfield_render::mark::{
+    default_renderers_scaled, find_renderer, zero_baseline_channel_for, MarkRenderer,
+};
 use brightfield_render::past_ends::{
     mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
 };
 use brightfield_render::sample_notice::{sample_band_margins, SampleFact};
 use brightfield_render::sample_policy;
 use brightfield_render::scale::{
-    written_domain_applies, written_ends_apply, ColourOverride, ColourScale, Scale, ScaleSet,
-    SequentialScheme,
+    is_harbour_palette, is_own_diverging_range, written_domain_applies, written_ends_apply,
+    ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
@@ -40,12 +42,12 @@ use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, plot_label,
     read_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot,
-    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
-    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
-    resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins,
-    resolve_plot_stack_offset, resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds,
-    AxisFormat, AxisReverse, DomainReading, DomainReadings, PlotAxis, Rect, StackOffset,
-    TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
+    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scheme_name,
+    resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets,
+    resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
+    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
+    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
@@ -275,6 +277,7 @@ pub(super) fn compose_from_results(
     // instructions the axis they meet does not act on
     // ([`inert_axis_instructions`]).
     let mut composed_warnings: Vec<ParseWarning> = Vec::new();
+    let mut composed_checks: Vec<Diagnostic> = Vec::new();
     for (i, result) in results.into_iter().enumerate() {
         // Assemble EVERY materialised chunk into the one batch this mark draws,
         // not just the first ~2048-row chunk. A row-per-mark chart wider than one
@@ -957,37 +960,47 @@ pub(super) fn compose_from_results(
             drop(refs);
             drop(chart_data);
 
-            for warning in plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| {
-                    // A key given through a `$param` that holds a value its judge
-                    // refuses is named as the same value written in the file is;
-                    // the parser could not, having no value to judge.
-                    let mut found = param_held_axis_warnings(node, &spec.params);
-                    found.extend(param_held_colour_warnings(node, &spec.params));
-                    found.extend(repeated_colours(&scales, &colour_override));
-                    found.extend(blank_layers.iter().cloned());
-                    found.extend(crossed_tick_formats(node, spec, &tick_formats, &scales));
-                    found.extend(inert_axis_instructions(
-                        &plot_label(&plot.path, node),
+            if let Some((_, node)) = plot_nodes.iter().find(|(p, _)| *p == plot.path) {
+                let label = plot_label(&plot.path, node);
+                // A key given through a `$param` that holds a value its judge
+                // refuses is named as the same value written in the file is;
+                // the parser could not, having no value to judge.
+                let mut found = param_held_axis_warnings(node, &spec.params);
+                found.extend(param_held_colour_warnings(node, &spec.params));
+                found.extend(repeated_colours(&scales, &colour_override));
+                found.extend(blank_layers.iter().cloned());
+                found.extend(crossed_tick_formats(node, spec, &tick_formats, &scales));
+                found.extend(inert_axis_instructions(
+                    &label,
+                    node,
+                    spec,
+                    &PlotAxisSettings {
+                        ends: axis_ends,
+                        counts: tick_counts,
+                        formats: &tick_formats,
+                        reverse: axis_reverse,
+                        written: &written_ends,
+                    },
+                    &scales,
+                ));
+                for warning in found {
+                    if !composed_warnings.contains(&warning) {
+                        composed_warnings.push(warning);
+                    }
+                }
+                for check in zero_baseline_checks(&label, &plot_marks, &written_ends, &scales)
+                    .into_iter()
+                    .chain(red_green_palette_checks(
+                        &label,
                         node,
                         spec,
-                        &PlotAxisSettings {
-                            ends: axis_ends,
-                            counts: tick_counts,
-                            formats: &tick_formats,
-                            reverse: axis_reverse,
-                            written: &written_ends,
-                        },
+                        &colour_override,
                         &scales,
-                    ));
-                    found
-                })
-                .unwrap_or_default()
-            {
-                if !composed_warnings.contains(&warning) {
-                    composed_warnings.push(warning);
+                    ))
+                {
+                    if !composed_checks.contains(&check) {
+                        composed_checks.push(check);
+                    }
                 }
             }
 
@@ -1203,7 +1216,10 @@ pub(super) fn compose_from_results(
         // the spec alone would silently lose the parse warnings. What is set here
         // is what this composition found itself, which `with_diagnostics` keeps
         // when the load's are put beside it (`a_repaint_says_a_crossed_format_once`).
-        diagnostics: LoadDiagnostics::from_composition(&composed_warnings),
+        diagnostics: LoadDiagnostics::from_composition_with_checks(
+            &composed_warnings,
+            composed_checks,
+        ),
         // Live-queried this very composition — no materialised run output is
         // being previewed, so no currency claim is made (or owed). A caller
         // previewing run output annotates with `with_run_state`, ingesting
@@ -1469,6 +1485,213 @@ fn inert_axis_instructions(
         });
     }
     out
+}
+
+/// Format an axis end for check copy: trim trailing `.0` on whole numbers.
+fn format_check_end(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Format an RGBA colour as `#rrggbb` when a written colour string is absent.
+fn rgba_hex(c: [f32; 4]) -> String {
+    let ch = |v: f32| -> u8 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        }
+    };
+    format!("#{:02x}{:02x}{:02x}", ch(c[0]), ch(c[1]), ch(c[2]))
+}
+
+/// Strong-evidence chart quality check: a zero-baseline mark (`barX`/`barY`,
+/// `areaX`/`areaY`, `rectX`/`rectY`) drawn with `log`/`symlog` or a fixed
+/// numeric domain omitting zero on its value axis.
+///
+/// Inspects only the resolved scale kind and spec-written `DomainReadings`, so
+/// pan and zoom gestures on a bar chart never raise this check.
+fn zero_baseline_checks(
+    plot: &str,
+    plot_marks: &[MarkKind],
+    written: &DomainReadings,
+    scales: &ScaleSet,
+) -> Vec<Diagnostic> {
+    if !axis_keys_apply(scales) {
+        return Vec::new();
+    }
+    let checks_x = plot_marks
+        .iter()
+        .any(|&kind| zero_baseline_channel_for(kind) == Some(Channel::X));
+    let checks_y = plot_marks
+        .iter()
+        .any(|&kind| zero_baseline_channel_for(kind) == Some(Channel::Y));
+    let mut out = Vec::new();
+    for (channel, scale_key, applies) in [
+        (Channel::X, "xScale", checks_x),
+        (Channel::Y, "yScale", checks_y),
+    ] {
+        if !applies {
+            continue;
+        }
+        let Some(scale) = scales.get(channel) else {
+            continue;
+        };
+        match scale {
+            Scale::Log { .. } | Scale::Symlog { .. } => {
+                let word = match scale {
+                    Scale::Log { .. } => "log",
+                    Scale::Symlog { .. } => "symlog",
+                    _ => unreachable!(),
+                };
+                out.push(Diagnostic::check(
+                    CheckRule::ZeroBaseline,
+                    "plot",
+                    scale_key,
+                    format!(
+                        "{plot} uses a {word} scale on its value axis, which has no zero baseline"
+                    ),
+                ));
+            }
+            _ => {
+                if let reading @ DomainReading::Ends { key, lo, hi } =
+                    written.axis(plot_axis(channel))
+                {
+                    if written_domain_applies(reading, scale) && written_ends_apply(scale) {
+                        let (min, max) = (lo.min(*hi), lo.max(*hi));
+                        if min > 0.0 || max < 0.0 {
+                            out.push(Diagnostic::check(
+                                CheckRule::ZeroBaseline,
+                                "plot",
+                                *key,
+                                format!(
+                                    "{plot} fixes its value axis to [{}, {}], which leaves out zero",
+                                    format_check_end(*lo),
+                                    format_check_end(*hi),
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Strong-evidence chart quality check: an analyst-supplied `colorRange` that
+/// fails Machado 2009 protan/deutan colour-vision simulation below
+/// [`meridian_design::validate::CVD_TARGET`].
+///
+/// Exempts plots with no custom `colorRange`, Brightfield's Harbour categorical
+/// palette (light or dark), and Brightfield's own blue-red diverging pair.
+/// Categorical (`Scale::Colour`) and stepped (`Scale::Quantized`) scales test
+/// every adjacent pair plus every pair among the first four colours (matching
+/// the house palette gate); continuous and diverging ramps test their outer
+/// endpoints so smooth multi-stop ramps never false-alarm. Emits at most one
+/// finding per plot naming the worst failing pair.
+fn red_green_palette_checks(
+    plot: &str,
+    node: &PlotNode,
+    spec: &Spec,
+    colour_override: &ColourOverride,
+    scales: &ScaleSet,
+) -> Vec<Diagnostic> {
+    let Some(range) = colour_override.range.as_deref() else {
+        return Vec::new();
+    };
+    if range.len() < 2 || is_harbour_palette(range) || is_own_diverging_range(range) {
+        return Vec::new();
+    }
+
+    // Match the exact channels and scale kinds where `apply_colour_override`
+    // actually draws `colour_override.range`: Fill first, falling back to Stroke.
+    let mut discrete: Option<bool> = None;
+    for ch in [Channel::Fill, Channel::Stroke] {
+        let Some(scale) = scales.get(ch) else {
+            continue;
+        };
+        let ignored_ramp = colour_override.categorical_only && ch == Channel::Fill;
+        match scale {
+            Scale::Colour { .. } => {
+                discrete = Some(true);
+                break;
+            }
+            Scale::Quantized { .. } if !ignored_ramp => {
+                discrete = Some(true);
+                break;
+            }
+            Scale::Sequential { .. }
+            | Scale::LogSequential { .. }
+            | Scale::Diverging { .. }
+            | Scale::Quantile { .. }
+                if !ignored_ramp =>
+            {
+                discrete = Some(false);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(is_discrete) = discrete else {
+        return Vec::new();
+    };
+
+    let rgbas: Vec<meridian_design::Rgba> = range
+        .iter()
+        .map(|c| meridian_design::Rgba::new(c[0], c[1], c[2], c[3]))
+        .collect();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    if is_discrete {
+        for i in 0..rgbas.len() - 1 {
+            pairs.push((i, i + 1));
+        }
+        let first_four = rgbas.len().min(4);
+        for i in 0..first_four {
+            for j in i + 1..first_four {
+                if !pairs.contains(&(i, j)) {
+                    pairs.push((i, j));
+                }
+            }
+        }
+    } else {
+        pairs.push((0, rgbas.len() - 1));
+    }
+
+    let mut worst: Option<(usize, usize, f64)> = None;
+    for (i, j) in pairs {
+        let d = meridian_design::validate::delta_e_cvd(rgbas[i], rgbas[j]);
+        if d < meridian_design::validate::CVD_TARGET && worst.is_none_or(|(_, _, prev)| d < prev) {
+            worst = Some((i, j, d));
+        }
+    }
+    let Some((i, j, d)) = worst else {
+        return Vec::new();
+    };
+
+    let names = resolve_colour_range(node, &spec.params);
+    let label_at = |idx: usize| -> String {
+        names
+            .as_ref()
+            .and_then(|ns| ns.get(idx))
+            .map(|s| (*s).to_string())
+            .unwrap_or_else(|| rgba_hex(range[idx]))
+    };
+    vec![Diagnostic::check(
+        CheckRule::RedGreenPalette,
+        "plot",
+        "colorRange",
+        format!(
+            "{plot} has colours {} ({}) and {} ({}) too close under red-green vision (ΔE {d:.1} < {:.0})",
+            i + 1,
+            label_at(i),
+            j + 1,
+            label_at(j),
+            meridian_design::validate::CVD_TARGET,
+        ),
+    )]
 }
 
 #[cfg(test)]

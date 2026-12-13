@@ -3,12 +3,13 @@
 use brightfield_engine::ColumnMoments;
 use brightfield_render::axis::{axis_kind, tick_count_applies, top_tick_text, AxisKind};
 use brightfield_render::channel::Channel;
+use brightfield_render::mark::zero_baseline_channel_for;
 use brightfield_render::past_ends::{grouped as grouped_count, EndCounts, PastEnds};
 use brightfield_render::scale::{log_ends_refused, Scale, ScaleSet, SequentialScheme};
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_reverse_applies,
 };
-use brightfield_spec::ast::{ParamNode, PlotNode, Spec, SpecValue};
+use brightfield_spec::ast::{Component, ParamNode, PlotNode, Spec, SpecValue};
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
     colour_domain, read_colour_scale, read_domains_in, read_plot_scales_in, read_tick_format,
@@ -611,6 +612,11 @@ pub fn ticks_count(text: &str) -> Result<usize, String> {
 /// The foot's sentence for the scale row.
 const SCALE_SAYS: &str = "How values are spaced along the axis, which auto draws linear.";
 
+/// The foot's sentence for the scale row on a zero-baseline value axis
+/// (`barX`/`barY`, `areaX`/`areaY`, `rectX`/`rectY`), which leaves `log` and
+/// `symlog` off the builder's picker.
+const SCALE_SAYS_ZERO_BASELINE: &str = "Linear only on a value axis that baselines at zero.";
+
 /// The foot's sentence for the scale row of an axis of names, which the chart
 /// draws as a band scale.
 const SCALE_SAYS_BAND: &str =
@@ -914,6 +920,10 @@ impl SettingRow {
                 SCALE_ROW if self.colour.is_some() => {
                     COLOUR_SCALE_STEPS.contains(&self.value.as_str())
                 }
+                SCALE_ROW if self.linear_only_scale => {
+                    (SCALE_STEPS.contains(&self.value.as_str()) && self.value != SCALE_STEPS[0])
+                        || self.drawn_instead.is_some()
+                }
                 SCALE_ROW => {
                     SCALE_STEPS.contains(&self.value.as_str()) || self.drawn_instead.is_some()
                 }
@@ -1004,6 +1014,13 @@ impl SettingRow {
                 },
                 _ => ColourScaleWrite::Linear,
             }));
+        }
+        if self.name == SCALE_ROW && self.linear_only_scale {
+            // On a zero-baseline value axis, only linear is offered; when a
+            // hand-written file sets log, symlog, or an undrawn scale, stepping
+            // either way returns it to linear.
+            return (by != 0 && self.value != SCALE_STEPS[0])
+                .then(|| SettingValue::Word(SCALE_STEPS[0].to_string()));
         }
         if self.name == SCALE_ROW && self.drawn_instead.is_some() {
             // A name this build cannot draw stands before the first step: `l`
@@ -1140,6 +1157,11 @@ pub struct SettingRow {
     /// mark, and the foot says what is drawn instead. `None` where the chart
     /// draws what the row reads.
     pub drawn_instead: Option<&'static str>,
+    /// True on the scale row of a zero-baseline mark's value axis (`barY`,
+    /// `barX`, `areaY`, `areaX`, `rectY`, `rectX`), leaving `log` and `symlog`
+    /// off the picker while still allowing a hand-written non-linear scale to
+    /// step back to `linear`.
+    pub linear_only_scale: bool,
 }
 
 /// What only colour's scale, pivot and steps rows know.
@@ -1295,24 +1317,26 @@ impl ChannelSettings {
         let scales = read_plot_scales_in(plot, &spec.params);
         let domains = read_domains_in(plot, &spec.params);
         Self {
-            x: axis_rows(
+            x: axis_rows(AxisRowInputs {
                 plot,
-                ShelfChannel::X,
-                &titles.x,
-                &scales.x,
-                &channels.x,
+                axis: ShelfChannel::X,
+                title: &titles.x,
+                reading: &scales.x,
+                binding: &channels.x,
                 drawn,
-                &domains.x,
-            ),
-            y: axis_rows(
+                domain: &domains.x,
+                marks,
+            }),
+            y: axis_rows(AxisRowInputs {
                 plot,
-                ShelfChannel::Y,
-                &titles.y,
-                &scales.y,
-                &channels.y,
+                axis: ShelfChannel::Y,
+                title: &titles.y,
+                reading: &scales.y,
+                binding: &channels.y,
                 drawn,
-                &domains.y,
-            ),
+                domain: &domains.y,
+                marks,
+            }),
             colour: colour_rows(
                 spec,
                 plot,
@@ -1453,6 +1477,7 @@ fn colour_rows(
         range: None,
         colour: None,
         drawn_instead: None,
+        linear_only_scale: false,
     };
     // A plot with nothing on colour has no scale, domain, pivot or steps to set:
     // those rows are muted with the reason, before any other they would give.
@@ -1687,17 +1712,31 @@ fn colour_rows(
     ]
 }
 
+/// Inputs for building one positional axis's settings rows.
+struct AxisRowInputs<'a> {
+    plot: &'a PlotNode,
+    axis: ShelfChannel,
+    title: &'a AxisTitle,
+    reading: &'a ScaleReading,
+    binding: &'a Binding,
+    drawn: &'a ScaleSet,
+    domain: &'a DomainReading,
+    marks: Option<&'a [MarkKind]>,
+}
+
 /// The rows of one axis: the head rows, title, scale, range and format, in that
 /// order, and the four found by name, ticks, grid, zero and reverse, behind them.
-fn axis_rows(
-    plot: &PlotNode,
-    axis: ShelfChannel,
-    title: &AxisTitle,
-    reading: &ScaleReading,
-    binding: &Binding,
-    drawn: &ScaleSet,
-    domain: &DomainReading,
-) -> Vec<SettingRow> {
+fn axis_rows(inputs: AxisRowInputs<'_>) -> Vec<SettingRow> {
+    let AxisRowInputs {
+        plot,
+        axis,
+        title,
+        reading,
+        binding,
+        drawn,
+        domain,
+        marks,
+    } = inputs;
     // brightfield's own title is the name of the column the axis holds.
     let derived = match binding {
         Binding::Column(name) => Some(name.as_str()),
@@ -1739,6 +1778,7 @@ fn axis_rows(
         range: None,
         colour: None,
         drawn_instead: None,
+        linear_only_scale: false,
     };
     // The scale the chart draws: band for names and time for dates, which are
     // brightfield's own choice and so leave the row unset, and otherwise the
@@ -1749,14 +1789,27 @@ fn axis_rows(
     } else {
         Channel::Y
     };
+    let zero_baseline = match marks {
+        Some(ms) => ms
+            .iter()
+            .any(|&kind| zero_baseline_channel_for(kind) == Some(channel)),
+        None => plot.items.iter().any(|item| {
+            matches!(
+                item,
+                Component::Mark(mark) if zero_baseline_channel_for(mark.kind) == Some(channel)
+            )
+        }),
+    };
     let (scale_value, scale_says) = match drawn.get(channel) {
         Some(named @ Scale::Band { .. }) if matches!(axis_kind(named), Some(AxisKind::Date)) => {
             (BAND_SCALE, SCALE_SAYS_BAND_DAYS)
         }
         Some(Scale::Band { .. }) => (BAND_SCALE, SCALE_SAYS_BAND),
         Some(Scale::Time { .. }) => (TIME_SCALE, SCALE_SAYS_TIME),
+        _ if zero_baseline => (scale.wire_name(), SCALE_SAYS_ZERO_BASELINE),
         _ => (scale.wire_name(), SCALE_SAYS),
     };
+    let linear_only_scale = zero_baseline && scale_value == scale.wire_name();
     // The range: the file's two ends, or the ends the axis was drawn over, which
     // an axis of names, an axis of dates and a map do not take.
     let scale_drawn = drawn.get(channel);
@@ -1819,6 +1872,7 @@ fn axis_rows(
         match reading.undrawn() {
             Some(name) if scale_value == scale.wire_name() => SettingRow {
                 drawn_instead: Some(scale_value),
+                linear_only_scale,
                 ..row(
                     SCALE_ROW,
                     name.to_string(),
@@ -1827,13 +1881,16 @@ fn axis_rows(
                     scale_says,
                 )
             },
-            _ => row(
-                SCALE_ROW,
-                scale_value.to_string(),
-                scale != ScaleType::Linear,
-                SettingKind::Enumerated,
-                scale_says,
-            ),
+            _ => SettingRow {
+                linear_only_scale,
+                ..row(
+                    SCALE_ROW,
+                    scale_value.to_string(),
+                    scale != ScaleType::Linear,
+                    SettingKind::Enumerated,
+                    scale_says,
+                )
+            },
         },
         range_row,
         SettingRow {
@@ -1922,6 +1979,7 @@ fn by_name_rows(plot: &PlotNode, axis: ShelfChannel, drawn: &ScaleSet) -> [Setti
         range: None,
         colour: None,
         drawn_instead: None,
+        linear_only_scale: false,
     };
     let grid_key = if x { "xGrid" } else { "yGrid" };
     let grid_from = (!plot.attributes.contains_key(grid_key)

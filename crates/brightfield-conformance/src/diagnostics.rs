@@ -23,6 +23,38 @@ use brightfield_spec::{ImplStatus, ParseWarning, Spec};
 
 use crate::support::{preflight, SupportReport};
 
+/// A strong-evidence chart-quality rule reported in its own analyst banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CheckRule {
+    /// A zero-baseline mark (bar, area, or value-form rect) drawn on a
+    /// `log`/`symlog` scale or a fixed numeric domain that omits zero.
+    ZeroBaseline,
+    /// An analyst-supplied `colorRange` whose colours fail Machado 2009 protan
+    /// or deutan distinguishability below the house CVD threshold.
+    RedGreenPalette,
+}
+
+impl CheckRule {
+    /// Short banner heading for this rule (fits on one line beside the dismiss
+    /// button).
+    #[must_use]
+    pub const fn heading(self) -> &'static str {
+        match self {
+            Self::ZeroBaseline => "Bars on an axis with no zero",
+            Self::RedGreenPalette => "Colours a red-green colour-blind reader cannot tell apart",
+        }
+    }
+
+    /// Stable notification ID suffix for this rule's banner.
+    #[must_use]
+    pub const fn id_suffix(self) -> &'static str {
+        match self {
+            Self::ZeroBaseline => "zero-baseline",
+            Self::RedGreenPalette => "red-green-palette",
+        }
+    }
+}
+
 /// How loudly one diagnostic speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DiagnosticSeverity {
@@ -32,6 +64,9 @@ pub enum DiagnosticSeverity {
     /// Something degraded, was ignored, or is suspect, but the spec still
     /// renders.
     Advisory,
+    /// The spec drew as written, and a strong-evidence chart-quality check
+    /// advises the analyst under this rule.
+    Check(CheckRule),
 }
 
 impl DiagnosticSeverity {
@@ -41,6 +76,7 @@ impl DiagnosticSeverity {
         match self {
             Self::Blocking => "blocking",
             Self::Advisory => "advisory",
+            Self::Check(_) => "check",
         }
     }
 }
@@ -48,7 +84,7 @@ impl DiagnosticSeverity {
 /// One thing a load has to tell the user, already worded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// Blocking or advisory.
+    /// Blocking, advisory, or chart-quality check.
     pub severity: DiagnosticSeverity,
     /// The Mosaic **wire name** this is about — `voronoi`, `nearest`,
     /// `symbol`, `barX`. The name as written in the spec, so a reader can
@@ -60,6 +96,24 @@ pub struct Diagnostic {
     pub surface: &'static str,
     /// The sentence to show.
     pub message: String,
+}
+
+impl Diagnostic {
+    /// Construct a chart-quality check finding under `rule`.
+    #[must_use]
+    pub fn check(
+        rule: CheckRule,
+        surface: &'static str,
+        wire_name: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity: DiagnosticSeverity::Check(rule),
+            wire_name: wire_name.into(),
+            surface,
+            message: message.into(),
+        }
+    }
 }
 
 impl fmt::Display for Diagnostic {
@@ -165,18 +219,34 @@ impl LoadDiagnostics {
     /// degraded, and none is a thing that did not draw.
     #[must_use]
     pub fn from_composition(warnings: &[ParseWarning]) -> Self {
+        Self::from_composition_with_checks(warnings, Vec::new())
+    }
+
+    /// [`Self::from_composition`] together with chart-quality check findings
+    /// produced during composition.
+    #[must_use]
+    pub fn from_composition_with_checks(
+        warnings: &[ParseWarning],
+        checks: Vec<Diagnostic>,
+    ) -> Self {
+        let mut diagnostics: Vec<Diagnostic> = warnings
+            .iter()
+            .map(|warning| Diagnostic {
+                severity: DiagnosticSeverity::Advisory,
+                wire_name: warning_wire_name(warning),
+                surface: warning_surface(warning),
+                message: warning.to_string(),
+            })
+            .collect();
+        for check in checks {
+            if !diagnostics.contains(&check) {
+                diagnostics.push(check);
+            }
+        }
         Self {
             source: None,
             support: SupportReport::default(),
-            diagnostics: warnings
-                .iter()
-                .map(|warning| Diagnostic {
-                    severity: DiagnosticSeverity::Advisory,
-                    wire_name: warning_wire_name(warning),
-                    surface: warning_surface(warning),
-                    message: warning.to_string(),
-                })
-                .collect(),
+            diagnostics,
         }
     }
 
@@ -216,6 +286,36 @@ impl LoadDiagnostics {
         self.of_severity(DiagnosticSeverity::Advisory)
     }
 
+    /// All chart-quality check diagnostics, in discovery order.
+    #[must_use]
+    pub fn checks(&self) -> Vec<&Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, DiagnosticSeverity::Check(_)))
+            .collect()
+    }
+
+    /// Every distinct [`CheckRule`] present in these diagnostics, in first-seen
+    /// order.
+    #[must_use]
+    pub fn check_rules(&self) -> Vec<CheckRule> {
+        let mut out: Vec<CheckRule> = Vec::new();
+        for d in &self.diagnostics {
+            if let DiagnosticSeverity::Check(rule) = d.severity {
+                if !out.contains(&rule) {
+                    out.push(rule);
+                }
+            }
+        }
+        out
+    }
+
+    /// The chart-quality check diagnostics for `rule`, in discovery order.
+    #[must_use]
+    pub fn checks_for(&self, rule: CheckRule) -> Vec<&Diagnostic> {
+        self.of_severity(DiagnosticSeverity::Check(rule))
+    }
+
     fn of_severity(&self, severity: DiagnosticSeverity) -> Vec<&Diagnostic> {
         self.diagnostics
             .iter()
@@ -248,14 +348,19 @@ impl LoadDiagnostics {
             .find(|m| m.contains(COLOURS_REPEAT_MARK))
     }
 
-    /// What a Protocol panel says about itself: each diagnostic's sentence, in
-    /// order, once. Two marks that set the same unread option word the same
-    /// sentence, and it is said once. The one list a panel tile shows above its
-    /// chart and a headless export prints on stderr, so the two never disagree.
+    /// What a Protocol panel says about itself: each blocking or advisory
+    /// diagnostic's sentence, in order, once. Two marks that set the same
+    /// unread option word the same sentence, and it is said once. Chart-quality
+    /// checks stay in the analyst's banner rather than panel chrome or export
+    /// stderr. The one list a panel tile shows above its chart and a headless
+    /// export prints on stderr, so the two never disagree.
     #[must_use]
     pub fn notes(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for d in &self.diagnostics {
+            if matches!(d.severity, DiagnosticSeverity::Check(_)) {
+                continue;
+            }
             if !out.contains(&d.message.as_str()) {
                 out.push(d.message.as_str());
             }
@@ -884,6 +989,51 @@ mod tests {
             found[0].message.contains("`avg`") && found[0].message.contains("`count` or `sum`"),
             "unexpected diagnostic message: {}",
             found[0].message
+        );
+    }
+
+    #[test]
+    fn check_diagnostics_stay_out_of_blocking_advisory_and_notes_and_group_by_rule() {
+        let zero_a = Diagnostic::check(
+            CheckRule::ZeroBaseline,
+            "plot",
+            "yScale",
+            "plot `root` uses a log scale on the value axis",
+        );
+        let palette = Diagnostic::check(
+            CheckRule::RedGreenPalette,
+            "plot",
+            "colorRange",
+            "plot `root` has colours 1 (#d62728) and 2 (#2ca02c) too close under red-green vision",
+        );
+        let zero_b = Diagnostic::check(
+            CheckRule::ZeroBaseline,
+            "plot",
+            "yDomain",
+            "plot `root/hconcat[1]` fixes the value axis to [10, 40], omitting zero",
+        );
+
+        let found = LoadDiagnostics::from_composition_with_checks(
+            &[],
+            vec![zero_a.clone(), palette.clone(), zero_b.clone(), zero_a],
+        );
+        assert!(found.blocking().is_empty());
+        assert!(found.advisory().is_empty());
+        assert!(found.notes().is_empty());
+        assert_eq!(found.checks().len(), 3);
+        assert_eq!(
+            found.check_rules(),
+            vec![CheckRule::ZeroBaseline, CheckRule::RedGreenPalette]
+        );
+        assert_eq!(found.checks_for(CheckRule::ZeroBaseline).len(), 2);
+        assert_eq!(found.checks_for(CheckRule::RedGreenPalette).len(), 1);
+        assert_eq!(
+            found.checks_for(CheckRule::ZeroBaseline)[0].to_string(),
+            "plot `yScale`: plot `root` uses a log scale on the value axis"
+        );
+        assert_eq!(
+            DiagnosticSeverity::Check(CheckRule::ZeroBaseline).label(),
+            "check"
         );
     }
 }

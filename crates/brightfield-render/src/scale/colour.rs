@@ -315,6 +315,21 @@ pub fn diverging_scale(
 /// for ([`Scale::colour_entries`]).
 pub const OTHER_CATEGORY: &str = "Other";
 
+/// Whether `range` matches Brightfield's built-in Harbour categorical palette
+/// in light or dark mode (within 8-bit hex round-trip tolerance).
+#[must_use]
+pub fn is_harbour_palette(range: &[[f32; 4]]) -> bool {
+    const CLOSE: f32 = 1.0 / 255.0;
+    let matches = |target: &[[f32; 4]]| {
+        range.len() == target.len()
+            && range
+                .iter()
+                .zip(target.iter())
+                .all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= CLOSE))
+    };
+    matches(ChartInk::LIGHT.categorical) || matches(ChartInk::DARK.categorical)
+}
+
 /// Whether a categorical scale over `categories` folds its overflow into
 /// "Other" rather than starting `palette` again: it does when the palette is
 /// Harbour, in either mode, and there are more categories than it has hues.

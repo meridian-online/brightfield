@@ -4909,12 +4909,12 @@ dependencies = [
 [[package]]
 name = "meridian-design"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/design?rev=092a234ee584db91686f10ec6b2d63be6a3b6f54#092a234ee584db91686f10ec6b2d63be6a3b6f54"
+source = "git+https://github.com/meridian-online/design?rev=4302c6dd419fb508d126f8db64c074aa729c6429#4302c6dd419fb508d126f8db64c074aa729c6429"
 
 [[package]]
 name = "meridian-egui"
 version = "0.1.0"
-source = "git+https://github.com/meridian-online/design?rev=092a234ee584db91686f10ec6b2d63be6a3b6f54#092a234ee584db91686f10ec6b2d63be6a3b6f54"
+source = "git+https://github.com/meridian-online/design?rev=4302c6dd419fb508d126f8db64c074aa729c6429#4302c6dd419fb508d126f8db64c074aa729c6429"
 dependencies = [
  "egui",
  "kurbo",

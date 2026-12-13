@@ -38,7 +38,7 @@ pub mod support;
 
 pub use crate::corpus::{curated_entries, observed_entries, Corpus, CorpusEntry, OBSERVED_CORPUS};
 pub use crate::deviations::{load_deviations, Deviation, DeviationRegistry, RegistryError};
-pub use crate::diagnostics::{Diagnostic, DiagnosticSeverity, LoadDiagnostics};
+pub use crate::diagnostics::{CheckRule, Diagnostic, DiagnosticSeverity, LoadDiagnostics};
 pub use crate::expectations::{
     ExpectationError, Layer1Expectation, LayerExpectations, LayerNExpectation,
 };

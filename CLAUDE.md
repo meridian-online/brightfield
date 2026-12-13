@@ -57,6 +57,8 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, Rename chart, and why the shelf loads a changed column's page on a worker; read it before changing any of these.
 
+`docs/chart-checks.md` says how the shelf restricts scale choices on zero-baseline value axes, what the two composition-time chart quality checks test (`ZeroBaseline` and `RedGreenPalette`), which defaults are exempt, and how live check banners refresh without re-raising dismissed advisories; read it before changing `zero_baseline_channel_for`, the scale picker's bar restriction, `CheckRule`, or check banner behaviour.
+
 `docs/map-regions.md` says how a plot's dense regions are found, named, drawn and selected, and why; read it before changing the region pipeline, its thresholds, its naming rules or the regions switch.
 
 `docs/grid-columns.md` says what the grid's rows, list, charts and wide side-list layouts draw, the list's example values, the Stored values view, how a scroll reads its rows ahead, the header band's range row, the scale, sort, receipt and FineType glyph rules, the ran-step and unrun-step table paths, and the design rulings behind them; read it before changing any grid column view, what Stored values shows, the header band's range, receipt, scale switch, sort order or type glyph, or how the grid reads its rows as it scrolls.
