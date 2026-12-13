@@ -532,6 +532,7 @@ impl MeridianApp {
             );
             return false;
         }
+        self.report_view_revision = self.report_view_revision.wrapping_add(1);
         if store.is_trusted(&dir) {
             self.toasts.push(Toast::new(
                 Severity::Info,

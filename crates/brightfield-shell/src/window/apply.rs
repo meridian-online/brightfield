@@ -490,6 +490,12 @@ impl MeridianApp {
         // `reconcile_canvas_holds` is what refuses a view of a node the
         // documents no longer have — one rule for that, not two.
         if let Some(pick) = self.protocol.doc.take_canvas_pick() {
+            if matches!(pick, CanvasHolds::Report { .. }) {
+                if !self.deselect_panel_tile_cleanly() {
+                    return;
+                }
+                self.graph_reached_from = None;
+            }
             self.canvas_holds = pick;
             ctx.request_repaint();
         }
@@ -533,7 +539,8 @@ impl MeridianApp {
             match &self.canvas_holds {
                 CanvasHolds::View { .. }
                 | CanvasHolds::Dashboard { .. }
-                | CanvasHolds::Draft { .. } => {
+                | CanvasHolds::Draft { .. }
+                | CanvasHolds::Report { .. } => {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }

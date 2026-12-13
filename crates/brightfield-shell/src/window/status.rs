@@ -304,6 +304,11 @@ impl MeridianApp {
                 (self.subject_title(), "Model")
             } else if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.as_deref()) {
                 (showing.to_string(), "Grid")
+            } else if let CanvasHolds::Report { node } = &self.canvas_holds {
+                (
+                    self.protocol.doc.model.node_label(node).to_string(),
+                    "Report",
+                )
             } else if let Some(tiles) = &self.tiles {
                 let open = tiles.panels().and_then(|panels| {
                     let tile = panels.tiles.get(tiles.selected()?)?;
@@ -336,6 +341,7 @@ impl MeridianApp {
                         let act = if model.show_sheet() { "Steps" } else { "Graph" };
                         (node, act)
                     }
+                    CanvasHolds::Report { node } => (model.node_label(node).to_string(), "Report"),
                     CanvasHolds::Chart => (self.subject_title(), "Chart"),
                 }
             };
@@ -461,6 +467,10 @@ impl MeridianApp {
                     .map(|table| rows_count_words(table.rows))
             }),
             CanvasHolds::Graph => Some(self.protocol.doc.model.graph_counts()),
+            CanvasHolds::Report { .. } => {
+                let n = self.report_page_count();
+                (n > 0).then(|| super::plural(n, "page", "pages"))
+            }
         }
     }
 

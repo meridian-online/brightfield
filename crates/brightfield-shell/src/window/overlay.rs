@@ -409,10 +409,8 @@ impl MeridianApp {
     /// Open quick open over every table and view of the Protocol, in the
     /// outline's order: each by its DuckDB name, with the step that makes it.
     pub(super) fn open_quick_open(&mut self) {
-        let targets = self
-            .protocol
-            .doc
-            .model
+        let model = &self.protocol.doc.model;
+        let mut targets: Vec<JumpTarget> = model
             .tables()
             .into_iter()
             .map(|(id, label, step)| JumpTarget {
@@ -421,6 +419,13 @@ impl MeridianApp {
                 detail: step,
             })
             .collect();
+        for (id, label) in model.report_nodes() {
+            targets.push(JumpTarget {
+                id,
+                label,
+                detail: Some("report".to_string()),
+            });
+        }
         self.overlay = Some(Overlay::QuickOpen(Picker::new(QuickOpen::new(targets))));
     }
 
@@ -434,6 +439,14 @@ impl MeridianApp {
     fn quick_open_to(&mut self, node: AssetId) {
         self.protocol.doc.model.select_id(node.clone());
         if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            return;
+        }
+        if self.protocol.doc.model.is_report_node(&node) {
+            if !self.deselect_panel_tile_cleanly() {
+                return;
+            }
+            self.graph_reached_from = None;
+            self.canvas_holds = CanvasHolds::Report { node };
             return;
         }
         let viewable = self.protocol.doc.model.is_viewable(&node);
@@ -637,7 +650,14 @@ impl MeridianApp {
                 match shown.inner.event {
                     Some(PickerEvent::Confirmed) => {
                         if let Some(id) = picker.delegate.take_picked() {
-                            self.protocol.doc.model.select_id(id);
+                            self.protocol.doc.model.select_id(id.clone());
+                            if self.protocol.doc.model.is_report_node(&id)
+                                && self.deselect_panel_tile_cleanly()
+                            {
+                                self.graph_reached_from = None;
+                                self.canvas_holds = CanvasHolds::Report { node: id };
+                                ctx.request_repaint();
+                            }
                         }
                         close = true;
                     }

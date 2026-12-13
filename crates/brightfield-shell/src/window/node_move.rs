@@ -444,7 +444,7 @@ impl MeridianApp {
                 model.held_chart() == Some(node) && model.table() == Some(table)
             }
             CanvasHolds::Draft { table } => model.table() == Some(table),
-            CanvasHolds::Graph | CanvasHolds::Chart => true,
+            CanvasHolds::Graph | CanvasHolds::Chart | CanvasHolds::Report { .. } => true,
         }
     }
 

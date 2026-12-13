@@ -531,6 +531,11 @@ pub enum CanvasHolds {
     /// already answered it — the same re-derivation this whole latch exists
     /// to avoid for `View`.
     Chart,
+    /// A bound Markdown report preview rendered on a background worker.
+    Report {
+        /// The report node in the Protocol's graph.
+        node: AssetId,
+    },
 }
 
 impl CanvasHolds {
@@ -554,7 +559,7 @@ impl CanvasHolds {
                     && row.view == Some(*view)
                     && row.id.as_ref() == Some(node)
             }
-            Self::Dashboard { node, .. } => {
+            Self::Dashboard { node, .. } | Self::Report { node } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
             // A draft is no node of the graph, so no row of the spine is its.
@@ -567,7 +572,11 @@ impl CanvasHolds {
     pub const fn view(&self) -> Option<NodeView> {
         match self {
             Self::View { view, .. } => Some(*view),
-            Self::Dashboard { .. } | Self::Draft { .. } | Self::Graph | Self::Chart => None,
+            Self::Dashboard { .. }
+            | Self::Draft { .. }
+            | Self::Graph
+            | Self::Chart
+            | Self::Report { .. } => None,
         }
     }
 
@@ -593,7 +602,8 @@ impl CanvasHolds {
         match self {
             Self::View { node, .. }
             | Self::Dashboard { table: node, .. }
-            | Self::Draft { table: node } => Some(node),
+            | Self::Draft { table: node }
+            | Self::Report { node } => Some(node),
             Self::Graph | Self::Chart => None,
         }
     }

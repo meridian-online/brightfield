@@ -701,6 +701,12 @@ pub struct MeridianApp {
     /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
     /// clones once an answer has landed.
     step_values_mirrored: Option<(PathBuf, String, u64)>,
+    /// Read-only Report preview canvas state (rendered page textures, status, zoom).
+    report_view: crate::report_view::ReportViewState,
+    /// Single-slot background worker rendering Report preview pages with chart PNG caching.
+    report_worker: crate::report_view::ReportPreviewWorker,
+    /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
+    report_view_revision: u64,
     /// How the Inspector rail stood before the key that asked the field at the
     /// grid's foot moved it to the operation panel, so Esc from the field puts
     /// it back. `None` when no key moved it, or the asking it moved the rail
@@ -1590,6 +1596,9 @@ impl MeridianApp {
             step_values_revision: 0,
             step_values_manifest_mark: None,
             step_values_mirrored: None,
+            report_view: crate::report_view::ReportViewState::default(),
+            report_worker: crate::report_view::ReportPreviewWorker::default(),
+            report_view_revision: 0,
             rail_before_ask: None,
             history: None,
             remote_files: None,
@@ -1966,6 +1975,11 @@ impl MeridianApp {
     /// itself. Opening a second file therefore comes back to the new table's
     /// dashboard from the graph exactly as it does from a grid.
     fn reconcile_canvas_holds(&mut self) {
+        if let CanvasHolds::Report { node } = &self.canvas_holds {
+            if self.protocol.doc.model.is_report_node(node) {
+                return;
+            }
+        }
         // A Protocol's panel tiles, or the panel opened from one, hold the
         // canvas: the graph lists in the rail and is nobody's canvas here.
         if self.tiles.is_some() {
@@ -2009,6 +2023,7 @@ impl MeridianApp {
                 model.held_chart() == Some(node)
                     || (model.is_chart_node(node) && previewing.pane_of(table).is_some())
             }
+            CanvasHolds::Report { node } => model.is_report_node(node),
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -2125,6 +2140,9 @@ impl MeridianApp {
         self.trust_folder_menu_anchor = None;
         self.pending_foot_ask = None;
         self.node_preview.document_changed();
+        self.report_view.reset(&self.report_worker);
+        self.report_worker.clear_cache();
+        self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
@@ -2929,8 +2947,51 @@ impl MeridianApp {
             }));
         }
         controls.extend(doc.controls.iter().cloned());
+        controls.extend(self.report_view.controls().iter().cloned());
         controls.extend(self.rail.controls.iter().cloned());
         controls
+    }
+
+    /// Number of rendered preview pages currently held for the active Report canvas.
+    #[must_use]
+    pub fn report_page_count(&self) -> usize {
+        self.report_view.page_count()
+    }
+
+    /// Pixel dimensions `[width, height]` of each rendered Report preview page texture.
+    #[must_use]
+    pub fn report_page_sizes(&self) -> Vec<[usize; 2]> {
+        self.report_view.page_sizes()
+    }
+
+    /// Whether the Report preview worker is currently rendering pages in the background.
+    #[must_use]
+    pub const fn report_preview_loading(&self) -> bool {
+        self.report_view.loading()
+    }
+
+    /// Generation counter incremented each time a Report preview render lands.
+    #[must_use]
+    pub const fn report_preview_generation(&self) -> u64 {
+        self.report_view.generation()
+    }
+
+    /// Deterministic hash over the currently held Report preview page RGBA bytes.
+    #[must_use]
+    pub fn report_page_pixel_hash(&self) -> u64 {
+        self.report_view.pixel_hash()
+    }
+
+    /// Display title resolved by the last landed Report preview, if ready.
+    #[must_use]
+    pub fn report_preview_title(&self) -> Option<String> {
+        self.report_view.title().map(str::to_string)
+    }
+
+    /// Cumulative `(cache_hits, gpu_captures)` of the Report chart PNG cache.
+    #[must_use]
+    pub fn report_chart_cache_stats(&self) -> (usize, usize) {
+        self.report_worker.cache_stats()
     }
 
     /// What **this window** calls itself — the noun a Protocols row draws, and
@@ -3107,7 +3168,7 @@ pub use boot::{
     names_a_data_file, protocol_window_size, protocol_window_size_for, rows_layout_window_size,
     window_size_on_display, Boot, CanvasHolds, DisplayFit,
 };
-use canvas_panes::canvas_condition_frame;
+pub(crate) use canvas_panes::canvas_condition_frame;
 pub(crate) use canvas_panes::hero_pane_title;
 #[cfg(test)]
 pub(crate) use canvas_panes::map_pane_title;

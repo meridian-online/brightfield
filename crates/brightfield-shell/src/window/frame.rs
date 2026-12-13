@@ -252,6 +252,8 @@ impl MeridianApp {
         // A Protocol's panel tiles, when its newest run is not the one they
         // were drawn from: for the reason a finished run lands here.
         self.poll_panel_tiles(&ctx);
+        // The bound Report preview canvas, polling background renders and disk changes.
+        self.poll_report_preview(&ctx);
         // A count of a kept statement's rows that arrived since the last
         // frame, for the spine row that says it.
         self.poll_typed_counts();
@@ -294,6 +296,7 @@ impl MeridianApp {
         // at all and the grid pane is placed somewhere else. Without it the
         // pane would draw whatever band the last canvas frame asked for.
         self.charts.doc.grid_density = None;
+        self.report_view.begin_frame();
         // **The hero's axes are targets on a frame that draws the band, so the
         // flag is cleared here, for every canvas branch.** The band is carved
         // by the two pane-group layouts. A frame that draws one picture, a
@@ -1380,12 +1383,40 @@ impl MeridianApp {
                 .running_here()
                 .map(|pending| pending.fetching.clone())
                 .or_else(|| self.asset_run_fetching());
-            let (ws, charts, protocol, affordances, tiles) = (
+            let report_active = matches!(canvas_holds, CanvasHolds::Report { .. });
+            let report_dir = report_active.then(|| self.held_protocol_dir()).flatten();
+            let report_can_run = self.restricted.is_none()
+                && self.held_untrusted().is_none()
+                && !self.run_in_progress();
+            let report_run_unavailable_reason = if let Some(restricted) = &self.restricted {
+                Some(restricted.run_refused())
+            } else if self.held_untrusted().is_some() {
+                Some("This Protocol is untrusted; trust it again to run.".to_string())
+            } else if self.run_in_progress() {
+                Some("The Protocol is running.".to_string())
+            } else {
+                None
+            };
+            let report_path_hint = report_dir.as_deref().and_then(|d| {
+                arc::spec::report_path(d)
+                    .ok()
+                    .flatten()
+                    .map(|rel| d.join(rel))
+            });
+            let report_title = match &canvas_holds {
+                CanvasHolds::Report { node } => {
+                    self.protocol.doc.model.node_label(node).to_string()
+                }
+                _ => String::new(),
+            };
+            let mut report_action = crate::report_view::ReportViewAction::None;
+            let (ws, charts, protocol, affordances, tiles, report_view) = (
                 self.layout.workspace_mut(),
                 &mut self.charts,
                 &mut self.protocol,
                 &mut self.affordances,
                 &mut self.tiles,
+                &mut self.report_view,
             );
             // A region draws its occupant under its own strip, so the pane's
             // header band is suppressed the same way a tab strip suppresses
@@ -1703,7 +1734,25 @@ impl MeridianApp {
                             // The graph canvas keeps it. Its occupant is one pane
                             // drawing a whole DAG, not a group of panes with headers,
                             // so the band is the only thing naming what is on it.
-                            if let Some(tiles) = tiles.as_mut().filter(|t| t.selected().is_none()) {
+                            if matches!(canvas_holds, CanvasHolds::Report { .. }) {
+                                charts.doc.grid_density = None;
+                                charts.doc.set_column_tile_height(None);
+                                canvas_scroll = 0.0;
+                                report_action = crate::report_view::draw_report_canvas(
+                                    ui,
+                                    crate::report_view::ReportCanvasContext {
+                                        state: report_view,
+                                        fallback_title: &report_title,
+                                        report_path_hint,
+                                        can_run: report_can_run,
+                                        run_unavailable_reason: report_run_unavailable_reason,
+                                        has_panels: tiles.is_some(),
+                                        mode,
+                                    },
+                                );
+                            } else if let Some(tiles) =
+                                tiles.as_mut().filter(|t| t.selected().is_none())
+                            {
                                 // **An arc Protocol's own panels, as tiles**, across
                                 // the whole canvas. Both documents are empty, so no
                                 // grid and no page stands here.
@@ -2641,6 +2690,29 @@ impl MeridianApp {
                 }
                 None => {}
             }
+            match report_action {
+                crate::report_view::ReportViewAction::None => {}
+                crate::report_view::ReportViewAction::ExportPdf => {
+                    self.toasts.push(meridian_egui::Toast::new(
+                        meridian_egui::Severity::Info,
+                        "Report PDF export is triggered via the export-report-pdf command",
+                    ));
+                }
+                crate::report_view::ReportViewAction::RevealFile(path) => {
+                    self.reveal_asset_path(&path);
+                }
+                crate::report_view::ReportViewAction::RunProtocol => {
+                    self.run_protocol(&ctx);
+                }
+                crate::report_view::ReportViewAction::BackToPanels => {
+                    if self.tiles.is_some() {
+                        self.graph_reached_from = None;
+                        self.canvas_holds = CanvasHolds::Chart;
+                        self.report_view.reset(&self.report_worker);
+                        ctx.request_repaint();
+                    }
+                }
+            }
             if self.model_behind_grid() {
                 if model_back || crumb_back {
                     self.back_to_model();
@@ -3001,5 +3073,29 @@ impl MeridianApp {
         }
         self.charts.doc.sweep(&panes);
         self.protocol.doc.sweep(&panes);
+    }
+}
+
+impl MeridianApp {
+    /// Poll the Report preview background worker and schedule a new render when
+    /// `CanvasHolds::Report` is active and any watched file or run state changed.
+    fn poll_report_preview(&mut self, ctx: &egui::Context) {
+        self.report_view.poll(ctx);
+        if self.front_door_is_live() || !matches!(self.canvas_holds, CanvasHolds::Report { .. }) {
+            return;
+        }
+        let Some(dir) = self.held_protocol_dir() else {
+            return;
+        };
+        let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+        let running = self.run_in_progress() || self.runs_folder(&dir);
+        self.report_view.ensure_up_to_date(
+            ctx,
+            &self.report_worker,
+            &dir,
+            confined,
+            self.report_view_revision,
+            running,
+        );
     }
 }

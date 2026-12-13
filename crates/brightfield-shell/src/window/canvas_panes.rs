@@ -1221,7 +1221,7 @@ pub(super) fn canvas_head(
 
 /// The frame for an inline condition banner at the top of the canvas: matches
 /// `meridian_egui::Callout`'s step-2 tone wash, 1px role border, panel corner, and no shadow.
-pub(super) fn canvas_condition_frame(
+pub(crate) fn canvas_condition_frame(
     ui: &egui::Ui,
     tone: meridian_egui::CalloutTone,
 ) -> egui::Frame {
@@ -1315,6 +1315,9 @@ impl MeridianApp {
         if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.clone()) {
             return vec!["Model".to_string(), showing];
         }
+        if let CanvasHolds::Report { node } = self.canvas_holds() {
+            return self.report_crumbs(node);
+        }
         // A Protocol's panel open from its tile: the Protocol, then the panel.
         if let Some(tiles) = &self.tiles {
             let protocol = format!("Protocol \u{b7} {}", tiles.name());
@@ -1343,8 +1346,21 @@ impl MeridianApp {
                 .unwrap_or_else(|| vec![self.subject_title()]),
             // A draft names the table it reads, then itself.
             CanvasHolds::Draft { table } => self.draft_crumbs(table),
+            CanvasHolds::Report { node } => self.report_crumbs(node),
             CanvasHolds::Chart => vec![self.subject_title()],
         }
+    }
+
+    fn report_crumbs(&self, node: &brightfield_protocol::graph::AssetId) -> Vec<String> {
+        let protocol = if let Some(tiles) = &self.tiles {
+            format!("Protocol \u{b7} {}", tiles.name())
+        } else {
+            format!("Protocol \u{b7} {}", self.protocol.doc.model.protocol)
+        };
+        vec![
+            protocol,
+            self.protocol.doc.model.node_label(node).to_string(),
+        ]
     }
 
     /// The crumbs the canvas's pane header names its node with, most general
@@ -1367,6 +1383,13 @@ impl MeridianApp {
                 Crumb::new(showing),
             ];
         }
+        if let CanvasHolds::Report { node } = holds {
+            return self
+                .report_crumbs(node)
+                .into_iter()
+                .map(Crumb::new)
+                .collect();
+        }
         if let Some(tiles) = &self.tiles {
             let open = tiles.panels().and_then(|panels| {
                 let tile = panels.tiles.get(tiles.selected()?)?;
@@ -1384,9 +1407,13 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let labels = match holds {
             CanvasHolds::Graph => Vec::new(),
-            CanvasHolds::View { node, .. } | CanvasHolds::Dashboard { node, .. } => model
+            CanvasHolds::View { node, .. } => model
                 .header_crumbs(node)
                 .unwrap_or_else(|| vec![self.subject_title()]),
+            CanvasHolds::Dashboard { node, .. } => model
+                .header_crumbs(node)
+                .unwrap_or_else(|| vec![self.subject_title()]),
+            CanvasHolds::Report { node } => self.report_crumbs(node),
             CanvasHolds::Draft { table } => self.draft_crumbs(table),
             CanvasHolds::Chart => vec![self.subject_title()],
         };
@@ -1437,7 +1464,7 @@ impl MeridianApp {
                 CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => {
                     Some(crate::node_activity::NodeActivity::Chart)
                 }
-                CanvasHolds::Graph | CanvasHolds::Chart => None,
+                CanvasHolds::Graph | CanvasHolds::Chart | CanvasHolds::Report { .. } => None,
             }
         };
         let offers = crate::node_activity::offers(self);
@@ -1630,7 +1657,7 @@ impl MeridianApp {
                     table: table.clone(),
                 })
             }
-            CanvasHolds::Chart => None,
+            CanvasHolds::Chart | CanvasHolds::Report { .. } => None,
         }
     }
 

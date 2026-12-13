@@ -159,7 +159,7 @@ impl MeridianApp {
         let a_chart = match &self.canvas_holds {
             CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => true,
             CanvasHolds::Draft { .. } => self.charts.draft.as_ref().is_some_and(|d| d.picked),
-            CanvasHolds::Graph | CanvasHolds::View { .. } => false,
+            CanvasHolds::Graph | CanvasHolds::View { .. } | CanvasHolds::Report { .. } => false,
         };
         hold(
             !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),

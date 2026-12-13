@@ -75,12 +75,40 @@ impl MeridianApp {
         Some(said)
     }
 
-    /// **Esc goes back from a panel open from its tile to every tile**, as the
-    /// next rung of the Esc ladder: an overlay, a field holding the keyboard,
-    /// the shelf and a selection each take the key first.
+    /// Deselect an open panel tile when it has no unsaved edits; raises the
+    /// unsaved-edits banner and returns `false` otherwise.
+    pub(super) fn deselect_panel_tile_cleanly(&mut self) -> bool {
+        if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
+            return true;
+        }
+        let banner = NotificationId::new("panel-unsaved");
+        if self.charts.doc.has_unsaved_work() {
+            self.notifications.raise(
+                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
+                    .body("Save the panel, or undo its edits, before leaving the panel."),
+            );
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        self.open_chart(Composed::empty());
+        self.landing_reload = None;
+        if let Some(tiles) = self.tiles.as_mut() {
+            tiles.select(None);
+        }
+        self.documents_changed_within();
+        true
+    }
+
+    /// **Esc goes back from a panel open from its tile, or a Report preview over
+    /// panel tiles, to every tile**, as the next rung of the Esc ladder: an
+    /// overlay, a field holding the keyboard, the shelf and a selection each
+    /// take the key first.
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
+        let on_report_over_tiles =
+            self.tiles.is_some() && matches!(self.canvas_holds, super::CanvasHolds::Report { .. });
         let open = in_grid
+            || on_report_over_tiles
             || self
                 .tiles
                 .as_ref()
@@ -101,6 +129,10 @@ impl MeridianApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if in_grid {
                 self.back_to_model();
+            } else if on_report_over_tiles {
+                self.graph_reached_from = None;
+                self.canvas_holds = super::CanvasHolds::Chart;
+                self.report_view.reset(&self.report_worker);
             } else {
                 self.back_to_panel_tiles_with(Some(ctx));
             }
@@ -248,7 +280,8 @@ impl MeridianApp {
     /// the run is writing, and a lock it holds between two of the run's steps
     /// fails the next one. `poll_run` starts the reload when the run lands.
     pub(super) fn poll_panel_tiles(&mut self, ctx: &egui::Context) {
-        if self.run_in_progress() {
+        if self.run_in_progress() || matches!(self.canvas_holds, super::CanvasHolds::Report { .. })
+        {
             return;
         }
         // While a tile is open nothing is checked, so nothing is scheduled.

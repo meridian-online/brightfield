@@ -652,7 +652,9 @@ impl MeridianApp {
                 *table == draft.table
             }
             CanvasHolds::Graph => true,
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => false,
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Report { .. } | CanvasHolds::Chart => {
+                false
+            }
         };
         if keeps {
             return;

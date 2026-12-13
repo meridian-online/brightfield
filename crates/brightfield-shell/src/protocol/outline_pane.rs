@@ -106,6 +106,10 @@ impl Item<ProtocolDoc> for OutlinePane {
                 };
                 let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
                 if let Some(id) = clicked {
+                    if doc.model.is_report_node(&id) {
+                        doc.canvas_pick =
+                            Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                    }
                     doc.model.select_id(id);
                     cx.request_repaint();
                 }
@@ -304,6 +308,10 @@ impl Item<ProtocolDoc> for OutlinePane {
                                     table: table.clone(),
                                 });
                             }
+                        }
+                        (SpineRole::Asset, Some(id), _) if doc.model.is_report_node(id) => {
+                            clicked = Some(id.clone());
+                            pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
                         }
                         (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
                         _ => {}

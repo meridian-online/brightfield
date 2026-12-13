@@ -166,6 +166,25 @@ impl ProtocolModel {
             .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
     }
 
+    /// Whether `node` is the bound Report node in the collapsed graph.
+    #[must_use]
+    pub fn is_report_node(&self, node: &AssetId) -> bool {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .is_some_and(|n| n.kind == AssetKind::Report)
+    }
+
+    /// Every bound Report node in the collapsed graph as `(id, label)` pairs.
+    #[must_use]
+    pub fn report_nodes(&self) -> Vec<(AssetId, String)> {
+        self.outline()
+            .into_iter()
+            .filter(|row| row.depth == 0 && row.kind == AssetKind::Report)
+            .map(|row| (row.id, row.label))
+            .collect()
+    }
+
     /// **Hold `table` in place of the table held now**, with its `columns` and
     /// `tiles`, and `chart` as the node the chart document holds: what a move
     /// to another node of the graph changes. The graph, the spine's folds,

@@ -10,19 +10,21 @@
 //! copy the requested table out, and detach before returning so the handle is
 //! released after each export.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use arc::spec::{
-    report_path, resolve_report, GuardStatus, Manifest, ResolvedBlock, RunSummary, TableSource,
-    DEFAULT_REPORT_FILENAME, MANIFEST_FILENAME,
+    report_path, resolve_report, Error as ArcError, GuardStatus, Manifest, ResolvedBlock,
+    ResolvedChart, RunSummary, TableSource, DEFAULT_REPORT_FILENAME, MANIFEST_FILENAME,
 };
+use brightfield_model::panel_capture::CHARTS_DIR;
 use brightfield_report::{
     compile_pdf, BoundTable, ChartImage, GuardNotice, Provenance, ProvenanceAsset, ProvenanceStep,
     ReportInput, ReportSegment,
 };
 use brightfield_spec::layout::Rect;
+use sha2::{Digest, Sha256};
 
 use crate::capture::{headless_device, render_export, DEFAULT_SCALE};
 use crate::design::Mode;
@@ -662,6 +664,60 @@ pub struct PreparedReport {
     pub report_file: PathBuf,
 }
 
+/// Classified failure when preparing a Protocol's bound report for preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportLoadProblem {
+    /// The Protocol has not run yet, its latest run failed, or a manifest/SQL step changed after its latest run.
+    NeedsRun { heading: String, detail: String },
+    /// Parsing, binding resolution, missing-report, chart loading/rendering, GPU, or IO error.
+    Error(Vec<String>),
+}
+
+impl ReportLoadProblem {
+    /// Flatten this problem into plain lines for CLI/error display.
+    #[must_use]
+    pub fn into_errors(self) -> Vec<String> {
+        match self {
+            Self::NeedsRun { detail, .. } => vec![detail],
+            Self::Error(lines) => lines,
+        }
+    }
+}
+
+/// Cache key for rendered chart PNG bytes in [`ReportChartCache`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ReportChartCacheKey {
+    /// Canonical or workspace Protocol folder owning the chart.
+    pub dir: PathBuf,
+    /// Relative chart/dashboard/panel path referenced by the report.
+    pub path: String,
+    /// SHA-256 over the chart YAML and any resolved child charts under `charts/`.
+    pub chart_hash: [u8; 32],
+    /// Run identifier (or provenance run ID) the chart was rendered against.
+    pub run_id: String,
+    /// Whether the report was resolved in confined results mode.
+    pub confined: bool,
+}
+
+/// Reusable cache of rendered report chart PNGs across preview renders.
+#[derive(Clone, Debug, Default)]
+pub struct ReportChartCache {
+    entries: HashMap<ReportChartCacheKey, ChartImage>,
+    /// Number of cached chart reuses served without GPU re-capture.
+    pub hits: usize,
+    /// Number of chart captures executed on the GPU.
+    pub captures: usize,
+}
+
+impl ReportChartCache {
+    /// Clear all cached entries and counters.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.hits = 0;
+        self.captures = 0;
+    }
+}
+
 impl PreparedReport {
     /// The input `brightfield-report` sets.
     #[must_use]
@@ -743,43 +799,57 @@ fn run_date(finished: &str) -> Option<String> {
     }
 }
 
-fn read_confined_results(dir: &Path) -> Result<(PathBuf, RunSummary), Vec<String>> {
-    let canon_dir = dir
-        .canonicalize()
-        .map_err(|e| vec![format!("could not read {}: {e}", dir.display())])?;
-    let results_raw = dir.join(crate::share_protocol::RESULTS_DIR);
-    let canon_results = results_raw.canonicalize().map_err(|_| {
-        vec![format!(
-            "the Protocol at {} has not run yet (no {} directory with shipped results)",
-            dir.display(),
-            crate::share_protocol::RESULTS_DIR
-        )]
+fn read_confined_results(dir: &Path) -> Result<(PathBuf, RunSummary), ReportLoadProblem> {
+    let canon_dir = dir.canonicalize().map_err(|e| {
+        ReportLoadProblem::Error(vec![format!("could not read {}: {e}", dir.display())])
     })?;
+    let results_raw = dir.join(crate::share_protocol::RESULTS_DIR);
+    let canon_results = results_raw
+        .canonicalize()
+        .map_err(|_| ReportLoadProblem::NeedsRun {
+            heading: "Protocol results are missing".to_string(),
+            detail: format!(
+                "the Protocol at {} has not run yet (no {} directory with shipped results)",
+                dir.display(),
+                crate::share_protocol::RESULTS_DIR
+            ),
+        })?;
     if !canon_results.starts_with(&canon_dir) || !canon_results.is_dir() {
-        return Err(vec![format!(
+        return Err(ReportLoadProblem::Error(vec![format!(
             "{} resolves outside the Protocol folder",
             results_raw.display()
-        )]);
+        )]));
     }
     let summary_raw = canon_results.join(RUN_SUMMARY_FILE);
-    let canon_summary = summary_raw.canonicalize().map_err(|_| {
-        vec![format!(
-            "the Protocol at {} has no {}/{} run summary",
-            dir.display(),
-            crate::share_protocol::RESULTS_DIR,
-            RUN_SUMMARY_FILE
-        )]
-    })?;
+    let canon_summary = summary_raw
+        .canonicalize()
+        .map_err(|_| ReportLoadProblem::NeedsRun {
+            heading: "Protocol run summary is missing".to_string(),
+            detail: format!(
+                "the Protocol at {} has no {}/{} run summary",
+                dir.display(),
+                crate::share_protocol::RESULTS_DIR,
+                RUN_SUMMARY_FILE
+            ),
+        })?;
     if !canon_summary.starts_with(&canon_dir) || !canon_summary.is_file() {
-        return Err(vec![format!(
+        return Err(ReportLoadProblem::Error(vec![format!(
             "{} resolves outside the Protocol folder",
             summary_raw.display()
-        )]);
+        )]));
     }
-    let text = std::fs::read_to_string(&canon_summary)
-        .map_err(|e| vec![format!("could not read {}: {e}", canon_summary.display())])?;
-    let summary: RunSummary = serde_json::from_str(&text)
-        .map_err(|e| vec![format!("{} is unreadable: {e}", canon_summary.display())])?;
+    let text = std::fs::read_to_string(&canon_summary).map_err(|e| {
+        ReportLoadProblem::Error(vec![format!(
+            "could not read {}: {e}",
+            canon_summary.display()
+        )])
+    })?;
+    let summary: RunSummary = serde_json::from_str(&text).map_err(|e| {
+        ReportLoadProblem::Error(vec![format!(
+            "{} is unreadable: {e}",
+            canon_summary.display()
+        )])
+    })?;
     Ok((canon_results, summary))
 }
 
@@ -936,6 +1006,64 @@ fn failed_guards_banner(guards: &[GuardNotice]) -> String {
     lines.join("\n")
 }
 
+fn classify_arc_error(err: &ArcError) -> ReportLoadProblem {
+    match err {
+        ArcError::ReportRunNotGreen { outcome, .. } => ReportLoadProblem::NeedsRun {
+            heading: format!("Latest run did not succeed ({outcome})"),
+            detail: err.to_string(),
+        },
+        ArcError::ReportStale { .. } => ReportLoadProblem::NeedsRun {
+            heading: "Protocol changed after its last run".to_string(),
+            detail: err.to_string(),
+        },
+        ArcError::Io(io_err)
+            if io_err.kind() == std::io::ErrorKind::InvalidInput
+                && io_err.to_string().contains("has not run") =>
+        {
+            ReportLoadProblem::NeedsRun {
+                heading: "Protocol has not run yet".to_string(),
+                detail: err.to_string(),
+            }
+        }
+        _ => ReportLoadProblem::Error(error_lines(err)),
+    }
+}
+
+fn report_chart_content_hash(dir: &Path, rel_str: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(rel_str.as_bytes());
+    let full = dir.join(rel_str);
+    if let Ok(bytes) = std::fs::read(&full) {
+        hasher.update([0]);
+        hasher.update(&bytes);
+        if let Ok(raw) = std::str::from_utf8(&bytes) {
+            if let Ok(resolved) = crate::dashboard_file::resolve(raw, &dir.join(CHARTS_DIR)) {
+                hasher.update([1]);
+                hasher.update(resolved.text.as_bytes());
+            }
+        }
+    }
+    hasher.finalize().into()
+}
+
+/// Resolve the bound report of the Protocol at `dir` and draw each chart it
+/// embeds, returning a structured [`ReportLoadProblem`] so UI callers can distinguish
+/// unrun/failed/stale Protocols from syntax or binding errors.
+///
+/// # Errors
+///
+/// [`ReportLoadProblem::NeedsRun`] when the Protocol has not run, its latest run
+/// failed or was partial, or a SQL step/manifest changed after its latest run;
+/// [`ReportLoadProblem::Error`] on missing/invalid report, unresolved bindings,
+/// chart errors, GPU unavailability, or IO failures.
+pub fn prepare_report_classified(
+    dir: &Path,
+    confined: bool,
+    chart_cache: Option<&mut ReportChartCache>,
+) -> Result<PreparedReport, ReportLoadProblem> {
+    prepare_report_inner(dir, confined, false, chart_cache)
+}
+
 /// Resolve the bound report of the Protocol at `dir` and draw each chart it
 /// embeds.
 ///
@@ -954,27 +1082,28 @@ fn failed_guards_banner(guards: &[GuardNotice]) -> String {
 /// the latest run did not succeed or a SQL step was edited after it ran,
 /// unresolved bindings, a missing/broken chart, or no GPU when charts exist.
 pub fn prepare_report(dir: &Path, confined: bool) -> Result<PreparedReport, Vec<String>> {
-    prepare_report_inner(dir, confined, false)
+    prepare_report_inner(dir, confined, false, None).map_err(ReportLoadProblem::into_errors)
 }
 
 fn prepare_report_inner(
     dir: &Path,
     confined: bool,
     refuse_failed_guards: bool,
-) -> Result<PreparedReport, Vec<String>> {
+    mut chart_cache: Option<&mut ReportChartCache>,
+) -> Result<PreparedReport, ReportLoadProblem> {
     let dir = protocol_dir(dir);
     let rel = match report_path(&dir) {
         Ok(Some(rel)) => rel,
         Ok(None) => {
-            return Err(vec![format!(
+            return Err(ReportLoadProblem::Error(vec![format!(
                 "no {DEFAULT_REPORT_FILENAME} in {}; write one with arc report write",
                 dir.display()
-            )]);
+            )]));
         }
-        Err(e) => return Err(error_lines(&e)),
+        Err(e) => return Err(classify_arc_error(&e)),
     };
     let report_file = dir.join(&rel);
-    let manifest = Manifest::load(&dir).map_err(|e| error_lines(&e))?;
+    let manifest = Manifest::load(&dir).map_err(|e| classify_arc_error(&e))?;
 
     enum SelectedSource {
         Database(PathBuf),
@@ -985,7 +1114,7 @@ fn prepare_report_inner(
         let (results_dir, summary) = read_confined_results(&dir)?;
         SelectedSource::ParquetResults(results_dir, summary)
     } else {
-        let db_path = arc::spec::protocol_db_path(&dir).map_err(|e| error_lines(&e))?;
+        let db_path = arc::spec::protocol_db_path(&dir).map_err(|e| classify_arc_error(&e))?;
         if db_path.is_file() {
             SelectedSource::Database(db_path)
         } else if dir
@@ -996,21 +1125,24 @@ fn prepare_report_inner(
             let (results_dir, summary) = read_confined_results(&dir)?;
             SelectedSource::ParquetResults(results_dir, summary)
         } else {
-            return Err(vec![OpenProblem::NotRun { dir }.message()]);
+            return Err(ReportLoadProblem::NeedsRun {
+                heading: "Protocol has not run yet".to_string(),
+                detail: OpenProblem::NotRun { dir }.message(),
+            });
         }
     };
 
     let resolved = match &selected {
         SelectedSource::Database(db) => {
             let source = TableSource::Database(db.clone());
-            resolve_report(&dir, &source).map_err(|e| error_lines(&e))?
+            resolve_report(&dir, &source).map_err(|e| classify_arc_error(&e))?
         }
         SelectedSource::ParquetResults(results_dir, summary) => {
             let source = TableSource::ParquetResults {
                 results_dir: results_dir.clone(),
                 summary: summary.clone(),
             };
-            resolve_report(&dir, &source).map_err(|e| error_lines(&e))?
+            resolve_report(&dir, &source).map_err(|e| classify_arc_error(&e))?
         }
     };
 
@@ -1020,55 +1152,91 @@ fn prepare_report_inner(
         .filter_map(guard_notice_from_status)
         .collect();
     if refuse_failed_guards && !failed_guards.is_empty() {
-        return Err(failed_guard_errors(&failed_guards));
+        return Err(ReportLoadProblem::Error(failed_guard_errors(
+            &failed_guards,
+        )));
     }
 
     let mut charts: Vec<ChartImage> = Vec::new();
     if !resolved.charts.is_empty() {
-        let chart_paths: Vec<String> = resolved.charts.iter().map(|c| c.path.clone()).collect();
-        let chart_source = match &selected {
-            SelectedSource::Database(db) => ReportChartSource::Database(db),
-            SelectedSource::ParquetResults(results_dir, _) => {
-                ReportChartSource::ParquetResults(results_dir)
+        let mut slots: Vec<Option<ChartImage>> = vec![None; resolved.charts.len()];
+        let mut misses: Vec<(usize, &ResolvedChart, ReportChartCacheKey)> = Vec::new();
+        for (idx, meta) in resolved.charts.iter().enumerate() {
+            let key = ReportChartCacheKey {
+                dir: dir.clone(),
+                path: meta.path.clone(),
+                chart_hash: report_chart_content_hash(&dir, &meta.path),
+                run_id: resolved.provenance.run_id.clone(),
+                confined,
+            };
+            if let Some(cache) = chart_cache.as_deref_mut() {
+                if let Some(cached) = cache.entries.get(&key) {
+                    let mut reused = cached.clone();
+                    reused.title.clone_from(&meta.caption);
+                    slots[idx] = Some(reused);
+                    cache.hits += 1;
+                    continue;
+                }
             }
-        };
-        let tiles = load_report_charts(
-            &dir,
-            &chart_paths,
-            chart_source,
-            Rect::zero(),
-            Mode::Light,
-            true,
-        )?;
-        require_gpu()?;
-        for (meta, tile) in resolved.charts.iter().zip(tiles) {
-            let file = Path::new(&tile.path);
-            warn_diagnostics(file, &tile.composed);
-            let note = tile
-                .composed
-                .diagnostics
-                .colours_repeat()
-                .map(str::to_string);
-            let image = render_export(&tile.composed, PDF_CHART_SCALE)
-                .map_err(|e| vec![format!("{}: {e}", tile.path)])?;
-            let mut png = Vec::new();
-            image
-                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-                .map_err(|e| {
-                    vec![format!(
-                        "{}: the chart could not be encoded: {e}",
-                        tile.path
-                    )]
-                })?;
-            charts.push(ChartImage {
-                path: tile.path,
-                title: meta.caption.clone(),
-                png,
-                width_px: image.width(),
-                height_px: image.height(),
-                note,
-            });
+            misses.push((idx, meta, key));
         }
+
+        if !misses.is_empty() {
+            let chart_paths: Vec<String> = misses.iter().map(|(_, m, _)| m.path.clone()).collect();
+            let chart_source = match &selected {
+                SelectedSource::Database(db) => ReportChartSource::Database(db),
+                SelectedSource::ParquetResults(results_dir, _) => {
+                    ReportChartSource::ParquetResults(results_dir)
+                }
+            };
+            let tiles = load_report_charts(
+                &dir,
+                &chart_paths,
+                chart_source,
+                Rect::zero(),
+                Mode::Light,
+                true,
+            )
+            .map_err(ReportLoadProblem::Error)?;
+            require_gpu().map_err(ReportLoadProblem::Error)?;
+            for ((idx, meta, key), tile) in misses.into_iter().zip(tiles) {
+                let file = Path::new(&tile.path);
+                warn_diagnostics(file, &tile.composed);
+                let note = tile
+                    .composed
+                    .diagnostics
+                    .colours_repeat()
+                    .map(str::to_string);
+                let image = render_export(&tile.composed, PDF_CHART_SCALE)
+                    .map_err(|e| ReportLoadProblem::Error(vec![format!("{}: {e}", tile.path)]))?;
+                let mut png = Vec::new();
+                image
+                    .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                    .map_err(|e| {
+                        ReportLoadProblem::Error(vec![format!(
+                            "{}: the chart could not be encoded: {e}",
+                            tile.path
+                        )])
+                    })?;
+                let chart = ChartImage {
+                    path: tile.path,
+                    title: meta.caption.clone(),
+                    png,
+                    width_px: image.width(),
+                    height_px: image.height(),
+                    note,
+                };
+                if let Some(cache) = chart_cache.as_deref_mut() {
+                    cache.entries.insert(key, chart.clone());
+                    cache.captures += 1;
+                }
+                slots[idx] = Some(chart);
+            }
+        }
+        charts = slots
+            .into_iter()
+            .map(|c| c.expect("every chart slot is filled"))
+            .collect();
     }
 
     let title = resolved
@@ -1127,7 +1295,8 @@ pub fn export_pdf_to(
     allow_failed_guards: bool,
     confined: bool,
 ) -> Result<(), Vec<String>> {
-    let mut report = prepare_report_inner(dir, confined, !allow_failed_guards)?;
+    let mut report = prepare_report_inner(dir, confined, !allow_failed_guards, None)
+        .map_err(ReportLoadProblem::into_errors)?;
     if !report.failed_guards.is_empty() {
         report.input_owned.banner = Some(failed_guards_banner(&report.failed_guards));
     }
