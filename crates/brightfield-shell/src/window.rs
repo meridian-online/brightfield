@@ -1166,12 +1166,13 @@ pub struct MeridianApp {
     diagnostic_banners: Vec<NotificationId>,
     /// The banner ids currently raised for chart-quality checks, tracked
     /// separately from `diagnostic_banners` so in-place shelf edits and undo
-    /// refresh only the check banners without re-raising a dismissed no-effect
-    /// banner.
+    /// refresh the check banners without re-raising a dismissed no-effect
+    /// banner (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     check_banners: Vec<NotificationId>,
     /// Snapshot of the last check-banner rules and lines rendered, so
-    /// [`Self::sync_check_banners`] is a no-op when nothing changed (leaving a
-    /// dismissed check banner dismissed) and updates live on shelf edits.
+    /// [`Self::sync_check_banners`] skips unchanged frames (leaving a dismissed
+    /// check banner dismissed) and updates live on shelf edits
+    /// (`shelf_edits_and_undo_refresh_check_banners_without_reraising_dismissed_advisories`).
     last_check_state: Vec<(brightfield_conformance::CheckRule, Vec<String>)>,
     /// Transient, self-expiring toasts — confirmations, not conditions.
     toasts: ToastLayer,

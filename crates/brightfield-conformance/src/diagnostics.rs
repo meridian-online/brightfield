@@ -295,8 +295,8 @@ impl LoadDiagnostics {
             .collect()
     }
 
-    /// Every distinct [`CheckRule`] present in these diagnostics, in first-seen
-    /// order.
+    /// Distinct [`CheckRule`] values present in these diagnostics, in first-seen
+    /// order (`check_diagnostics_stay_out_of_blocking_advisory_and_notes_and_group_by_rule`).
     #[must_use]
     pub fn check_rules(&self) -> Vec<CheckRule> {
         let mut out: Vec<CheckRule> = Vec::new();

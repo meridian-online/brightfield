@@ -1511,8 +1511,9 @@ fn rgba_hex(c: [f32; 4]) -> String {
 /// `areaX`/`areaY`, `rectX`/`rectY`) drawn with `log`/`symlog` or a fixed
 /// numeric domain omitting zero on its value axis.
 ///
-/// Inspects only the resolved scale kind and spec-written `DomainReadings`, so
-/// pan and zoom gestures on a bar chart never raise this check.
+/// Inspects the resolved scale kind and spec-written `DomainReadings`, so pan
+/// and zoom gestures on a bar chart do not raise this check
+/// (`pan_or_zoom_on_a_bar_chart_does_not_raise_zero_baseline_check`).
 fn zero_baseline_checks(
     plot: &str,
     plot_marks: &[MarkKind],
