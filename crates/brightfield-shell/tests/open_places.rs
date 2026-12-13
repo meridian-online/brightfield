@@ -367,3 +367,61 @@ fn a_lone_place_offers_no_close_control() {
     let two = drawn_places(vec![place("trips", true), place("zones", false)]);
     let _ = two.get_by_role_and_label(Role::Button, "Close");
 }
+
+#[test]
+fn place_chords_work_while_a_widget_holds_keyboard_focus_but_not_under_an_overlay() {
+    let (mut win, _, _) = three_places();
+    let focus_id = egui::Id::new("focused-place-control");
+    win.ctx.memory_mut(|m| m.request_focus(focus_id));
+    assert!(
+        win.ctx.egui_wants_keyboard_input(),
+        "precondition: an egui widget holds keyboard focus"
+    );
+
+    win.press("cmd-shift-]");
+    assert_eq!(win.answered, [NEXT_PLACE]);
+    assert_eq!(win.app.open_places().current(), Some(0));
+
+    win.ctx.memory_mut(|m| m.request_focus(focus_id));
+    win.press("cmd-shift-[");
+    assert_eq!(win.answered, [PREV_PLACE]);
+    assert_eq!(win.app.open_places().current(), Some(2));
+
+    win.ctx.memory_mut(|m| m.request_focus(focus_id));
+    win.press("cmd-w");
+    assert_eq!(win.answered, [CLOSE_PLACE]);
+    assert_eq!(places(&win).len(), 2);
+
+    // An open modal/palette overlay still blocks place chords.
+    win.press("cmd-shift-p");
+    win.press("cmd-w");
+    assert!(
+        win.answered.is_empty(),
+        "cmd-w must not fire while an overlay owns the keyboard: {:?}",
+        win.answered
+    );
+    assert_eq!(places(&win).len(), 2);
+}
+
+#[test]
+fn place_menu_verbs_teach_only_when_more_than_one_place_is_open() {
+    let mut win = scenes::data_file();
+    assert_eq!(places(&win).len(), 1);
+    for verb in [NEXT_PLACE, PREV_PLACE, CLOSE_PLACE] {
+        win.choose(verb);
+        assert_eq!(win.applied, [verb]);
+        assert_eq!(
+            win.app.teaching(),
+            None,
+            "{verb} on a lone place must not show a teaching message"
+        );
+    }
+
+    let (mut win, _, _) = three_places();
+    win.choose(NEXT_PLACE);
+    assert_eq!(win.applied, [NEXT_PLACE]);
+    assert_eq!(
+        win.app.teaching().map(|(label, _)| label),
+        Some("Next place".to_owned())
+    );
+}

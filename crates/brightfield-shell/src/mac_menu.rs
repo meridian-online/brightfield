@@ -10,16 +10,23 @@
 //! ([`OpenQueue::ask_verb`]), where the window performs or refuses it as it
 //! does one chosen anywhere else.
 //!
-//! **The menus claim no key.** An item shows its command's key, and the
-//! menus' delegate answers that no menu has a key equivalent for an event, so
-//! AppKit performs no item for a key press and each key reaches the window,
-//! where the registry's own handlers read it. A key typed into a text field
-//! is therefore typed, and a chord the editor takes is the editor's.
+//! **The menus claim no key.** Command items carry no key equivalent while
+//! their menu is closed: `menuNeedsUpdate:` installs each single-stroke key
+//! equivalent just before AppKit measures and draws an opening menu,
+//! `menuDidClose:` clears them when the menu closes, and
+//! `menuHasKeyEquivalent:forEvent:target:action:` clears any left over from an
+//! off-menu update (such as Help search) before returning `false` so AppKit
+//! skips `menuNeedsUpdate:` and finds no matching command item. Every key press
+//! therefore reaches the window, where the registry's own handlers read it: a
+//! key typed into a text field is typed, a chord the editor takes is the
+//! editor's, and keyboard shortcuts do not fire as menu clicks.
 //!
 //! The AppKit messages are sent by selector, as [`crate::mac_open`] sends
 //! them, so the crate declares no AppKit classes.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use brightfield_keys::{
     keys_label, parse_keystrokes, KeyPlatform, Keystroke, Menu, MenuItem, NativeItem, Situation,
@@ -123,6 +130,13 @@ struct Ivars {
     /// Each command's longname at its tag: its place in
     /// [`crate::menu_bar::menu_rows`].
     names: Vec<&'static str>,
+    /// Each command's single-stroke key equivalent and modifier mask, shown
+    /// while its menu is open and cleared once closed so AppKit never matches
+    /// command shortcuts ahead of the window.
+    equivalents: Vec<Option<(String, usize)>>,
+    /// Addresses of `NSMenu`s whose command items currently carry displayed key
+    /// equivalents, cleared on close or on a key-equivalent scan.
+    armed_menus: Mutex<HashSet<usize>>,
 }
 
 define_class!(
@@ -134,16 +148,19 @@ define_class!(
     struct MenuDelegate;
 
     impl MenuDelegate {
-        /// A menu is about to open: grey what the window cannot take now.
+        /// A menu is about to open: grey what the window cannot take now and
+        /// show each command's key equivalent for the open menu.
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: Option<&AnyObject>) {
             let Some(menu) = menu else {
                 return;
             };
             let rows = self.ivars().state.rows();
-            // SAFETY: `numberOfItems`, `itemAtIndex:`, `tag`, `setEnabled:` and `setToolTip:` are
-            // NSMenu's and NSMenuItem's, called with the types they declare; AppKit calls this
-            // method on the main thread, and each item is retained while it is used.
+            let mut armed = false;
+            // SAFETY: `numberOfItems`, `itemAtIndex:`, `tag`, `setEnabled:`, `setToolTip:`,
+            // `setKeyEquivalent:` and `setKeyEquivalentModifierMask:` are NSMenu's and
+            // NSMenuItem's, called with the types they declare; AppKit calls this method on the
+            // main thread, and each item is retained while it is used.
             unsafe {
                 let items: isize = msg_send![menu, numberOfItems];
                 for at in 0..items {
@@ -160,28 +177,57 @@ define_class!(
                         continue;
                     }
                     let tag: isize = msg_send![&*item, tag];
-                    let Some(row) = usize::try_from(tag).ok().and_then(|tag| rows.get(tag)) else {
+                    let Ok(tag) = usize::try_from(tag) else {
                         continue;
                     };
-                    let () = msg_send![&*item, setEnabled: row.missing.is_none()];
-                    let tip = row.missing.as_deref().map(NSString::from_str);
-                    let () = msg_send![&*item, setToolTip: tip.as_deref()];
+                    if let Some(row) = rows.get(tag) {
+                        let () = msg_send![&*item, setEnabled: row.missing.is_none()];
+                        let tip = row.missing.as_deref().map(NSString::from_str);
+                        let () = msg_send![&*item, setToolTip: tip.as_deref()];
+                    }
+                    if let Some(Some((key, mask))) = self.ivars().equivalents.get(tag) {
+                        let key = NSString::from_str(key);
+                        let () = msg_send![&*item, setKeyEquivalent: &*key];
+                        let () = msg_send![&*item, setKeyEquivalentModifierMask: *mask];
+                        armed = true;
+                    }
                 }
+            }
+            if armed {
+                let addr = std::ptr::from_ref(menu) as usize;
+                self.ivars()
+                    .armed_menus
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(addr);
             }
         }
 
-        /// No menu has a key equivalent for an event, so AppKit performs no
-        /// item for a key press and the key reaches the window. The last
-        /// argument is AppKit's `SEL *`, taken as an untyped pointer since it
-        /// is not read.
+        /// The menu closed: clear command key equivalents so AppKit does not
+        /// match them on later key presses.
+        #[unsafe(method(menuDidClose:))]
+        fn menu_did_close(&self, menu: Option<&AnyObject>) {
+            if let Some(menu) = menu {
+                self.clear_equivalents(menu);
+            }
+        }
+
+        /// Returning `false` tells AppKit to skip `menuNeedsUpdate:` and scan
+        /// the menu's items directly; clearing any equivalents left over from
+        /// an off-menu update guarantees no command item matches, so every key
+        /// press reaches the window. The last argument is AppKit's `SEL *`,
+        /// taken as an untyped pointer since it is not read.
         #[unsafe(method(menuHasKeyEquivalent:forEvent:target:action:))]
         fn menu_has_key_equivalent(
             &self,
-            _menu: Option<&AnyObject>,
+            menu: Option<&AnyObject>,
             _event: Option<&AnyObject>,
             _target: *mut *mut AnyObject,
             _action: *mut std::ffi::c_void,
         ) -> bool {
+            if let Some(menu) = menu {
+                self.clear_equivalents(menu);
+            }
             false
         }
 
@@ -199,14 +245,55 @@ define_class!(
 );
 
 impl MenuDelegate {
-    fn new(queue: OpenQueue, state: MenuState, names: Vec<&'static str>) -> Retained<Self> {
+    fn new(
+        queue: OpenQueue,
+        state: MenuState,
+        names: Vec<&'static str>,
+        equivalents: Vec<Option<(String, usize)>>,
+    ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(Ivars {
             queue,
             state,
             names,
+            equivalents,
+            armed_menus: Mutex::new(HashSet::new()),
         });
         // SAFETY: NSObject's `init` is its designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Clear displayed key equivalents on every command item of `menu`, when
+    /// `menu` currently has them set.
+    fn clear_equivalents(&self, menu: &AnyObject) {
+        let addr = std::ptr::from_ref(menu) as usize;
+        let was_armed = self
+            .ivars()
+            .armed_menus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&addr);
+        if !was_armed {
+            return;
+        }
+        let empty = NSString::from_str("");
+        // SAFETY: `numberOfItems`, `itemAtIndex:`, `action`, `setKeyEquivalent:` and
+        // `setKeyEquivalentModifierMask:` are NSMenu's and NSMenuItem's, called with the types
+        // they declare.
+        unsafe {
+            let items: isize = msg_send![menu, numberOfItems];
+            for at in 0..items {
+                let item: Option<Retained<AnyObject>> = msg_send![menu, itemAtIndex: at];
+                let Some(item) = item else {
+                    continue;
+                };
+                let action: Option<Sel> = msg_send![&*item, action];
+                if action != Some(sel!(menuItemChosen:)) {
+                    continue;
+                }
+                let () = msg_send![&*item, setKeyEquivalent: &*empty];
+                let () = msg_send![&*item, setKeyEquivalentModifierMask: 0_usize];
+            }
+        }
     }
 
     /// Put the command at `tag` on the window's queue. A tag that names no
@@ -280,6 +367,7 @@ pub fn install(
     // window holds, so they are read once, against nothing held.
     let rows = menu_rows(&Situation::default(), Sheet::None);
     let names: Vec<&'static str> = rows.iter().map(|row| row.longname).collect();
+    let equivalents: Vec<Option<(String, usize)>> = rows.iter().map(single_stroke).collect();
     // SAFETY: `sharedApplication` and `mainMenu` are NSApplication's, called on the main thread.
     let (app, bar) = unsafe {
         let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
@@ -292,7 +380,7 @@ pub fn install(
     let (Some(app), Some(bar)) = (app, bar) else {
         return false;
     };
-    let delegate = MenuDelegate::new(queue, state, names);
+    let delegate = MenuDelegate::new(queue, state, names, equivalents);
     for (menu_title, items) in plan(menus) {
         // SAFETY: NSMenu's and NSMenuItem's `new`, `setTitle:`, `setAutoenablesItems:`,
         // `setDelegate:`, `addItem:`, `setSubmenu:`, `separatorItem`, `setAction:`, `setTarget:`,
@@ -334,11 +422,6 @@ pub fn install(
                         if let Some(row) = rows.get(tag) {
                             let words = NSString::from_str(&native_title(row));
                             let () = msg_send![&*entry, setTitle: &*words];
-                            if let Some((key, mask)) = single_stroke(row) {
-                                let key = NSString::from_str(&key);
-                                let () = msg_send![&*entry, setKeyEquivalent: &*key];
-                                let () = msg_send![&*entry, setKeyEquivalentModifierMask: mask];
-                            }
                         }
                         let () = msg_send![&*entry, setAction: sel!(menuItemChosen:)];
                         let () = msg_send![&*entry, setTarget: &*delegate];
@@ -419,34 +502,152 @@ mod tests {
         assert_eq!(single_stroke(&open), Some(("o".to_owned(), COMMAND)));
     }
 
-    #[test]
-    fn the_menus_claim_no_key_so_every_key_reaches_the_window() {
-        let delegate = MenuDelegate::new(OpenQueue::default(), MenuState::default(), Vec::new());
-        let no_object: Option<&AnyObject> = None;
-        // SAFETY: the selector is the delegate's own method above, sent the argument types it
-        // declares; it reads none of them.
-        let claimed: bool = unsafe {
+    fn item_key_equivalent(item: &AnyObject) -> (String, usize) {
+        // SAFETY: `keyEquivalent` and `keyEquivalentModifierMask` are NSMenuItem's.
+        unsafe {
+            let key: Retained<NSString> = msg_send![item, keyEquivalent];
+            let mask: usize = msg_send![item, keyEquivalentModifierMask];
+            (key.to_string(), mask)
+        }
+    }
+
+    fn key_down_event(chars: &str, chars_ignoring_mods: &str, mask: usize) -> Retained<AnyObject> {
+        let chars = NSString::from_str(chars);
+        let ignoring = NSString::from_str(chars_ignoring_mods);
+        let zero = objc2_foundation::NSPoint::new(0.0, 0.0);
+        // `NSEventTypeKeyDown` is 10.
+        const KEY_DOWN: usize = 10;
+        // SAFETY: `keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:`
+        // is NSEvent's class constructor, called with the argument types AppKit declares.
+        let event: Option<Retained<AnyObject>> = unsafe {
             msg_send![
-                &*delegate,
-                menuHasKeyEquivalent: no_object,
-                forEvent: no_object,
-                target: std::ptr::null_mut::<*mut AnyObject>(),
-                action: std::ptr::null_mut::<std::ffi::c_void>(),
+                class!(NSEvent),
+                keyEventWithType: KEY_DOWN,
+                location: zero,
+                modifierFlags: mask,
+                timestamp: 0.0_f64,
+                windowNumber: 0_isize,
+                context: std::ptr::null::<AnyObject>(),
+                characters: &*chars,
+                charactersIgnoringModifiers: &*ignoring,
+                isARepeat: false,
+                keyCode: 0_u16,
             ]
         };
-        assert!(!claimed);
+        event.expect("NSEvent constructed")
+    }
+
+    #[test]
+    fn the_menus_claim_no_key_so_every_key_reaches_the_window() {
+        let rows = menu_rows(&Situation::default(), Sheet::None);
+        let names: Vec<&'static str> = rows.iter().map(|r| r.longname).collect();
+        let equivalents: Vec<Option<(String, usize)>> = rows.iter().map(single_stroke).collect();
+        let close_tag = names
+            .iter()
+            .position(|name| *name == "close-place")
+            .expect("Close place is on a menu");
+        let next_tag = names
+            .iter()
+            .position(|name| *name == "next-place")
+            .expect("Next place is on a menu");
+
+        let queue = OpenQueue::default();
+        let state = MenuState::default();
+        let mut enabled_rows = rows;
+        for row in &mut enabled_rows {
+            row.missing = None;
+        }
+        state.publish(enabled_rows);
+        let delegate = MenuDelegate::new(queue.clone(), state, names, equivalents);
+
+        // Build a real Window-like NSMenu with Close place, Next place, and a native Minimize item.
+        // SAFETY: NSMenu and NSMenuItem selectors are AppKit's, called with declared types.
+        let (menu, close_item, next_item, native_min) = unsafe {
+            let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+            let () = msg_send![&*menu, setAutoenablesItems: false];
+            let () = msg_send![&*menu, setDelegate: &*delegate];
+
+            let make_cmd = |tag: usize| -> Retained<AnyObject> {
+                let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+                let () = msg_send![&*item, setAction: sel!(menuItemChosen:)];
+                let () = msg_send![&*item, setTarget: &*delegate];
+                let () = msg_send![&*item, setTag: tag.cast_signed()];
+                let () = msg_send![&*menu, addItem: &*item];
+                item
+            };
+            let close_item = make_cmd(close_tag);
+            let next_item = make_cmd(next_tag);
+
+            let native_min: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+            let min_key = NSString::from_str("m");
+            let () = msg_send![&*native_min, setAction: sel!(performMiniaturize:)];
+            let () = msg_send![&*native_min, setKeyEquivalent: &*min_key];
+            let () = msg_send![&*native_min, setKeyEquivalentModifierMask: COMMAND];
+            let () = msg_send![&*native_min, setTag: NO_COMMAND];
+            let () = msg_send![&*menu, addItem: &*native_min];
+            (menu, close_item, next_item, native_min)
+        };
+
+        let cmd_w = key_down_event("w", "w", COMMAND);
+        let shift_cmd_rbracket = key_down_event("}", "]", SHIFT | COMMAND);
+
+        // 1. Closed menu at install: empty key equivalents and performKeyEquivalent: ignores both.
+        assert!(item_key_equivalent(&close_item).0.is_empty());
+        assert!(item_key_equivalent(&next_item).0.is_empty());
+        let handled_w: bool = unsafe { msg_send![&*menu, performKeyEquivalent: &*cmd_w] };
+        let handled_next: bool =
+            unsafe { msg_send![&*menu, performKeyEquivalent: &*shift_cmd_rbracket] };
+        assert!(!handled_w);
+        assert!(!handled_next);
+        assert!(queue.take_verbs().is_empty());
+
+        // 2. Opening the menu (menuNeedsUpdate:) populates key equivalents for display.
+        let () = unsafe { msg_send![&*delegate, menuNeedsUpdate: &*menu] };
+        assert_eq!(item_key_equivalent(&close_item), ("w".to_owned(), COMMAND));
+        assert_eq!(
+            item_key_equivalent(&next_item),
+            ("]".to_owned(), SHIFT | COMMAND)
+        );
+
+        // 3. Closing the menu (menuDidClose:) clears command equivalents while preserving native items.
+        let () = unsafe { msg_send![&*delegate, menuDidClose: &*menu] };
+        assert!(item_key_equivalent(&close_item).0.is_empty());
+        assert!(item_key_equivalent(&next_item).0.is_empty());
+        assert_eq!(item_key_equivalent(&native_min), ("m".to_owned(), COMMAND));
+        let handled_w: bool = unsafe { msg_send![&*menu, performKeyEquivalent: &*cmd_w] };
+        assert!(!handled_w);
+        assert!(queue.take_verbs().is_empty());
+
+        // 4. An off-menu menuNeedsUpdate: without menuDidClose: (such as Help search) is cleared
+        //    on the next performKeyEquivalent: so AppKit still does not hijack the shortcut.
+        let () = unsafe { msg_send![&*delegate, menuNeedsUpdate: &*menu] };
+        assert_eq!(item_key_equivalent(&close_item), ("w".to_owned(), COMMAND));
+        let handled_w: bool = unsafe { msg_send![&*menu, performKeyEquivalent: &*cmd_w] };
+        let handled_next: bool =
+            unsafe { msg_send![&*menu, performKeyEquivalent: &*shift_cmd_rbracket] };
+        assert!(!handled_w);
+        assert!(!handled_next);
+        assert!(item_key_equivalent(&close_item).0.is_empty());
+        assert!(item_key_equivalent(&next_item).0.is_empty());
+        assert_eq!(item_key_equivalent(&native_min), ("m".to_owned(), COMMAND));
+        assert!(queue.take_verbs().is_empty());
+
+        // Detach delegate before dropping `menu` so AppKit holds no dangling pointer.
+        let no_delegate: Option<&AnyObject> = None;
+        let () = unsafe { msg_send![&*menu, setDelegate: no_delegate] };
     }
 
     #[test]
     fn choosing_an_item_queues_its_verb() {
         let rows = menu_rows(&Situation::default(), Sheet::None);
         let names: Vec<&'static str> = rows.iter().map(|r| r.longname).collect();
+        let equivalents: Vec<Option<(String, usize)>> = rows.iter().map(single_stroke).collect();
         let run = names
             .iter()
             .position(|name| *name == "run-protocol")
             .expect("Run is on a menu");
         let queue = OpenQueue::default();
-        let delegate = MenuDelegate::new(queue.clone(), MenuState::default(), names);
+        let delegate = MenuDelegate::new(queue.clone(), MenuState::default(), names, equivalents);
         delegate.choose(run.cast_signed());
         delegate.choose(NO_COMMAND);
         delegate.choose(isize::MAX);
