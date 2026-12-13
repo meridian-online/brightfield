@@ -10,10 +10,11 @@
 #      arc compares with its table of known DuckDB release commits;
 #   2. the seven built-in extensions are loaded and statically linked, read
 #      from `duckdb_extensions()`, in the shell and so in the library it loads,
-#      and a database opened read-only is read, which a FineType that panics
-#      when its macros are refused would abort; FineType's two table macros
-#      answer on a database opened read-write and on one opened read-only, and
-#      the database holds neither afterwards;
+#      and a database opened read-only is read, with FineType registering its
+#      table macros in DuckDB's system catalog under the v2 C API;
+#      `finetype_validate` answers and `finetype_profile` binds on databases
+#      opened read-write and read-only, and the database holds no FineType
+#      table macros afterwards;
 #   3. no `.duckdb_extension` file is anywhere in the output, and nothing is
 #      written to an empty extension directory and HOME while the shell runs;
 #   4. with the network available, the shell installs nothing and loads no
@@ -114,7 +115,7 @@ fi
 # is only planned, with EXPLAIN, which binds the macro and its SQL without
 # running it: run, it would fetch FineType's model over the network into HOME.
 MACRO_CALLS="SELECT count(*) FROM finetype_validate('t', '{\"properties\": {\"answer\": {\"type\": \"integer\"}}}'); EXPLAIN FROM finetype_profile('t');"
-STORED_MACROS="SELECT count(*) FROM duckdb_functions() WHERE function_name IN ('finetype_validate', 'finetype_profile', 'finetype_package_labels') AND function_type = 'table_macro' AND (NOT internal OR database_name = current_database());"
+STORED_MACROS="SELECT count(*) FROM duckdb_functions() WHERE (function_name LIKE 'finetype_%' OR function_name LIKE 'ft_%') AND function_type = 'table_macro' AND (NOT internal OR database_name = current_database());"
 for mode in read-write read-only; do
   flag=(); [ "$mode" = read-only ] && flag=(-readonly)
   status=0
