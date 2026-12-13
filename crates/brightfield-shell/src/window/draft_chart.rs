@@ -676,6 +676,11 @@ impl MeridianApp {
                 );
                 ctx.request_repaint();
             }
+            CanvasHolds::Report { node } => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                self.leave(ctx, Leaving::OpenReport { node });
+                ctx.request_repaint();
+            }
             CanvasHolds::Chart => {
                 // A chart of no node is nothing the close question can open
                 // once answered, so the draft stays and says why.

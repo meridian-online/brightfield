@@ -36,7 +36,7 @@ const MAX_ZOOM: f32 = 2.5;
 const ZOOM_STEP: f32 = 0.15;
 const MAX_GUARD_BANNER_HEIGHT: f32 = 132.0;
 const STATUS_CARD_MAX_WIDTH: f32 = 520.0;
-const NARROW_HEADER_WRAP_WIDTH: f32 = 600.0;
+const NARROW_HEADER_WRAP_WIDTH: f32 = 660.0;
 
 /// One rendered A4 page decoded into RGBA pixels off the UI thread.
 #[derive(Clone, Debug)]
@@ -276,8 +276,7 @@ fn render_preview_outcome(
     report_file_hint: Option<&Path>,
     chart_cache: &Mutex<ReportChartCache>,
 ) -> ReportPreviewOutcome {
-    let mut cache = chart_cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let prepared = match prepare_report_classified(dir, confined, Some(&mut *cache)) {
+    let prepared = match prepare_report_classified(dir, confined, Some(chart_cache)) {
         Ok(report) => report,
         Err(ReportLoadProblem::NeedsRun { heading, detail }) => {
             return ReportPreviewOutcome::NeedsRun {
@@ -293,7 +292,6 @@ fn render_preview_outcome(
             };
         }
     };
-    drop(cache);
 
     let pages_png = match brightfield_report::preview_pages(&prepared.input(), preview_ppi) {
         Ok(pages) => pages,
@@ -394,6 +392,7 @@ pub struct ReportViewState {
     last_fit_scale: f32,
     current_page: usize,
     last_watch_check: Option<Instant>,
+    known_report_file: Option<PathBuf>,
     controls: Vec<chrome::NamedControl>,
 }
 
@@ -411,7 +410,21 @@ impl ReportViewState {
         self.last_fit_scale = 1.0;
         self.current_page = 1;
         self.last_watch_check = None;
+        self.known_report_file = None;
         self.controls.clear();
+    }
+
+    /// Resolved report Markdown path on disk from landed preview or latest poll.
+    #[must_use]
+    pub fn report_file(&self) -> Option<&Path> {
+        match &self.landed {
+            Some(LandedReportState::Ready { report_file, .. }) => Some(report_file.as_path()),
+            Some(LandedReportState::NeedsRun { report_file, .. })
+            | Some(LandedReportState::Error { report_file, .. }) => {
+                report_file.as_deref().or(self.known_report_file.as_deref())
+            }
+            None => self.known_report_file.as_deref(),
+        }
     }
 
     /// Clear transient control rects for the current frame.
@@ -606,6 +619,7 @@ impl ReportViewState {
         }
         self.last_watch_check = Some(Instant::now());
         let (key, report_file_hint) = compute_request_key(dir, confined, preview_ppi, revision);
+        self.known_report_file.clone_from(&report_file_hint);
         if self.requested_key.as_ref() == Some(&key) {
             return;
         }
@@ -776,14 +790,10 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
         mode,
     } = cx;
     let sem = semantic(mode.is_dark());
-    let report_file = match &state.landed {
-        Some(LandedReportState::Ready { report_file, .. }) => Some(report_file.clone()),
-        Some(LandedReportState::NeedsRun { report_file, .. })
-        | Some(LandedReportState::Error { report_file, .. }) => {
-            report_file.clone().or(report_path_hint)
-        }
-        None => report_path_hint,
-    };
+    let report_file = state
+        .report_file()
+        .map(Path::to_path_buf)
+        .or(report_path_hint);
     let mut action = draw_report_header(ui, state, report_file, has_panels, mode);
 
     // 2. Top inline failed-guard banner when any premise check failed or did not run.
@@ -816,12 +826,13 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
         }
         Some(LandedReportState::Ready { .. }) => {
             let avail_w = ui.available_width();
-            let fit_scale =
-                ((avail_w - 2.0 * spacing::SPACE_6).max(MIN_PAGE_WIDTH_PT)) / A4_WIDTH_PT;
-            state.last_fit_scale = fit_scale.clamp(MIN_ZOOM, MAX_ZOOM);
+            let fit_scale = ((avail_w - 2.0 * spacing::SPACE_6).max(MIN_PAGE_WIDTH_PT)
+                / A4_WIDTH_PT)
+                .clamp(MIN_ZOOM, MAX_ZOOM);
+            state.last_fit_scale = fit_scale;
             let active_scale = match state.zoom {
                 ReportZoom::FitWidth => fit_scale,
-                ReportZoom::Scale(s) => s,
+                ReportZoom::Scale(s) => s.clamp(MIN_ZOOM, MAX_ZOOM),
             };
             let prev_page = state.current_page;
             let visible = draw_page_stack(ui, &state.textures, active_scale, mode);
@@ -886,7 +897,7 @@ fn draw_report_header(
     );
 
     let bar_inner = bar_rect.shrink2(egui::vec2(spacing::SPACE_4, spacing::SPACE_1));
-    let (left_rect, right_rect) = if stacked {
+    let (left_rect, mut right_rect) = if stacked {
         let mid_y = bar_inner.min.y + row_h;
         (
             egui::Rect::from_min_max(bar_inner.min, egui::pos2(bar_inner.max.x, mid_y)),
@@ -922,16 +933,9 @@ fn draw_report_header(
         }
     }
 
-    let can_export = matches!(state.landed, Some(LandedReportState::Ready { .. }));
-    let export_btn_spec = if can_export {
-        Button::new("Export report as PDF")
-            .dense()
-            .weight(Weight::Primary)
-    } else {
-        Button::new("Export report as PDF")
-            .dense()
-            .unavailable("Run the Protocol cleanly before exporting PDF.")
-    };
+    let export_btn_spec = Button::new("Export report as PDF")
+        .dense()
+        .unavailable("Export report as PDF is not wired yet.");
     let export_btn = button(&mut left_ui, export_btn_spec);
     record_control(
         &left_ui,
@@ -961,6 +965,11 @@ fn draw_report_header(
         if let Some(path) = reveal_target {
             action = ReportViewAction::RevealFile(path);
         }
+    }
+
+    if !stacked {
+        let left_end = left_ui.min_rect().right();
+        right_rect.min.x = (left_end + spacing::SPACE_3).min(bar_inner.max.x);
     }
 
     let mut right_ui = ui.new_child(
@@ -1262,4 +1271,117 @@ fn draw_page_stack(
     visible_page
         .map(|(_, page)| page)
         .or_else(|| (!textures.is_empty()).then_some(textures.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready_state(ctx: &egui::Context, page_count: usize) -> ReportViewState {
+        let mut state = ReportViewState::default();
+        let fill = chrome::colour(semantic(false).surfaces.app);
+        let textures = (0..page_count)
+            .map(|idx| {
+                ctx.load_texture(
+                    format!("test-report-page-{idx}"),
+                    egui::ColorImage::filled([2, 3], fill),
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+            .collect();
+        state.textures = textures;
+        state.current_page = 1;
+        state.landed = Some(LandedReportState::Ready {
+            failed_guards: Vec::new(),
+            report_file: PathBuf::from("report.md"),
+            title: "Test Report".to_string(),
+            pixel_hash: 1,
+        });
+        state
+    }
+
+    #[test]
+    fn narrow_and_mid_width_header_controls_do_not_overlap() {
+        for width in [420.0_f32, 590.0, 600.0, 610.0, 635.0, 660.0, 720.0, 960.0] {
+            let ctx = egui::Context::default();
+            let mut state = ready_state(&ctx, 12);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 760.0));
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(raw, |ui| {
+                    state.begin_frame();
+                    let _ = draw_report_canvas(
+                        ui,
+                        ReportCanvasContext {
+                            state: &mut state,
+                            fallback_title: "Test Report",
+                            report_path_hint: None,
+                            can_run: true,
+                            run_unavailable_reason: None,
+                            has_panels: true,
+                            mode: Mode::Light,
+                        },
+                    );
+                });
+            }
+
+            let controls = state.controls();
+            assert_eq!(controls.len(), 6, "width={width}: {controls:?}");
+            for i in 0..controls.len() {
+                for j in (i + 1)..controls.len() {
+                    let a = controls[i].rect;
+                    let b = controls[j].rect;
+                    assert!(
+                        !a.intersects(b),
+                        "width={width}: controls {:?} ({a:?}) and {:?} ({b:?}) overlap",
+                        controls[i].name,
+                        controls[j].name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fit_width_clamps_zoom_scale_consistently() {
+        let ctx = egui::Context::default();
+        let mut state = ready_state(&ctx, 2);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 900.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts.clear();
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                state.begin_frame();
+                let _ = draw_report_canvas(
+                    ui,
+                    ReportCanvasContext {
+                        state: &mut state,
+                        fallback_title: "Test Report",
+                        report_path_hint: None,
+                        can_run: true,
+                        run_unavailable_reason: None,
+                        has_panels: false,
+                        mode: Mode::Light,
+                    },
+                );
+            });
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+        }
+        assert!((state.last_fit_scale - MAX_ZOOM).abs() < f32::EPSILON);
+        assert!(
+            texts.iter().any(|t| t == "250%"),
+            "zoom label should match clamped MAX_ZOOM (250%): {texts:?}"
+        );
+    }
 }

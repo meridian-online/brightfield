@@ -12,6 +12,8 @@ use agent_protocol::{copied_fixture, ran_fixture, run_protocol, FETCHED_DATA};
 use brightfield_protocol::layout::Flow;
 use brightfield_protocol::report_file::report_node_id;
 use brightfield_shell::design::Mode;
+use brightfield_shell::open_queue::OpenRequest;
+use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::spine::{Place, SpineWidth};
 use brightfield_shell::startup::default_layout;
@@ -20,6 +22,30 @@ use brightfield_workbench::arrangement::NAVIGATOR_RAIL;
 
 const CO2: &str = "co2-per-capita";
 const DEFAULT_WINDOW: (f32, f32) = (1280.0, 820.0);
+
+fn isolated_app_dirs() -> &'static Path {
+    static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        agent_protocol::arc_stores();
+        let root = tempfile::Builder::new()
+            .prefix("bf-report-view-app-")
+            .tempdir()
+            .expect("app temp root");
+        let config = root.path().join("config");
+        let protocols = root.path().join("protocols");
+        let history = root.path().join("history");
+        std::fs::create_dir_all(&config).expect("config dir");
+        std::fs::create_dir_all(&protocols).expect("protocols dir");
+        std::fs::create_dir_all(&history).expect("history dir");
+        std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &config);
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            &protocols,
+        );
+        root
+    })
+    .path()
+}
 
 fn manifest(dir: &Path) -> String {
     dir.join("arcform.yaml").to_string_lossy().into_owned()
@@ -49,12 +75,32 @@ struct Window {
 }
 
 impl Window {
+    fn empty() -> Self {
+        let history = isolated_app_dirs().join("history");
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+                .keeping_history(Some(brightfield_protocol::HistoryStore::At(history))),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(DEFAULT_WINDOW.0, DEFAULT_WINDOW.1),
+            ),
+            texts: Vec::new(),
+            text_rects: Vec::new(),
+        };
+        win.settle();
+        win
+    }
+
     fn open(dir: &Path) -> Self {
+        let history = isolated_app_dirs().join("history");
         let boot = Boot::open(&manifest(dir), Flow::Vertical, None)
             .unwrap_or_else(|e| panic!("{} did not open: {e}", dir.display()));
         let mut win = Self {
             app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))),
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+                .keeping_history(Some(brightfield_protocol::HistoryStore::At(history))),
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -476,4 +522,160 @@ fn editing_report_or_rerunning_protocol_refreshes_preview() {
         captures_after_rerun > captures_after_edit,
         "re-running Protocol with changed run_id must re-capture updated charts"
     );
+}
+
+#[test]
+fn confined_restricted_report_renders_shipped_parquet_and_disables_run() {
+    // 1. Restricted Protocol with `.results/*.parquet` + `.results/run-summary.json` and a
+    //    poisoned `.duckdb` must render preview pages via confined mode without opening `.duckdb`.
+    let ran = ran_fixture(CO2);
+    let results_dir = ran.dir.join(".results");
+    std::fs::create_dir_all(&results_dir).expect(".results dir");
+    let summary = arc::spec::run_summary(&ran.dir).expect("run summary builds");
+    std::fs::write(
+        results_dir.join("run-summary.json"),
+        serde_json::to_string_pretty(&summary).expect("serialises run summary"),
+    )
+    .expect("writes run-summary.json");
+    let db = arc::spec::protocol_db_path(&ran.dir).expect("db path");
+    {
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        conn.execute_batch(&format!("ATTACH '{}' AS src (READ_ONLY);", db.display()))
+            .expect("attaches db");
+        for table in ["co2_per_capita_change", "clean_co2_per_capita"] {
+            conn.execute_batch(&format!(
+                "COPY src.{table} TO '{}' (FORMAT parquet);",
+                results_dir.join(format!("{table}.parquet")).display()
+            ))
+            .expect("exports shipped parquet");
+        }
+    }
+    // Overwrite `.duckdb` with unreadable garbage to prove confined preview never opens it.
+    std::fs::write(&db, b"corrupt database bytes never opened in confined mode")
+        .expect("poisons db");
+
+    let mut win = Window::empty();
+    win.app
+        .open_queue()
+        .push(OpenRequest::Path(ran.dir.join("arcform.yaml")));
+    win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    win.settle();
+
+    win.select_report_in_spine("report");
+    win.wait_report_settled(Duration::from_secs(30));
+
+    let n = win.app.report_page_count();
+    assert!(n >= 1, "confined report must render preview pages");
+    assert!(
+        win.drew(&format!("Page 1 of {n}")),
+        "confined report must render page counter: {:?}",
+        win.texts
+    );
+    assert!(
+        win.app.report_chart_cache_stats().1 >= 2,
+        "confined preview must capture both charts from shipped Parquet"
+    );
+
+    // 2. Unrun restricted Protocol renders zero pages and disables Run Protocol.
+    let unrun = copied_fixture(CO2);
+    let mut unrun_win = Window::empty();
+    unrun_win
+        .app
+        .open_queue()
+        .push(OpenRequest::Path(unrun.dir.join("arcform.yaml")));
+    unrun_win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    unrun_win.settle();
+
+    unrun_win.select_report_in_spine("report");
+    unrun_win.wait_report_settled(Duration::from_secs(15));
+
+    assert_eq!(unrun_win.app.report_page_count(), 0);
+    assert!(
+        unrun_win.drew("Run Protocol"),
+        "restricted status panel must show unavailable Run Protocol control: {:?}",
+        unrun_win.texts
+    );
+    let run_btn = unrun_win.text_at("Run Protocol");
+    unrun_win.click(run_btn.center());
+    assert!(
+        !unrun_win.app.run_in_progress(),
+        "clicking unavailable Run Protocol while restricted must not start a run"
+    );
+    let runs_dir = run::runs_dir(&unrun.dir);
+    let run_count = std::fs::read_dir(&runs_dir).map_or(0, Iterator::count);
+    assert_eq!(
+        run_count, 0,
+        "restricted Protocol must execute zero SQL runs"
+    );
+}
+
+#[test]
+fn switching_to_report_over_edited_draft_prompts_close_question() {
+    agent_protocol::arc_stores();
+    let tmp = tempfile::Builder::new()
+        .prefix("bf-report-draft-")
+        .tempdir()
+        .expect("tempdir");
+    let dir = tmp.path().join("draft_report_proto");
+    std::fs::create_dir_all(dir.join("models")).expect("models dir");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: draft_report_proto\nengine: duckdb\nsteps:\n  - name: numbers\n    sql: models/01_numbers.sql\n",
+    )
+    .expect("write manifest");
+    std::fs::write(
+        dir.join("models/01_numbers.sql"),
+        "CREATE OR REPLACE TABLE numbers AS SELECT 1 AS x, 2 AS y UNION ALL SELECT 3, 4;\n",
+    )
+    .expect("write sql");
+    std::fs::write(dir.join("report.md"), "# Numbers Report\n\nCount test.\n")
+        .expect("write report.md");
+    run_protocol(&dir);
+
+    let mut win = Window::open(&dir);
+    win.press(
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::N,
+    );
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.pick_suggestion(&ctx, 0),
+        "expected four-square suggestion to edit draft"
+    );
+    win.settle();
+    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
+    assert!(win.app.has_unsaved_work());
+
+    // Switching to Report with an edited draft must raise the close question and keep Draft up.
+    win.select_report_in_spine("report");
+    let question = win
+        .app
+        .close_question()
+        .expect("close question must prompt before leaving an edited draft for Report");
+    assert_eq!(question.before, AskedBefore::MovingNode);
+    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
+
+    // Keep editing leaves the draft intact on canvas.
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
+    win.settle();
+    assert!(win.app.close_question().is_none());
+    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }));
+
+    // Answering Close without saving transitions to CanvasHolds::Report and renders pages.
+    win.select_report_in_spine("report");
+    assert!(win.app.close_question().is_some());
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Report {
+            node: report_node_id("draft_report_proto", "report"),
+        }
+    );
+    win.wait_report_settled(Duration::from_secs(30));
+    assert!(win.app.report_page_count() >= 1);
 }

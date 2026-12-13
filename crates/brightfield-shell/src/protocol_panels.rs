@@ -431,12 +431,12 @@ fn canonical_dir(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
-struct DbReadGuard {
+pub(crate) struct DbReadGuard {
     dir: PathBuf,
 }
 
 impl DbReadGuard {
-    fn enter(dir: &Path) -> Self {
+    pub(crate) fn enter(dir: &Path) -> Self {
         let dir = canonical_dir(dir);
         let (lock, _) = active_db_reads();
         let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);

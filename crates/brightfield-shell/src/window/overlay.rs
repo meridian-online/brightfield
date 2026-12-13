@@ -391,12 +391,16 @@ impl MeridianApp {
     /// Open the node jump over the outline — the graph in view, in its
     /// topological order, which is what an empty query shows.
     pub(super) fn open_jump(&mut self) {
+        let model_active = self.model.is_some();
         let targets = self
             .protocol
             .doc
             .model
             .outline()
             .into_iter()
+            .filter(|row| {
+                !(model_active && row.kind == brightfield_protocol::graph::AssetKind::Report)
+            })
             .map(|row| JumpTarget {
                 detail: (row.id != row.label).then(|| row.id.clone()),
                 id: row.id,
@@ -419,12 +423,14 @@ impl MeridianApp {
                 detail: step,
             })
             .collect();
-        for (id, label) in model.report_nodes() {
-            targets.push(JumpTarget {
-                id,
-                label,
-                detail: Some("report".to_string()),
-            });
+        if self.model.is_none() {
+            for (id, label) in model.report_nodes() {
+                targets.push(JumpTarget {
+                    id,
+                    label,
+                    detail: Some("report".to_string()),
+                });
+            }
         }
         self.overlay = Some(Overlay::QuickOpen(Picker::new(QuickOpen::new(targets))));
     }
@@ -441,12 +447,15 @@ impl MeridianApp {
         if self.model.as_ref().is_some_and(ModelDoc::shown) {
             return;
         }
-        if self.protocol.doc.model.is_report_node(&node) {
+        if self.model.is_none() && self.protocol.doc.model.is_report_node(&node) {
             if !self.deselect_panel_tile_cleanly() {
                 return;
             }
             self.graph_reached_from = None;
             self.canvas_holds = CanvasHolds::Report { node };
+            return;
+        }
+        if self.model.is_some() && self.protocol.doc.model.is_report_node(&node) {
             return;
         }
         let viewable = self.protocol.doc.model.is_viewable(&node);
@@ -651,7 +660,8 @@ impl MeridianApp {
                     Some(PickerEvent::Confirmed) => {
                         if let Some(id) = picker.delegate.take_picked() {
                             self.protocol.doc.model.select_id(id.clone());
-                            if self.protocol.doc.model.is_report_node(&id)
+                            if self.model.is_none()
+                                && self.protocol.doc.model.is_report_node(&id)
                                 && self.deselect_panel_tile_cleanly()
                             {
                                 self.graph_reached_from = None;

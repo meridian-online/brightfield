@@ -580,8 +580,9 @@ impl CanvasHolds {
         }
     }
 
-    /// The tabular node whose rows the canvas draws, when one is on it: the
-    /// node a view is of, or the table a dashboard or a draft reads.
+    /// The Protocol node the canvas holds, when one is active: the node a
+    /// view is of, the table a dashboard or a draft reads, or the bound Report
+    /// node in the Protocol's graph.
     ///
     /// The fallback subject for a verb that needs one and finds no explicit
     /// selection — `y` is the first: a fresh data-file open selects no asset
@@ -593,11 +594,11 @@ impl CanvasHolds {
     /// keystroke with no row highlighted. `None` on `Graph` and `Chart`: the
     /// graph names no one node, and a bare chart has no Protocol asset
     /// behind it to name.
-    #[must_use]
     ///
     /// **The table, on a dashboard, and not the dashboard's own id**: the
     /// dashboard is drawn from that table's rows, and its address is the one a
     /// reader has a use for — the dashboard's is an id nothing can query.
+    #[must_use]
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
             Self::View { node, .. }

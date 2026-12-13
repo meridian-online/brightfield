@@ -243,7 +243,6 @@ mod remove_step;
 mod rename_chart;
 mod rename_protocol;
 mod report_node;
-mod report_view;
 mod ribbon;
 mod ribbon_keys;
 mod rosetta_refusal;

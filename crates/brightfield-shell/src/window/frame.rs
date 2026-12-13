@@ -1383,8 +1383,6 @@ impl MeridianApp {
                 .running_here()
                 .map(|pending| pending.fetching.clone())
                 .or_else(|| self.asset_run_fetching());
-            let report_active = matches!(canvas_holds, CanvasHolds::Report { .. });
-            let report_dir = report_active.then(|| self.held_protocol_dir()).flatten();
             let report_can_run = self.restricted.is_none()
                 && self.held_untrusted().is_none()
                 && !self.run_in_progress();
@@ -1397,18 +1395,16 @@ impl MeridianApp {
             } else {
                 None
             };
-            let report_path_hint = report_dir.as_deref().and_then(|d| {
-                arc::spec::report_path(d)
-                    .ok()
-                    .flatten()
-                    .map(|rel| d.join(rel))
-            });
             let report_title = match &canvas_holds {
                 CanvasHolds::Report { node } => {
                     self.protocol.doc.model.node_label(node).to_string()
                 }
                 _ => String::new(),
             };
+            let report_path_hint = self
+                .report_view
+                .report_file()
+                .map(std::path::Path::to_path_buf);
             let mut report_action = crate::report_view::ReportViewAction::None;
             let (ws, charts, protocol, affordances, tiles, report_view) = (
                 self.layout.workspace_mut(),
@@ -2691,13 +2687,8 @@ impl MeridianApp {
                 None => {}
             }
             match report_action {
-                crate::report_view::ReportViewAction::None => {}
-                crate::report_view::ReportViewAction::ExportPdf => {
-                    self.toasts.push(meridian_egui::Toast::new(
-                        meridian_egui::Severity::Info,
-                        "Report PDF export is triggered via the export-report-pdf command",
-                    ));
-                }
+                crate::report_view::ReportViewAction::None
+                | crate::report_view::ReportViewAction::ExportPdf => {}
                 crate::report_view::ReportViewAction::RevealFile(path) => {
                     self.reveal_asset_path(&path);
                 }

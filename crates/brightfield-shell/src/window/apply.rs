@@ -490,14 +490,20 @@ impl MeridianApp {
         // `reconcile_canvas_holds` is what refuses a view of a node the
         // documents no longer have — one rule for that, not two.
         if let Some(pick) = self.protocol.doc.take_canvas_pick() {
-            if matches!(pick, CanvasHolds::Report { .. }) {
-                if !self.deselect_panel_tile_cleanly() {
-                    return;
+            let allow = if matches!(pick, CanvasHolds::Report { .. }) {
+                if self.deselect_panel_tile_cleanly() {
+                    self.graph_reached_from = None;
+                    true
+                } else {
+                    false
                 }
-                self.graph_reached_from = None;
+            } else {
+                true
+            };
+            if allow {
+                self.canvas_holds = pick;
+                ctx.request_repaint();
             }
-            self.canvas_holds = pick;
-            ctx.request_repaint();
         }
         // …and a click on an open place, or on its close control: the rail
         // reports which, and the window moves the canvas.

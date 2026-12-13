@@ -13,6 +13,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use arc::spec::{
     report_path, resolve_report, Error as ArcError, GuardStatus, Manifest, ResolvedBlock,
@@ -702,6 +703,7 @@ pub struct ReportChartCacheKey {
 /// Reusable cache of rendered report chart PNGs across preview renders.
 #[derive(Clone, Debug, Default)]
 pub struct ReportChartCache {
+    epoch: u64,
     entries: HashMap<ReportChartCacheKey, ChartImage>,
     /// Number of cached chart reuses served without GPU re-capture.
     pub hits: usize,
@@ -710,8 +712,10 @@ pub struct ReportChartCache {
 }
 
 impl ReportChartCache {
-    /// Clear all cached entries and counters.
+    /// Clear all cached entries and counters, bumping the cache epoch so in-flight captures
+    /// started before the clear are not re-inserted afterwards.
     pub fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.entries.clear();
         self.hits = 0;
         self.captures = 0;
@@ -1059,7 +1063,7 @@ fn report_chart_content_hash(dir: &Path, rel_str: &str) -> [u8; 32] {
 pub fn prepare_report_classified(
     dir: &Path,
     confined: bool,
-    chart_cache: Option<&mut ReportChartCache>,
+    chart_cache: Option<&Mutex<ReportChartCache>>,
 ) -> Result<PreparedReport, ReportLoadProblem> {
     prepare_report_inner(dir, confined, false, chart_cache)
 }
@@ -1089,7 +1093,7 @@ fn prepare_report_inner(
     dir: &Path,
     confined: bool,
     refuse_failed_guards: bool,
-    mut chart_cache: Option<&mut ReportChartCache>,
+    chart_cache: Option<&Mutex<ReportChartCache>>,
 ) -> Result<PreparedReport, ReportLoadProblem> {
     let dir = protocol_dir(dir);
     let rel = match report_path(&dir) {
@@ -1132,6 +1136,11 @@ fn prepare_report_inner(
         }
     };
 
+    // Hold one contiguous read guard across `resolve_report` and `load_report_charts` whenever
+    // reading the Protocol's DuckDB database so `Run::begin` waits until DuckDB reads finish.
+    let db_read_guard = matches!(selected, SelectedSource::Database(_))
+        .then(|| crate::protocol_panels::DbReadGuard::enter(&dir));
+
     let resolved = match &selected {
         SelectedSource::Database(db) => {
             let source = TableSource::Database(db.clone());
@@ -1160,25 +1169,40 @@ fn prepare_report_inner(
     let mut charts: Vec<ChartImage> = Vec::new();
     if !resolved.charts.is_empty() {
         let mut slots: Vec<Option<ChartImage>> = vec![None; resolved.charts.len()];
+        let keyed: Vec<(usize, &ResolvedChart, ReportChartCacheKey)> = resolved
+            .charts
+            .iter()
+            .enumerate()
+            .map(|(idx, meta)| {
+                let key = ReportChartCacheKey {
+                    dir: dir.clone(),
+                    path: meta.path.clone(),
+                    chart_hash: report_chart_content_hash(&dir, &meta.path),
+                    run_id: resolved.provenance.run_id.clone(),
+                    confined,
+                };
+                (idx, meta, key)
+            })
+            .collect();
+
+        // Snapshot hits under a brief lock; keep the mutex unlocked during DuckDB & GPU work.
+        let mut snapshot_epoch = 0;
         let mut misses: Vec<(usize, &ResolvedChart, ReportChartCacheKey)> = Vec::new();
-        for (idx, meta) in resolved.charts.iter().enumerate() {
-            let key = ReportChartCacheKey {
-                dir: dir.clone(),
-                path: meta.path.clone(),
-                chart_hash: report_chart_content_hash(&dir, &meta.path),
-                run_id: resolved.provenance.run_id.clone(),
-                confined,
-            };
-            if let Some(cache) = chart_cache.as_deref_mut() {
+        if let Some(cache_lock) = chart_cache {
+            let mut cache = cache_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            snapshot_epoch = cache.epoch;
+            for (idx, meta, key) in keyed {
                 if let Some(cached) = cache.entries.get(&key) {
                     let mut reused = cached.clone();
                     reused.title.clone_from(&meta.caption);
                     slots[idx] = Some(reused);
                     cache.hits += 1;
-                    continue;
+                } else {
+                    misses.push((idx, meta, key));
                 }
             }
-            misses.push((idx, meta, key));
+        } else {
+            misses = keyed;
         }
 
         if !misses.is_empty() {
@@ -1198,7 +1222,10 @@ fn prepare_report_inner(
                 true,
             )
             .map_err(ReportLoadProblem::Error)?;
+            drop(db_read_guard);
             require_gpu().map_err(ReportLoadProblem::Error)?;
+
+            let mut captured = Vec::with_capacity(misses.len());
             for ((idx, meta, key), tile) in misses.into_iter().zip(tiles) {
                 let file = Path::new(&tile.path);
                 warn_diagnostics(file, &tile.composed);
@@ -1226,17 +1253,27 @@ fn prepare_report_inner(
                     height_px: image.height(),
                     note,
                 };
-                if let Some(cache) = chart_cache.as_deref_mut() {
-                    cache.entries.insert(key, chart.clone());
-                    cache.captures += 1;
-                }
-                slots[idx] = Some(chart);
+                slots[idx] = Some(chart.clone());
+                captured.push((key, chart));
             }
+            if let Some(cache_lock) = chart_cache {
+                let mut cache = cache_lock.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.captures += captured.len();
+                if cache.epoch == snapshot_epoch {
+                    for (key, chart) in captured {
+                        cache.entries.insert(key, chart);
+                    }
+                }
+            }
+        } else {
+            drop(db_read_guard);
         }
         charts = slots
             .into_iter()
             .map(|c| c.expect("every chart slot is filled"))
             .collect();
+    } else {
+        drop(db_read_guard);
     }
 
     let title = resolved

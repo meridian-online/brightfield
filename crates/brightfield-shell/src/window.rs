@@ -2070,6 +2070,10 @@ impl MeridianApp {
     }
 
     fn documents_changed(&mut self) {
+        self.documents_changed_inner(true);
+    }
+
+    fn documents_changed_inner(&mut self, clear_report_cache: bool) {
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call
@@ -2141,7 +2145,9 @@ impl MeridianApp {
         self.pending_foot_ask = None;
         self.node_preview.document_changed();
         self.report_view.reset(&self.report_worker);
-        self.report_worker.clear_cache();
+        if clear_report_cache {
+            self.report_worker.clear_cache();
+        }
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         self.table_sessions.drop_all();
@@ -2555,7 +2561,7 @@ impl MeridianApp {
     fn documents_changed_within(&mut self) {
         let opening = self.opening.take();
         let landed = self.landed.take();
-        self.documents_changed();
+        self.documents_changed_inner(false);
         self.opening = opening;
         self.landed = landed;
     }

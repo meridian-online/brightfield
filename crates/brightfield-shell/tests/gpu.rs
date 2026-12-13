@@ -54,6 +54,7 @@ mod point_map_baseline;
 mod protocol_degrade_channel;
 mod protocol_frame_crop;
 mod ranked_category_bars;
+mod report_view;
 mod sampled_export;
 mod scatter_kind;
 mod scripted_open;
