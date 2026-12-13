@@ -2283,9 +2283,11 @@ struct PreviewKey {
     chain: Vec<(String, brightfield_engine::PreviewOp)>,
     modified: Option<std::time::SystemTime>,
     len: Option<u64>,
-    /// The modified time and length of each file a
-    /// [`brightfield_engine::PreviewOp::ReadFile`] of the chain loads, in the
-    /// chain's order; `None` for one that is not there.
+    /// The modified time and length (or directory digest) of each file or glob
+    /// a [`brightfield_engine::PreviewOp::ReadFile`],
+    /// [`brightfield_engine::PreviewOp::ReadDelimited`], or
+    /// [`brightfield_engine::PreviewOp::ListFiles`] step of the chain reads, in
+    /// the chain's order; `None` for one that is not there.
     further: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
     limit: u64,
     shown: Shown,
@@ -2297,14 +2299,7 @@ impl PreviewKey {
         let further = request
             .chain
             .iter()
-            .filter_map(|(_, op)| match op {
-                brightfield_engine::PreviewOp::ReadFile { path, .. } => Some(
-                    std::fs::metadata(path)
-                        .ok()
-                        .map(|m| (m.modified().ok(), m.len())),
-                ),
-                _ => None,
-            })
+            .filter_map(|(_, op)| crate::column_profiles::op_file_stamp(op))
             .collect();
         Self {
             step: request.step.clone(),

@@ -258,7 +258,10 @@ impl TypedStep {
 }
 
 /// The tables `request` reads, each once in any case: the one it is on, then
-/// the others in the order it names them.
+/// the others in the order it names them, plus any table referenced by
+/// `manage-ddl` (`source` for `create_view`, `target` for `alter_table`,
+/// `truncate_table`, `create_index`, `drop_index`, and non-`if_exists`
+/// `drop_table`/`drop_view`).
 #[must_use]
 pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
     let mut tables: Vec<String> = Vec::new();
@@ -269,6 +272,23 @@ pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
     for table in read {
         if !tables.iter().any(|t| t.eq_ignore_ascii_case(table)) {
             tables.push(table.clone());
+        }
+    }
+    if request.long_name == "manage-ddl" {
+        let arg = |key: &str| {
+            request
+                .args
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim())
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(table) = crate::generated::manage_ddl_referenced_table(arg, |key| {
+            arg(key).is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        }) {
+            if !tables.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+                tables.push(table.to_string());
+            }
         }
     }
     tables
@@ -335,6 +355,20 @@ pub struct TypedSource {
 }
 
 impl TypedSource {
+    /// The Protocol folder relative step paths resolve against: the parent of
+    /// `.grid/` when `data` is an own-files grid copy, else `data.parent()`.
+    #[must_use]
+    pub fn protocol_dir(&self) -> Option<&std::path::Path> {
+        let parent = self.data.parent()?;
+        if parent
+            .file_name()
+            .is_some_and(|name| name == crate::model_inspector::GRID_DIR)
+        {
+            parent.parent().or(Some(parent))
+        } else {
+            Some(parent)
+        }
+    }
     /// The table the file loads as and the steps after it, for a read of `chain` over the root
     /// table as the session reads it: with no casts, the root table and `chain`; with casts, the
     /// file loads under a name of its own, the session's raw rows' name unless the root table or
@@ -368,11 +402,12 @@ impl TypedSource {
     }
 
     /// The steps a read of `tables` is read after, in order: of [`Self::steps`], those that make
-    /// one of `tables`, and the steps those read. A `read-file` step's relative path is read
-    /// against the data file's folder, which is the Protocol's. Each of [`Self::file_roots`] that
-    /// `tables` or one of those steps reads is loaded ahead of them.
+    /// one of `tables`, and the steps those read. A file-reading step's relative path is read
+    /// against [`Self::protocol_dir`], which is the Protocol's folder (stepping out of `.grid/`
+    /// for an own-files Protocol). Each of [`Self::file_roots`] that `tables` or one of those
+    /// steps reads is loaded ahead of them.
     pub(crate) fn chain_reading(&self, tables: &[String]) -> Vec<(String, PreviewOp)> {
-        let chain = match self.data.parent() {
+        let chain = match self.protocol_dir() {
             Some(dir) => crate::generated::preview_chain_reading_in(
                 dir,
                 &self.root_table,
@@ -386,6 +421,43 @@ impl TypedSource {
             &self.steps,
             chain,
             tables,
+            &self.file_roots,
+        )
+    }
+
+    /// The steps that produce a specific displayed table or step `table`
+    /// without pulling later mutating DDL steps, for profiling the table or
+    /// step already shown on screen.
+    pub(crate) fn chain_for_display(&self, table: &str) -> Vec<(String, PreviewOp)> {
+        let chain = crate::generated::preview_chain_for_display(
+            self.protocol_dir(),
+            &self.root_table,
+            &self.steps,
+            table,
+        );
+        crate::generated::with_file_roots(
+            &self.root_table,
+            &self.steps,
+            chain,
+            &[table.to_string()],
+            &self.file_roots,
+        )
+    }
+
+    /// The steps ending at the exact step named `step_name`, for profiling a
+    /// displayed step already resolved by [`crate::generated::find_step_for_label`].
+    pub(crate) fn chain_for_exact_step(&self, step_name: &str) -> Vec<(String, PreviewOp)> {
+        let chain = crate::generated::preview_chain_for_exact_step(
+            self.protocol_dir(),
+            &self.root_table,
+            &self.steps,
+            step_name,
+        );
+        crate::generated::with_file_roots(
+            &self.root_table,
+            &self.steps,
+            chain,
+            &[step_name.to_string()],
             &self.file_roots,
         )
     }
@@ -1414,5 +1486,34 @@ mod tests {
             0,
             "sibling row count still inside DuckDB after drop"
         );
+    }
+
+    #[test]
+    fn chain_reading_resolves_relative_paths_against_protocol_dir_for_own_files() {
+        let source = TypedSource {
+            data: PathBuf::from("/protocols/sales/.grid/orders.parquet"),
+            reader: FileReader::Parquet,
+            root_table: "orders".to_owned(),
+            steps: vec![GeneratedStep {
+                name: "extra".to_owned(),
+                effect: StepEffect::Generated("read-delimited".to_owned()),
+                on: String::new(),
+                reads: Vec::new(),
+                argument: "-- generated: read-delimited\nCREATE OR REPLACE TABLE \"extra\" AS\nSELECT *\nFROM read_csv('data/raw.csv');\n".to_owned(),
+            }],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+        let chain = source.chain_reading(&["extra".to_owned()]);
+        assert_eq!(chain.len(), 1);
+        match &chain[0].1 {
+            PreviewOp::ReadDelimited { path, .. } => {
+                assert_eq!(path, &PathBuf::from("/protocols/sales/data/raw.csv"));
+            }
+            other => panic!("expected ReadDelimited, got {other:?}"),
+        }
     }
 }

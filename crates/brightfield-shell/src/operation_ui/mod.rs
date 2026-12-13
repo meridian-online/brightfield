@@ -56,6 +56,7 @@ pub mod find_outliers;
 pub mod find_similar;
 pub mod fit_regression;
 mod form;
+pub mod generate_rows;
 pub mod group_matches;
 pub mod header;
 pub mod hide_column;
@@ -64,6 +65,8 @@ pub mod join_positional;
 pub mod join_range;
 pub mod join_tables;
 pub mod limit_rows;
+pub mod list_files;
+pub mod manage_ddl;
 pub mod map_schema;
 pub mod merge_tables;
 pub mod normalise_table;
@@ -73,6 +76,7 @@ pub mod patch_rows;
 pub mod pick_survivor;
 pub mod pivot_table;
 pub mod promote_headers;
+pub mod read_delimited;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
@@ -249,7 +253,13 @@ impl Draft {
             args: self
                 .values
                 .iter()
-                .filter(|(_, value)| !value.trim().is_empty())
+                .filter(|(key, value)| {
+                    if *key == "delimiter" {
+                        !value.is_empty()
+                    } else {
+                        !value.trim().is_empty()
+                    }
+                })
                 .map(|(key, value)| ((*key).to_string(), value.clone()))
                 .collect(),
         }
@@ -262,7 +272,15 @@ impl Draft {
     /// draft that holds each of them.
     #[must_use]
     pub fn missing(&self, description: &OperationDescription) -> Option<String> {
-        let given = |key: &str| self.value(key).is_some_and(|v| !v.trim().is_empty());
+        let given = |key: &str| {
+            self.value(key).is_some_and(|v| {
+                if key == "delimiter" {
+                    !v.is_empty()
+                } else {
+                    !v.trim().is_empty()
+                }
+            })
+        };
         let needs = |what: &str| Some(format!("{} needs {what}", self.long_name));
         for role in &description.reads {
             if !role.required || role.kind != "table" {
@@ -526,7 +544,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 51] = [
+pub const OPERATIONS: [(&str, Slot); 55] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -578,6 +596,10 @@ pub const OPERATIONS: [(&str, Slot); 51] = [
     ("fit-regression", fit_regression::ui),
     ("classify-neighbours", classify_neighbours::ui),
     ("resample-series", resample_series::ui),
+    ("read-delimited", read_delimited::ui),
+    ("list-files", list_files::ui),
+    ("generate-rows", generate_rows::ui),
+    ("manage-ddl", manage_ddl::ui),
 ];
 
 /// The built operation arc calls `long_name`.

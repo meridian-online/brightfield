@@ -104,6 +104,164 @@ fn stamp_of(path: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u6
         .map(|meta| (meta.modified().ok(), meta.len()))
 }
 
+/// File metadata stamp for cache keys of preview steps that read from disk.
+/// Returns `None` for steps that do not read external files, `Some(None)` when
+/// the backing path is missing, and `Some(Some((mtime, size_or_digest)))` when
+/// present.
+pub(crate) fn op_file_stamp(
+    op: &PreviewOp,
+) -> Option<Option<(Option<std::time::SystemTime>, u64)>> {
+    match op {
+        PreviewOp::ReadFile { path, .. } | PreviewOp::ReadDelimited { path, .. } => {
+            Some(stamp_of(path))
+        }
+        PreviewOp::ListFiles { path, .. } => Some(list_files_stamp(path)),
+        _ => None,
+    }
+}
+
+type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+const LIST_FILES_STAMP_TTL: std::time::Duration = std::time::Duration::from_millis(500);
+const LIST_FILES_STAMP_CACHE_CAP: usize = 64;
+
+fn list_files_stamp_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(test)]
+fn clear_list_files_stamp_cache() {
+    if let Ok(mut guard) = list_files_stamp_cache().lock() {
+        guard.clear();
+    }
+}
+
+/// Metadata stamp for a `list-files` local path or glob, memoised with a short
+/// TTL ([`LIST_FILES_STAMP_TTL`]) so per-frame UI checks avoid repeated
+/// directory walks while external edits still invalidate preview caches promptly.
+fn list_files_stamp(pattern: &std::path::Path) -> FileStamp {
+    let now = std::time::Instant::now();
+    if let Ok(guard) = list_files_stamp_cache().lock() {
+        if let Some((at, stamp)) = guard.get(pattern) {
+            if now.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL {
+                return *stamp;
+            }
+        }
+    }
+    let stamp = list_files_stamp_uncached(pattern);
+    let finished = std::time::Instant::now();
+    if let Ok(mut guard) = list_files_stamp_cache().lock() {
+        if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
+            guard.retain(|_, (at, _)| {
+                finished.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL
+            });
+            if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
+                guard.clear();
+            }
+        }
+        guard.insert(pattern.to_path_buf(), (finished, stamp));
+    }
+    stamp
+}
+
+/// Uncached directory walk backing [`list_files_stamp`], sorting each
+/// directory's entries before truncation so the digest is independent of
+/// filesystem iteration order.
+fn list_files_stamp_uncached(pattern: &std::path::Path) -> FileStamp {
+    let raw = pattern.to_string_lossy();
+    let has_glob = raw.contains(['*', '?', '[']);
+    if !has_glob {
+        let meta = std::fs::metadata(pattern).ok()?;
+        if !meta.is_dir() {
+            return Some((meta.modified().ok(), meta.len()));
+        }
+    }
+    let mut base = std::path::PathBuf::new();
+    let mut comps = pattern.components();
+    let mut remaining: usize = 0;
+    let mut hit_glob = false;
+    for comp in &mut comps {
+        let s = comp.as_os_str().to_string_lossy();
+        if s.contains(['*', '?', '[']) {
+            hit_glob = true;
+            remaining = 1 + comps.count();
+            break;
+        }
+        base.push(comp);
+    }
+    if base.as_os_str().is_empty() {
+        base.push(".");
+    }
+    let max_depth = if raw.contains("**") {
+        usize::MAX
+    } else if hit_glob {
+        remaining.max(1)
+    } else {
+        1
+    };
+    let base_meta = std::fs::metadata(&base).ok()?;
+    let mut max_mtime = base_meta.modified().ok();
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    let mut stack = vec![(base, 1usize)];
+    const MAX_ENTRIES: usize = 4096;
+    while let Some((dir, depth)) = stack.pop() {
+        if entries.len() >= MAX_ENTRIES {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<(std::path::PathBuf, std::fs::DirEntry)> =
+            rd.flatten().map(|item| (item.path(), item)).collect();
+        children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+        for (path, item) in children {
+            if entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
+            let mtime = meta.modified().ok();
+            if let Some(t) = mtime {
+                if max_mtime.is_none_or(|cur| t > cur) {
+                    max_mtime = Some(t);
+                }
+            }
+            let nanos = mtime
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            entries.push((path.to_string_lossy().into_owned(), meta.len(), nanos));
+            if depth < max_depth && meta.is_dir() {
+                subdirs.push(path);
+            }
+        }
+        for sub in subdirs.into_iter().rev() {
+            stack.push((sub, depth + 1));
+        }
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (name, len, nanos) in entries {
+        mix(&mut hash, name.as_bytes());
+        mix(&mut hash, &len.to_le_bytes());
+        mix(&mut hash, &nanos.to_le_bytes());
+    }
+    Some((max_mtime, hash))
+}
+
 /// Why a worker found no columns: the sentence the inspector shows, and
 /// whether asking again could answer otherwise.
 struct Refused {
@@ -188,14 +346,46 @@ impl ColumnProfiles {
     pub(crate) fn set_catalogue(&mut self, catalogue: Option<Arc<SchemaCatalogue>>) {
         self.catalogue = catalogue;
     }
-    /// What a profile of `table` of `source` is kept against.
+    /// What a profile of `table` of `source` is kept against, profiling the
+    /// specific displayed table or step without executing later mutating DDL
+    /// steps that modify it downstream.
     pub(crate) fn key(table: &str, content_hash: Option<&str>, source: &TypedSource) -> ProfileKey {
-        let chain = source.read_over(source.chain_reading(&[table.to_string()]));
+        Self::key_with_chain(table, content_hash, source, source.chain_for_display(table))
+    }
+
+    /// What a profile of the exact displayed step `step_name` (labelled
+    /// `table`) is kept against, matching the grid's resolved step even when an
+    /// unsaved replacing DDL step targets the same table name.
+    pub(crate) fn key_for_step(
+        step_name: &str,
+        table: &str,
+        content_hash: Option<&str>,
+        source: &TypedSource,
+    ) -> ProfileKey {
+        Self::key_with_chain(
+            table,
+            content_hash,
+            source,
+            source.chain_for_exact_step(step_name),
+        )
+    }
+
+    /// What a profile of the live unmutated root table of `source` is kept
+    /// against (used when applying a foot-row `where` condition over the root
+    /// grid, without executing any later `manage-ddl` steps).
+    pub(crate) fn root_key(source: &TypedSource) -> ProfileKey {
+        Self::key_with_chain(&source.root_table, None, source, Vec::new())
+    }
+
+    fn key_with_chain(
+        table: &str,
+        content_hash: Option<&str>,
+        source: &TypedSource,
+        steps: Vec<(String, PreviewOp)>,
+    ) -> ProfileKey {
+        let chain = source.read_over(steps);
         let files = std::iter::once(stamp_of(&source.data))
-            .chain(chain.1.iter().filter_map(|(_, op)| match op {
-                PreviewOp::ReadFile { path, .. } => Some(stamp_of(path)),
-                _ => None,
-            }))
+            .chain(chain.1.iter().filter_map(|(_, op)| op_file_stamp(op)))
             .collect();
         ProfileKey {
             table: table.to_string(),
@@ -556,5 +746,307 @@ mod tests {
             is_fresh_ask(profiles.viewing.as_ref(), &old, true),
             "leaving the table makes the next ask a fresh one"
         );
+    }
+
+    #[test]
+    fn op_file_stamp_tracks_read_delimited_and_list_files_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "bf-op-file-stamp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "k;v\n1;a\n").expect("write initial file");
+
+        let delim = PreviewOp::ReadDelimited {
+            path: file.clone(),
+            model: String::new(),
+        };
+        let s1 = op_file_stamp(&delim);
+        assert_eq!(s1, op_file_stamp(&delim), "unchanged file is a cache hit");
+        std::fs::write(&file, "k;v\n1;a\n2;bb\n").expect("update file");
+        let s2 = op_file_stamp(&delim);
+        assert_ne!(s1, s2, "modified read-delimited file invalidates stamp");
+
+        let list = PreviewOp::ListFiles {
+            path: dir.join("*.txt"),
+            model: String::new(),
+        };
+        clear_list_files_stamp_cache();
+        let l1 = op_file_stamp(&list);
+        assert_eq!(l1, op_file_stamp(&list), "unchanged folder is a cache hit");
+        std::fs::write(dir.join("b.txt"), "hello").expect("add second file");
+        // Within TTL, the memoised stamp avoids a synchronous directory walk.
+        assert_eq!(l1, op_file_stamp(&list), "TTL cache avoids per-frame walk");
+        clear_list_files_stamp_cache();
+        let l2 = op_file_stamp(&list);
+        assert_ne!(l1, l2, "adding a file invalidates list-files stamp");
+
+        // Multi-level non-`**` globs (e.g. `dir/*/*.txt`) descend to the
+        // glob's depth so editing a nested file invalidates the stamp.
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).expect("create subdir");
+        let nested = sub.join("nested.txt");
+        std::fs::write(&nested, "v1").expect("write nested file");
+        let multi = PreviewOp::ListFiles {
+            path: dir.join("*").join("*.txt"),
+            model: String::new(),
+        };
+        clear_list_files_stamp_cache();
+        let m1 = op_file_stamp(&multi);
+        assert_eq!(m1, op_file_stamp(&multi), "unchanged nested glob hits");
+        std::fs::write(&nested, "v2-longer").expect("edit nested file");
+        clear_list_files_stamp_cache();
+        let m2 = op_file_stamp(&multi);
+        assert_ne!(
+            m1, m2,
+            "editing a file matched by a multi-level glob invalidates stamp"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_key_builds_chain_for_step_named_and_custom_target_manage_ddl() {
+        use brightfield_engine::{
+            preview_profile_stoppable, FileReader, PreviewBounds, PreviewRefusal, PreviewStop,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "bf-ddl-profile-key-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let csv = dir.join("items.csv");
+        std::fs::write(&csv, "a,b\n1,x\n2,y\n").expect("write csv");
+
+        let alter = crate::generated::parse_generated(
+            "table_ddl_alter_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"extra\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"extra\" INTEGER;\n",
+        )
+        .expect("alter parses");
+        let view = crate::generated::parse_generated(
+            "table_ddl_create_view",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_view\",\"source\":\"items\",\"target\":\"summary_view\"}}\nCREATE OR REPLACE VIEW \"summary_view\" AS SELECT a FROM \"items\";\n",
+        )
+        .expect("view parses");
+        let drop = crate::generated::parse_generated(
+            "table_ddl_drop_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"drop_table\",\"target\":\"items\"}}\nDROP TABLE \"items\";\n",
+        )
+        .expect("drop parses");
+
+        let source = TypedSource {
+            data: csv.clone(),
+            reader: FileReader::Csv,
+            root_table: "items".to_string(),
+            steps: vec![alter, view, drop],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::default(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+        let stop = PreviewStop::default();
+        let bounds = PreviewBounds::new(&stop);
+
+        // Step-named `alter_table` profiles the altered relation (`a`, `b`, `extra`).
+        let alter_key = ColumnProfiles::key("table_ddl_alter_table", None, &source);
+        let (rows, cols) = preview_profile_stoppable(
+            &source.data,
+            source.reader,
+            &alter_key.chain.0,
+            &alter_key.chain.1,
+            &alter_key.table,
+            bounds,
+        )
+        .expect("alter_table profiles via step name");
+        assert_eq!(rows, 2);
+        let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "extra"]);
+
+        // Custom-target `create_view` profiles by both relation name and step name.
+        for label in ["summary_view", "table_ddl_create_view"] {
+            let k = ColumnProfiles::key(label, None, &source);
+            let (rows, cols) = preview_profile_stoppable(
+                &source.data,
+                source.reader,
+                &k.chain.0,
+                &k.chain.1,
+                &k.table,
+                bounds,
+            )
+            .unwrap_or_else(|e| panic!("view profiles via {label}: {e}"));
+            assert_eq!(rows, 2);
+            let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["a"]);
+        }
+
+        // Step-named `drop_table` returns its calm Run summary instead of a missing-table error.
+        let drop_key = ColumnProfiles::key("table_ddl_drop_table", None, &source);
+        assert_eq!(
+            preview_profile_stoppable(
+                &source.data,
+                source.reader,
+                &drop_key.chain.0,
+                &drop_key.chain.1,
+                &drop_key.table,
+                bounds,
+            )
+            .expect_err("drop_table returns calm summary"),
+            PreviewRefusal::Engine("DDL validated; Run drops the table.".to_string())
+        );
+
+        // Profiling the live root table (`root_key` or `key("items")`) does not
+        // execute later mutating DDL steps (`alter_table` / `drop_table`), and
+        // profiling an earlier step `filtered` before a later `truncate_table`
+        // on `filtered` still profiles `filtered`'s pre-DDL rows.
+        let root_k = ColumnProfiles::root_key(&source);
+        assert!(root_k.chain.1.is_empty());
+        let (rows, cols) = preview_profile_stoppable(
+            &source.data,
+            source.reader,
+            &root_k.chain.0,
+            &root_k.chain.1,
+            &root_k.table,
+            bounds,
+        )
+        .expect("root_key profiles live unmutated root table");
+        assert_eq!(rows, 2);
+        let root_names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(root_names, ["a", "b"]);
+
+        let filtered = crate::generated::parse_generated(
+            "filtered",
+            "-- generated: filter-rows on items\n-- operation: {\"arguments\":{\"where\":\"a > 1\"},\"on\":\"items\",\"operation\":\"filter-rows\"}\nCREATE OR REPLACE TABLE \"filtered\" AS\nSELECT *\nFROM items\nWHERE a > 1;\n",
+        )
+        .expect("filtered parses");
+        let trunc = crate::generated::parse_generated(
+            "table_ddl_truncate_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"truncate_table\",\"target\":\"filtered\"}}\nTRUNCATE TABLE \"filtered\";\n",
+        )
+        .expect("truncate parses");
+        let source_with_trunc = TypedSource {
+            steps: vec![filtered, trunc],
+            ..source
+        };
+        let filtered_k = ColumnProfiles::key("filtered", None, &source_with_trunc);
+        let (rows, _) = preview_profile_stoppable(
+            &source_with_trunc.data,
+            source_with_trunc.reader,
+            &filtered_k.chain.0,
+            &filtered_k.chain.1,
+            &filtered_k.table,
+            bounds,
+        )
+        .expect("pre-DDL step profiles without running later truncate_table");
+        assert_eq!(rows, 1);
+
+        // `key_for_step` (used by `MeridianApp::profile_key_for` when `is_typed`
+        // excludes an unsaved replacing DDL step) keeps the chain ending at the
+        // earlier step rather than executing the unsaved replacement view.
+        let replacing = crate::generated::parse_generated(
+            "table_ddl_create_view",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_view\",\"source\":\"items\",\"target\":\"filtered\"}}\nCREATE OR REPLACE VIEW \"filtered\" AS SELECT a FROM \"items\";\n",
+        )
+        .expect("replacing view parses");
+        let source_with_replacing = TypedSource {
+            steps: vec![source_with_trunc.steps[0].clone(), replacing],
+            ..source_with_trunc
+        };
+        let exact_k =
+            ColumnProfiles::key_for_step("filtered", "filtered", None, &source_with_replacing);
+        let (rows, cols) = preview_profile_stoppable(
+            &source_with_replacing.data,
+            source_with_replacing.reader,
+            &exact_k.chain.0,
+            &exact_k.chain.1,
+            &exact_k.table,
+            bounds,
+        )
+        .expect("key_for_step profiles earlier filtered step without unsaved replacement");
+        assert_eq!(rows, 1);
+        assert_eq!(cols.len(), 2);
+
+        // A recorded replacing DDL step targeting `root_table` matches through
+        // `find_step_for_label(..., |_| false)` and profiles that step, while a
+        // mutating `truncate_table` or unsaved (`is_typed`) replacing step
+        // targeting `root_table` does not match and keeps the empty root chain.
+        let replace_root = crate::generated::parse_generated(
+            "table_ddl_replace_root",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_table\",\"target\":\"items\",\"columns\":[{\"name\":\"only_col\",\"type\":\"INTEGER\"}]}}\nCREATE OR REPLACE TABLE \"items\" (\"only_col\" INTEGER);\n",
+        )
+        .expect("replace root parses");
+        let trunc_root = crate::generated::parse_generated(
+            "table_ddl_trunc_root",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"truncate_table\",\"target\":\"items\"}}\nTRUNCATE TABLE \"items\";\n",
+        )
+        .expect("truncate root parses");
+        let root_steps = vec![replace_root];
+        assert_eq!(
+            crate::generated::find_step_for_label(&root_steps, "items", |_| false)
+                .map(|s| s.name.as_str()),
+            Some("table_ddl_replace_root")
+        );
+        assert_eq!(
+            crate::generated::find_step_for_label(&root_steps, "items", |_| true),
+            None
+        );
+        assert_eq!(
+            crate::generated::find_step_for_label(
+                std::slice::from_ref(&trunc_root),
+                "items",
+                |_| false
+            ),
+            None
+        );
+        let source_replacing_root = TypedSource {
+            steps: root_steps,
+            ..source_with_replacing
+        };
+        assert!(
+            ColumnProfiles::key("items", None, &source_replacing_root)
+                .chain
+                .1
+                .is_empty(),
+            "fallback ColumnProfiles::key keeps empty root chain for root_table"
+        );
+        let source_trunc_root = TypedSource {
+            steps: vec![trunc_root],
+            ..source_replacing_root.clone()
+        };
+        assert!(
+            ColumnProfiles::key("items", None, &source_trunc_root)
+                .chain
+                .1
+                .is_empty(),
+            "root-targeted truncate_table keeps empty root chain in ColumnProfiles::key"
+        );
+        let replaced_k = ColumnProfiles::key_for_step(
+            "table_ddl_replace_root",
+            "items",
+            None,
+            &source_replacing_root,
+        );
+        let (_, replaced_cols) = preview_profile_stoppable(
+            &source_replacing_root.data,
+            source_replacing_root.reader,
+            &replaced_k.chain.0,
+            &replaced_k.chain.1,
+            &replaced_k.table,
+            bounds,
+        )
+        .expect("recorded replacing DDL on root_table profiles the replacement schema");
+        let replaced_names: Vec<&str> = replaced_cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(replaced_names, ["only_col"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

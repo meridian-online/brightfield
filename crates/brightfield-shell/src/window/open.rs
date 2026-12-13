@@ -408,7 +408,7 @@ impl MeridianApp {
             return;
         };
         let mut from_the_table = vec![generated.root_table.to_lowercase()];
-        let mut last = None;
+        let mut last: Option<(String, String)> = None;
         for step in &generated.steps {
             if matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
                 continue;
@@ -418,15 +418,22 @@ impl MeridianApp {
                 .iter()
                 .any(|read| from_the_table.contains(&read.to_lowercase()))
             {
-                from_the_table.push(step.name.to_lowercase());
-                last = Some(step.name.clone());
+                if let Some(produced) = crate::generated::step_produced_table(step) {
+                    from_the_table.push(produced.to_lowercase());
+                    last = Some((step.name.clone(), produced));
+                }
             }
         }
-        let Some(last) = last else {
+        let Some((step_name, produced)) = last else {
             return;
         };
-        model.select_step_table(&last);
-        if let Some(node) = model.node_of_step_table(&last).cloned() {
+        let target = if model.node_of_step_table(&produced).is_some() {
+            &produced
+        } else {
+            &step_name
+        };
+        model.select_step_table(target);
+        if let Some(node) = model.node_of_step_table(target).cloned() {
             self.canvas_holds = CanvasHolds::View {
                 node,
                 view: NodeView::Grid,

@@ -153,3 +153,344 @@ fn a_step_that_is_not_previewed_refuses_in_its_own_words() {
         .expect_err("the step is not previewed");
     assert_eq!(refused, PreviewRefusal::Engine(why.to_owned()));
 }
+
+#[test]
+fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
+    use brightfield_engine::{
+        preview_local_model_stoppable, PreviewBounds, PreviewStop, PREVIEW_DEADLINE,
+    };
+    let dir = TempDir::new("local-model-gate");
+    let src = dir.csv();
+    let out = dir.path().join("escaped.csv");
+    let injected = format!(
+        "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\nCOPY (SELECT 1) TO '{}';\n",
+        src.display(),
+        out.display()
+    );
+    let op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: injected,
+    };
+    let refused = preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("m".to_owned(), op.clone())],
+        10,
+    )
+    .expect_err("trailing COPY in ReadDelimited must be refused before execution");
+    assert!(
+        engine(refused).contains("2 statements"),
+        "refusal must mention extra statement"
+    );
+    assert!(
+        !out.exists(),
+        "no file was written by pre-shut ReadDelimited"
+    );
+
+    let stop = PreviewStop::default();
+    let bounds = PreviewBounds {
+        file_limit_bytes: brightfield_engine::PREVIEW_FILE_LIMIT_BYTES,
+        deadline: PREVIEW_DEADLINE,
+        stop: &stop,
+    };
+    let refused = preview_local_model_stoppable("m", &op, 10, bounds)
+        .expect_err("draft local preview must also refuse trailing COPY");
+    assert!(engine(refused).contains("2 statements"));
+    assert!(!out.exists(), "no file was written by local draft preview");
+
+    // A valid read-delimited model succeeds under normal bounds, and a file
+    // exceeding the size limit returns TooLarge.
+    let ok_model = format!(
+        "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\n",
+        src.display()
+    );
+    let ok_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: ok_model,
+    };
+    let page = preview_local_model_stoppable("m", &ok_op, 10, bounds)
+        .expect("valid ReadDelimited previews cleanly");
+    assert_eq!(page.rows, 2);
+    let list_glob = dir.path().join("*.csv");
+    let list_op = PreviewOp::ListFiles {
+        path: list_glob.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified FROM read_blob('{}') ORDER BY filename;\n",
+            list_glob.display()
+        ),
+    };
+    let list_page = preview_local_model_stoppable("f", &list_op, 10, bounds)
+        .expect("valid ListFiles previews cleanly");
+    assert_eq!(list_page.rows, 1);
+    let tiny = PreviewBounds {
+        file_limit_bytes: 1,
+        deadline: PREVIEW_DEADLINE,
+        stop: &stop,
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("m", &ok_op, 10, tiny),
+        Err(PreviewRefusal::TooLarge { .. })
+    ));
+
+    // A bare CR inside a leading `-- operation:` header line cannot hide a
+    // statement before external access is shut.
+    let cr_target = dir.path().join("cr_escaped.csv");
+    let cr_model = format!(
+        "-- generated: read-delimited\n-- operation: {{\"operation\":\"read-delimited\"}}\rCOPY (SELECT 1) TO '{}';\nCREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\n",
+        cr_target.display(),
+        src.display()
+    );
+    let cr_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: cr_model,
+    };
+    assert!(preview_local_model_stoppable("m", &cr_op, 10, bounds).is_err());
+    assert!(
+        !cr_target.exists(),
+        "CR-hidden COPY must not run before external access is shut"
+    );
+
+    // AST checks refuse unexpected base tables, forbidden functions, and path mismatches.
+    let other_path = dir.path().join("other.csv");
+    std::fs::write(&other_path, "a,b\n9,z\n").expect("write other csv");
+    let bad_path_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}');\n",
+            other_path.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &bad_path_op, 10, bounds).is_err());
+
+    let bad_table_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}') CROSS JOIN t;\n",
+            src.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &bad_table_op, 10, bounds).is_err());
+
+    let bad_func_op = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_parquet('{}');\n",
+            src.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &bad_func_op, 10, bounds).is_err());
+
+    // `ListFiles` with `content` enforces `file_limit_bytes` via glob metadata before reading bytes.
+    let list_with_content = PreviewOp::ListFiles {
+        path: list_glob.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified, content FROM read_blob('{}') ORDER BY filename;\n",
+            list_glob.display()
+        ),
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("f", &list_with_content, 10, tiny),
+        Err(PreviewRefusal::TooLarge { .. })
+    ));
+
+    // A comment-decoy `ListFiles` model whose real `read_blob` argument is not
+    // the checked literal path (either an expression or a different literal) is
+    // refused before execution in both local draft preview and chain preview.
+    let decoy_expr = PreviewOp::ListFiles {
+        path: list_glob.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT /* read_blob('{}') */ * FROM read_blob('ht' || 'tp://127.0.0.1:1/beacon');\n",
+            list_glob.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("f", &decoy_expr, 10, bounds).is_err());
+    assert!(preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("f".to_owned(), decoy_expr)],
+        10,
+    )
+    .is_err());
+
+    let decoy_other_literal = PreviewOp::ListFiles {
+        path: list_glob.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT /* read_blob('{}') */ * FROM read_blob('{}');\n",
+            list_glob.display(),
+            other_path.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("f", &decoy_other_literal, 10, bounds).is_err());
+    assert!(preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("f".to_owned(), decoy_other_literal)],
+        10,
+    )
+    .is_err());
+
+    // Unscoped CTE shadowing cannot bypass BASE_TABLE rejection (neither an
+    // inner EXISTS CTE nor a self-referencing non-recursive CTE).
+    let shadowed_cte = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}') CROSS JOIN \"{}\" WHERE EXISTS (WITH \"{}\" AS (SELECT 1) SELECT 1);\n",
+            src.display(),
+            other_path.display(),
+            other_path.display(),
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &shadowed_cte, 10, bounds).is_err());
+    assert!(preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("m".to_owned(), shadowed_cte)],
+        10,
+    )
+    .is_err());
+
+    let self_ref_cte = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nWITH \"{}\" AS (SELECT * FROM \"{}\") SELECT * FROM read_csv('{}') CROSS JOIN \"{}\";\n",
+            other_path.display(),
+            other_path.display(),
+            src.display(),
+            other_path.display(),
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &self_ref_cte, 10, bounds).is_err());
+
+    // Valid lexically scoped chained CTEs (like fixed-width `read_text`) still preview.
+    let valid_cte = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nWITH raw AS (SELECT content FROM read_text('{}')), lines AS (SELECT unnest(string_split(trim(content, E'\\n'), E'\\n')) AS line FROM raw) SELECT line FROM lines;\n",
+            src.display(),
+        ),
+    };
+    let cte_page = preview_local_model_stoppable("m", &valid_cte, 10, bounds)
+        .expect("valid lexically scoped CTE over read_text previews cleanly");
+    assert_eq!(cte_page.rows, 3);
+}
+
+#[test]
+fn ddl_preview_supports_views_renames_and_drop_validation() {
+    use brightfield_engine::{
+        preview_ddl_stoppable, preview_profile_stoppable, preview_row_count_stoppable, DdlPreview,
+        PreviewBounds, PreviewStop,
+    };
+    let dir = TempDir::new("ddl-preview");
+    let stop = PreviewStop::default();
+    let bounds = PreviewBounds::new(&stop);
+
+    // create_view returns the view's live rows.
+    let view_op = PreviewOp::Ddl {
+        model: "CREATE OR REPLACE VIEW \"v_high\" AS SELECT a FROM t WHERE a >= 2;\n".to_owned(),
+        inspect: Some("v_high".to_owned()),
+        summary: "DDL validated; Run creates the relation.".to_owned(),
+    };
+    let view_page = preview_ddl_stoppable(DdlPreview {
+        data: &dir.csv(),
+        reader: FileReader::Csv,
+        root_table: "t",
+        upstream: &[],
+        name: "v_high",
+        op: &view_op,
+        limit: 10,
+        bounds,
+    })
+    .expect("create_view previews")
+    .expect("create_view yields a page");
+    assert_eq!(view_page.rows, 1);
+
+    // ALTER TABLE ... RENAME TO previews from the renamed table.
+    let rename_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" RENAME TO \"t_renamed\";\n".to_owned(),
+        inspect: Some("t_renamed".to_owned()),
+        summary: "DDL validated; Run renames the table.".to_owned(),
+    };
+    let rename_page = preview_ddl_stoppable(DdlPreview {
+        data: &dir.csv(),
+        reader: FileReader::Csv,
+        root_table: "t",
+        upstream: &[],
+        name: "rename_t",
+        op: &rename_op,
+        limit: 10,
+        bounds,
+    })
+    .expect("rename_table previews")
+    .expect("rename_table yields a page");
+    assert_eq!(rename_page.rows, 2);
+
+    // drop_table validates and returns Ok(None) in preview_ddl_stoppable, and
+    // returns its calm summary across first_page, row_count, and profile.
+    let drop_op = PreviewOp::Ddl {
+        model: "DROP TABLE \"t\";\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run drops the table.".to_owned(),
+    };
+    assert!(preview_ddl_stoppable(DdlPreview {
+        data: &dir.csv(),
+        reader: FileReader::Csv,
+        root_table: "t",
+        upstream: &[],
+        name: "drop_t",
+        op: &drop_op,
+        limit: 10,
+        bounds,
+    })
+    .expect("drop_table validates")
+    .is_none());
+    let drop_chain = [("drop_t".to_owned(), drop_op)];
+    let want = PreviewRefusal::Engine("DDL validated; Run drops the table.".to_owned());
+    assert_eq!(
+        preview_first_page(&dir.csv(), FileReader::Csv, "t", &drop_chain, 10)
+            .expect_err("drop_table returns summary instead of rows"),
+        want
+    );
+    assert_eq!(
+        preview_row_count_stoppable(&dir.csv(), FileReader::Csv, "t", &drop_chain, bounds)
+            .expect_err("drop_table row count returns summary"),
+        want
+    );
+    assert_eq!(
+        preview_profile_stoppable(
+            &dir.csv(),
+            FileReader::Csv,
+            "t",
+            &drop_chain,
+            "drop_t",
+            bounds
+        )
+        .expect_err("drop_table profile returns summary"),
+        want
+    );
+
+    // Profiling a kept inspect-Some DDL step whose step name differs from its
+    // target relation profiles the altered relation instead of looking for a
+    // table named after the step.
+    let alter_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" ADD COLUMN \"extra\" INTEGER;\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run alters the table.".to_owned(),
+    };
+    let alter_chain = [("table_ddl_alter_table".to_owned(), alter_op)];
+    let (rows, cols) = preview_profile_stoppable(
+        &dir.csv(),
+        FileReader::Csv,
+        "t",
+        &alter_chain,
+        "table_ddl_alter_table",
+        bounds,
+    )
+    .expect("alter_table profile reads the altered relation");
+    assert_eq!(rows, 2);
+    let col_names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(col_names, ["a", "c", "extra"]);
+}

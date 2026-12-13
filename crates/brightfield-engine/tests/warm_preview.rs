@@ -542,3 +542,207 @@ fn a_table_four_reads_in_a_row_did_not_ask_for_is_dropped() {
     let why = engine(refused);
     assert!(why.contains("Table with name g does not exist"), "{why}");
 }
+
+#[test]
+fn redrafting_a_step_that_previously_made_a_view_drops_the_view_cleanly() {
+    let dir = TempDir::new("warm-view-redraft");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let mut warm = open(&data, &[]);
+    let stop = PreviewStop::default();
+    let first = warm
+        .read(
+            "d",
+            Some("t"),
+            &PreviewOp::Model(
+                "CREATE OR REPLACE VIEW \"d\" AS SELECT a FROM t WHERE a = 1;".to_owned(),
+            ),
+            10,
+            &stop,
+        )
+        .expect("first draft makes a view");
+    assert_eq!(first.rows, 1);
+    let second = warm
+        .read(
+            "d",
+            Some("t"),
+            &PreviewOp::Model(
+                "CREATE OR REPLACE TABLE \"d\" AS SELECT a FROM t WHERE a = 2;".to_owned(),
+            ),
+            10,
+            &stop,
+        )
+        .expect("redrafting over a prior view drops the view and makes the table");
+    assert_eq!(second.rows, 1);
+}
+
+#[test]
+fn warm_read_ddl_rolls_back_mutations_so_the_base_table_stays_whole() {
+    let dir = TempDir::new("warm-ddl-rollback");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let mut warm = open(&data, &[]);
+    let stop = PreviewStop::default();
+    assert!(warm.has_table("t"));
+
+    let alter = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" ADD COLUMN \"extra\" INTEGER DEFAULT (7);\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run alters the table.".to_owned(),
+    };
+    let page = warm
+        .read_ddl(&alter, 10, &stop)
+        .expect("alter previews")
+        .expect("alter returns page");
+    assert_eq!(page.rows, 2);
+    assert_eq!(page.missing.len(), 3);
+
+    let truncate = PreviewOp::Ddl {
+        model: "TRUNCATE TABLE \"t\";\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run truncates the table.".to_owned(),
+    };
+    let trunc_page = warm
+        .read_ddl(&truncate, 10, &stop)
+        .expect("truncate previews")
+        .expect("truncate returns page");
+    assert_eq!(trunc_page.rows, 0);
+
+    let drop = PreviewOp::Ddl {
+        model: "DROP TABLE \"t\";\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run drops the table.".to_owned(),
+    };
+    assert!(warm
+        .read_ddl(&drop, 10, &stop)
+        .expect("drop validates")
+        .is_none());
+
+    let idx = PreviewOp::Ddl {
+        model: "CREATE INDEX \"idx_t\" ON \"t\" (\"a\");\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run creates the index.".to_owned(),
+    };
+    assert!(warm
+        .read_ddl(&idx, 10, &stop)
+        .expect("index validates")
+        .is_none());
+
+    // After all four rolled-back DDL edits, `t` still holds its original 2 rows and 2 columns.
+    let after = warm
+        .read(
+            "check_t",
+            Some("t"),
+            &PreviewOp::Model("CREATE OR REPLACE TABLE \"check_t\" AS SELECT * FROM t;".to_owned()),
+            10,
+            &stop,
+        )
+        .expect("base table remains intact after rolled-back DDL edits");
+    assert_eq!(after.rows, 2);
+    assert_eq!(after.missing.len(), 2);
+
+    // An interrupted DDL preview drops its watchdog before rolling back, so
+    // the base table stays intact and a subsequent `read_ddl` can open a fresh
+    // transaction cleanly.
+    let stop_slow = PreviewStop::default();
+    let stopper = stop_slow.clone();
+    let timer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        stopper.stop();
+    });
+    let slow_ddl = PreviewOp::Ddl {
+        model: "TRUNCATE TABLE \"t\";\nCREATE OR REPLACE VIEW \"v_slow\" AS SELECT sum(range) AS n FROM range(1000000000000000);\n".to_owned(),
+        inspect: Some("v_slow".to_owned()),
+        summary: "DDL validated.".to_owned(),
+    };
+    let interrupted = warm
+        .read_ddl(&slow_ddl, 10, &stop_slow)
+        .expect_err("slow DDL preview is interrupted");
+    timer.join().expect("timer joins");
+    assert_eq!(interrupted, PreviewRefusal::Superseded);
+
+    let fresh = PreviewStop::default();
+    let still_intact = warm
+        .read(
+            "after_interrupt",
+            Some("t"),
+            &PreviewOp::Model(
+                "CREATE OR REPLACE TABLE \"after_interrupt\" AS SELECT * FROM t;".to_owned(),
+            ),
+            10,
+            &fresh,
+        )
+        .expect("base table is intact after interrupted truncate DDL");
+    assert_eq!(still_intact.rows, 2);
+
+    let follow_up = warm
+        .read_ddl(&alter, 10, &fresh)
+        .expect("subsequent read_ddl starts a fresh transaction cleanly")
+        .expect("alter yields page");
+    assert_eq!(follow_up.rows, 2);
+    assert_eq!(follow_up.missing.len(), 3);
+}
+
+#[test]
+fn warm_preview_open_tracks_upstream_ddl_targets_and_chain_steps() {
+    let dir = TempDir::new("warm-ddl-upstream");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let stop = PreviewStop::default();
+
+    // Upstream `create_index` (`inspect: None`) keeps `previous` on `"t"` so
+    // downstream `chain_page` and `chain_row_count` read `"t"` cleanly.
+    let index_op = PreviewOp::Ddl {
+        model: "CREATE INDEX \"idx_t_a\" ON \"t\" (\"a\");\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run creates the index.".to_owned(),
+    };
+    let mut warm_idx = open(&data, &[("table_ddl_create_index".to_owned(), index_op)]);
+    let filt = [("filtered".to_owned(), PreviewOp::Where("a > 1".to_owned()))];
+    let page = warm_idx
+        .chain_page(&filt, 10, &stop)
+        .expect("chain_page after create_index reads root table");
+    assert_eq!(rows(&page), 1);
+    assert_eq!(
+        warm_idx
+            .chain_row_count(&filt, &stop)
+            .expect("chain_row_count after create_index"),
+        1
+    );
+
+    // Upstream `alter_table` whose step name differs from `"t"` points `top`
+    // at `"t"` so downstream relative steps read the altered table.
+    let alter_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" ADD COLUMN \"extra\" INTEGER;\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run alters the table.".to_owned(),
+    };
+    let mut warm_alter = open(&data, &[("table_ddl_alter_table".to_owned(), alter_op)]);
+    let alter_page = warm_alter
+        .chain_page(&filt, 10, &stop)
+        .expect("chain_page after alter_table reads altered table");
+    assert_eq!(columns(&alter_page), ["a", "c", "extra"]);
+    assert_eq!(rows(&alter_page), 1);
+
+    // Upstream `create_table` with custom `target` and `rename_table` update
+    // `has_table` from DuckDB's live catalog (tracking created/renamed tables
+    // and dropping stale renamed-away names).
+    let create_op = PreviewOp::Ddl {
+        model: "CREATE TABLE \"custom_t\" (\"k\" INTEGER);\n".to_owned(),
+        inspect: Some("custom_t".to_owned()),
+        summary: "DDL validated; Run creates the relation.".to_owned(),
+    };
+    let rename_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" RENAME TO \"t_renamed\";\n".to_owned(),
+        inspect: Some("t_renamed".to_owned()),
+        summary: "DDL validated; Run renames the table.".to_owned(),
+    };
+    let warm_created = open(
+        &data,
+        &[
+            ("step_create_custom".to_owned(), create_op),
+            ("step_rename_t".to_owned(), rename_op),
+        ],
+    );
+    assert!(warm_created.has_table("custom_t"));
+    assert!(warm_created.has_table("t_renamed"));
+    assert!(!warm_created.has_table("t"));
+    assert!(!warm_created.has_table("step_create_custom"));
+}

@@ -24,6 +24,7 @@ pub enum Reader {
     Csv,
     Tsv,
     Parquet,
+    Json,
     XlsxSheet,
     SqliteTable,
     DuckdbTable,
@@ -75,7 +76,9 @@ pub fn discover_all(paths: &[PathBuf]) -> Result<SourceSet, String> {
 }
 
 /// The candidate files `path` names: a folder's visible top-level entries, sorted, or the file.
-fn listed(path: &Path) -> Result<Vec<PathBuf>, String> {
+/// Each entry pairs its path with whether it was picked explicitly (`true` for a single file,
+/// `false` for a folder scan).
+fn listed(path: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
     let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let files = if path.is_dir() {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&path)
@@ -90,9 +93,9 @@ fn listed(path: &Path) -> Result<Vec<PathBuf>, String> {
             })
             .collect();
         entries.sort();
-        entries
+        entries.into_iter().map(|p| (p, false)).collect()
     } else if path.is_file() {
-        vec![path]
+        vec![(path, true)]
     } else {
         return Err(format!("{}: no such file or folder", path.display()));
     };
@@ -100,11 +103,11 @@ fn listed(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The tables in `files`, each probed through the reader that will load it.
-fn discover_files(files: Vec<PathBuf>) -> SourceSet {
+fn discover_files(files: Vec<(PathBuf, bool)>) -> SourceSet {
     let mut probe = Probe::new();
     let mut set = SourceSet::default();
     let mut found: Vec<(PathBuf, Parts)> = Vec::new();
-    for file in files {
+    for (file, explicit) in files {
         if file.is_dir() {
             set.skipped
                 .push((file, "folder (subfolders are not read)".into()));
@@ -131,6 +134,9 @@ fn discover_files(files: Vec<PathBuf>) -> SourceSet {
             "csv" => probe.flat(&file, Reader::Csv),
             "tsv" => probe.flat(&file, Reader::Tsv),
             "parquet" => probe.flat(&file, Reader::Parquet),
+            "ndjson" => probe.flat(&file, Reader::Json),
+            "json" if explicit => probe.flat(&file, Reader::Json),
+            "json" => Err("JSON file (pick the file directly to add it as a table)".to_string()),
             "xlsx" => probe.workbook(&file, &mut set.skipped),
             "duckdb" | "db" | "sqlite" => probe.database(&file),
             _ => Err("not a kind of file Brightfield reads".to_string()),
@@ -247,6 +253,10 @@ pub fn load_sql_for(table: &SourceTable, protocol_dir: &Path, extensions: Extens
             "{target} SELECT {lead}, file_row_number + 1 AS __source_row, * EXCLUDE (file_row_number) \
              FROM read_parquet({file}, file_row_number = true);"
         ),
+        Reader::Json => format!(
+            "SET preserve_insertion_order = true; \
+             {target} SELECT {lead}, {row_number}, * FROM read_json_auto({file}, format = 'auto');"
+        ),
         Reader::XlsxSheet => format!(
             "{excel}SET preserve_insertion_order = true; \
              {target} SELECT {lead}, {row_number}, * \
@@ -361,6 +371,7 @@ impl Probe {
         let from = match reader {
             Reader::Tsv => format!("read_csv({f}, delim = '\\t')"),
             Reader::Parquet => format!("read_parquet({f})"),
+            Reader::Json => format!("read_json_auto({f}, format = 'auto')"),
             _ => format!("read_csv({f})"),
         };
         self.ask(&format!("SELECT * FROM {from} LIMIT 1"))?;

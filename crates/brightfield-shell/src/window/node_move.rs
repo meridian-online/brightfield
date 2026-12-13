@@ -554,7 +554,7 @@ impl MeridianApp {
     ) -> crate::column_profiles::ProfileKey {
         let hash = self.protocol.doc.model.content_hash_of(node);
         if let Some(source) = self.typed_source(None) {
-            return crate::column_profiles::ColumnProfiles::key(label, hash, &source);
+            return self.profile_key_for(label, hash, &source);
         }
         let stamp = std::fs::metadata(file)
             .ok()

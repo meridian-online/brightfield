@@ -476,11 +476,14 @@ impl MeridianApp {
             Some(label) => model
                 .generated()
                 .and_then(|g| {
-                    g.steps
-                        .iter()
-                        .find(|s| s.name.to_lowercase() == label.to_lowercase())
+                    crate::generated::find_step_for_label(&g.steps, &label.to_lowercase(), |s| {
+                        model.is_typed(&s.name)
+                    })
                 })
-                .map_or_else(|| label.clone(), |s| s.name.clone()),
+                .map_or_else(
+                    || label.clone(),
+                    |s| crate::generated::step_display_table(s).unwrap_or_default(),
+                ),
             None => root.clone().unwrap_or_default(),
         };
         let columns: Vec<String> = if loaded {
@@ -527,8 +530,10 @@ impl MeridianApp {
             ));
         }
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {
-            if !matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
-                tables.push((step.name.clone(), None));
+            if let Some(table) = crate::generated::step_produced_table(step) {
+                if !tables.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
+                    tables.push((table, None));
+                }
             }
         }
         // While the grid holds a table of a model, the Protocol's tables are the model's:
@@ -1157,6 +1162,48 @@ impl MeridianApp {
             self.charts.doc.preview_hooks().clone(),
             move || wake.request_repaint(),
         ));
+        let needs_grid_switch = !matches!(
+            self.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ) && self.split_partner().is_none();
+        if needs_grid_switch {
+            // Prefer the already-held table so `follow_the_canvas` does not
+            // trigger a node switch or close question when another node is
+            // selected on the graph or a chart is on the canvas; fall back to
+            // focus or first viewable table for graph-only Protocols with no
+            // held table.
+            let grid_node = self
+                .protocol
+                .doc
+                .model
+                .table()
+                .cloned()
+                .filter(|n| self.protocol.doc.model.is_viewable(n))
+                .or_else(|| {
+                    self.node_in_focus()
+                        .and_then(|f| f.table().cloned())
+                        .filter(|n| self.protocol.doc.model.is_viewable(n))
+                })
+                .or_else(|| {
+                    self.protocol
+                        .doc
+                        .model
+                        .tables()
+                        .into_iter()
+                        .map(|(id, _, _)| id)
+                        .find(|id| self.protocol.doc.model.is_viewable(id))
+                });
+            if let Some(node) = grid_node {
+                self.graph_reached_from = None;
+                self.canvas_holds = CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
+                };
+            }
+        }
         self.operation.in_grid = None;
         self.operation.began_over = Some(self.canvas_holds().clone());
         making.whole = spec.field.is_some_and(|field| {
@@ -1635,7 +1682,8 @@ impl MeridianApp {
         // (`a_draft_goes_when_the_grid_it_began_over_does` in `tests/operation_start.rs`).
         if self.charts.doc.making().is_some() {
             let moved = self.operation.began_over.as_ref() != Some(self.canvas_holds())
-                || self.graph_on_canvas()
+                || (self.graph_on_canvas()
+                    && self.operation.began_over != Some(CanvasHolds::Graph))
                 || self.charts.doc.foot_asking().is_some();
             if moved {
                 self.drop_making_abandoned(ctx);
@@ -1936,16 +1984,20 @@ impl MeridianApp {
         if let Some(unread) = &answer.unread {
             return Some(entry(unread.clone(), Tone::Neutral));
         }
-        let on = making.draft.on.as_deref().unwrap_or_default();
-        Some(entry(
-            format!(
+        let text = match making.draft.on.as_deref() {
+            Some(on) if !on.is_empty() => format!(
                 "{} on {on} \u{b7} {} \u{2192} {} rows",
                 making.spec.long_name,
                 crate::column_header::thousands(answer.rows_in),
-                crate::column_header::thousands(answer.rows)
+                crate::column_header::thousands(answer.rows),
             ),
-            Tone::Neutral,
-        ))
+            _ => format!(
+                "{} \u{b7} {} rows",
+                making.spec.long_name,
+                crate::column_header::thousands(answer.rows),
+            ),
+        };
+        Some(entry(text, Tone::Neutral))
     }
 
     /// **The Protocol's model of its tables' relationships**: the model pane's,

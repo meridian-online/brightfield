@@ -787,8 +787,8 @@ fn preview(
         },
         Kind::Other => {
             let said = format!(
-                "{name} is not a file Brightfield reads. It reads CSV, TSV and Parquet files, \
-                 Excel workbooks, and DuckDB and SQLite databases."
+                "{name} is not a file Brightfield reads. It reads CSV, TSV, Parquet, JSON and \
+                 NDJSON files, Excel workbooks, and DuckDB and SQLite databases."
             );
             ui.label(muted(&said));
             sheet.drawn.preview = Shown::Said(said);
@@ -1235,7 +1235,7 @@ pub fn propose_joins(
     let files: Vec<Entry> = Disk
         .list(folder)
         .into_iter()
-        .filter(|e| e.kind == Kind::Data)
+        .filter(crate::sources_browser::is_folder_discoverable_data)
         .collect();
     let data = files.len();
     if data < 2 {

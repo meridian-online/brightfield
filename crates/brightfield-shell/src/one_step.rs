@@ -448,9 +448,11 @@ impl OneStepProtocol {
         // statements, which reads the tables its header lists.
         for step in generated.iter().flat_map(|g| &g.steps) {
             if matches!(step.effect, StepEffect::Sql | StepEffect::Generated(_)) {
+                let produced = crate::generated::step_produced_table(step)
+                    .unwrap_or_else(|| step.name.clone());
                 sources.insert(
                     step.name.clone(),
-                    Ok(crate::typed_sql::lineage_model_of(&step.name, &step.reads)),
+                    Ok(crate::typed_sql::lineage_model_of(&produced, &step.reads)),
                 );
             }
         }

@@ -44,6 +44,8 @@ const ROWS: Requirement = Requirement::of(Need::Selected(Selected::GridRows));
 const COLUMN: Requirement = Requirement::of(Need::Selected(Selected::GridColumn));
 const RECORDED: Requirement = Requirement::of(Need::Condition(Condition::ViewRecorded));
 
+/// An operation on the Protocol as a whole, reading no cursor table.
+const NEEDS_PROTOCOL: &[Requirement] = &[SOURCE];
 /// An operation on the table in front as a whole.
 const NEEDS_TABLE: &[Requirement] = &[SOURCE, ROWS, RECORDED];
 /// An operation on one of its columns.
@@ -777,6 +779,62 @@ fn resample_series() -> VerbEntry {
     )
 }
 
+// ---- read-delimited ----
+const READ_DELIMITED_BUILT: bool = true;
+fn read_delimited() -> VerbEntry {
+    entry(
+        "read-delimited",
+        "Read a CSV or delimited file",
+        NEEDS_PROTOCOL,
+        "ctrl-r",
+        "Read a delimited or fixed-width text file with explicit dialect or column slices",
+        (2, 4, 2),
+        "ctrl-r = read delimited file; Control avoids every bare and shifted Grid letter",
+    )
+}
+
+// ---- list-files ----
+const LIST_FILES_BUILT: bool = true;
+fn list_files() -> VerbEntry {
+    entry(
+        "list-files",
+        "List files in a folder",
+        NEEDS_PROTOCOL,
+        "ctrl-d",
+        "List files matching a path or glob with their sizes, timestamps, and optional raw bytes",
+        (2, 4, 2),
+        "ctrl-d = directory listing; Control avoids every bare and shifted Grid letter",
+    )
+}
+
+// ---- generate-rows ----
+const GENERATE_ROWS_BUILT: bool = true;
+fn generate_rows() -> VerbEntry {
+    entry(
+        "generate-rows",
+        "Generate rows",
+        NEEDS_PROTOCOL,
+        "ctrl-g",
+        "Create a table of integer series, date spines, repeated rows, or inline values",
+        (2, 5, 2),
+        "ctrl-g = generate rows; Control avoids every bare and shifted Grid letter",
+    )
+}
+
+// ---- manage-ddl ----
+const MANAGE_DDL_BUILT: bool = true;
+fn manage_ddl() -> VerbEntry {
+    entry(
+        "manage-ddl",
+        "Create or change tables",
+        NEEDS_PROTOCOL,
+        "ctrl-t",
+        "Create, alter, truncate, drop, or index tables and views",
+        (2, 4, 2),
+        "ctrl-t = table DDL; Control avoids every bare and shifted Grid letter",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -831,6 +889,10 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (FIT_REGRESSION_BUILT, fit_regression()),
         (CLASSIFY_NEIGHBOURS_BUILT, classify_neighbours()),
         (RESAMPLE_SERIES_BUILT, resample_series()),
+        (READ_DELIMITED_BUILT, read_delimited()),
+        (LIST_FILES_BUILT, list_files()),
+        (GENERATE_ROWS_BUILT, generate_rows()),
+        (MANAGE_DDL_BUILT, manage_ddl()),
     ]
 }
 
@@ -850,6 +912,7 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
+        "read-delimited" | "list-files" | "generate-rows" => Some(Stage::Connect),
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1003,6 +1066,10 @@ mod tests {
             "fit-regression",
             "classify-neighbours",
             "resample-series",
+            "read-delimited",
+            "list-files",
+            "generate-rows",
+            "manage-ddl",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

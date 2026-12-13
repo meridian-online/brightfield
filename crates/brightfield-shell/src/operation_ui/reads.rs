@@ -37,7 +37,9 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 
 use brightfield_engine::{
-    PreviewOp, PreviewRefusal, PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
+    preview_ddl_stoppable, preview_local_model_stoppable, preview_standalone_model_stoppable,
+    DdlPreview, PreviewBounds, PreviewOp, PreviewRefusal, PreviewStop, WarmPreview,
+    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use super::draft::{draft_model, DraftModel};
@@ -209,7 +211,7 @@ impl DraftReads {
                 let answer = worker_hooks
                     .read_inside_until(
                         || dropped.is_stopped() || ask.stop.is_stopped(),
-                        || read(&source, &mut warm, &ask),
+                        || read(&source, &mut warm, &ask, file_limit),
                     )
                     .flatten();
                 if let Some(answer) = answer {
@@ -392,6 +394,7 @@ fn read(
     source: &TypedSource,
     warm: &mut Warm,
     ask: &Ask,
+    file_limit: u64,
 ) -> Option<Result<Box<DraftAnswer>, String>> {
     let Some(runner) = &source.runner else {
         return Some(Err(
@@ -423,15 +426,124 @@ fn read(
         columns: Vec::new(),
         rows: Vec::new(),
     };
+    let hidden = source.raw_columns();
+    let answer_page = |page: brightfield_engine::WarmPage| {
+        let missing = page
+            .missing
+            .into_iter()
+            .filter(|(column, _)| !hidden.contains(column))
+            .collect();
+        answer(
+            crate::data_grid::page_of_hiding(&page.batches, &source.shown, &hidden),
+            page.rows,
+            page.rows_in,
+            missing,
+            None,
+        )
+    };
+    let bounds = PreviewBounds {
+        file_limit_bytes: file_limit,
+        deadline: PREVIEW_DEADLINE,
+        stop: &ask.stop,
+    };
     // A draft that reads a file makes its table from that file, which the
     // warm connection, shut since it opened, cannot reach. It answers with
     // arc's model and no rows, and says when the rows are read.
     if ask.request.long_name == "read-file" {
-        let why = match crate::generated::read_file_op(&model.model, source.data.parent()) {
+        let why = match crate::generated::read_file_op(&model.model, source.protocol_dir()) {
             PreviewOp::NotPreviewed(why) => why,
             _ => READ_WHEN_KEPT.to_string(),
         };
         return answer(empty(), 0, 0, Vec::new(), Some(why));
+    }
+    // `read-delimited` and `list-files` read local paths/globs with no upstream
+    // table, so they preview on a bounded fresh in-memory connection.
+    if matches!(
+        ask.request.long_name.as_str(),
+        "read-delimited" | "list-files"
+    ) {
+        let op = if ask.request.long_name == "read-delimited" {
+            crate::generated::read_delimited_op(&model.model, source.protocol_dir())
+        } else {
+            crate::generated::list_files_op(&model.model, source.protocol_dir())
+        };
+        if let PreviewOp::NotPreviewed(why) = op {
+            return answer(empty(), 0, 0, Vec::new(), Some(why));
+        }
+        return match preview_local_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds) {
+            Ok(page) => answer_page(page),
+            Err(PreviewRefusal::Superseded) => None,
+            Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
+                answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
+            }
+            Err(why) => Some(Err(why.to_string())),
+        };
+    }
+    // `generate-rows` reads no upstream table, so it previews on a fresh
+    // shut-and-locked in-memory connection even when the Protocol's root data
+    // file exceeds the preview size limit.
+    if ask.request.long_name == "generate-rows" {
+        let op = PreviewOp::Model(model.model.clone());
+        return match preview_standalone_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds) {
+            Ok(Some(page)) => answer_page(page),
+            Ok(None) => answer(empty(), 0, 0, Vec::new(), None),
+            Err(PreviewRefusal::Superseded) => None,
+            Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
+                answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
+            }
+            Err(why) => Some(Err(why.to_string())),
+        };
+    }
+    // `manage-ddl` may alter, truncate, drop, or index an existing table.
+    // Table-less DDL (`create_table`, `drop_index` without target, `if_exists`
+    // drops) runs on a fresh shut-and-locked empty connection without loading
+    // the root file; DDL over tables already loaded on `warm` runs inside a
+    // rolled-back transaction; DDL referencing another step's table falls back
+    // to an isolated connection.
+    if ask.request.long_name == "manage-ddl" {
+        let op = crate::generated::manage_ddl_op_for_request(&ask.name, &ask.request, &model.model);
+        let summary = match &op {
+            PreviewOp::Ddl { summary, .. } => summary.clone(),
+            _ => "DDL validated; Run applies this step.".to_string(),
+        };
+        let tables = crate::typed_sql::tables_read(&ask.request);
+        let result = if tables.is_empty() {
+            preview_standalone_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds)
+        } else {
+            match warm {
+                Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => {
+                    warm.read_ddl(&op, PREVIEW_ROWS, &ask.stop)
+                }
+                Warm::Unread(why) => {
+                    return answer(empty(), 0, 0, Vec::new(), Some(why.clone()));
+                }
+                Warm::Refused(why) => {
+                    return Some(Err(why.clone()));
+                }
+                Warm::Open(_) => {
+                    let (root, upstream) = source.read_over(source.chain_reading(&tables));
+                    preview_ddl_stoppable(DdlPreview {
+                        data: &source.data,
+                        reader: source.reader,
+                        root_table: &root,
+                        upstream: &upstream,
+                        name: &ask.name,
+                        op: &op,
+                        limit: PREVIEW_ROWS,
+                        bounds,
+                    })
+                }
+            }
+        };
+        return match result {
+            Ok(Some(page)) => answer_page(page),
+            Ok(None) => answer(empty(), 0, 0, Vec::new(), Some(summary)),
+            Err(PreviewRefusal::Superseded) => None,
+            Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
+                answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
+            }
+            Err(why) => Some(Err(why.to_string())),
+        };
     }
     let warm = match warm {
         Warm::Open(warm) => warm,
@@ -449,21 +561,7 @@ fn read(
         PREVIEW_ROWS,
         &ask.stop,
     ) {
-        Ok(page) => {
-            let hidden = source.raw_columns();
-            let missing = page
-                .missing
-                .into_iter()
-                .filter(|(column, _)| !hidden.contains(column))
-                .collect();
-            answer(
-                crate::data_grid::page_of_hiding(&page.batches, &source.shown, &hidden),
-                page.rows,
-                page.rows_in,
-                missing,
-                None,
-            )
-        }
+        Ok(page) => answer_page(page),
         Err(PreviewRefusal::Superseded) => None,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
             answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
