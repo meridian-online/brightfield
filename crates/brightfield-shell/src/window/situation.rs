@@ -280,6 +280,17 @@ impl MeridianApp {
         when(node_run, Condition::NodeRun);
         when(fits_sheet, Condition::RowsFitASheet);
         let mut instead = Vec::new();
+        match self.report_export_readiness() {
+            crate::window::ReportExportReadiness::Ready { .. } => {
+                when(true, Condition::ReportToExport);
+            }
+            crate::window::ReportExportReadiness::Unavailable(sentence) => {
+                instead.push((
+                    brightfield_keys::Need::Condition(Condition::ReportToExport),
+                    sentence,
+                ));
+            }
+        }
         if let (Some(node), Some(rows)) = (
             focused_table,
             table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),

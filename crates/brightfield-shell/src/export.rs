@@ -948,7 +948,9 @@ fn error_lines(err: &dyn std::fmt::Display) -> Vec<String> {
     }
 }
 
-fn guard_detail(guard: &GuardNotice) -> String {
+/// Human-readable status for a failed or unrun guard (`1 row`, `N rows`, or `not run`).
+#[must_use]
+pub fn guard_status_text(guard: &GuardNotice) -> String {
     if guard.not_run {
         "not run".to_string()
     } else if let Some(rows) = guard.rows_returned {
@@ -960,6 +962,10 @@ fn guard_detail(guard: &GuardNotice) -> String {
     } else {
         "failed".to_string()
     }
+}
+
+fn guard_detail(guard: &GuardNotice) -> String {
+    guard_status_text(guard)
 }
 
 fn failed_guard_errors(guards: &[GuardNotice]) -> Vec<String> {
@@ -1316,6 +1322,34 @@ fn prepare_report_inner(
     })
 }
 
+/// Compile an already-prepared bound report to PDF and write it to `out`.
+///
+/// Refuses when any narrative guard check failed or did not run unless
+/// `allow_failed_guards` is `true`, in which case a top-of-page-1 warning banner
+/// and inline failed-guard callouts are included in the PDF.
+///
+/// # Errors
+///
+/// Guard refusal when `allow_failed_guards` is `false` and a guard failed,
+/// Typst compilation errors, or file write errors.
+pub fn write_prepared_report_pdf(
+    report: &mut PreparedReport,
+    out: &Path,
+    allow_failed_guards: bool,
+) -> Result<(), Vec<String>> {
+    if !allow_failed_guards && !report.failed_guards.is_empty() {
+        return Err(failed_guard_errors(&report.failed_guards));
+    }
+    if !report.failed_guards.is_empty() {
+        report.input_owned.banner = Some(failed_guards_banner(&report.failed_guards));
+    }
+    let pdf = compile_pdf(&report.input())
+        .map_err(|e| e.lines().map(str::to_string).collect::<Vec<_>>())?;
+    make_parent(out)?;
+    std::fs::write(out, pdf).map_err(|e| write_problem(out, &e))?;
+    Ok(())
+}
+
 /// Resolve the bound report of the Protocol at `dir` and write the PDF to `out`.
 ///
 /// Refuses when any narrative guard check failed or did not run unless
@@ -1334,14 +1368,7 @@ pub fn export_pdf_to(
 ) -> Result<(), Vec<String>> {
     let mut report = prepare_report_inner(dir, confined, !allow_failed_guards, None)
         .map_err(ReportLoadProblem::into_errors)?;
-    if !report.failed_guards.is_empty() {
-        report.input_owned.banner = Some(failed_guards_banner(&report.failed_guards));
-    }
-    let pdf = compile_pdf(&report.input())
-        .map_err(|e| e.lines().map(str::to_string).collect::<Vec<_>>())?;
-    make_parent(out)?;
-    std::fs::write(out, pdf).map_err(|e| write_problem(out, &e))?;
-    Ok(())
+    write_prepared_report_pdf(&mut report, out, allow_failed_guards)
 }
 
 fn export_pdf(

@@ -441,6 +441,8 @@ const NEEDS_SAVE_ROWS_EXCEL: &[Requirement] = &[
     Requirement::of(Need::Condition(Condition::NodeRun)),
     Requirement::of(Need::Condition(Condition::RowsFitASheet)),
 ];
+const NEEDS_EXPORT_REPORT_PDF: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ReportToExport))];
 
 /// Build the v1 command registry: each verb, built or reserved, as data.
 ///
@@ -1032,6 +1034,19 @@ pub fn registry() -> Vec<VerbEntry> {
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Save the Protocol as a zip archive to share on another Mac",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "export-report-pdf",
+            label: "Export report as PDF",
+            needs: NEEDS_EXPORT_REPORT_PDF,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Export the Protocol's bound report as a PDF document",
             scores: None,
         },
         // Early-access door commands: each opens meridian.online's early-access
@@ -2958,6 +2973,7 @@ mod tests {
             "save-rows-excel",
             "save-rows-csv",
             "share-protocol",
+            "export-report-pdf",
             "early-access-publish",
             "early-access-schedule",
             "early-access-collaborate",
@@ -3712,11 +3728,12 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF) and nothing else.
             for word in v.label.split(' ').skip(1) {
                 assert!(
                     !word.starts_with(char::is_uppercase)
-                        || ["Protocol", "Brightfield", "Ossie", "Excel", "CSV"].contains(&word),
+                        || ["Protocol", "Brightfield", "Ossie", "Excel", "CSV", "PDF"]
+                            .contains(&word),
                     "{}'s label {:?} is in title case",
                     v.longname,
                     v.label

@@ -14,10 +14,10 @@ use super::keys::{navigation_verb, registered_longname};
 use super::{
     chart_rename_sheet, console_tab_of, declared_sentence, place_move_verb, CanvasHolds, Leaving,
     MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE, CYCLE_SPINE_WIDTH,
-    EXPORT_CHART_PICTURE, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE,
-    NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT,
-    RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL,
-    SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+    EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER,
+    NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB,
+    QUICK_OPEN, QUIT, RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV,
+    SAVE_ROWS_EXCEL, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -373,6 +373,11 @@ impl MeridianApp {
                 // the Protocol archive and gating Save on a fresh run.
                 Request::Verb(verb) if verb.as_str() == SHARE_PROTOCOL => {
                     self.open_share_dialog(ctx);
+                }
+                // Export bound report as PDF: checks run freshness, confirms when any
+                // narrative premise check failed or did not run, and saves the PDF.
+                Request::Verb(verb) if verb.as_str() == EXPORT_REPORT_PDF => {
+                    taken = self.export_report_pdf(ctx);
                 }
                 // The Share menu is the window's: it lists what the selected node
                 // and the Protocol hand over, anchored below the title band's

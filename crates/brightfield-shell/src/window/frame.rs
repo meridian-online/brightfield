@@ -45,8 +45,8 @@ use super::{
     rail_collapse, rail_collapsed, rail_default, rail_min, region_panes, request_paths,
     ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes, GridChoices, GridContent,
     GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp,
-    Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity, TopBar, HERO_PLOT,
-    NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
+    Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity, TopBar, EXPORT_REPORT_PDF,
+    HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -1401,10 +1401,9 @@ impl MeridianApp {
                 }
                 _ => String::new(),
             };
-            let report_path_hint = self
-                .report_view
-                .report_file()
-                .map(std::path::Path::to_path_buf);
+            let report_export_unavailable_reason = self
+                .availability_of(EXPORT_REPORT_PDF)
+                .and_then(|avail| avail.missing().map(str::to_owned));
             let mut report_action = crate::report_view::ReportViewAction::None;
             let (ws, charts, protocol, affordances, tiles, report_view) = (
                 self.layout.workspace_mut(),
@@ -1739,7 +1738,7 @@ impl MeridianApp {
                                     crate::report_view::ReportCanvasContext {
                                         state: report_view,
                                         fallback_title: &report_title,
-                                        report_path_hint,
+                                        export_unavailable_reason: report_export_unavailable_reason,
                                         can_run: report_can_run,
                                         run_unavailable_reason: report_run_unavailable_reason,
                                         has_panels: tiles.is_some(),
@@ -2687,8 +2686,10 @@ impl MeridianApp {
                 None => {}
             }
             match report_action {
-                crate::report_view::ReportViewAction::None
-                | crate::report_view::ReportViewAction::ExportPdf => {}
+                crate::report_view::ReportViewAction::None => {}
+                crate::report_view::ReportViewAction::ExportPdf => {
+                    requests.push(Request::VerbByPointer(Verb::new(EXPORT_REPORT_PDF)));
+                }
                 crate::report_view::ReportViewAction::RevealFile(path) => {
                     self.reveal_asset_path(&path);
                 }
@@ -2885,6 +2886,19 @@ impl MeridianApp {
                     &["zip"],
                 ) {
                     self.save_protocol_archive(&ctx, &archive.dir, &path);
+                }
+            }
+        }
+        if let Some(report) = self.report_pdf_to_save.take() {
+            if self.dialogs_allowed {
+                if let Some(path) = crate::chart_picture::ask_save_file(
+                    report.dir.as_deref(),
+                    &report.file_name,
+                    "Export report as PDF",
+                    "PDF document",
+                    &["pdf"],
+                ) {
+                    self.save_report_pdf(&ctx, report.prepared, report.allow_failed_guards, &path);
                 }
             }
         }

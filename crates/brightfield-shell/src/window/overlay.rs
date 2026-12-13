@@ -21,7 +21,8 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 use super::closing::Leaving;
 use super::{
     archive_file_name, chart_choice, chart_rename_sheet, display_name, downloaded_assets_state,
-    protocols_dir_override, ArchiveToSave, CanvasHolds, GrantAsk, GrantThen, MeridianApp, ModelDoc,
+    protocols_dir_override, ArchiveToSave, CanvasHolds, ExportReportConfirmSheet, GrantAsk,
+    GrantThen, MeridianApp, ModelDoc,
 };
 
 /// Which grammar overlay is open over the workspace, holding the live
@@ -99,6 +100,83 @@ pub(super) enum Overlay {
     /// The Downloaded assets sheet: Operator packs, Cached datasets, and Runtime
     /// artefacts ([`crate::downloaded_assets`]).
     DownloadedAssets(Box<crate::downloaded_assets::DownloadedAssetsSheet>),
+    /// Confirmation modal before exporting a bound report PDF when narrative premise checks
+    /// failed or did not run.
+    ExportReportConfirm(Box<ExportReportConfirmSheet>),
+}
+
+const EXPORT_REPORT_CONFIRM_TITLE: &str = "Export report with failed premise checks?";
+const EXPORT_REPORT_CONFIRM_ACTION: &str = "Export flagged PDF";
+
+fn export_report_confirm_body(ui: &mut egui::Ui, sheet: &ExportReportConfirmSheet) -> Option<bool> {
+    use meridian_egui::MeridianUi as _;
+    let gap = ui.tokens().section_gap;
+    let space_sm = ui.tokens().space[1];
+    let space_md = ui.tokens().space[2];
+    let list_max_height = ui.tokens().rows[2] * 6.0;
+    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+    let primary_ink = chrome::colour(sem.text.primary);
+    let secondary_ink = chrome::colour(sem.text.secondary);
+
+    let count = sheet.failed_guards.len();
+    let intro = if count == 1 {
+        "1 premise check failed or did not run in this report. Exporting now adds a warning \
+         notice on page 1 and marks each guarded section."
+    } else {
+        "Some premise checks failed or did not run in this report. Exporting now adds a \
+         warning notice on page 1 and marks each guarded section."
+    };
+    ui.add(egui::Label::new(egui::RichText::new(intro).color(secondary_ink)).wrap());
+    ui.add_space(gap);
+
+    egui::ScrollArea::vertical()
+        .id_salt("export-report-confirm-guards")
+        .max_height(list_max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (idx, guard) in sheet.failed_guards.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(space_md);
+                }
+                let status = crate::export::guard_status_text(guard);
+                ui.label(
+                    egui::RichText::new(format!("{} ({status})", guard.name))
+                        .strong()
+                        .color(primary_ink),
+                );
+                let risk = guard.risk.trim();
+                if !risk.is_empty() {
+                    ui.add_space(space_sm);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("risk: {risk}"))
+                                .small()
+                                .color(secondary_ink),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+        });
+
+    ui.add_space(gap);
+    let mut decision = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ui.tokens().control_gap;
+        if meridian_egui::button(
+            ui,
+            meridian_egui::Button::new(EXPORT_REPORT_CONFIRM_ACTION)
+                .weight(meridian_egui::Weight::Primary),
+        )
+        .clicked
+        {
+            decision = Some(true);
+        }
+        if meridian_egui::button(ui, meridian_egui::Button::new("Cancel")).clicked {
+            decision = Some(false);
+        }
+    });
+    decision
 }
 
 /// Where the first launch's default-app question stands in this launch.
@@ -533,6 +611,7 @@ impl MeridianApp {
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
         let mut share_managed_datasets = false;
+        let mut export_report_confirmed = false;
         if !matches!(overlay, Overlay::ShareProtocol(_)) {
             self.share_dialog_drawn = None;
         }
@@ -970,13 +1049,34 @@ impl MeridianApp {
                     self.share_dialog_drawn = None;
                 }
             }
+            Overlay::ExportReportConfirm(sheet) => {
+                let chrome = ModalChrome::new()
+                    .title(EXPORT_REPORT_CONFIRM_TITLE)
+                    .esc_hint("cancel");
+                let shown =
+                    ModalLayer::show(ctx, "bf-overlay-export-report-confirm", &chrome, |ui| {
+                        export_report_confirm_body(ui, sheet)
+                    });
+                if shown.inner == Some(true) {
+                    export_report_confirmed = true;
+                    close = true;
+                } else {
+                    close = shown.inner == Some(false) || shown.dismissed;
+                }
+            }
         }
+        let mut confirmed_export_sheet = None;
         if let Some(next) = becomes {
             overlay = next;
             close = false;
             ctx.request_repaint();
         }
         if close {
+            if export_report_confirmed {
+                if let Overlay::ExportReportConfirm(sheet) = overlay {
+                    confirmed_export_sheet = Some(sheet);
+                }
+            }
             ctx.request_repaint();
         } else {
             self.overlay = Some(overlay);
@@ -1085,6 +1185,9 @@ impl MeridianApp {
             }
             ctx.request_repaint();
         }
+        if let Some(sheet) = confirmed_export_sheet {
+            self.finish_report_pdf_export(ctx, sheet.prepared, &sheet.file_name, true);
+        }
     }
 
     /// Which overlay is open, named — a test hook, like
@@ -1110,6 +1213,7 @@ impl MeridianApp {
             Overlay::ShareMenu(_) => "share-menu",
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
+            Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
     }
 

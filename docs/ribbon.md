@@ -33,6 +33,18 @@ A click on a command goes the way a menu command goes: it joins the frame's requ
 - **Its key pressed,** a greyed command's handler refuses it (`MeridianApp::refuse_key`). The handler performs nothing and notes nothing in `keys_answered`, and the sentence is shown for four seconds: under the command when the window drew it (on the row, or Run in the title band), under its stage's tab when only the tab is drawn, and in an Info toast when neither is, as on the front door. `tests/ribbon.rs` presses every Global key of a command that is greyed on the front door and checks its sentence reaches the screen.
 - **A canvas key is refused the same way on its own view.** The chart's and the model pane's bare keys (`u` and `e` on a chart, `y`, `r`, `z`, `i` and the shifted join and table keys on the model pane) say their sentence when their view is on the canvas and only what they act on is missing: a join or table picked, an edit to take back, a shelf. Hugh ruled this, for the reason that a key pressed on its own view is meant, so saying nothing makes it look broken. Over another view the key says nothing and passes on, since there the press is a stray one or another handler's key, and a sentence on every arrow over the graph would be noise. `u` is read off a chart too, so its refusal waits for a chart on the canvas. `Esc` with nothing selected stays silent, as it steps back through every layer of the window. A model key's refusal that is not a missing pick (a table not folded, say) stays the reshape's own Error toast.
 
+## Publish tab: Export report as PDF
+
+The Publish tab lists `export-report-pdf` (*Export report as PDF*, paired with `share-protocol` in the Protocol export group), reachable from the Publish ribbon tab, the command palette, and the Report canvas header bar. All three read their enabled state and refusal sentence from the same availability predicate (`Condition::ReportToExport`):
+
+- No bound report file (or no open Protocol with a report): `"This Protocol has no report file."`
+- Protocol not run (and no shipped `.results/run-summary.json`): `"Run the Protocol before exporting its report."`
+- Latest run failed (non-green outcome): `"Fix the failed run before exporting its report."`
+- Active run in progress: `"Wait for the run to finish before exporting its report."`
+- Protocol modified after its last run or holding unsaved step edits: `"Run the Protocol again before exporting its report: the Protocol changed after its last run."` or `"Save and run the Protocol before exporting its report."`
+
+When the latest run is green and any `<!-- guard: ... -->` block in the report references a failed or unrun check, invoking `export-report-pdf` opens a confirmation modal listing each affected check's name, row count (or `not run`), and `risk:` line before prompting for a destination path. Confirming exports the flagged PDF with the page-1 summary notice and inline **Premise failed** callouts; cancelling or pressing `Escape` dismisses the dialog without writing a file.
+
 ## Rulings made in the build
 
 These were made while Hugh was away and can each be undone without changing what the ribbon offers.

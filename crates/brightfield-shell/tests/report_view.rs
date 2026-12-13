@@ -113,6 +113,27 @@ impl Window {
         win
     }
 
+    fn open_exporting(dir: &Path, exports_dir: &Path) -> Self {
+        let history = isolated_app_dirs().join("history");
+        let boot = Boot::open(&manifest(dir), Flow::Vertical, None)
+            .unwrap_or_else(|e| panic!("{} did not open: {e}", dir.display()));
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+                .keeping_history(Some(brightfield_protocol::HistoryStore::At(history)))
+                .exporting_files_to(exports_dir.to_path_buf()),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(DEFAULT_WINDOW.0, DEFAULT_WINDOW.1),
+            ),
+            texts: Vec::new(),
+            text_rects: Vec::new(),
+        };
+        win.settle();
+        win
+    }
+
     fn run(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(self.screen),
@@ -678,4 +699,338 @@ fn switching_to_report_over_edited_draft_prompts_close_question() {
     );
     win.wait_report_settled(Duration::from_secs(30));
     assert!(win.app.report_page_count() >= 1);
+}
+
+fn ribbon_tab_rect(win: &Window, pick: brightfield_shell::ribbon::RibbonPick) -> egui::Rect {
+    win.app
+        .ribbon_tab_rects()
+        .iter()
+        .find(|(p, _)| *p == pick)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("no {pick:?} tab in {:?}", win.app.ribbon_tab_rects()))
+}
+
+fn ribbon_cmd_rect(win: &Window, longname: &str) -> egui::Rect {
+    win.app
+        .ribbon_command_rects()
+        .iter()
+        .find(|(name, _)| *name == longname)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| {
+            panic!(
+                "no {longname:?} command in {:?}",
+                win.app.ribbon_command_rects()
+            )
+        })
+}
+
+fn pdf_text(pdf: &[u8]) -> String {
+    let text = pdf_extract::extract_text_from_mem(pdf).expect("the PDF's text reads");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn export_report_pdf_refusal_messages_match_protocol_state() {
+    use brightfield_keys::ribbon::Stage;
+    use brightfield_keys::Availability;
+    use brightfield_shell::ribbon::RibbonPick;
+
+    // 1. No report file: "This Protocol has no report file."
+    let no_report = ran_fixture(CO2);
+    std::fs::remove_file(no_report.dir.join("report.md")).expect("remove report.md");
+    let mut no_report_win = Window::open(&no_report.dir);
+    let no_report_msg = "This Protocol has no report file.";
+    assert_eq!(
+        no_report_win.app.availability_of("export-report-pdf"),
+        Some(Availability::Missing(no_report_msg.to_owned()))
+    );
+    let publish = ribbon_tab_rect(&no_report_win, RibbonPick::Stage(Stage::Publish));
+    no_report_win.click(publish.center());
+    let publish_cmd = ribbon_cmd_rect(&no_report_win, "export-report-pdf");
+    no_report_win.run(vec![egui::Event::PointerMoved(publish_cmd.center())]);
+    no_report_win.settle();
+    assert!(
+        no_report_win.drew(no_report_msg),
+        "Publish tab hover must show refusal {no_report_msg:?}: {:?}",
+        no_report_win.texts
+    );
+
+    // 2. Protocol not run (and no shipped .results/): "Run the Protocol before exporting its report."
+    let unrun = copied_fixture(CO2);
+    let mut unrun_win = Window::open(&unrun.dir);
+    let not_run_msg = "Run the Protocol before exporting its report.";
+    assert_eq!(
+        unrun_win.app.availability_of("export-report-pdf"),
+        Some(Availability::Missing(not_run_msg.to_owned()))
+    );
+    unrun_win.select_report_in_spine("report");
+    unrun_win.wait_report_settled(Duration::from_secs(15));
+    let header_btn = unrun_win.text_at("Export report as PDF");
+    unrun_win.run(vec![egui::Event::PointerMoved(header_btn.center())]);
+    unrun_win.settle();
+    assert!(
+        unrun_win.drew(not_run_msg),
+        "Report header button hover must show refusal {not_run_msg:?}: {:?}",
+        unrun_win.texts
+    );
+    unrun_win.click(header_btn.center());
+    assert_eq!(unrun_win.app.open_overlay(), None);
+
+    // While a run is in progress, Export stays unavailable and Reveal file stays active.
+    let run_btn = unrun_win.text_at("Run Protocol");
+    unrun_win.click(run_btn.center());
+    assert!(unrun_win.app.run_in_progress(), "expected active run");
+    assert!(
+        matches!(
+            unrun_win.app.availability_of("export-report-pdf"),
+            Some(Availability::Missing(_))
+        ),
+        "export-report-pdf must stay unavailable during an active run"
+    );
+    let reveal_btn = unrun_win.text_at("Reveal file");
+    assert!(
+        unrun_win
+            .app
+            .named_controls()
+            .iter()
+            .any(|c| c.name == "Reveal file")
+            && reveal_btn.is_positive(),
+        "Reveal file control should stay visible during run: {:?}",
+        unrun_win.app.named_controls()
+    );
+    unrun_win.wait_until(Duration::from_secs(45), |w| {
+        !w.app.run_in_progress() && !w.app.report_preview_loading()
+    });
+    assert_eq!(
+        unrun_win.app.availability_of("export-report-pdf"),
+        Some(Availability::Available)
+    );
+
+    // Editing a SQL step after the last run marks the Protocol stale and blocks export until re-run.
+    let sql_path = unrun.dir.join("models/02_clean_co2_per_capita.sql");
+    let orig_sql = std::fs::read_to_string(&sql_path).expect("read SQL");
+    std::fs::write(&sql_path, format!("{orig_sql}\n-- stale edit\n")).expect("write stale SQL");
+    unrun_win.settle();
+    assert!(
+        matches!(
+            unrun_win.app.availability_of("export-report-pdf"),
+            Some(Availability::Missing(ref s)) if s.contains("Run the Protocol")
+        ),
+        "stale SQL edit must refuse export: {:?}",
+        unrun_win.app.availability_of("export-report-pdf")
+    );
+
+    // 3. Latest run failed: "Fix the failed run before exporting its report."
+    let failed = ran_fixture(CO2);
+    std::fs::write(
+        failed.dir.join("models/02_clean_co2_per_capita.sql"),
+        "CREATE OR REPLACE TABLE \"clean_co2_per_capita\" AS SELECT missing_col FROM raw_owid_co2",
+    )
+    .expect("write failing SQL");
+    let broken_run = run::arc_with_args(
+        &Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")),
+        &failed.dir,
+        &["run"],
+    );
+    assert!(!broken_run.succeeded);
+    let mut fail_win = Window::open(&failed.dir);
+    let failed_msg = "Fix the failed run before exporting its report.";
+    assert_eq!(
+        fail_win.app.availability_of("export-report-pdf"),
+        Some(Availability::Missing(failed_msg.to_owned()))
+    );
+    fail_win.select_report_in_spine("report");
+    fail_win.wait_report_settled(Duration::from_secs(15));
+    let fail_header_btn = fail_win.text_at("Export report as PDF");
+    fail_win.run(vec![egui::Event::PointerMoved(fail_header_btn.center())]);
+    fail_win.settle();
+    assert!(
+        fail_win.drew(failed_msg),
+        "Report header button hover must show refusal {failed_msg:?}: {:?}",
+        fail_win.texts
+    );
+}
+
+#[test]
+fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
+    use brightfield_keys::ribbon::Stage;
+    use brightfield_keys::Availability;
+    use brightfield_shell::ribbon::RibbonPick;
+
+    // 1. Clean green run without failed guards exports directly with no confirmation modal.
+    let clean = ran_fixture(CO2);
+    let clean_out = tempfile::Builder::new()
+        .prefix("bf-report-clean-pdf-")
+        .tempdir()
+        .expect("clean exports tempdir");
+    let mut clean_win = Window::open_exporting(&clean.dir, clean_out.path());
+    clean_win.select_report_in_spine("report");
+    clean_win.wait_report_settled(Duration::from_secs(30));
+    assert_eq!(
+        clean_win.app.availability_of("export-report-pdf"),
+        Some(Availability::Available)
+    );
+    let header_btn = clean_win.text_at("Export report as PDF");
+    clean_win.click(header_btn.center());
+    assert_eq!(
+        clean_win.app.open_overlay(),
+        None,
+        "clean report without failed guards must export directly without confirmation"
+    );
+    let clean_pdf_path = clean_out.path().join("report.pdf");
+    let clean_pdf = std::fs::read(&clean_pdf_path).expect("clean report.pdf written");
+    assert!(clean_pdf.starts_with(b"%PDF"));
+    assert!(!pdf_text(&clean_pdf).contains("Premise failed"));
+
+    // 2. Failed severity:warn guard prompts confirmation naming the check and risk line.
+    let ran = ran_fixture(CO2);
+    mutate_co2_per_capita(&ran.dir, &[("JPN", "2024", "12.500")]);
+    let rerun = run_protocol(&ran.dir);
+    assert!(rerun.succeeded);
+
+    let guarded_out = tempfile::Builder::new()
+        .prefix("bf-report-guarded-pdf-")
+        .tempdir()
+        .expect("guarded exports tempdir");
+    let guarded_pdf_path = guarded_out.path().join("report.pdf");
+
+    let mut win = Window::open_exporting(&ran.dir, guarded_out.path());
+    win.select_report_in_spine("report");
+    win.wait_report_settled(Duration::from_secs(30));
+
+    // Clicking Report header button opens the confirmation modal and writes nothing yet.
+    let header_btn = win.text_at("Export report as PDF");
+    win.click(header_btn.center());
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("export-report-confirm"),
+        "failed guard must open confirmation modal before exporting"
+    );
+    assert!(
+        !guarded_pdf_path.exists(),
+        "PDF must not be written before confirmation"
+    );
+    assert!(
+        win.drew("every_g7_below_1990"),
+        "confirmation modal must name failed check: {:?}",
+        win.texts
+    );
+    assert!(
+        win.drew("1 row"),
+        "confirmation modal must include row count: {:?}",
+        win.texts
+    );
+    assert!(
+        win.drew("risk: The report claims every G7 country emits less CO2 per person than it did in 1990"),
+        "confirmation modal must show risk line: {:?}",
+        win.texts
+    );
+
+    // Cancelling dismisses the modal and writes nothing.
+    let cancel_btn = win.text_at("Cancel");
+    win.click(cancel_btn.center());
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(!guarded_pdf_path.exists());
+
+    // Invoking via Publish tab opens the same confirmation modal; Esc also cancels cleanly.
+    let publish = ribbon_tab_rect(&win, RibbonPick::Stage(Stage::Publish));
+    win.click(publish.center());
+    let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
+    win.click(publish_cmd.center());
+    assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(!guarded_pdf_path.exists());
+
+    // Confirming with Export flagged PDF writes the flagged PDF with banner and inline callouts.
+    let toasts_before = win.app.toasts().len();
+    let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
+    win.click(publish_cmd.center());
+    assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
+    let confirm_btn = win.text_at("Export flagged PDF");
+    win.click(confirm_btn.center());
+    assert_eq!(win.app.open_overlay(), None);
+
+    let flagged_pdf = std::fs::read(&guarded_pdf_path).expect("flagged report.pdf written");
+    assert!(flagged_pdf.starts_with(b"%PDF"));
+    let text = pdf_text(&flagged_pdf);
+    assert!(text.contains("Premise failed"), "{text}");
+    assert!(text.contains("every_g7_below_1990"), "{text}");
+    assert!(
+        win.app.toasts().len() > toasts_before || win.drew("Exported report.pdf"),
+        "expected calm export toast: {:?}",
+        win.texts
+    );
+
+    // Switching documents while the confirmation modal is open clears the overlay.
+    let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
+    win.click(publish_cmd.center());
+    assert_eq!(win.app.open_overlay(), Some("export-report-confirm"));
+    win.app
+        .open_queue()
+        .push(OpenRequest::Path(clean.dir.join("arcform.yaml")));
+    win.wait_until(Duration::from_secs(15), |w| w.app.open_overlay().is_none());
+
+    // 3. Confined restricted Protocol with shipped `.results/` exports PDF without touching `.duckdb`.
+    let shipped = ran_fixture(CO2);
+    let results_dir = shipped.dir.join(".results");
+    std::fs::create_dir_all(&results_dir).expect(".results dir");
+    let summary = arc::spec::run_summary(&shipped.dir).expect("run summary builds");
+    std::fs::write(
+        results_dir.join("run-summary.json"),
+        serde_json::to_string_pretty(&summary).expect("serialises run summary"),
+    )
+    .expect("writes run-summary.json");
+    let db = arc::spec::protocol_db_path(&shipped.dir).expect("db path");
+    {
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        conn.execute_batch(&format!("ATTACH '{}' AS src (READ_ONLY);", db.display()))
+            .expect("attaches db");
+        for table in ["co2_per_capita_change", "clean_co2_per_capita"] {
+            conn.execute_batch(&format!(
+                "COPY src.{table} TO '{}' (FORMAT parquet);",
+                results_dir.join(format!("{table}.parquet")).display()
+            ))
+            .expect("exports shipped parquet");
+        }
+    }
+    std::fs::write(&db, b"corrupt database bytes never opened in confined mode")
+        .expect("poisons db");
+
+    let confined_out = tempfile::Builder::new()
+        .prefix("bf-report-confined-pdf-")
+        .tempdir()
+        .expect("confined exports tempdir");
+    let history = isolated_app_dirs().join("history");
+    let mut restricted_win = Window {
+        app: MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+            .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+            .keeping_history(Some(brightfield_protocol::HistoryStore::At(history)))
+            .exporting_files_to(confined_out.path().to_path_buf()),
+        ctx: egui::Context::default(),
+        screen: egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(DEFAULT_WINDOW.0, DEFAULT_WINDOW.1),
+        ),
+        texts: Vec::new(),
+        text_rects: Vec::new(),
+    };
+    restricted_win.settle();
+    restricted_win
+        .app
+        .open_queue()
+        .push(OpenRequest::Path(shipped.dir.join("arcform.yaml")));
+    restricted_win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    restricted_win.settle();
+    assert_eq!(
+        restricted_win.app.availability_of("export-report-pdf"),
+        Some(Availability::Available)
+    );
+    let publish = ribbon_tab_rect(&restricted_win, RibbonPick::Stage(Stage::Publish));
+    restricted_win.click(publish.center());
+    let publish_cmd = ribbon_cmd_rect(&restricted_win, "export-report-pdf");
+    restricted_win.click(publish_cmd.center());
+    let confined_pdf = std::fs::read(confined_out.path().join("report.pdf"))
+        .expect("confined report.pdf must export without reading poisoned .duckdb");
+    assert!(confined_pdf.starts_with(b"%PDF"));
 }

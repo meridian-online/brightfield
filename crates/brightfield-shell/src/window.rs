@@ -194,6 +194,10 @@ pub const SAVE_ROWS_CSV: &str = "save-rows-csv";
 /// dispatch and the palette.
 pub const SHARE_PROTOCOL: &str = "share-protocol";
 
+/// The `export-report-pdf` verb's longname, spelled once for the window's
+/// dispatch, ribbon, Report header bar and palette.
+pub const EXPORT_REPORT_PDF: &str = "export-report-pdf";
+
 // ---------------------------------------------------------------------------
 // MeridianApp
 // ---------------------------------------------------------------------------
@@ -707,6 +711,9 @@ pub struct MeridianApp {
     report_worker: crate::report_view::ReportPreviewWorker,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
+    /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
+    /// window revision, and cheap file-stat stamps so steady frames parse no YAML or JSON.
+    report_export_cache: std::sync::Mutex<Option<CachedReportExport>>,
     /// How the Inspector rail stood before the key that asked the field at the
     /// grid's foot moved it to the operation panel, so Esc from the field puts
     /// it back. `None` when no key moved it, or the asking it moved the rail
@@ -1106,6 +1113,9 @@ pub struct MeridianApp {
     /// A Protocol archive the Share dialog asked to save, waiting for the save
     /// dialog after the frame on the same terms as [`Self::picture_to_save`].
     archive_to_save: Option<ArchiveToSave>,
+    /// A bound report PDF export waiting for the save dialog after the frame on
+    /// the same terms as [`Self::picture_to_save`].
+    report_pdf_to_save: Option<ReportPdfToSave>,
     /// Where the Share dialog's controls landed on the last frame it was open:
     /// a test hook, cleared when the dialog closes.
     share_dialog_drawn: Option<crate::share_dialog::ShareDialogDrawn>,
@@ -1599,6 +1609,7 @@ impl MeridianApp {
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
             report_view_revision: 0,
+            report_export_cache: std::sync::Mutex::new(None),
             rail_before_ask: None,
             history: None,
             remote_files: None,
@@ -1815,6 +1826,7 @@ impl MeridianApp {
             picture_to_save: None,
             rows_to_save: None,
             archive_to_save: None,
+            report_pdf_to_save: None,
             share_dialog_drawn: None,
             palette_place: None,
             hovered_plot: None,
@@ -2109,9 +2121,14 @@ impl MeridianApp {
         // form closes and its reads and counts go with it
         // (`opening_another_document_closes_the_form_and_drops_what_was_typed`
         // in `tests/typed_sql_keep.rs`).
-        if matches!(self.overlay, Some(Overlay::Statement(_))) {
+        if matches!(
+            self.overlay,
+            Some(Overlay::Statement(_) | Overlay::ExportReportConfirm(_))
+        ) {
             self.overlay = None;
         }
+        self.report_pdf_to_save = None;
+        self.invalidate_report_export_cache();
         if let Some(typed) = &mut self.typed {
             typed.stop_all();
         }
@@ -3189,7 +3206,10 @@ pub use closing::{
 };
 use columns_pane::PREVIEW_REQUIRES_DATA_FILE;
 pub use columns_pane::{SIDE_LIST_FROM, SIDE_LIST_WIDTH};
-use export::{PictureToSave, RowsToSave};
+use export::{
+    CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
+    ReportPdfToSave, RowsToSave,
+};
 use front_door::{door_empty_navigator, door_row_dir, DOOR_COLUMN_WIDTH};
 pub use front_door::{
     DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, NAVIGATOR_DOOR_BODY,
@@ -3312,6 +3332,10 @@ mod tests {
                 Need::Selected(Selected::Protocol),
             ),
             (SHARE_PROTOCOL, Need::Selected(Selected::Protocol)),
+            (
+                EXPORT_REPORT_PDF,
+                Need::Condition(Condition::ReportToExport),
+            ),
             (crate::share_menu::SHARE, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),

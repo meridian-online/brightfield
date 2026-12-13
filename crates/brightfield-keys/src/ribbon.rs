@@ -147,7 +147,10 @@ const PUBLISH: &[Group] = &[
         entry("save-rows-excel", "table"),
         entry("save-rows-csv", "file"),
     ],
-    &[entry("share-protocol", "package")],
+    &[
+        entry("export-report-pdf", "file"),
+        entry("share-protocol", "package"),
+    ],
 ];
 
 const GRID: &[Group] = &[&[entry("show-stored-values", "code")]];
@@ -255,6 +258,25 @@ mod tests {
     fn joining_sits_under_model() {
         assert_eq!(stage_of("organise-joins"), Some(Stage::Model));
         assert_eq!(stage_of("relate"), Some(Stage::Model));
+    }
+
+    #[test]
+    fn export_report_pdf_is_registered_on_publish_tab() {
+        assert_eq!(stage_of("export-report-pdf"), Some(Stage::Publish));
+        let reg = registry();
+        let verb = reg
+            .iter()
+            .find(|v| v.longname == "export-report-pdf")
+            .expect("export-report-pdf must be registered");
+        assert_eq!(verb.label, "Export report as PDF");
+        assert_eq!(verb.status, VerbStatus::Built);
+        assert!(
+            verb.needs
+                .iter()
+                .any(|r| r.need == crate::Need::Condition(crate::Condition::ReportToExport)),
+            "export-report-pdf must declare Condition::ReportToExport: {:?}",
+            verb.needs
+        );
     }
 
     #[test]

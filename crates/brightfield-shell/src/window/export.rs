@@ -1,11 +1,15 @@
-//! Exporting: a chart's picture copied or saved to a file, and a table's rows saved as a
-//! spreadsheet or CSV, each held for the save dialog that runs after the frame.
+//! Exporting: a chart's picture copied or saved to a file, a table's rows saved as a
+//! spreadsheet or CSV, and a bound report exported as a PDF, each held for the save dialog
+//! that runs after the frame.
 
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
+use std::time::SystemTime;
 
+use brightfield_workbench::RunState;
 use meridian_egui::{Severity, Toast};
 
-use super::{declared_sentence, MeridianApp, COPY_CHART_PICTURE};
+use super::{declared_sentence, MeridianApp, Overlay, COPY_CHART_PICTURE};
 
 /// A picture the export verb drew, held for the save dialog that runs after
 /// the frame: the pixels, the folder the dialog opens in and the name it offers.
@@ -24,6 +28,277 @@ pub(super) struct RowsToSave {
     pub(super) format: crate::export::DataFormat,
     pub(super) dir: Option<PathBuf>,
     pub(super) file_name: String,
+}
+
+/// A bound report PDF export waiting for the save dialog that runs after the frame.
+pub(super) struct ReportPdfToSave {
+    pub(super) dir: Option<PathBuf>,
+    pub(super) file_name: String,
+    pub(super) prepared: crate::export::PreparedReport,
+    pub(super) allow_failed_guards: bool,
+}
+
+/// Confirmation dialog state when a bound report has failed or unrun premise checks.
+#[derive(Clone, Debug)]
+pub(super) struct ExportReportConfirmSheet {
+    pub(super) file_name: String,
+    pub(super) failed_guards: Vec<brightfield_report::GuardNotice>,
+    pub(super) prepared: crate::export::PreparedReport,
+}
+
+/// Shared availability verdict for `export-report-pdf` across the ribbon, command palette,
+/// menus, and Report header bar button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReportExportReadiness {
+    Ready {
+        dir: PathBuf,
+        confined: bool,
+        report_stem: String,
+    },
+    Unavailable(String),
+}
+
+type FileStamp = Option<(Option<SystemTime>, u64)>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DiskReportState {
+    NoReport,
+    NotRun,
+    FailedRun,
+    Stale,
+    UnreadableSummary,
+    Ready { report_stem: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReportDiskStamps {
+    manifest: FileStamp,
+    report: FileStamp,
+    summary: FileStamp,
+    db: FileStamp,
+    runs_dir: FileStamp,
+    latest_run: FileStamp,
+    sql_stamps: Vec<(PathBuf, FileStamp)>,
+}
+
+/// Cached disk probe for [`MeridianApp::report_export_readiness`].
+pub(super) struct CachedReportExport {
+    dir: PathBuf,
+    confined: bool,
+    revision: u64,
+    report_probe_path: PathBuf,
+    db_probe_path: Option<PathBuf>,
+    latest_run_path: Option<PathBuf>,
+    stamps: ReportDiskStamps,
+    state: DiskReportState,
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+fn collect_report_stamps(
+    dir: &Path,
+    report_probe_path: &Path,
+    db_probe_path: Option<&Path>,
+    latest_run_path: Option<&Path>,
+    sql_paths: &[PathBuf],
+) -> ReportDiskStamps {
+    ReportDiskStamps {
+        manifest: file_stamp(&dir.join(arc::spec::MANIFEST_FILENAME)),
+        report: file_stamp(report_probe_path),
+        summary: file_stamp(
+            &dir.join(crate::share_protocol::RESULTS_DIR)
+                .join("run-summary.json"),
+        ),
+        db: db_probe_path.and_then(file_stamp),
+        runs_dir: file_stamp(&crate::run::runs_dir(dir)),
+        latest_run: latest_run_path.and_then(file_stamp),
+        sql_stamps: sql_paths
+            .iter()
+            .map(|p| (p.clone(), file_stamp(p)))
+            .collect(),
+    }
+}
+
+fn safe_pdf_file_name(stem: &str) -> String {
+    let cleaned = stem.trim().replace(['/', '\\'], "-");
+    let stem = cleaned.trim_start_matches('.');
+    let stem = if stem.is_empty() { "report" } else { stem };
+    format!("{stem}.pdf")
+}
+
+fn read_shipped_summary(dir: &Path) -> Result<Option<arc::spec::RunSummary>, ()> {
+    let Ok(canon_dir) = dir.canonicalize() else {
+        return Err(());
+    };
+    let raw_summary = dir
+        .join(crate::share_protocol::RESULTS_DIR)
+        .join("run-summary.json");
+    if !raw_summary.exists() {
+        return Ok(None);
+    }
+    let Ok(canon_summary) = raw_summary.canonicalize() else {
+        return Err(());
+    };
+    if !canon_summary.starts_with(&canon_dir) || !canon_summary.is_file() {
+        return Err(());
+    }
+    let Ok(text) = std::fs::read_to_string(&canon_summary) else {
+        return Err(());
+    };
+    let Ok(summary) = serde_json::from_str::<arc::spec::RunSummary>(&text) else {
+        return Err(());
+    };
+    Ok(Some(summary))
+}
+
+fn sql_steps_stale(dir: &Path, manifest: &arc::spec::Manifest) -> bool {
+    let Some(view) = crate::run::whole_run_paths_newest_first(dir)
+        .into_iter()
+        .find_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
+            let view = brightfield_protocol::view_from_contract_bytes(&bytes).ok()?;
+            (view.run.protocol == manifest.name && view.run.complete).then_some(view)
+        })
+    else {
+        return false;
+    };
+    for step in &manifest.steps {
+        let Some(sql_path) = step.sql.as_deref() else {
+            continue;
+        };
+        let Ok(disk_text) = std::fs::read_to_string(dir.join(sql_path)) else {
+            return true;
+        };
+        let Some(ran_step) = view.steps.get(&step.name) else {
+            return true;
+        };
+        if let Some(ran_text) = ran_step.sql_text.as_deref() {
+            if disk_text.replace("\r\n", "\n") != ran_text.replace("\r\n", "\n") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn probe_disk_report_state(dir: &Path, confined: bool, revision: u64) -> CachedReportExport {
+    let manifest_bytes = std::fs::read(dir.join(arc::spec::MANIFEST_FILENAME)).ok();
+    let manifest = manifest_bytes
+        .as_deref()
+        .and_then(|b| arc::spec::Manifest::from_yaml_str(&String::from_utf8_lossy(b)).ok());
+    let report_probe_path = manifest
+        .as_ref()
+        .and_then(|m| m.report.as_deref())
+        .map_or_else(
+            || dir.join(arc::spec::DEFAULT_REPORT_FILENAME),
+            |raw| dir.join(raw),
+        );
+    let db_probe_path = manifest
+        .as_ref()
+        .and_then(|m| m.db_path(dir).ok())
+        .or_else(|| arc::spec::protocol_db_path(dir).ok());
+    let latest_run_path = crate::run::whole_run_paths_newest_first(dir)
+        .into_iter()
+        .next();
+    let sql_paths: Vec<PathBuf> = manifest
+        .as_ref()
+        .map(|m| {
+            m.steps
+                .iter()
+                .filter_map(|s| s.sql.as_deref().map(|rel| dir.join(rel)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let stamps = collect_report_stamps(
+        dir,
+        &report_probe_path,
+        db_probe_path.as_deref(),
+        latest_run_path.as_deref(),
+        &sql_paths,
+    );
+
+    let report_rel = arc::spec::report_path(dir).ok().flatten();
+    let Some(rel) = report_rel else {
+        return CachedReportExport {
+            dir: dir.to_path_buf(),
+            confined,
+            revision,
+            report_probe_path,
+            db_probe_path,
+            latest_run_path,
+            stamps,
+            state: DiskReportState::NoReport,
+        };
+    };
+    let report_stem = rel
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "report".to_string());
+
+    let state = if confined {
+        match read_shipped_summary(dir) {
+            Ok(Some(summary)) if summary.outcome == "success" => {
+                DiskReportState::Ready { report_stem }
+            }
+            Ok(Some(_)) => DiskReportState::FailedRun,
+            Ok(None) => DiskReportState::NotRun,
+            Err(()) => DiskReportState::UnreadableSummary,
+        }
+    } else {
+        match crate::door_tree::run_state(dir) {
+            RunState::Failed => DiskReportState::FailedRun,
+            RunState::StaleOwnEdit | RunState::StaleUpstream => DiskReportState::Stale,
+            RunState::NeverRun | RunState::Previewed => {
+                let db_exists = db_probe_path.as_deref().is_some_and(Path::is_file);
+                if !db_exists {
+                    match read_shipped_summary(dir) {
+                        Ok(Some(summary)) if summary.outcome == "success" => {
+                            DiskReportState::Ready { report_stem }
+                        }
+                        Ok(Some(_)) => DiskReportState::FailedRun,
+                        Ok(None) => DiskReportState::NotRun,
+                        Err(()) => DiskReportState::UnreadableSummary,
+                    }
+                } else {
+                    DiskReportState::NotRun
+                }
+            }
+            RunState::Fresh => {
+                let db_exists = db_probe_path.as_deref().is_some_and(Path::is_file);
+                let has_source = db_exists
+                    || dir
+                        .join(crate::share_protocol::RESULTS_DIR)
+                        .join("run-summary.json")
+                        .is_file();
+                if !has_source {
+                    DiskReportState::NotRun
+                } else if let Some(manifest) = manifest.as_ref() {
+                    if sql_steps_stale(dir, manifest) {
+                        DiskReportState::Stale
+                    } else {
+                        DiskReportState::Ready { report_stem }
+                    }
+                } else {
+                    DiskReportState::NotRun
+                }
+            }
+        }
+    };
+
+    CachedReportExport {
+        dir: dir.to_path_buf(),
+        confined,
+        revision,
+        report_probe_path,
+        db_probe_path,
+        latest_run_path,
+        stamps,
+        state,
+    }
 }
 
 /// The default file name offered when saving `table`'s rows in `format`: the
@@ -267,6 +542,223 @@ impl MeridianApp {
         self.toasts.push(match written {
             Ok(()) => Toast::new(Severity::Success, format!("Exported {name}")),
             Err(e) => Toast::new(Severity::Error, format!("Could not export {name}: {e}")),
+        });
+        ctx.request_repaint();
+    }
+
+    /// Clear the cached disk probe for `export-report-pdf` readiness.
+    pub(super) fn invalidate_report_export_cache(&self) {
+        *self
+            .report_export_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn cached_disk_report_state(&self, dir: &Path, confined: bool) -> DiskReportState {
+        let mut guard = self
+            .report_export_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = guard.as_ref() {
+            if cached.dir == dir
+                && cached.confined == confined
+                && cached.revision == self.report_view_revision
+            {
+                let sql_paths: Vec<PathBuf> = cached
+                    .stamps
+                    .sql_stamps
+                    .iter()
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                let current_stamps = collect_report_stamps(
+                    dir,
+                    &cached.report_probe_path,
+                    cached.db_probe_path.as_deref(),
+                    cached.latest_run_path.as_deref(),
+                    &sql_paths,
+                );
+                if current_stamps == cached.stamps {
+                    return cached.state.clone();
+                }
+            }
+        }
+        let fresh = probe_disk_report_state(dir, confined, self.report_view_revision);
+        let state = fresh.state.clone();
+        *guard = Some(fresh);
+        state
+    }
+
+    /// Single shared availability predicate for `export-report-pdf`, read identically by
+    /// the Publish ribbon tab, the command palette, the menus, and the Report header bar button.
+    pub(super) fn report_export_readiness(&self) -> ReportExportReadiness {
+        let default_sentence = || {
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::ReportToExport)
+                .default_sentence()
+                .to_string()
+        };
+        if self.front_door_is_live() {
+            return ReportExportReadiness::Unavailable(default_sentence());
+        }
+        let Some(dir) = self.held_protocol_dir() else {
+            return ReportExportReadiness::Unavailable(default_sentence());
+        };
+        let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+        let disk = self.cached_disk_report_state(&dir, confined);
+        match disk {
+            DiskReportState::NoReport => {
+                ReportExportReadiness::Unavailable("This Protocol has no report file.".to_string())
+            }
+            DiskReportState::UnreadableSummary => {
+                ReportExportReadiness::Unavailable("Shipped report results are unreadable.".to_string())
+            }
+            _ if self.run_in_progress() || self.runs_folder(&dir) => {
+                ReportExportReadiness::Unavailable(
+                    "Wait for the run to finish before exporting its report.".to_string(),
+                )
+            }
+            DiskReportState::FailedRun => ReportExportReadiness::Unavailable(
+                "Fix the failed run before exporting its report.".to_string(),
+            ),
+            _ if !confined && self.unrecorded_failures.contains_key(&dir) => {
+                ReportExportReadiness::Unavailable(
+                    "Fix the failed run before exporting its report.".to_string(),
+                )
+            }
+            DiskReportState::NotRun => ReportExportReadiness::Unavailable(
+                "Run the Protocol before exporting its report.".to_string(),
+            ),
+            DiskReportState::Stale => ReportExportReadiness::Unavailable(
+                "Run the Protocol again before exporting its report: the Protocol changed after its last run."
+                    .to_string(),
+            ),
+            DiskReportState::Ready { report_stem } => {
+                if !confined
+                    && (!self.charts.doc.pending_in_order().is_empty()
+                        || !self.charts.doc.typed_steps().is_empty()
+                        || self.protocol.doc.model.has_stale_edits())
+                {
+                    return ReportExportReadiness::Unavailable(
+                        "Save and run the Protocol before exporting its report.".to_string(),
+                    );
+                }
+                ReportExportReadiness::Ready {
+                    dir,
+                    confined,
+                    report_stem,
+                }
+            }
+        }
+    }
+
+    /// Execute `export-report-pdf` from any UI entry point (Publish ribbon, command palette,
+    /// or the Report header bar button). Opens the failed-guard confirmation modal when any guard
+    /// failed or did not run; otherwise queues the native save dialog (or writes directly into
+    /// [`Self::exports_dir`] in headless tests).
+    pub(super) fn export_report_pdf(&mut self, ctx: &egui::Context) -> bool {
+        let (dir, confined, report_stem) = match self.report_export_readiness() {
+            ReportExportReadiness::Ready {
+                dir,
+                confined,
+                report_stem,
+            } => (dir, confined, report_stem),
+            ReportExportReadiness::Unavailable(sentence) => {
+                self.toasts.push(Toast::new(Severity::Info, sentence));
+                ctx.request_repaint();
+                return false;
+            }
+        };
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return false;
+        }
+        let file_name = safe_pdf_file_name(&report_stem);
+        let prepared = match crate::export::prepare_report_classified(
+            &dir,
+            confined,
+            Some(self.report_worker.chart_cache()),
+        ) {
+            Ok(report) => report,
+            Err(crate::export::ReportLoadProblem::NeedsRun { detail, .. }) => {
+                self.invalidate_report_export_cache();
+                self.toasts.push(Toast::new(Severity::Warning, detail));
+                ctx.request_repaint();
+                return false;
+            }
+            Err(crate::export::ReportLoadProblem::Error(lines)) => {
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    format!("Could not export {file_name}: {}", lines.join("; ")),
+                ));
+                ctx.request_repaint();
+                return false;
+            }
+        };
+
+        if !prepared.failed_guards.is_empty() {
+            self.overlay = Some(Overlay::ExportReportConfirm(Box::new(
+                ExportReportConfirmSheet {
+                    file_name,
+                    failed_guards: prepared.failed_guards.clone(),
+                    prepared,
+                },
+            )));
+            ctx.request_repaint();
+            return true;
+        }
+
+        self.finish_report_pdf_export(ctx, prepared, &file_name, false);
+        true
+    }
+
+    /// Write an already-prepared report PDF into [`Self::exports_dir`], or queue it for
+    /// the post-frame native save dialog.
+    pub(super) fn finish_report_pdf_export(
+        &mut self,
+        ctx: &egui::Context,
+        prepared: crate::export::PreparedReport,
+        file_name: &str,
+        allow_failed_guards: bool,
+    ) {
+        if let Some(into) = self.exports_dir.clone() {
+            self.save_report_pdf(ctx, prepared, allow_failed_guards, &into.join(file_name));
+        } else {
+            let dir = prepared.report_file.parent().map(Path::to_path_buf);
+            self.report_pdf_to_save = Some(ReportPdfToSave {
+                dir,
+                file_name: file_name.to_string(),
+                prepared,
+                allow_failed_guards,
+            });
+        }
+        ctx.request_repaint();
+    }
+
+    /// Compile `prepared` to PDF at `path` and toast the outcome.
+    pub(super) fn save_report_pdf(
+        &mut self,
+        ctx: &egui::Context,
+        mut prepared: crate::export::PreparedReport,
+        allow_failed_guards: bool,
+        path: &Path,
+    ) {
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return;
+        }
+        let written =
+            crate::export::write_prepared_report_pdf(&mut prepared, path, allow_failed_guards);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.toasts.push(match written {
+            Ok(()) => Toast::new(Severity::Success, format!("Exported {name}")),
+            Err(lines) => Toast::new(
+                Severity::Error,
+                format!("Could not export {name}: {}", lines.join("; ")),
+            ),
         });
         ctx.request_repaint();
     }

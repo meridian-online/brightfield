@@ -12,11 +12,13 @@ use std::time::{Duration, Instant, SystemTime};
 use brightfield_report::GuardNotice;
 use brightfield_workbench::chrome;
 use meridian_design::{control, radius, semantic, spacing, Elevation};
-use meridian_egui::{button, Button, CalloutTone, MeridianUi as _, Weight};
+use meridian_egui::{button, Button, CalloutTone, MeridianUi as _, Popover, Weight};
 use sha2::{Digest, Sha256};
 
 use crate::design::Mode;
-use crate::export::{prepare_report_classified, ReportChartCache, ReportLoadProblem};
+use crate::export::{
+    guard_status_text, prepare_report_classified, ReportChartCache, ReportLoadProblem,
+};
 use crate::protocol::{mono_font, ui_font};
 
 /// How often the report preview stats watched Protocol files on disk when no
@@ -185,6 +187,12 @@ impl ReportPreviewWorker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+    }
+
+    /// Shared chart PNG cache reused across preview renders and interactive PDF exports.
+    #[must_use]
+    pub fn chart_cache(&self) -> &Mutex<ReportChartCache> {
+        &self.chart_cache
     }
 
     fn ask(&self, job: ReportJob) -> std::io::Result<()> {
@@ -598,7 +606,20 @@ impl ReportViewState {
         revision: u64,
         run_in_progress: bool,
     ) {
+        let watch_due = self
+            .last_watch_check
+            .is_none_or(|t| t.elapsed() >= WATCH_POLL);
         if run_in_progress {
+            if self.known_report_file.is_none()
+                || self.requested_key.as_ref().is_some_and(|k| k.dir != dir)
+                || watch_due
+            {
+                self.last_watch_check = Some(Instant::now());
+                self.known_report_file = arc::spec::report_path(dir)
+                    .ok()
+                    .flatten()
+                    .map(|rel| dir.join(rel));
+            }
             ctx.request_repaint_after(WATCH_POLL);
             return;
         }
@@ -610,9 +631,6 @@ impl ReportViewState {
                 || k.ppi_bits != ppi_bits
                 || k.revision != revision
         });
-        let watch_due = self
-            .last_watch_check
-            .is_none_or(|t| t.elapsed() >= WATCH_POLL);
         ctx.request_repaint_after(WATCH_POLL);
         if !structural_changed && !watch_due {
             return;
@@ -748,7 +766,7 @@ fn compute_request_key(
 pub enum ReportViewAction {
     /// No user action triggered this frame.
     None,
-    /// User clicked *Export report as PDF* (hooked cleanly for verb dispatch).
+    /// User clicked *Export report as PDF*.
     ExportPdf,
     /// User clicked *Reveal file* to reveal the report Markdown file on disk.
     RevealFile(PathBuf),
@@ -764,8 +782,8 @@ pub struct ReportCanvasContext<'a> {
     pub state: &'a mut ReportViewState,
     /// Fallback title for the report before the worker lands.
     pub fallback_title: &'a str,
-    /// Resolved report path hint on disk, if discovered.
-    pub report_path_hint: Option<PathBuf>,
+    /// Reason *Export report as PDF* cannot currently act, from the shared availability predicate.
+    pub export_unavailable_reason: Option<String>,
     /// Whether this Protocol is trusted and permitted to execute runs.
     pub can_run: bool,
     /// Reason *Run Protocol* cannot currently run, when unavailable.
@@ -783,18 +801,22 @@ pub fn draw_report_canvas(ui: &mut egui::Ui, cx: ReportCanvasContext<'_>) -> Rep
     let ReportCanvasContext {
         state,
         fallback_title,
-        report_path_hint,
+        export_unavailable_reason,
         can_run,
         run_unavailable_reason,
         has_panels,
         mode,
     } = cx;
     let sem = semantic(mode.is_dark());
-    let report_file = state
-        .report_file()
-        .map(Path::to_path_buf)
-        .or(report_path_hint);
-    let mut action = draw_report_header(ui, state, report_file, has_panels, mode);
+    let report_file = state.report_file().map(Path::to_path_buf);
+    let mut action = draw_report_header(
+        ui,
+        state,
+        report_file,
+        export_unavailable_reason.as_deref(),
+        has_panels,
+        mode,
+    );
 
     // 2. Top inline failed-guard banner when any premise check failed or did not run.
     if let Some(LandedReportState::Ready { failed_guards, .. }) = &state.landed {
@@ -874,6 +896,7 @@ fn draw_report_header(
     ui: &mut egui::Ui,
     state: &mut ReportViewState,
     report_file: Option<PathBuf>,
+    export_unavailable_reason: Option<&str>,
     has_panels: bool,
     mode: Mode,
 ) -> ReportViewAction {
@@ -933,10 +956,24 @@ fn draw_report_header(
         }
     }
 
-    let export_btn_spec = Button::new("Export report as PDF")
-        .dense()
-        .unavailable("Export report as PDF is not wired yet.");
+    let export_btn_spec = match export_unavailable_reason {
+        None => Button::new("Export report as PDF").dense(),
+        Some(reason) => Button::new("Export report as PDF")
+            .dense()
+            .unavailable(reason),
+    };
     let export_btn = button(&mut left_ui, export_btn_spec);
+    if let (Some(anchor), Some(reason)) =
+        (export_btn.pointed_unavailable, export_unavailable_reason)
+    {
+        let _ = Popover::show_reason(
+            left_ui.ctx(),
+            "report-export-unavailable-reason",
+            anchor,
+            reason,
+            None,
+        );
+    }
     record_control(
         &left_ui,
         &mut state.controls,
@@ -1035,17 +1072,7 @@ fn draw_report_header(
 }
 
 fn format_guard_row(guard: &GuardNotice) -> String {
-    let status = if guard.not_run {
-        "not run".to_string()
-    } else if let Some(rows) = guard.rows_returned {
-        if rows == 1 {
-            "1 row".to_string()
-        } else {
-            format!("{rows} rows")
-        }
-    } else {
-        "failed".to_string()
-    };
+    let status = guard_status_text(guard);
     let risk = guard.risk.trim();
     if risk.is_empty() {
         format!("{} ({status})", guard.name)
@@ -1318,7 +1345,7 @@ mod tests {
                         ReportCanvasContext {
                             state: &mut state,
                             fallback_title: "Test Report",
-                            report_path_hint: None,
+                            export_unavailable_reason: None,
                             can_run: true,
                             run_unavailable_reason: None,
                             has_panels: true,
@@ -1364,7 +1391,7 @@ mod tests {
                     ReportCanvasContext {
                         state: &mut state,
                         fallback_title: "Test Report",
-                        report_path_hint: None,
+                        export_unavailable_reason: None,
                         can_run: true,
                         run_unavailable_reason: None,
                         has_panels: false,
