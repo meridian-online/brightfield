@@ -861,9 +861,13 @@ fn manage_ddl_mutates_table(model: &str, table: &str) -> bool {
 }
 
 /// Locate the first `<func>('<path>'` literal in `model`, returning the
-/// unescaped path and a copy of `model` with any relative path resolved
-/// against `dir`.
-fn resolve_sql_func_path(model: &str, func: &str, dir: Option<&Path>) -> Option<(String, String)> {
+/// unescaped path, its resolved path against `dir`, and a copy of `model` with
+/// any relative path resolved against `dir`.
+fn resolve_sql_func_path(
+    model: &str,
+    func: &str,
+    dir: Option<&Path>,
+) -> Option<(String, std::path::PathBuf, String)> {
     let needle = format!("{func}('");
     let start = model.find(&needle)? + needle.len();
     let bytes = model.as_bytes();
@@ -895,7 +899,7 @@ fn resolve_sql_func_path(model: &str, func: &str, dir: Option<&Path>) -> Option<
     rewritten.push_str(&model[..start]);
     rewritten.push_str(&escaped);
     rewritten.push_str(&model[end..]);
-    Some((spelled, rewritten))
+    Some((spelled, resolved, rewritten))
 }
 
 /// How a `read-delimited` step previews: a local non-glob file runs arc's
@@ -903,7 +907,7 @@ fn resolve_sql_func_path(model: &str, func: &str, dir: Option<&Path>) -> Option<
 /// preview file-size limit. A URL, glob, or `~` path is left to a Run.
 pub(crate) fn read_delimited_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
     use brightfield_engine::PreviewOp;
-    let Some((spelled, rewritten)) = resolve_sql_func_path(model, "read_csv", dir)
+    let Some((spelled, resolved, rewritten)) = resolve_sql_func_path(model, "read_csv", dir)
         .or_else(|| resolve_sql_func_path(model, "read_text", dir))
     else {
         return PreviewOp::NotPreviewed(
@@ -918,11 +922,6 @@ pub(crate) fn read_delimited_op(model: &str, dir: Option<&Path>) -> brightfield_
             "Brightfield previews a local file for read-delimited; Run reads {spelled}."
         ));
     }
-    let path = Path::new(&spelled);
-    let resolved = match dir {
-        Some(dir) if path.is_relative() => dir.join(path),
-        _ => path.to_path_buf(),
-    };
     PreviewOp::ReadDelimited {
         path: resolved,
         model: rewritten,
@@ -934,7 +933,8 @@ pub(crate) fn read_delimited_op(model: &str, dir: Option<&Path>) -> brightfield_
 /// to a Run.
 pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
     use brightfield_engine::PreviewOp;
-    let Some((spelled, rewritten)) = resolve_sql_func_path(model, "read_blob", dir) else {
+    let Some((spelled, resolved, rewritten)) = resolve_sql_func_path(model, "read_blob", dir)
+    else {
         return PreviewOp::NotPreviewed(
             "Brightfield could not find the path this step lists in its model; Run reads it."
                 .to_string(),
@@ -946,7 +946,10 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
             "Brightfield previews a local path or glob for list-files; Run reads {spelled}."
         ));
     }
-    PreviewOp::ListFiles { model: rewritten }
+    PreviewOp::ListFiles {
+        path: resolved,
+        model: rewritten,
+    }
 }
 
 /// Read a double-quoted SQL identifier at the start of `text`, unescaping `""`.
@@ -2506,6 +2509,7 @@ mod tests {
         assert_eq!(
             list_files_op(list_model, Some(dir)),
             PreviewOp::ListFiles {
+                path: dir.join("data/*.csv"),
                 model: "-- generated: list-files\nCREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified\nFROM read_blob('/protocols/p/data/*.csv')\nORDER BY filename;\n".to_string(),
             }
         );

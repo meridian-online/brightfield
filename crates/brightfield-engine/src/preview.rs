@@ -157,9 +157,12 @@ pub enum PreviewOp {
         /// arc's SQL model with any relative path resolved against the Protocol folder.
         model: String,
     },
-    /// A `list-files` step over a local path or glob: its arc-generated model
-    /// (`read_blob`) runs before external access is shut.
+    /// A `list-files` step over a local path or glob: its checked local path or
+    /// glob is pinned in [`validate_local_file_model`] before its arc-generated
+    /// `read_blob` model runs ahead of shutting external access.
     ListFiles {
+        /// The resolved local path or glob checked as local before execution.
+        path: PathBuf,
         /// arc's SQL model with any relative path/glob resolved against the Protocol folder.
         model: String,
     },
@@ -542,21 +545,22 @@ pub fn preview_profile_stoppable(
         root_table,
         chain,
         bounds,
-        |conn, _last, _, refused_in| {
-            if let Some((
-                name,
-                PreviewOp::Ddl {
-                    inspect: None,
-                    summary,
-                    ..
-                },
-            )) = chain.last()
-            {
-                if name.eq_ignore_ascii_case(table) {
+        |conn, last, _, refused_in| {
+            let target = match chain.last() {
+                Some((
+                    name,
+                    PreviewOp::Ddl {
+                        inspect: None,
+                        summary,
+                        ..
+                    },
+                )) if name.eq_ignore_ascii_case(table) => {
                     return Err(PreviewRefusal::Engine(summary.clone()));
                 }
-            }
-            profile_of_table(conn, table, refused_in)
+                Some((name, _)) if name.eq_ignore_ascii_case(table) => last,
+                _ => table,
+            };
+            profile_of_table(conn, target, refused_in)
         },
     )
 }
@@ -673,25 +677,18 @@ fn load_and_shut(
             }
             PreviewOp::ReadDelimited { path, model } => {
                 size_within(path, file_limit_bytes)?;
-                let validated = validate_local_file_model(
-                    conn,
-                    name,
-                    model,
-                    &["read_csv", "read_text"],
-                    Some(path),
-                )?;
+                let validated =
+                    validate_local_file_model(conn, name, model, &["read_csv", "read_text"], path)?;
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
                     None => PreviewRefusal::Engine(no_table_of_its_name(name)),
                 })?;
             }
-            PreviewOp::ListFiles { model } => {
-                let validated = validate_local_file_model(conn, name, model, &["read_blob"], None)?;
+            PreviewOp::ListFiles { path, model } => {
+                let validated = validate_local_file_model(conn, name, model, &["read_blob"], path)?;
                 if validated.selects_content {
-                    if let Some(pattern) = validated.reader_arg.as_deref() {
-                        check_list_files_size(conn, pattern, file_limit_bytes, refused)?;
-                    }
+                    check_list_files_size(conn, &validated.reader_arg, file_limit_bytes, refused)?;
                 }
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
@@ -1409,21 +1406,19 @@ pub fn preview_local_model_stoppable(
     .map_err(&refused)?;
     match op {
         PreviewOp::ReadDelimited { path, model } => {
-            let validated = validate_local_file_model(
-                &conn,
-                name,
-                model,
-                &["read_csv", "read_text"],
-                Some(path),
-            )?;
+            let validated =
+                validate_local_file_model(&conn, name, model, &["read_csv", "read_text"], path)?;
             conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
-        PreviewOp::ListFiles { model } => {
-            let validated = validate_local_file_model(&conn, name, model, &["read_blob"], None)?;
+        PreviewOp::ListFiles { path, model } => {
+            let validated = validate_local_file_model(&conn, name, model, &["read_blob"], path)?;
             if validated.selects_content {
-                if let Some(pattern) = validated.reader_arg.as_deref() {
-                    check_list_files_size(&conn, pattern, bounds.file_limit_bytes, &refused)?;
-                }
+                check_list_files_size(
+                    &conn,
+                    &validated.reader_arg,
+                    bounds.file_limit_bytes,
+                    &refused,
+                )?;
             }
             conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
@@ -1612,7 +1607,7 @@ fn warm_page_of(
 /// directly omits stripped comment headers when handing SQL to DuckDB.
 struct ValidatedLocalModel {
     sql: String,
-    reader_arg: Option<String>,
+    reader_arg: String,
     selects_content: bool,
 }
 
@@ -1645,9 +1640,9 @@ fn check_list_files_size(
 /// Verify that a pre-shut local acquisition model (`read-delimited` or
 /// `list-files`) is strictly `CREATE OR REPLACE TABLE "<name>" AS` followed by
 /// one read-only `SELECT` whose sole external table function is in
-/// `allowed_funcs` (reading `expected_path` when supplied), with no other base
-/// table, side-effect statement, bare carriage return, or unexpected
-/// external-access function call
+/// `allowed_funcs` and passes the checked string literal `expected_path`, with
+/// no other base table, side-effect statement, bare carriage return, or
+/// unexpected external-access function call
 /// (`a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file`
 /// in `tests/preview_model.rs`).
 fn validate_local_file_model(
@@ -1655,7 +1650,7 @@ fn validate_local_file_model(
     step_name: &str,
     model: &str,
     allowed_funcs: &[&str],
-    expected_path: Option<&Path>,
+    expected_path: &Path,
 ) -> Result<ValidatedLocalModel, PreviewRefusal> {
     let normalised = model.replace("\r\n", "\n");
     if normalised.contains('\r') {
@@ -1730,18 +1725,21 @@ fn validate_local_file_model(
             "{step_name}: local acquisition model reader `{func_name}` is not allowed here"
         )));
     }
-    if let Some(expected) = expected_path {
-        let want = expected.to_string_lossy();
-        if first_arg.as_deref() != Some(want.as_ref()) {
-            return Err(PreviewRefusal::Engine(format!(
-                "{step_name}: local acquisition model reader path does not match the checked file"
-            )));
-        }
+    let want = expected_path.to_string_lossy();
+    let Some(actual) = first_arg.as_deref() else {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model reader path must be a string literal matching the checked local path"
+        )));
+    };
+    if actual != want.as_ref() {
+        return Err(PreviewRefusal::Engine(format!(
+            "{step_name}: local acquisition model reader path does not match the checked local path"
+        )));
     }
     let selects_content = ast_references_content(&tree);
     Ok(ValidatedLocalModel {
         sql: format!("{want_create}\n{query}"),
-        reader_arg: first_arg.clone(),
+        reader_arg: actual.to_owned(),
         selects_content,
     })
 }

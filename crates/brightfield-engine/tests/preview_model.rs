@@ -212,10 +212,12 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
     let page = preview_local_model_stoppable("m", &ok_op, 10, bounds)
         .expect("valid ReadDelimited previews cleanly");
     assert_eq!(page.rows, 2);
+    let list_glob = dir.path().join("*.csv");
     let list_op = PreviewOp::ListFiles {
+        path: list_glob.clone(),
         model: format!(
-            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified FROM read_blob('{}/*.csv') ORDER BY filename;\n",
-            dir.path().display()
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified FROM read_blob('{}') ORDER BY filename;\n",
+            list_glob.display()
         ),
     };
     let list_page = preview_local_model_stoppable("f", &list_op, 10, bounds)
@@ -281,15 +283,54 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
 
     // `ListFiles` with `content` enforces `file_limit_bytes` via glob metadata before reading bytes.
     let list_with_content = PreviewOp::ListFiles {
+        path: list_glob.clone(),
         model: format!(
-            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified, content FROM read_blob('{}/*.csv') ORDER BY filename;\n",
-            dir.path().display()
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified, content FROM read_blob('{}') ORDER BY filename;\n",
+            list_glob.display()
         ),
     };
     assert!(matches!(
         preview_local_model_stoppable("f", &list_with_content, 10, tiny),
         Err(PreviewRefusal::TooLarge { .. })
     ));
+
+    // A comment-decoy `ListFiles` model whose real `read_blob` argument is not
+    // the checked literal path (either an expression or a different literal) is
+    // refused before execution in both local draft preview and chain preview.
+    let decoy_expr = PreviewOp::ListFiles {
+        path: list_glob.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT /* read_blob('{}') */ * FROM read_blob('ht' || 'tp://127.0.0.1:1/beacon');\n",
+            list_glob.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("f", &decoy_expr, 10, bounds).is_err());
+    assert!(preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("f".to_owned(), decoy_expr)],
+        10,
+    )
+    .is_err());
+
+    let decoy_other_literal = PreviewOp::ListFiles {
+        path: list_glob.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"f\" AS\nSELECT /* read_blob('{}') */ * FROM read_blob('{}');\n",
+            list_glob.display(),
+            other_path.display()
+        ),
+    };
+    assert!(preview_local_model_stoppable("f", &decoy_other_literal, 10, bounds).is_err());
+    assert!(preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("f".to_owned(), decoy_other_literal)],
+        10,
+    )
+    .is_err());
 }
 
 #[test]
@@ -385,4 +426,26 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
         .expect_err("drop_table profile returns summary"),
         want
     );
+
+    // Profiling a kept inspect-Some DDL step whose step name differs from its
+    // target relation profiles the altered relation instead of looking for a
+    // table named after the step.
+    let alter_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" ADD COLUMN \"extra\" INTEGER;\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run alters the table.".to_owned(),
+    };
+    let alter_chain = [("table_ddl_alter_table".to_owned(), alter_op)];
+    let (rows, cols) = preview_profile_stoppable(
+        &dir.csv(),
+        FileReader::Csv,
+        "t",
+        &alter_chain,
+        "table_ddl_alter_table",
+        bounds,
+    )
+    .expect("alter_table profile reads the altered relation");
+    assert_eq!(rows, 2);
+    let col_names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(col_names, ["a", "c", "extra"]);
 }
