@@ -4,25 +4,9 @@
 //! writes can call a Typst function, import a package or read a file: what the
 //! Typst source does is only what this module writes around that text.
 
-use std::collections::BTreeMap;
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-
-use crate::{
-    BoundTable, ChartImage, GuardNotice, ListedChart, Provenance, ReportSegment, ReportedRun,
-};
-
-/// The heading of the section arc writes each chart's list item into.
-const CHARTS_HEADING: &str = "Charts";
-
-/// The heading of the section arc writes the run's id, time and hashes into.
-const RUN_HEADING: &str = "Run";
-
-/// Where a chart list item's panel file lives, relative to the Protocol.
-const PANELS_PREFIX: &str = "panels/";
-
-/// The word arc starts a panel's finding with, under the panel's list item.
-const CHECK_PREFIX: &str = "Check:";
+use crate::{BoundTable, ChartImage, GuardNotice, Provenance, ReportSegment};
 
 /// A table with this many columns or more is set at 8pt rather than 9pt.
 const SMALL_TABLE_COLUMNS: usize = 7;
@@ -30,10 +14,6 @@ const SMALL_TABLE_COLUMNS: usize = 7;
 /// A table with this many columns or more is set on a landscape page of its
 /// own, when it stands at the top level of the report.
 const LANDSCAPE_TABLE_COLUMNS: usize = 10;
-
-/// The fewest hexadecimal digits a word in the Run section has to hold to be
-/// set as a content hash: arc writes SHA-256 hashes, 64 digits long.
-const HASH_DIGITS: usize = 32;
 
 fn events(markdown: &str) -> Vec<Event<'_>> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
@@ -70,168 +50,6 @@ fn plain_text(events: &[Event]) -> String {
         }
     }
     text
-}
-
-/// The level and text of the heading `events[i]` starts, when it starts one.
-fn heading_at(events: &[Event], i: usize) -> Option<(HeadingLevel, String)> {
-    if let Event::Start(Tag::Heading { level, .. }) = &events[i] {
-        let end = matching_end(events, i);
-        return Some((*level, plain_text(&events[i + 1..end]).trim().to_string()));
-    }
-    None
-}
-
-/// Whether `events` hold the level-2 Charts heading.
-fn has_charts_heading(events: &[Event]) -> bool {
-    (0..events.len()).any(|i| {
-        heading_at(events, i)
-            .is_some_and(|(level, text)| level == HeadingLevel::H2 && text == CHARTS_HEADING)
-    })
-}
-
-/// The top-level items of the list whose events, start and end included, are
-/// `list`, each as the range of its events inside the `Item` tags.
-fn list_items(list: &[Event]) -> Vec<std::ops::Range<usize>> {
-    let mut items = Vec::new();
-    let mut i = 1;
-    while i + 1 < list.len() {
-        if matches!(list[i], Event::Start(Tag::Item)) {
-            let end = matching_end(list, i);
-            items.push(i + 1..end);
-            i = end + 1;
-        } else {
-            i += 1;
-        }
-    }
-    items
-}
-
-/// The chart an item of the Charts list names, when it is one: its first
-/// inline is a code span holding `panels/<file>`, and the text after it,
-/// less a leading colon, is the title. The `Check:` lines of any list nested
-/// in the item are its findings.
-fn chart_item(item: &[Event]) -> Option<ListedChart> {
-    let mut i = 0;
-    while matches!(item.get(i), Some(Event::Start(Tag::Paragraph))) {
-        i += 1;
-    }
-    let Some(Event::Code(path)) = item.get(i) else {
-        return None;
-    };
-    if !path.starts_with(PANELS_PREFIX) {
-        return None;
-    }
-    let rest = &item[i + 1..];
-    let title_end = rest
-        .iter()
-        .position(|e| {
-            matches!(
-                e,
-                Event::Start(Tag::List(_)) | Event::End(TagEnd::Paragraph)
-            )
-        })
-        .unwrap_or(rest.len());
-    let title = plain_text(&rest[..title_end]);
-    let title = title.trim().trim_start_matches(':').trim().to_string();
-    let mut checks = Vec::new();
-    for (j, event) in rest.iter().enumerate() {
-        if matches!(event, Event::Start(Tag::List(_))) {
-            let end = matching_end(rest, j);
-            for nested in list_items(&rest[j..=end]) {
-                let text = plain_text(&rest[j..=end][nested]);
-                if let Some(check) = text.trim().strip_prefix(CHECK_PREFIX) {
-                    checks.push(check.trim().to_string());
-                }
-            }
-        }
-    }
-    Some(ListedChart {
-        path: path.to_string(),
-        title,
-        checks,
-    })
-}
-
-/// The charts the `## Charts` section of `markdown` lists, in order.
-///
-/// This reads what arc's `charts` function in its `report.rs` writes, at the
-/// arcform rev the workspace pins: under `## Charts`, one item per panel as
-/// `` - `panels/<file>`: <title> ``, the title left off when the panel has
-/// none, and under it one `  - Check: <finding>` line per finding.
-/// `arc_writes_what_the_parsers_read` in the shell's `tests/export_pdf.rs`
-/// holds this against a report arc writes.
-pub(crate) fn listed_charts(markdown: &str) -> Vec<ListedChart> {
-    let events = events(markdown);
-    let mut charts = Vec::new();
-    let mut in_charts = false;
-    let mut i = 0;
-    while i < events.len() {
-        if let Some((level, text)) = heading_at(&events, i) {
-            if level <= HeadingLevel::H2 {
-                in_charts = level == HeadingLevel::H2 && text == CHARTS_HEADING;
-            }
-            i = matching_end(&events, i) + 1;
-            continue;
-        }
-        if in_charts && matches!(events[i], Event::Start(Tag::List(_))) {
-            let end = matching_end(&events, i);
-            let list = &events[i..=end];
-            charts.extend(
-                list_items(list)
-                    .into_iter()
-                    .filter_map(|item| chart_item(&list[item])),
-            );
-            i = end + 1;
-            continue;
-        }
-        i += 1;
-    }
-    charts
-}
-
-/// When the run finished and the tables it made, from the `## Run` section of
-/// `markdown`.
-///
-/// This reads what arc's `run_section` function in its `report.rs` writes, at
-/// the arcform rev the workspace pins: `## Run` last, then `` - Run: `<id>` ``,
-/// `- Finished: <time>`, and under `- Assets, by content hash:` one
-/// `` - `<kind>:<name>`: <hash> `` line per asset, `not measured` standing in
-/// for a hash arc could not take. Only `table:` assets are kept. The run id is
-/// not read here: arc exports it as `arc::spec::report_run`, and the caller
-/// asks arc. Lines are split as arc splits them, so CRLF endings read the same.
-/// `arc_writes_what_the_parsers_read` in the shell's `tests/export_pdf.rs`
-/// holds this against a report arc writes.
-pub(crate) fn reported_run(markdown: &str) -> ReportedRun {
-    // The Run section is arc's and comes last, so the last such heading is its
-    // own even when the prose quotes one.
-    let mut section: Vec<&str> = markdown
-        .lines()
-        .rev()
-        .take_while(|line| *line != "## Run")
-        .collect();
-    let found = section.len() < markdown.lines().count();
-    section.reverse();
-    if !found {
-        section.clear();
-    }
-    let mut run = ReportedRun {
-        finished: None,
-        tables: BTreeMap::new(),
-    };
-    for line in section {
-        let line = line.trim();
-        if let Some(at) = line.strip_prefix("- Finished: ") {
-            run.finished = Some(at.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix("- `table:") {
-            if let Some((name, hash)) = rest.split_once("`:") {
-                let hash = hash.trim();
-                let hash = (!hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()))
-                    .then(|| hash.to_string());
-                run.tables.insert(name.to_string(), hash);
-            }
-        }
-    }
-    run
 }
 
 /// The text of a block of HTML: comments left out whole, each tag left out,
@@ -366,11 +184,6 @@ fn is_numeric(cell: &str) -> bool {
     digits.chars().any(|c| c.is_ascii_digit()) && digits.parse::<f64>().is_ok()
 }
 
-/// A word that is a content hash: hexadecimal digits, at least [`HASH_DIGITS`].
-fn is_hash(word: &str) -> bool {
-    word.len() >= HASH_DIGITS && word.chars().all(|c| c.is_ascii_hexdigit())
-}
-
 /// One body cell in a Typst table, ready to emit.
 struct TableCell {
     markup: String,
@@ -486,22 +299,9 @@ struct Cell {
     text: String,
 }
 
-/// The section of the report a writer is in, by its level-2 heading.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    Other,
-    Charts,
-    Run,
-}
-
 /// The writer: walks the events and appends Typst markup.
-struct Writer<'c> {
+struct Writer {
     out: String,
-    charts: &'c [ChartImage],
-    notice: Option<String>,
-    section: Section,
-    /// Whether legacy `## Charts` and `## Run` sections are interpreted.
-    legacy_sections: bool,
     /// Whether this writer's markup goes inside a container of another's: a
     /// table cell, a list item or a failed-guard callout. A page cannot be
     /// configured there.
@@ -512,21 +312,16 @@ struct Writer<'c> {
     links: Vec<bool>,
 }
 
-impl Writer<'_> {
-    /// The markup for `events`, written by a contained writer in this one's
-    /// section.
+impl Writer {
+    /// The markup for `events`, written by a contained writer.
     fn nested(&self, events: &[Event]) -> String {
         let mut inner = Writer {
             out: String::new(),
-            charts: self.charts,
-            notice: None,
-            section: self.section,
-            legacy_sections: self.legacy_sections,
             contained: true,
             depth: 0,
             links: Vec::new(),
         };
-        inner.write(events, false);
+        inner.write(events);
         inner.out.trim().to_string()
     }
 
@@ -540,36 +335,10 @@ impl Writer<'_> {
         self.out.push_str(&escaped);
     }
 
-    fn write(&mut self, events: &[Event], top_level: bool) {
-        // A report with no Charts section still says the tables changed, first.
-        if top_level && self.legacy_sections && !has_charts_heading(events) {
-            self.write_notice();
-        }
+    fn write(&mut self, events: &[Event]) {
         let mut i = 0;
         while i < events.len() {
-            if top_level && self.legacy_sections {
-                if let Some((level, text)) = heading_at(events, i) {
-                    if level <= HeadingLevel::H2 {
-                        self.section = match (level, text.as_str()) {
-                            (HeadingLevel::H2, CHARTS_HEADING) => Section::Charts,
-                            (HeadingLevel::H2, RUN_HEADING) => Section::Run,
-                            _ => Section::Other,
-                        };
-                        if self.section == Section::Charts {
-                            self.write_notice();
-                        }
-                    }
-                }
-            }
             match &events[i] {
-                Event::Start(Tag::List(first))
-                    if self.legacy_sections && self.section == Section::Charts =>
-                {
-                    let end = matching_end(events, i);
-                    self.write_chart_list(&events[i..=end], *first);
-                    i = end + 1;
-                    continue;
-                }
                 Event::Start(Tag::Table(alignments)) => {
                     let end = matching_end(events, i);
                     self.write_table(&events[i..=end], alignments);
@@ -629,46 +398,9 @@ impl Writer<'_> {
         }
     }
 
-    fn write_notice(&mut self) {
-        let Some(notice) = self.notice.take() else {
-            return;
-        };
-        let body = self.nested(&events(&notice));
-        self.out.push_str(
-            "#block(breakable: false, width: 100%, fill: rgb(\"#f1f3f5\"), inset: (x: 10pt, y: 8pt), radius: 3pt)[",
-        );
-        self.out.push_str(&body);
-        self.out.push_str("];\n\n");
-    }
-
-    /// Code: in the Run section an id, set small; elsewhere inline code.
     fn write_code(&mut self, code: &str) {
-        let call = if self.legacy_sections && self.section == Section::Run {
-            "bf-id"
-        } else {
-            "raw"
-        };
         self.out
-            .push_str(&format!("#{call}({});", string_literal(code)));
-    }
-
-    /// Text in the Run section: a content hash at its end is set as an id.
-    fn write_run_text(&mut self, text: &str) {
-        let trimmed = text.trim_end();
-        // Just past the last character that is not a hex digit, which may be
-        // several bytes long (an em dash, an accented letter).
-        let start = trimmed
-            .char_indices()
-            .rev()
-            .find(|(_, c)| !c.is_ascii_hexdigit())
-            .map_or(0, |(at, c)| at + c.len_utf8());
-        if is_hash(&trimmed[start..]) {
-            self.push_text(&trimmed[..start]);
-            self.write_code(&trimmed[start..]);
-            self.push_text(&text[trimmed.len()..]);
-        } else {
-            self.push_text(text);
-        }
+            .push_str(&format!("#raw({});", string_literal(code)));
     }
 
     fn write_event(&mut self, event: &Event) {
@@ -725,9 +457,6 @@ impl Writer<'_> {
                     _ => {}
                 }
             }
-            Event::Text(t) if self.legacy_sections && self.section == Section::Run => {
-                self.write_run_text(t)
-            }
             Event::Text(t) => self.push_text(t),
             // A comment is a note to the file's reader, and a block of HTML
             // such as `<details>` has nothing to draw in a PDF: both are left
@@ -748,46 +477,6 @@ impl Writer<'_> {
             }
             _ => {}
         }
-    }
-
-    /// A list in the Charts section: each chart item becomes its chart, and the
-    /// items between charts stay a list.
-    fn write_chart_list(&mut self, list: &[Event], first: Option<u64>) {
-        let mut plain: Vec<String> = Vec::new();
-        for item in list_items(list) {
-            let events = &list[item];
-            let chart = chart_item(events)
-                .and_then(|listed| self.charts.iter().position(|c| c.path == listed.path));
-            if let Some(index) = chart {
-                self.flush_items(&mut plain, first);
-                self.write_chart(index);
-            } else {
-                plain.push(self.nested(events));
-            }
-        }
-        self.flush_items(&mut plain, first);
-    }
-
-    fn flush_items(&mut self, items: &mut Vec<String>, first: Option<u64>) {
-        if items.is_empty() {
-            return;
-        }
-        self.out.push_str(&match first {
-            Some(start) => format!("#enum(start: {start},\n"),
-            None => "#list(\n".to_string(),
-        });
-        for item in items.drain(..) {
-            self.out.push_str(&format!("[{item}],\n"));
-        }
-        self.out.push_str(");\n\n");
-    }
-
-    /// The chart at `index`, through the preamble's `bf-chart`: its title as a
-    /// caption, any note under it, and the picture, in a block that does not
-    /// break.
-    fn write_chart(&mut self, index: usize) {
-        self.out
-            .push_str(&format_chart(index, &self.charts[index], None));
     }
 
     fn write_table(&mut self, table: &[Event], alignments: &[Alignment]) {
@@ -869,38 +558,15 @@ impl Writer<'_> {
     }
 }
 
-/// The body of the report: `markdown` as Typst markup, with each listed chart
-/// that `charts` holds drawn in its list item's place and `notice`, when there
-/// is one, above the Charts heading.
-pub(crate) fn body(markdown: &str, charts: &[ChartImage], notice: Option<&str>) -> String {
-    let mut writer = Writer {
-        out: String::new(),
-        charts,
-        notice: notice.map(str::to_string),
-        section: Section::Other,
-        legacy_sections: true,
-        contained: false,
-        depth: 0,
-        links: Vec::new(),
-    };
-    writer.write(&events(markdown), true);
-    writer.out
-}
-
-/// Bound-report Markdown fragment to Typst markup, with legacy `## Charts` and
-/// `## Run` parsing disabled.
+/// Bound-report Markdown fragment to Typst markup.
 fn bound_markdown(markdown: &str, in_container: bool) -> String {
     let mut writer = Writer {
         out: String::new(),
-        charts: &[],
-        notice: None,
-        section: Section::Other,
-        legacy_sections: false,
         contained: in_container,
         depth: 0,
         links: Vec::new(),
     };
-    writer.write(&events(markdown), true);
+    writer.write(&events(markdown));
     writer.out
 }
 
@@ -1123,56 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn the_co2_charts_are_listed() {
-        let markdown = "## Charts\n\nFindings are checked.\n\n\
-                        - `panels/a.yaml`: Change in CO2 (percent)\n\
-                        - `panels/b.yaml`: Per-capita CO2\n  - Check: a mark reads the column z\n\n\
-                        ## Run\n\n- Run: `r`\n";
-        let listed = listed_charts(markdown);
-        assert_eq!(listed.len(), 2);
-        assert_eq!(listed[0].path, "panels/a.yaml");
-        assert_eq!(listed[0].title, "Change in CO2 (percent)");
-        assert!(listed[0].checks.is_empty());
-        assert_eq!(
-            listed[1].checks,
-            vec!["a mark reads the column z".to_string()]
-        );
-    }
-
-    #[test]
-    fn the_run_section_is_read() {
-        let report = "Prose naming - `table:fake`: 00\n\n## Run\n\n- Run: `r1`\n- Finished: 2026-10-16T21:15:10Z\n- Assets, by content hash:\n  - `table:a`: 4922e56a\n  - `file:data/x.csv`: 7f78\n  - `table:b`: not measured\n";
-        let run = reported_run(report);
-        assert_eq!(run.finished.as_deref(), Some("2026-10-16T21:15:10Z"));
-        assert_eq!(run.tables.len(), 2, "{:?}", run.tables);
-        assert_eq!(run.tables["a"].as_deref(), Some("4922e56a"));
-        assert_eq!(run.tables["b"], None);
-    }
-
-    #[test]
-    fn the_run_section_reads_the_same_with_crlf_endings() {
-        let report = "## Charts\r\n\r\n## Run\r\n\r\n- Run: `r1`\r\n- Finished: 2026-10-16T21:15:10Z\r\n- Assets, by content hash:\r\n  - `table:a`: 4922e56a\r\n";
-        let run = reported_run(report);
-        assert_eq!(run.finished.as_deref(), Some("2026-10-16T21:15:10Z"));
-        assert_eq!(run.tables["a"].as_deref(), Some("4922e56a"));
-    }
-
-    #[test]
-    fn run_text_ending_in_a_multi_byte_character_is_set_as_written() {
-        for (markdown, kept) in [
-            ("## Run\n\nEach table \u{2014} `x`\n", "Each table \u{2014}"),
-            ("## Run\n\ncaf\u{e9}\n", "caf\u{e9}"),
-            (
-                "## Run\n\nsaid \u{201c}done\u{201d}\n",
-                "\u{201c}done\u{201d}",
-            ),
-        ] {
-            let out = body(markdown, &[], None);
-            assert!(out.contains(kept), "{kept} in {out}");
-        }
-    }
-
-    #[test]
     fn an_html_block_keeps_a_bare_less_than_and_its_entities_and_drops_scripts() {
         assert_eq!(html_text("<p>x < y</p>"), "x < y");
         assert_eq!(
@@ -1189,12 +805,11 @@ mod tests {
 
     #[test]
     fn html_comments_and_html_blocks_are_left_out() {
-        let out = body(
+        let out = bound_markdown(
             "Before <!-- an inline note --> after.\n\n<!--\na block note\n-->\n\n\
              <details>\n<summary>More</summary>\n</details>\n\n\
              <p align=\"center\">Source: ONS <!-- hidden --></p>\n\nLast.\n",
-            &[],
-            None,
+            false,
         );
         for gone in ["note", "<", "details", "summary", "align", "hidden"] {
             assert!(!out.contains(gone), "{gone} in {out}");
@@ -1207,16 +822,15 @@ mod tests {
     #[test]
     fn a_digit_and_a_stop_split_across_text_are_escaped() {
         // `1` then `.`: two text events, as a Markdown escape splits them.
-        let out = body("1\\. not a list\n", &[], None);
+        let out = bound_markdown("1\\. not a list\n", false);
         assert!(out.starts_with("1\\."), "{out}");
     }
 
     #[test]
     fn an_empty_link_is_its_text() {
-        let out = body(
+        let out = bound_markdown(
             "[see the table]() and [a site](https://example.org)\n",
-            &[],
-            None,
+            false,
         );
         assert!(!out.contains("#link(\"\")"), "{out}");
         assert!(out.contains("see the table"), "{out}");

@@ -208,19 +208,14 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// Run `arc report write` over the Protocol in `dir` through the
 /// `brightfield-shell` binary, with `prose` on its standard input, and assert
-/// it wrote the report: arc's own `report.md`, with its Charts and Run
-/// sections, for the run `run` names or the newest.
-pub fn write_report(dir: &Path, prose: &str, run: Option<&str>) {
+/// it wrote the report.
+pub fn write_report(dir: &Path, prose: &str) {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
     arc_stores();
-    let mut args = vec!["report", "write"];
-    if let Some(run) = run {
-        args.extend(["--run", run]);
-    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_brightfield-shell"))
-        .args(&args)
+        .args(["report", "write"])
         .current_dir(dir)
         .env(run::RUNNER_ENV, "1")
         .env("NO_COLOR", "1")

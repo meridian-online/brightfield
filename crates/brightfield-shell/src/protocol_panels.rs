@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use arc::spec::{ChartFinding, MANIFEST_FILENAME};
-use brightfield_model::panel_capture::panel_file;
+use brightfield_model::panel_capture::{panel_file, CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_spec::layout::Rect;
 use serde_yaml::{Mapping, Value};
 
@@ -721,6 +721,285 @@ pub(crate) fn load_shipped_in(
         skipped,
         confined: true,
     })
+}
+
+/// Where report chart data should be loaded from when composing report embeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportChartSource<'a> {
+    /// Validate with `arc::spec::check_chart` and snapshot tables from the Protocol's DuckDB
+    /// database (never used in confined mode).
+    Database(&'a Path),
+    /// Confined mode: copy shipped Parquet files strictly from `.results/` inside the Protocol
+    /// folder and compose with DuckDB confined to that snapshot.
+    ParquetResults(&'a Path),
+}
+
+/// One composed chart, dashboard, or panel ready to render into a bound report.
+pub struct ReportChartTile {
+    /// Protocol-relative chart path (`charts/...`, `dashboards/...`, or `panels/...`).
+    pub path: String,
+    /// Composed scene (with top-level `title:` stripped when `strip_title` was requested).
+    pub composed: Composed,
+}
+
+/// Remove the top-level `title:` from YAML `source`, returning the text unchanged if it has none
+/// or is not a YAML mapping.
+#[must_use]
+pub(crate) fn without_top_level_title(source: &str) -> String {
+    let Ok(mut doc) = serde_yaml::from_str::<Value>(source) else {
+        return source.to_string();
+    };
+    let removed = doc
+        .as_mapping_mut()
+        .is_some_and(|top| top.remove("title").is_some());
+    if removed {
+        serde_yaml::to_string(&doc).unwrap_or_else(|_| source.to_string())
+    } else {
+        source.to_string()
+    }
+}
+
+fn validate_report_chart_rel(rel: &str) -> Result<PathBuf, String> {
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!("{rel}: invalid chart path"));
+    }
+    let path = Path::new(rel);
+    let mut comps = path.components();
+    let allowed = matches!(
+        comps.next(),
+        Some(std::path::Component::Normal(dir))
+            if dir == CHARTS_DIR || dir == DASHBOARDS_DIR || dir == PANELS_DIR
+    );
+    if !allowed
+        || !comps.all(|c| matches!(c, std::path::Component::Normal(_)))
+        || path.extension().is_none_or(|e| e != "yaml")
+    {
+        return Err(format!(
+            "{rel}: chart path must be a relative .yaml file under {CHARTS_DIR}/, {DASHBOARDS_DIR}/, or {PANELS_DIR}/"
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn ensure_dashboard_charts_contained(
+    dir: &Path,
+    canon_dir: &Path,
+    raw_source: &str,
+    rel_display: &str,
+) -> Result<(), String> {
+    let charts_dir = dir.join(CHARTS_DIR);
+    for name in crate::dashboard_file::chart_names(raw_source) {
+        if name.is_empty() || name.contains(['/', '\\']) || name == ".." || name == "." {
+            continue;
+        }
+        let child = charts_dir.join(format!("{name}.yaml"));
+        if std::fs::symlink_metadata(&child).is_ok() {
+            let canon = child.canonicalize().map_err(|e| {
+                format!("{rel_display}: could not read {CHARTS_DIR}/{name}.yaml: {e}")
+            })?;
+            if !canon.starts_with(canon_dir) || !canon.is_file() {
+                return Err(format!(
+                    "{rel_display}: chart {CHARTS_DIR}/{name}.yaml resolves outside the Protocol folder"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Load and compose the specific report chart, dashboard, or panel paths (`charts/*.yaml`,
+/// `dashboards/*.yaml`, `panels/*.yaml`) referenced by a bound report.
+///
+/// # Errors
+///
+/// One line per problem: invalid/escaping chart path, unreadable YAML, `arc::spec::check_chart`
+/// findings (in [`ReportChartSource::Database`] mode), missing table/column, or composition error.
+pub fn load_report_charts(
+    dir: &Path,
+    chart_paths: &[String],
+    source: ReportChartSource<'_>,
+    viewport: Rect,
+    mode: Mode,
+    strip_title: bool,
+) -> Result<Vec<ReportChartTile>, Vec<String>> {
+    if chart_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let canon_dir = dir
+        .canonicalize()
+        .map_err(|e| vec![format!("could not read {}: {e}", dir.display())])?;
+
+    struct PendingChart {
+        rel_str: String,
+        rel_path: PathBuf,
+        source: String,
+    }
+
+    let mut pending = Vec::with_capacity(chart_paths.len());
+    let mut wanted = BTreeSet::new();
+    let mut problems = Vec::new();
+    let charts_dir = dir.join(CHARTS_DIR);
+
+    for rel_str in chart_paths {
+        let rel_path = match validate_report_chart_rel(rel_str) {
+            Ok(p) => p,
+            Err(e) => {
+                problems.push(e);
+                continue;
+            }
+        };
+        let full = dir.join(&rel_path);
+        let canon_file = match full.canonicalize() {
+            Ok(c) if c.starts_with(&canon_dir) && c.is_file() => c,
+            Ok(_) => {
+                problems.push(format!(
+                    "{rel_str}: chart path resolves outside the Protocol folder"
+                ));
+                continue;
+            }
+            Err(e) => {
+                problems.push(format!("{rel_str}: could not read chart file: {e}"));
+                continue;
+            }
+        };
+        let raw = match std::fs::read_to_string(&canon_file) {
+            Ok(text) => text,
+            Err(e) => {
+                problems.push(format!("{rel_str}: could not read chart file: {e}"));
+                continue;
+            }
+        };
+        if let Err(e) = ensure_dashboard_charts_contained(dir, &canon_dir, &raw, rel_str) {
+            problems.push(e);
+            continue;
+        }
+        let resolved_text = match crate::dashboard_file::resolve(&raw, &charts_dir) {
+            Ok(resolved) => {
+                if matches!(source, ReportChartSource::ParquetResults(_)) {
+                    for missing in &resolved.missing {
+                        problems.push(format!(
+                            "{rel_str}: the dashboard names the chart {missing}, which has no file {CHARTS_DIR}/{missing}.yaml"
+                        ));
+                    }
+                    if !resolved.missing.is_empty() {
+                        continue;
+                    }
+                }
+                resolved.text
+            }
+            Err(e) => {
+                problems.push(format!("{rel_str}: {e}"));
+                continue;
+            }
+        };
+        let final_source = if strip_title {
+            without_top_level_title(&resolved_text)
+        } else {
+            resolved_text
+        };
+        if let Ok(yaml) = serde_yaml::from_str::<Value>(&final_source) {
+            wanted.extend(database_tables(&yaml));
+        }
+        pending.push(PendingChart {
+            rel_str: rel_str.clone(),
+            rel_path,
+            source: final_source,
+        });
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    let tables = tempfile::Builder::new()
+        .prefix("brightfield-report-tables-")
+        .tempdir()
+        .map_err(|e| {
+            vec![format!(
+                "could not make a folder for the report's tables: {e}"
+            )]
+        })?;
+
+    let (skipped, confined_compose) = match source {
+        ReportChartSource::Database(db_path) => {
+            let _db_read = DbReadGuard::enter(dir);
+            for item in &pending {
+                match arc::spec::check_chart(dir, &item.rel_path) {
+                    Ok(mut findings) => {
+                        findings.retain(|finding| !is_css_variable_colour(finding));
+                        for finding in findings {
+                            problems.push(format!(
+                                "{}: {}",
+                                item.rel_str,
+                                PanelProblem::from_finding(&finding).message()
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        problems.push(format!(
+                            "{}: {}",
+                            item.rel_str,
+                            check_problem(dir, db_path, &e.to_string()).message()
+                        ));
+                    }
+                }
+            }
+            if !problems.is_empty() {
+                return Err(problems);
+            }
+            let skipped = snapshot_tables(db_path, &wanted, tables.path(), false)
+                .map_err(|p| vec![p.message()])?;
+            (skipped, false)
+        }
+        ReportChartSource::ParquetResults(results_dir) => {
+            let canon_results = results_dir
+                .canonicalize()
+                .map_err(|e| vec![format!("could not read {}: {e}", results_dir.display())])?;
+            if !canon_results.starts_with(&canon_dir) || !canon_results.is_dir() {
+                return Err(vec![format!(
+                    "{}: results directory resolves outside the Protocol folder",
+                    results_dir.display()
+                )]);
+            }
+            let skipped = copy_shipped_results(
+                dir,
+                &canon_results,
+                &wanted,
+                tables.path(),
+                &ReloadCancel::default(),
+            )
+            .map_err(|p| vec![p.message()])?;
+            (skipped, true)
+        }
+    };
+
+    let mut composed_tiles = Vec::with_capacity(pending.len());
+    for item in pending {
+        match compose_tile(
+            &item.source,
+            dir,
+            tables.path(),
+            &skipped,
+            viewport,
+            mode,
+            confined_compose,
+        ) {
+            Ok((composed, _notes)) => composed_tiles.push(ReportChartTile {
+                path: item.rel_str,
+                composed,
+            }),
+            Err(problem) => problems.push(format!("{}: {}", item.rel_str, problem.message())),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(composed_tiles)
 }
 
 /// The database the manifest's `db:` names, when it is a file inside the Protocol's own folder
@@ -1700,5 +1979,40 @@ mod tests {
         );
         assert_eq!(parquet_name("../x"), "%2E%2E%2Fx.parquet");
         assert_eq!(parquet_name("s.t"), "s%2Et.parquet");
+    }
+
+    #[test]
+    fn validate_report_chart_rel_accepts_three_folders_and_rejects_escapes() {
+        for ok in [
+            "charts/a.yaml",
+            "dashboards/overview.yaml",
+            "dashboards/tables/orders.yaml",
+            "panels/co2.yaml",
+        ] {
+            assert!(validate_report_chart_rel(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "other/a.yaml",
+            "charts/../secret.yaml",
+            "/etc/passwd.yaml",
+            "charts/a.yml",
+            "charts\\a.yaml",
+            "charts/./a.yaml",
+        ] {
+            assert!(validate_report_chart_rel(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn without_top_level_title_strips_only_top_level_title() {
+        let panel =
+            "title: Change in CO2\nplot:\n  - mark: barX\n    x: change_pct\nxLabel: change\n";
+        let stripped: Value =
+            serde_yaml::from_str(&without_top_level_title(panel)).expect("still YAML");
+        assert!(stripped.get("title").is_none());
+        assert_eq!(stripped["xLabel"], Value::from("change"));
+        assert!(stripped.get("plot").is_some());
+        assert_eq!(without_top_level_title("plot: []\n"), "plot: []\n");
     }
 }

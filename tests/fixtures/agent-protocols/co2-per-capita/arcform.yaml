@@ -29,4 +29,12 @@ steps:
   - name: china_overtakes_g7
     sql: models/04_china_overtakes_g7.sql
     description: For each G7 country, the first year China's per-capita CO2 exceeded it, and whether it has stayed above since 2020
+  - name: co2_headline
+    measure: measures/co2_headline.sql
+    description: Headline per-capita CO2 metrics for the latest year
+  - name: every_g7_below_1990
+    check: checks/every_g7_below_1990.sql
+    severity: warn
+    risk: The report claims every G7 country emits less CO2 per person than it did in 1990
+    description: Verify every G7 country emits less CO2 per person than in 1990
 assets: {}

@@ -1,16 +1,15 @@
-//! A Protocol's `report.md`, typeset to PDF with each chart it lists drawn in
-//! its place.
+//! A Protocol's bound report, typeset to PDF with its inline charts, tables,
+//! narrative guards, and provenance drawn in place.
 //!
-//! arc writes a report as an agent's prose followed by sections of its own,
-//! one of which, `## Charts`, lists each panel as `` - `panels/<file>`: <title> ``.
-//! This crate turns the Markdown into Typst source ([`to_typst`]), replacing
-//! each such item with its title, set as a caption, above the chart's picture,
-//! and compiles the source to a PDF ([`compile_pdf`]) or to one PNG per page
+//! This crate turns resolved bound-report segments ([`ReportSegment`]) and
+//! rendered chart images ([`ChartImage`]) into Typst source ([`to_typst`]),
+//! compiling to a PDF ([`compile_pdf`]) or to one PNG per page
 //! ([`preview_pages`]).
 //!
 //! The pictures come from the caller: this crate knows nothing of panels,
-//! databases or the GPU. It compiles offline, in a world holding the fonts
-//! bundled with `meridian-design` and the pictures, and nothing else.
+//! charts, databases, or the GPU. It compiles offline, in a world holding the
+//! fonts bundled with `meridian-design` and the chart pictures, and nothing
+//! else.
 //!
 //! The page is A4 portrait, set in 11pt Inter with Inter SemiBold headings and
 //! numbered at the foot. Markdown emphasis is set in Inter Medium, because no
@@ -20,9 +19,9 @@
 //! repeated, and one of 10 columns or more at the top level of the report goes
 //! on a landscape page of its own.
 //!
-//! A chart is never split across pages. One that does not fit the room left
-//! on a page is drawn smaller to fit, down to 70% of its full size, and moves
-//! to the next page only when even that does not fit.
+//! A chart is never split across pages. One that does not fit the room left on
+//! a page is drawn smaller to fit, down to 70% of its available width, and
+//! moves to the next page only when even that does not fit.
 
 mod markdown;
 mod world;
@@ -126,30 +125,12 @@ pub struct Provenance {
     pub assets: Vec<ProvenanceAsset>,
 }
 
-/// What a bound report is made from.
-#[derive(Clone, Copy, Debug)]
-pub struct BoundReportInput<'a> {
-    /// Ordered resolved report segments.
-    pub segments: &'a [ReportSegment],
-    /// Rendered pictures for each referenced chart.
-    pub charts: &'a [ChartImage],
-    /// Optional top-of-page-1 notice banner.
-    pub banner: Option<&'a str>,
-    /// Heading the report opens with, and the PDF's document title.
-    pub title: Option<&'a str>,
-    /// Line set small under the opening heading.
-    pub subtitle: Option<&'a str>,
-    /// Optional run provenance appendix (`How this was derived` and `Run`).
-    pub provenance: Option<&'a Provenance>,
-}
-
-/// One chart's picture, for the item in the report's Charts section that
-/// names its panel.
+/// One chart's picture, matched to a [`ReportSegment::Chart`] by `path`.
 #[derive(Clone, Debug)]
 pub struct ChartImage {
-    /// The panel file the item names, as `panels/x.yaml`.
+    /// Protocol-relative chart file path (such as `charts/x.yaml` or `panels/x.yaml`).
     pub path: String,
-    /// The title set as the chart's caption.
+    /// Fallback caption when the report embed has no alt text.
     pub title: String,
     /// The picture, PNG-encoded.
     pub png: Vec<u8>,
@@ -162,57 +143,21 @@ pub struct ChartImage {
     pub note: Option<String>,
 }
 
-/// What a report is made from.
+/// What a bound report is made from.
 #[derive(Clone, Copy, Debug)]
 pub struct ReportInput<'a> {
-    /// The text of `report.md`.
-    pub markdown: &'a str,
-    /// The charts' pictures. A chart the report lists that is not here stays
-    /// the list item it was in [`to_typst`], and fails [`compile_pdf`].
+    /// Ordered resolved report segments.
+    pub segments: &'a [ReportSegment],
+    /// Rendered pictures for each referenced chart.
     pub charts: &'a [ChartImage],
-    /// A note set in a shaded block above the Charts heading, as Markdown.
-    pub notice: Option<&'a str>,
-    /// The heading the report opens with, and the PDF's title.
+    /// Optional top-of-page-1 notice banner.
+    pub banner: Option<&'a str>,
+    /// Heading the report opens with, and the PDF's document title.
     pub title: Option<&'a str>,
-    /// A line set small under the opening heading.
+    /// Line set small under the opening heading.
     pub subtitle: Option<&'a str>,
-}
-
-/// What the `## Run` section of a report says about the run it describes,
-/// less the run's id, which arc reads (`arc::spec::report_run`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReportedRun {
-    /// When the run finished, as arc wrote it.
-    pub finished: Option<String>,
-    /// Each table the run made, with its content hash; `None` where arc wrote
-    /// that it was not measured.
-    pub tables: std::collections::BTreeMap<String, Option<String>>,
-}
-
-/// What the `## Run` section of `markdown` says: when the run finished, and
-/// the content hash of each table it made.
-#[must_use]
-pub fn reported_run(markdown: &str) -> ReportedRun {
-    markdown::reported_run(markdown)
-}
-
-/// A chart the report's Charts section lists.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListedChart {
-    /// The panel file, as `panels/x.yaml`.
-    pub path: String,
-    /// The title the list item gives it.
-    pub title: String,
-    /// The text of each `Check:` line under the item, without the word: the
-    /// findings arc's panel check made when it wrote the report.
-    pub checks: Vec<String>,
-}
-
-/// The charts the `## Charts` section of `markdown` lists, in order, with any
-/// `Check:` lines under each.
-#[must_use]
-pub fn listed_charts(markdown: &str) -> Vec<ListedChart> {
-    markdown::listed_charts(markdown)
+    /// Optional run provenance appendix (`How this was derived` and `Run`).
+    pub provenance: Option<&'a Provenance>,
 }
 
 /// The path in the Typst world of the picture of `input.charts[index]`.
@@ -272,8 +217,8 @@ static PREAMBLE: LazyLock<String> = LazyLock::new(|| {
     body
   }},
 )
-#let bf-chart(caption, note, path, ratio) = context {{
-  let full = 170mm
+#let bf-chart(caption, note, path, ratio) = layout(size => context {{
+  let full = size.width
   let head = block(width: 100%, {{
     text(weight: "semibold", size: 10.5pt, caption)
     if note != none {{ linebreak(); text(size: 8.5pt, fill: rgb("#6b737b"), note) }}
@@ -283,7 +228,7 @@ static PREAMBLE: LazyLock<String> = LazyLock::new(|| {
   let room = 297mm - 22mm - here().position().y
   let width = if head-h + height <= room {{ height / ratio }} else if head-h + 0.7 * height <= room {{ (room - head-h) / ratio }} else {{ height / ratio }}
   block(breakable: false, width: 100%, below: 1.6em, {{ head; v(6pt); align(center, image(path, width: width)) }})
-}}
+}})
 
 "##,
         fill = guard_fill.hex(),
@@ -312,26 +257,14 @@ fn append_document_header(source: &mut String, title: Option<&str>, subtitle: Op
     source.push_str("#v(1em)\n\n");
 }
 
-/// The Typst source for the report: the preamble, then the Markdown as Typst
-/// markup with every character of its text escaped, each listed chart that
-/// `input.charts` holds in place of its list item, and the notice above the
-/// Charts heading.
+/// The Typst source for a bound Protocol report: the preamble, optional header
+/// and banner, each segment with escaped prose and inline charts/tables/guards,
+/// and the optional provenance appendix.
 #[must_use]
-pub fn to_typst(input: &ReportInput) -> String {
-    let mut source = PREAMBLE.clone();
-    if let Some(title) = input.title {
-        append_document_header(&mut source, Some(title), input.subtitle);
-    }
-    source.push_str(&markdown::body(input.markdown, input.charts, input.notice));
-    source
-}
-
-/// The Typst source for a bound Protocol report.
-#[must_use]
-pub fn to_typst_bound(input: &BoundReportInput<'_>) -> String {
+pub fn to_typst(input: &ReportInput<'_>) -> String {
     let mut source = PREAMBLE.clone();
     append_document_header(&mut source, input.title, input.subtitle);
-    if let Some(banner) = input.banner {
+    if let Some(banner) = input.banner.filter(|b| !b.trim().is_empty()) {
         source.push_str(&markdown::render_banner(banner));
     }
     source.push_str(&markdown::render_segments(
@@ -370,27 +303,6 @@ fn missing_chart_problems(
     }
 }
 
-/// The problems that keep the report from being set: a `Check:` line under a
-/// chart, or a listed chart with no picture. Each line names the panel file.
-fn listing_problems(input: &ReportInput) -> Vec<String> {
-    let mut problems = Vec::new();
-    for listed in listed_charts(input.markdown) {
-        for check in &listed.checks {
-            problems.push(format!(
-                "{}: report.md says Check: {check}; fix the panel and write the report again",
-                listed.path
-            ));
-        }
-        if listed.checks.is_empty() && !input.charts.iter().any(|c| c.path == listed.path) {
-            problems.push(format!(
-                "{}: report.md lists the chart, and it was not drawn",
-                listed.path
-            ));
-        }
-    }
-    problems
-}
-
 fn diagnostics(errors: &EcoVec<SourceDiagnostic>) -> String {
     errors
         .iter()
@@ -411,22 +323,13 @@ fn compile_typst_source(source: String, charts: &[ChartImage]) -> Result<PagedDo
         .map_err(|errors| format!("the report could not be set: {}", diagnostics(&errors)))
 }
 
-/// The report laid out as pages.
-fn layout(input: &ReportInput) -> Result<PagedDocument, String> {
-    let problems = listing_problems(input);
-    if !problems.is_empty() {
-        return Err(problems.join("\n"));
-    }
-    compile_typst_source(to_typst(input), input.charts)
-}
-
-fn layout_bound(input: &BoundReportInput<'_>) -> Result<PagedDocument, String> {
+fn layout(input: &ReportInput<'_>) -> Result<PagedDocument, String> {
     let mut problems = Vec::new();
     missing_chart_problems(input.segments, input.charts, &mut problems);
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    compile_typst_source(to_typst_bound(input), input.charts)
+    compile_typst_source(to_typst(input), input.charts)
 }
 
 fn write_pdf(document: &PagedDocument) -> Result<Vec<u8>, String> {
@@ -450,45 +353,24 @@ fn render_pages(document: &PagedDocument, ppi: f32) -> Result<Vec<Vec<u8>>, Stri
         .collect()
 }
 
-/// The report as a PDF.
+/// A bound report compiled to PDF bytes.
 ///
 /// # Errors
 ///
-/// A `Check:` line under a chart in the Charts section, a listed chart with no
-/// picture, or Typst's own errors; the lines are joined with newlines, and
-/// each about a chart starts with its panel file.
-pub fn compile_pdf(input: &ReportInput) -> Result<Vec<u8>, String> {
+/// A referenced chart with no matching [`ChartImage`], or Typst compilation or
+/// PDF-writing errors.
+pub fn compile_pdf(input: &ReportInput<'_>) -> Result<Vec<u8>, String> {
     let document = layout(input)?;
     write_pdf(&document)
-}
-
-/// A bound report as a PDF.
-///
-/// # Errors
-///
-/// A referenced chart with no matching [`ChartImage`], or Typst's own errors.
-pub fn compile_pdf_bound(input: &BoundReportInput<'_>) -> Result<Vec<u8>, String> {
-    let document = layout_bound(input)?;
-    write_pdf(&document)
-}
-
-/// Each page of the report as a PNG, at `ppi` pixels to the inch.
-///
-/// # Errors
-///
-/// As [`compile_pdf`], or a page that could not be encoded.
-pub fn preview_pages(input: &ReportInput, ppi: f32) -> Result<Vec<Vec<u8>>, String> {
-    let document = layout(input)?;
-    render_pages(&document, ppi)
 }
 
 /// Each page of a bound report as a PNG, at `ppi` pixels to the inch.
 ///
 /// # Errors
 ///
-/// As [`compile_pdf_bound`], or a page that could not be encoded.
-pub fn preview_pages_bound(input: &BoundReportInput<'_>, ppi: f32) -> Result<Vec<Vec<u8>>, String> {
-    let document = layout_bound(input)?;
+/// As [`compile_pdf`], or a page that could not be encoded as PNG.
+pub fn preview_pages(input: &ReportInput<'_>, ppi: f32) -> Result<Vec<Vec<u8>>, String> {
+    let document = layout(input)?;
     render_pages(&document, ppi)
 }
 
@@ -553,7 +435,7 @@ mod tests {
             ReportSegment::Table(wider_row),
             ReportSegment::Table(empty_cols),
         ];
-        let input = BoundReportInput {
+        let input = ReportInput {
             segments: &segments,
             charts: &[],
             banner: None,
@@ -561,7 +443,7 @@ mod tests {
             subtitle: None,
             provenance: None,
         };
-        let doc = layout_bound(&input).expect("degenerate tables compile cleanly");
+        let doc = layout(&input).expect("degenerate tables compile cleanly");
         assert_eq!(doc.pages().len(), 1);
     }
 
@@ -576,7 +458,7 @@ mod tests {
             }],
             children: vec![ReportSegment::Markdown("Body text.\n".to_string())],
         }];
-        let input = BoundReportInput {
+        let input = ReportInput {
             segments: &segments,
             charts: &[],
             banner: Some("Banner line 1\nBanner line 2"),
@@ -595,7 +477,7 @@ mod tests {
                 assets: Vec::new(),
             }),
         };
-        let world = ReportWorld::new(to_typst_bound(&input), Vec::new());
+        let world = ReportWorld::new(to_typst(&input), Vec::new());
         let compiled = typst::compile::<PagedDocument>(&world);
         assert!(
             compiled.warnings.is_empty(),
@@ -603,5 +485,23 @@ mod tests {
             compiled.warnings
         );
         compiled.output.expect("compiles cleanly");
+    }
+
+    #[test]
+    fn whitespace_only_banner_is_omitted() {
+        let segments = [ReportSegment::Markdown("Body.\n".to_string())];
+        let input = ReportInput {
+            segments: &segments,
+            charts: &[],
+            banner: Some("   \n\t "),
+            title: None,
+            subtitle: None,
+            provenance: None,
+        };
+        let source = to_typst(&input);
+        assert!(
+            !source.contains("#bf-notice["),
+            "blank banner must not emit #bf-notice:\n{source}"
+        );
     }
 }
