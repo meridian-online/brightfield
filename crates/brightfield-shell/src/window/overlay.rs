@@ -139,10 +139,13 @@ fn export_report_confirm_body(ui: &mut egui::Ui, sheet: &ExportReportConfirmShee
                     ui.add_space(space_md);
                 }
                 let status = crate::export::guard_status_text(guard);
-                ui.label(
-                    egui::RichText::new(format!("{} ({status})", guard.name))
-                        .strong()
-                        .color(primary_ink),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{} ({status})", guard.name))
+                            .strong()
+                            .color(primary_ink),
+                    )
+                    .wrap(),
                 );
                 let risk = guard.risk.trim();
                 if !risk.is_empty() {
@@ -1186,7 +1189,13 @@ impl MeridianApp {
             ctx.request_repaint();
         }
         if let Some(sheet) = confirmed_export_sheet {
-            self.finish_report_pdf_export(ctx, sheet.prepared, &sheet.file_name, true);
+            self.start_report_pdf_write_job(
+                ctx,
+                sheet.dir,
+                sheet.prepared,
+                sheet.target_path,
+                true,
+            );
         }
     }
 

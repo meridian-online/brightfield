@@ -714,6 +714,8 @@ pub struct MeridianApp {
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
     /// window revision, and cheap file-stat stamps so steady frames parse no YAML or JSON.
     report_export_cache: std::sync::Mutex<Option<CachedReportExport>>,
+    /// Single-slot background worker preparing bound reports and compiling PDFs off the UI thread.
+    report_export: ReportExportWorker,
     /// How the Inspector rail stood before the key that asked the field at the
     /// grid's foot moved it to the operation panel, so Esc from the field puts
     /// it back. `None` when no key moved it, or the asking it moved the rail
@@ -1256,6 +1258,7 @@ impl Drop for MeridianApp {
         if let Some(tiles) = &mut self.tiles {
             tiles.cancel_reload();
         }
+        self.report_export.cancel_all();
     }
 }
 
@@ -1610,6 +1613,7 @@ impl MeridianApp {
             report_worker: crate::report_view::ReportPreviewWorker::default(),
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
+            report_export: ReportExportWorker::default(),
             rail_before_ask: None,
             history: None,
             remote_files: None,
@@ -2121,13 +2125,16 @@ impl MeridianApp {
         // form closes and its reads and counts go with it
         // (`opening_another_document_closes_the_form_and_drops_what_was_typed`
         // in `tests/typed_sql_keep.rs`).
-        if matches!(
-            self.overlay,
-            Some(Overlay::Statement(_) | Overlay::ExportReportConfirm(_))
-        ) {
+        if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
         }
-        self.report_pdf_to_save = None;
+        if clear_report_cache {
+            if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
+                self.overlay = None;
+            }
+            self.report_pdf_to_save = None;
+            self.report_export.cancel_all();
+        }
         self.invalidate_report_export_cache();
         if let Some(typed) = &mut self.typed {
             typed.stop_all();
@@ -2993,6 +3000,12 @@ impl MeridianApp {
         self.report_view.loading()
     }
 
+    /// Whether a background bound-report PDF export or compile job is currently in flight.
+    #[must_use]
+    pub fn report_export_in_progress(&self) -> bool {
+        self.report_export.in_progress()
+    }
+
     /// Generation counter incremented each time a Report preview render lands.
     #[must_use]
     pub const fn report_preview_generation(&self) -> u64 {
@@ -3208,7 +3221,7 @@ use columns_pane::PREVIEW_REQUIRES_DATA_FILE;
 pub use columns_pane::{SIDE_LIST_FROM, SIDE_LIST_WIDTH};
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
-    ReportPdfToSave, RowsToSave,
+    ReportExportWorker, ReportPdfToSave, RowsToSave,
 };
 use front_door::{door_empty_navigator, door_row_dir, DOOR_COLUMN_WIDTH};
 pub use front_door::{

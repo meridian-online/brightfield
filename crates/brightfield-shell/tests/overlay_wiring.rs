@@ -978,6 +978,17 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 }
                 win.settle();
                 confirm_chart_verb(&mut win, longname);
+                let export_deadline =
+                    std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while win.app.report_export_in_progress() {
+                    assert!(
+                        std::time::Instant::now() < export_deadline,
+                        "export-report-pdf hung"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    win.run(vec![Vec::new()]);
+                }
+                win.settle();
                 let written = exports.join("report.pdf");
                 let pdf = std::fs::read(&written).unwrap_or_else(|e| {
                     panic!("export-report-pdf wrote no {}: {e}", written.display())

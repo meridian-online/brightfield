@@ -189,10 +189,10 @@ impl ReportPreviewWorker {
             .clear();
     }
 
-    /// Shared chart PNG cache reused across preview renders and interactive PDF exports.
+    /// Shared chart PNG cache handle reused across preview renders and background PDF exports.
     #[must_use]
-    pub fn chart_cache(&self) -> &Mutex<ReportChartCache> {
-        &self.chart_cache
+    pub fn shared_chart_cache(&self) -> Arc<Mutex<ReportChartCache>> {
+        Arc::clone(&self.chart_cache)
     }
 
     fn ask(&self, job: ReportJob) -> std::io::Result<()> {

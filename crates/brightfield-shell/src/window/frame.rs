@@ -254,6 +254,8 @@ impl MeridianApp {
         self.poll_panel_tiles(&ctx);
         // The bound Report preview canvas, polling background renders and disk changes.
         self.poll_report_preview(&ctx);
+        // Any background bound-report PDF export or confirmation compile in flight.
+        self.poll_report_export(&ctx);
         // A count of a kept statement's rows that arrived since the last
         // frame, for the spine row that says it.
         self.poll_typed_counts();
@@ -2892,13 +2894,19 @@ impl MeridianApp {
         if let Some(report) = self.report_pdf_to_save.take() {
             if self.dialogs_allowed {
                 if let Some(path) = crate::chart_picture::ask_save_file(
-                    report.dir.as_deref(),
+                    report.save_dir.as_deref(),
                     &report.file_name,
                     "Export report as PDF",
                     "PDF document",
                     &["pdf"],
                 ) {
-                    self.save_report_pdf(&ctx, report.prepared, report.allow_failed_guards, &path);
+                    self.start_report_pdf_prepare_job(
+                        &ctx,
+                        report.dir,
+                        report.confined,
+                        report.file_name,
+                        path,
+                    );
                 }
             }
         }

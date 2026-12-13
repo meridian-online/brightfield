@@ -40,10 +40,12 @@ The Publish tab lists `export-report-pdf` (*Export report as PDF*, paired with `
 - No bound report file (or no open Protocol with a report): `"This Protocol has no report file."`
 - Protocol not run (and no shipped `.results/run-summary.json`): `"Run the Protocol before exporting its report."`
 - Latest run failed (non-green outcome): `"Fix the failed run before exporting its report."`
+- Unreadable or out-of-folder shipped `.results/run-summary.json`: `"Shipped report results are unreadable."`
 - Active run in progress: `"Wait for the run to finish before exporting its report."`
+- Active PDF export in progress: `"Wait for the report PDF export to finish."`
 - Protocol modified after its last run or holding unsaved step edits: `"Run the Protocol again before exporting its report: the Protocol changed after its last run."` or `"Save and run the Protocol before exporting its report."`
 
-When the latest run is green and any `<!-- guard: ... -->` block in the report references a failed or unrun check, invoking `export-report-pdf` opens a confirmation modal listing each affected check's name, row count (or `not run`), and `risk:` line before prompting for a destination path. Confirming exports the flagged PDF with the page-1 summary notice and inline **Premise failed** callouts; cancelling or pressing `Escape` dismisses the dialog without writing a file.
+When `export-report-pdf` is invoked, Brightfield prompts for a destination path (defaulting to `<report-stem>.pdf`) and prepares the report and PDF off the UI thread. When any `<!-- guard: ... -->` block references a failed or unrun check, a confirmation modal opens listing each affected check's name, row count (or `not run`), and `risk:` line before compiling and writing the file; confirming writes the flagged PDF with the page-1 summary notice and inline **Premise failed** callouts, while cancelling or pressing `Escape` dismisses the modal without writing a file.
 
 ## Rulings made in the build
 

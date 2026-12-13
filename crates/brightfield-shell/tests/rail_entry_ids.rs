@@ -303,6 +303,13 @@ const RAIL_IDS: &[(&str, Owner, Reach)] = &[
         ),
     ),
     (
+        "report-pdf-export",
+        Owner::One("<window>"),
+        Reach::Declared(
+            "needs an active background report PDF export; `tests/report_view.rs` tests it",
+        ),
+    ),
+    (
         "gallery-status-rail-predicate",
         Owner::One("<dev gallery>"),
         Reach::Declared("a specimen handed to `chrome::status_rail`, never to a Subject"),

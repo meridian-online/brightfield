@@ -3,8 +3,9 @@
 //! that runs after the frame.
 
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use brightfield_workbench::RunState;
 use meridian_egui::{Severity, Toast};
@@ -32,18 +33,131 @@ pub(super) struct RowsToSave {
 
 /// A bound report PDF export waiting for the save dialog that runs after the frame.
 pub(super) struct ReportPdfToSave {
-    pub(super) dir: Option<PathBuf>,
+    pub(super) dir: PathBuf,
+    pub(super) confined: bool,
+    pub(super) save_dir: Option<PathBuf>,
     pub(super) file_name: String,
-    pub(super) prepared: crate::export::PreparedReport,
-    pub(super) allow_failed_guards: bool,
 }
 
 /// Confirmation dialog state when a bound report has failed or unrun premise checks.
 #[derive(Clone, Debug)]
 pub(super) struct ExportReportConfirmSheet {
-    pub(super) file_name: String,
+    pub(super) dir: PathBuf,
+    pub(super) target_path: PathBuf,
     pub(super) failed_guards: Vec<brightfield_report::GuardNotice>,
     pub(super) prepared: crate::export::PreparedReport,
+}
+
+struct WakeOnDrop(egui::Context);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
+}
+
+enum ReportExportOutcome {
+    Written {
+        target_path: PathBuf,
+    },
+    NeedsConfirmation {
+        dir: PathBuf,
+        target_path: PathBuf,
+        prepared: Box<crate::export::PreparedReport>,
+    },
+    NeedsRun {
+        detail: String,
+    },
+    Error {
+        name: String,
+        lines: Vec<String>,
+    },
+}
+
+struct ReportExportJob {
+    generation: u64,
+    dir: PathBuf,
+    cancelled: Arc<AtomicBool>,
+    rx: mpsc::Receiver<ReportExportOutcome>,
+}
+
+/// Single-slot background worker for bound report PDF preparation and compilation.
+#[derive(Default)]
+pub(super) struct ReportExportWorker {
+    generation: u64,
+    job: Option<ReportExportJob>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ReportExportWorker {
+    fn drop(&mut self) {
+        self.cancel_all();
+        crate::data_grid::join_preview_workers(self.workers.drain(..));
+    }
+}
+
+impl ReportExportWorker {
+    pub(super) fn in_progress(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(super) fn cancel_all(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(job) = self.job.take() {
+            job.cancelled.store(true, Ordering::Release);
+        }
+        self.workers.retain(|w| !w.is_finished());
+    }
+
+    fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        thread_name: &str,
+        fallback_name: String,
+        work: impl FnOnce(&AtomicBool) -> ReportExportOutcome + Send + 'static,
+    ) -> Result<(), String> {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_worker = Arc::clone(&cancelled);
+        let wake_ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name(thread_name.to_string())
+            .spawn(move || {
+                let _wake = WakeOnDrop(wake_ctx);
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(cancelled_worker.as_ref())
+                }))
+                .unwrap_or_else(|_| ReportExportOutcome::Error {
+                    name: fallback_name,
+                    lines: vec!["Exporting the report failed unexpectedly.".to_string()],
+                });
+                if !cancelled_worker.load(Ordering::Acquire) {
+                    let _ = tx.send(outcome);
+                }
+            })
+            .map_err(|e| format!("could not start export worker: {e}"))?;
+        self.workers.retain(|w| !w.is_finished());
+        self.workers.push(handle);
+        self.job = Some(ReportExportJob {
+            generation,
+            dir,
+            cancelled,
+            rx,
+        });
+        ctx.request_repaint();
+        ctx.request_repaint_after(Duration::from_millis(25));
+        Ok(())
+    }
+}
+
+fn path_file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// Shared availability verdict for `export-report-pdf` across the ribbon, command palette,
@@ -154,6 +268,13 @@ fn read_shipped_summary(dir: &Path) -> Result<Option<arc::spec::RunSummary>, ()>
     Ok(Some(summary))
 }
 
+fn step_sql_file(step: &arc::spec::Step) -> Option<&str> {
+    step.sql
+        .as_deref()
+        .or(step.check.as_deref())
+        .or(step.measure.as_deref())
+}
+
 fn sql_steps_stale(dir: &Path, manifest: &arc::spec::Manifest) -> bool {
     let Some(view) = crate::run::whole_run_paths_newest_first(dir)
         .into_iter()
@@ -166,7 +287,7 @@ fn sql_steps_stale(dir: &Path, manifest: &arc::spec::Manifest) -> bool {
         return false;
     };
     for step in &manifest.steps {
-        let Some(sql_path) = step.sql.as_deref() else {
+        let Some(sql_path) = step_sql_file(step) else {
             continue;
         };
         let Ok(disk_text) = std::fs::read_to_string(dir.join(sql_path)) else {
@@ -208,7 +329,7 @@ fn probe_disk_report_state(dir: &Path, confined: bool, revision: u64) -> CachedR
         .map(|m| {
             m.steps
                 .iter()
-                .filter_map(|s| s.sql.as_deref().map(|rel| dir.join(rel)))
+                .filter_map(|s| step_sql_file(s).map(|rel| dir.join(rel)))
                 .collect()
         })
         .unwrap_or_default();
@@ -602,6 +723,11 @@ impl MeridianApp {
         let Some(dir) = self.held_protocol_dir() else {
             return ReportExportReadiness::Unavailable(default_sentence());
         };
+        if self.report_export.in_progress() || self.report_pdf_to_save.is_some() {
+            return ReportExportReadiness::Unavailable(
+                "Wait for the report PDF export to finish.".to_string(),
+            );
+        }
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
         let disk = self.cached_disk_report_state(&dir, confined);
         match disk {
@@ -651,9 +777,9 @@ impl MeridianApp {
     }
 
     /// Execute `export-report-pdf` from any UI entry point (Publish ribbon, command palette,
-    /// or the Report header bar button). Opens the failed-guard confirmation modal when any guard
-    /// failed or did not run; otherwise queues the native save dialog (or writes directly into
-    /// [`Self::exports_dir`] in headless tests).
+    /// or the Report header bar button). Picks the destination (`exports_dir` in headless tests or
+    /// the post-frame native save dialog interactively) and runs report preparation plus PDF
+    /// compilation off the UI thread.
     pub(super) fn export_report_pdf(&mut self, ctx: &egui::Context) -> bool {
         let (dir, confined, report_stem) = match self.report_export_readiness() {
             ReportExportReadiness::Ready {
@@ -671,95 +797,223 @@ impl MeridianApp {
             return false;
         }
         let file_name = safe_pdf_file_name(&report_stem);
-        let prepared = match crate::export::prepare_report_classified(
-            &dir,
-            confined,
-            Some(self.report_worker.chart_cache()),
-        ) {
-            Ok(report) => report,
-            Err(crate::export::ReportLoadProblem::NeedsRun { detail, .. }) => {
-                self.invalidate_report_export_cache();
-                self.toasts.push(Toast::new(Severity::Warning, detail));
-                ctx.request_repaint();
-                return false;
-            }
-            Err(crate::export::ReportLoadProblem::Error(lines)) => {
-                self.toasts.push(Toast::new(
-                    Severity::Error,
-                    format!("Could not export {file_name}: {}", lines.join("; ")),
-                ));
-                ctx.request_repaint();
-                return false;
-            }
-        };
-
-        if !prepared.failed_guards.is_empty() {
-            self.overlay = Some(Overlay::ExportReportConfirm(Box::new(
-                ExportReportConfirmSheet {
-                    file_name,
-                    failed_guards: prepared.failed_guards.clone(),
-                    prepared,
-                },
-            )));
-            ctx.request_repaint();
-            return true;
+        if let Some(into) = self.exports_dir.clone() {
+            return self.start_report_pdf_prepare_job(
+                ctx,
+                dir,
+                confined,
+                file_name.clone(),
+                into.join(file_name),
+            );
         }
-
-        self.finish_report_pdf_export(ctx, prepared, &file_name, false);
+        let save_dir = arc::spec::report_path(&dir)
+            .ok()
+            .flatten()
+            .and_then(|rel| dir.join(rel).parent().map(Path::to_path_buf))
+            .or_else(|| Some(dir.clone()));
+        self.report_pdf_to_save = Some(ReportPdfToSave {
+            dir,
+            confined,
+            save_dir,
+            file_name,
+        });
+        ctx.request_repaint();
         true
     }
 
-    /// Write an already-prepared report PDF into [`Self::exports_dir`], or queue it for
-    /// the post-frame native save dialog.
-    pub(super) fn finish_report_pdf_export(
+    /// Resolve the bound report off the UI thread, writing the PDF directly when all narrative
+    /// guards pass or returning [`Overlay::ExportReportConfirm`] state when confirmation is needed.
+    pub(super) fn start_report_pdf_prepare_job(
         &mut self,
         ctx: &egui::Context,
-        prepared: crate::export::PreparedReport,
-        file_name: &str,
-        allow_failed_guards: bool,
-    ) {
-        if let Some(into) = self.exports_dir.clone() {
-            self.save_report_pdf(ctx, prepared, allow_failed_guards, &into.join(file_name));
-        } else {
-            let dir = prepared.report_file.parent().map(Path::to_path_buf);
-            self.report_pdf_to_save = Some(ReportPdfToSave {
-                dir,
-                file_name: file_name.to_string(),
-                prepared,
-                allow_failed_guards,
-            });
+        dir: PathBuf,
+        confined: bool,
+        file_name: String,
+        target_path: PathBuf,
+    ) -> bool {
+        if self.report_export.in_progress() {
+            return false;
         }
-        ctx.request_repaint();
-    }
-
-    /// Compile `prepared` to PDF at `path` and toast the outcome.
-    pub(super) fn save_report_pdf(
-        &mut self,
-        ctx: &egui::Context,
-        mut prepared: crate::export::PreparedReport,
-        allow_failed_guards: bool,
-        path: &Path,
-    ) {
         if self
             .gone_protocol_dir()
-            .is_some_and(|gone| path.starts_with(&gone))
+            .is_some_and(|gone| target_path.starts_with(&gone))
         {
             self.say_if_the_folder_is_gone(ctx);
+            return false;
+        }
+        let chart_cache: Arc<Mutex<crate::export::ReportChartCache>> =
+            self.report_worker.shared_chart_cache();
+        let target_name = path_file_name(&target_path);
+        let dir_for_job = dir.clone();
+        let fallback_name = file_name.clone();
+        let started = self.report_export.spawn(
+            ctx,
+            dir,
+            "report-pdf-export",
+            fallback_name,
+            move |cancelled| {
+                let mut prepared = match crate::export::prepare_report_classified(
+                    &dir_for_job,
+                    confined,
+                    Some(chart_cache.as_ref()),
+                ) {
+                    Ok(report) => report,
+                    Err(crate::export::ReportLoadProblem::NeedsRun { detail, .. }) => {
+                        return ReportExportOutcome::NeedsRun { detail };
+                    }
+                    Err(crate::export::ReportLoadProblem::Error(lines)) => {
+                        return ReportExportOutcome::Error {
+                            name: file_name,
+                            lines,
+                        };
+                    }
+                };
+                if cancelled.load(Ordering::Acquire) {
+                    return ReportExportOutcome::Error {
+                        name: target_name,
+                        lines: vec!["Export was cancelled.".to_string()],
+                    };
+                }
+                if !prepared.failed_guards.is_empty() {
+                    return ReportExportOutcome::NeedsConfirmation {
+                        dir: dir_for_job,
+                        target_path,
+                        prepared: Box::new(prepared),
+                    };
+                }
+                match crate::export::write_prepared_report_pdf(&mut prepared, &target_path, false) {
+                    Ok(()) => ReportExportOutcome::Written { target_path },
+                    Err(lines) => ReportExportOutcome::Error {
+                        name: target_name,
+                        lines,
+                    },
+                }
+            },
+        );
+        if let Err(err) = started {
+            self.toasts.push(Toast::new(Severity::Error, err));
+            ctx.request_repaint();
+            return false;
+        }
+        true
+    }
+
+    /// Compile and write an already-prepared (and user-confirmed) report PDF on a worker thread.
+    pub(super) fn start_report_pdf_write_job(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        mut prepared: crate::export::PreparedReport,
+        target_path: PathBuf,
+        allow_failed_guards: bool,
+    ) -> bool {
+        if self.report_export.in_progress() {
+            return false;
+        }
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| target_path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return false;
+        }
+        let target_name = path_file_name(&target_path);
+        let fallback_name = target_name.clone();
+        let started = self.report_export.spawn(
+            ctx,
+            dir,
+            "report-pdf-write",
+            fallback_name,
+            move |cancelled| {
+                if cancelled.load(Ordering::Acquire) {
+                    return ReportExportOutcome::Error {
+                        name: target_name,
+                        lines: vec!["Export was cancelled.".to_string()],
+                    };
+                }
+                match crate::export::write_prepared_report_pdf(
+                    &mut prepared,
+                    &target_path,
+                    allow_failed_guards,
+                ) {
+                    Ok(()) => ReportExportOutcome::Written { target_path },
+                    Err(lines) => ReportExportOutcome::Error {
+                        name: target_name,
+                        lines,
+                    },
+                }
+            },
+        );
+        if let Err(err) = started {
+            self.toasts.push(Toast::new(Severity::Error, err));
+            ctx.request_repaint();
+            return false;
+        }
+        true
+    }
+
+    /// Poll the active background report PDF export worker at the head of each frame.
+    pub(super) fn poll_report_export(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.report_export.job.as_ref() else {
+            return;
+        };
+        let outcome = match job.rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(25));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.report_export.job = None;
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    "Exporting the report stopped unexpectedly.",
+                ));
+                ctx.request_repaint();
+                return;
+            }
+        };
+        let Some(job) = self.report_export.job.take() else {
+            return;
+        };
+        if job.generation != self.report_export.generation
+            || self.held_protocol_dir().as_ref() != Some(&job.dir)
+        {
             return;
         }
-        let written =
-            crate::export::write_prepared_report_pdf(&mut prepared, path, allow_failed_guards);
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        self.toasts.push(match written {
-            Ok(()) => Toast::new(Severity::Success, format!("Exported {name}")),
-            Err(lines) => Toast::new(
-                Severity::Error,
-                format!("Could not export {name}: {}", lines.join("; ")),
-            ),
-        });
+        match outcome {
+            ReportExportOutcome::Written { target_path } => {
+                let name = path_file_name(&target_path);
+                self.toasts
+                    .push(Toast::new(Severity::Success, format!("Exported {name}")));
+            }
+            ReportExportOutcome::NeedsConfirmation {
+                dir,
+                target_path,
+                prepared,
+            } => {
+                let prepared = *prepared;
+                self.overlay = Some(Overlay::ExportReportConfirm(Box::new(
+                    ExportReportConfirmSheet {
+                        dir,
+                        target_path,
+                        failed_guards: prepared.failed_guards.clone(),
+                        prepared,
+                    },
+                )));
+            }
+            ReportExportOutcome::NeedsRun { detail } => {
+                self.invalidate_report_export_cache();
+                self.toasts.push(Toast::new(Severity::Warning, detail));
+            }
+            ReportExportOutcome::Error { name, lines } => {
+                self.invalidate_report_export_cache();
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    format!("Could not export {name}: {}", lines.join("; ")),
+                ));
+            }
+        }
         ctx.request_repaint();
     }
 }

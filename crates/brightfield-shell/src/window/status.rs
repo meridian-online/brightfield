@@ -170,6 +170,9 @@ const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
 /// The stable id for the status band's trailing count and idle line.
 const IDLE_STATUS_ID: &str = "chart-idle";
 
+/// The stable id for the status band's active report PDF export indicator.
+const REPORT_EXPORT_STATUS_ID: &str = "report-pdf-export";
+
 /// Format a row count with thousands grouping, singular for 1.
 fn rows_count_words(n: u64) -> String {
     if n == 1 {
@@ -572,9 +575,16 @@ impl MeridianApp {
                     }
                 }
             }
-            let text = match count {
-                Some(c) => format!("{c} \u{b7} idle"),
-                None => "idle".to_string(),
+            let text = if self.report_export_in_progress() {
+                match count {
+                    Some(c) => format!("{c} \u{b7} working"),
+                    None => "working".to_string(),
+                }
+            } else {
+                match count {
+                    Some(c) => format!("{c} \u{b7} idle"),
+                    None => "idle".to_string(),
+                }
             };
             entries.push(StatusEntry {
                 id: IDLE_STATUS_ID,
@@ -583,6 +593,18 @@ impl MeridianApp {
                 tone: Tone::Neutral,
                 hide: HideAffordance::WithRail,
             });
+        }
+        if self.report_export_in_progress() {
+            entries.insert(
+                0,
+                StatusEntry {
+                    id: REPORT_EXPORT_STATUS_ID,
+                    side: StatusSide::Leading,
+                    text: "Exporting report as PDF...".to_string(),
+                    tone: Tone::Accent,
+                    hide: HideAffordance::WithRail,
+                },
+            );
         }
         if graph_on_canvas {
             if let Some(addr) = &self.graph_yank {
