@@ -364,16 +364,31 @@ pub(super) fn name_field_width(ui: &egui::Ui, dir: &std::path::Path, editing: bo
 
 impl MeridianApp {
     /// Perform the place verb whose key was pressed this frame, as
-    /// [`Self::activity_keys`] does the activities'.
+    /// [`Self::activity_keys`] does the activities'. Command-key chords
+    /// (`⌘W`, `⇧⌘]`, `⇧⌘[`) fire even while a text field or focused control
+    /// holds the keyboard, as `⌘O`, `⌘P` and `⇧⌘P` do; bare bindings still
+    /// yield to typing.
     pub(super) fn place_keys(&mut self, ctx: &egui::Context) {
-        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.overlay.is_some() {
             return;
         }
+        let typing = ctx.egui_wants_keyboard_input();
         for (token, longname) in self.place_bindings {
-            if token.is_some_and(|t| consume_token(ctx, t)) && !self.refuse_key(ctx, longname) {
+            if token.is_some_and(|t| (!typing || t.starts_with("cmd-")) && consume_token(ctx, t))
+                && !self.refuse_key(ctx, longname)
+            {
                 self.answered(longname);
                 self.perform_place_verb(ctx, longname);
             }
+        }
+    }
+
+    /// How many open places are currently listed (for the model when it holds
+    /// the window, otherwise the Protocol).
+    pub(super) fn place_count(&self) -> usize {
+        match self.model.as_ref() {
+            Some(model) => model.places.places().len(),
+            None => self.places.places().len(),
         }
     }
 

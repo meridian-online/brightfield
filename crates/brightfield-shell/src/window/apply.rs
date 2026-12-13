@@ -123,6 +123,7 @@ impl MeridianApp {
                 _ => None,
             };
             let mut taken = true;
+            let mut teach = true;
             match request {
                 // The palette, the help sheet and the node jump, chosen from a
                 // menu: what their keys open.
@@ -305,7 +306,11 @@ impl MeridianApp {
                 Request::Verb(verb)
                     if brightfield_keys::places::PLACE_VERBS.contains(&verb.as_str()) =>
                 {
+                    let before = self.place_count();
                     taken = self.perform_place_verb(ctx, verb.as_str());
+                    // A list of one cannot move or close, so teach nothing when
+                    // the menu item left the canvas as it was (matching PlaceAsk).
+                    teach = before > 1 && self.leaving.is_none();
                 }
                 // save-protocol is the window's for the same reason: the editor raises it after
                 // saving its buffer, and what it writes is the Protocol's, not either document's.
@@ -464,8 +469,10 @@ impl MeridianApp {
             }
             if let (true, Some(verb)) = (taken, asked) {
                 self.verbs_applied.push(verb);
-                if let Some(dispatch) = dispatch {
-                    self.teach_for_verb(ctx, verb, dispatch);
+                if teach {
+                    if let Some(dispatch) = dispatch {
+                        self.teach_for_verb(ctx, verb, dispatch);
+                    }
                 }
             }
         }
