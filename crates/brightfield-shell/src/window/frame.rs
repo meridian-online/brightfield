@@ -44,10 +44,10 @@ use super::{
     draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
     is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id, preview_run,
     rail_collapse, rail_collapsed, rail_default, rail_min, region_panes, request_paths,
-    ribbon_row_ui, steps_tab_is_active, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes,
-    GridChoices, GridContent, GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs,
-    Leaving, MeridianApp, Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity,
-    TopBar, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
+    ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes, GridChoices, GridContent,
+    GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp,
+    Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity, TopBar, HERO_PLOT,
+    NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -1149,10 +1149,14 @@ impl MeridianApp {
             // rather than the pane's own kind: each pane of the group below
             // already carries its own title in its own header band, so a head
             // band repeating one of them would name a part and not the whole.
-            let canvas_name = crumbs
-                .last()
-                .cloned()
-                .unwrap_or_else(|| self.pane_title_of(graph));
+            let canvas_name = if graph_on_canvas && self.protocol.doc.model.show_sheet() {
+                self.pane_title_of(STEPS)
+            } else {
+                crumbs
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| self.pane_title_of(graph))
+            };
             // What a view of a node is named after: the **table**, not the
             // crumb line's leaf. That names the document — the file that
             // was opened — and the grid on the canvas is a view of the relation
@@ -1720,6 +1724,11 @@ impl MeridianApp {
                                 charts.doc.set_column_tile_height(None);
                                 let (head, body) = chrome::rail_split(ui.max_rect());
                                 canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
+                                let canvas_item = if protocol.doc.model.show_sheet() {
+                                    STEPS
+                                } else {
+                                    graph
+                                };
                                 draw_protocol_pane(
                                     ui,
                                     body,
@@ -1734,7 +1743,7 @@ impl MeridianApp {
                                         },
                                         headed: &headed,
                                     },
-                                    graph,
+                                    canvas_item,
                                 );
                             } else if let Some((label, activity, says)) = &unheld {
                                 charts.doc.grid_density = None;
@@ -2864,14 +2873,9 @@ impl MeridianApp {
                 );
             }
         }
-        if graph_on_canvas {
-            if !door {
-                self.read_active_tab();
-            }
-            if bar.toggle_flow {
-                self.protocol.doc.model.toggle_flow();
-                self.protocol.doc.canvas.invalidate();
-            }
+        if graph_on_canvas && bar.toggle_flow {
+            self.protocol.doc.model.toggle_flow();
+            self.protocol.doc.canvas.invalidate();
         }
         // Run and the activity area are answered here, after the regions have drawn, for the
         // reason the band returns what was asked of it rather than doing it.
@@ -2920,6 +2924,9 @@ impl MeridianApp {
         // pixel-identical to one drawn before they existed.
         self.shelf_card(&ctx, graph_on_canvas);
         self.overlay_ui(&ctx, graph_on_canvas);
+        if graph_on_canvas && !door {
+            self.set_active_tab();
+        }
         self.trust_folder_menu_ui(&ctx, door);
         self.notifications.show(&ctx);
         self.toasts.show(&ctx);
@@ -2937,8 +2944,9 @@ impl MeridianApp {
         }
     }
 
-    /// Before rendering: make the active Canvas/Steps tab authoritative from the
-    /// model's sheet flag (so the `shift-S`/`Esc` keys drive it).
+    /// Make the active Canvas/Steps tab in the persisted tile tree match the
+    /// model's sheet flag (so `shift-S`, `Esc`, the ribbon, menus and the
+    /// palette keep the restored tab in step with what the canvas draws).
     fn set_active_tab(&mut self) {
         let show_sheet = self.protocol.doc.model.show_sheet();
         let tree = self.ws_mut().tree_mut();
@@ -2954,14 +2962,6 @@ impl MeridianApp {
         };
         if let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(tabs_id) {
             tabs.set_active(want);
-        }
-    }
-
-    /// After rendering: read a manual tab click back into the model (so a
-    /// pointer click on the Steps tab also opens the sheet, and Canvas closes it).
-    fn read_active_tab(&mut self) {
-        if let Some(show) = steps_tab_is_active(self.ws().tree()) {
-            self.protocol.doc.model.set_show_sheet(show);
         }
     }
 
