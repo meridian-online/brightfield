@@ -313,6 +313,30 @@ fn protocol_boot_focused(focus: Option<&str>) -> Boot {
     Boot::protocol(inputs, Flow::Vertical, focus.map(str::to_string))
 }
 
+/// The protocol canvas's body box (below its head band), derived from a
+/// headless layout pass at the same window size [`protocol_capture`] uses.
+fn protocol_canvas_body(mode: Mode) -> Region {
+    let boot = protocol_boot();
+    let (w, h) = boot.window_size();
+    let mut app = MeridianApp::headless(boot, mode);
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(w, h),
+        )),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+    }
+    let canvas = app
+        .region_rect(brightfield_workbench::arrangement::CANVAS)
+        .expect("the protocol window drew its canvas region");
+    let (_, body) = brightfield_workbench::chrome::rail_split(canvas);
+    Region::inside(body, 2.0)
+}
+
 /// Capture the window **booted on the protocol view**: the outline rail, the
 /// DAG canvas, the inspector rail, the steps sheet tab, and the merged top bar
 /// and hint bar around them, in the default vertical flow with the nav's boot
@@ -480,29 +504,28 @@ fn protocol_light_surface() {
     protocol_surface(Mode::Light, "protocol_light", Vec::new());
 }
 
-/// The **steps sheet**, which the two canvas-tab baselines above cannot see: the
-/// dock boots on the Canvas tab, so the sheet is an unrendered sibling until the
-/// steps verb activates it. One scripted keypress, then the settle frame, then
-/// capture.
+/// The **steps sheet**, which the two graph-canvas baselines above cannot see:
+/// the window boots on the graph canvas, so the sheet is not drawn until the
+/// steps verb switches the canvas to it. One scripted keypress, then the settle
+/// frame, then capture.
 ///
 /// The verb is **shift-S**, not a bare `s`: `key_token` maps `Key::S if
 /// mods.shift` and nothing else, so a bare press falls through and this test
-/// would silently re-photograph the Canvas tab — which is exactly what it did on
-/// the first cut. The hint bar reads `S steps`, which is why that is easy to get
-/// wrong; the assertion below is what catches it.
+/// would silently re-photograph the graph canvas — which is exactly what it did
+/// on the first cut. The hint bar reads `S steps`, which is why that is easy to
+/// get wrong; the assertion below is what catches it.
 ///
 /// Light only, deliberately. The sheet is pure egui chrome, so its ink comes
 /// from the same `semantic(dark)` resolution `chrome_dark` and the dark canvas
-/// tab already cover; a dark twin would cost another full-window image to
-/// re-photograph that. Covered here: the surface exists and renders. Not
-/// covered: this particular sheet in dark. Say so rather than imply otherwise.
+/// already cover; a dark twin would cost another full-window image to
+/// re-photograph that. Covered here: the surface exists and renders on the
+/// canvas. Not covered: this particular sheet in dark. Say so rather than imply
+/// otherwise.
 ///
-/// The guard runs **before** the snapshot, for the reason spelled out on
-/// [`cte_surface`]: under `UPDATE_SNAPSHOTS=1` a snapshot call writes whatever
-/// it is handed, so a guard behind it would author a golden of the wrong tab
-/// and only complain about it afterwards. This test had them the other way
-/// round until the CTE captures arrived; the committed bytes are unchanged by
-/// the reorder.
+/// The guard runs **before** the snapshot and compares the **canvas body**
+/// region specifically rather than the whole window: under `UPDATE_SNAPSHOTS=1`
+/// a snapshot call writes whatever it is handed, and a whole-window diff passes
+/// on a status-band change alone even when the canvas still draws the graph.
 #[test]
 fn protocol_steps_light_surface() {
     let steps = protocol_capture(
@@ -510,20 +533,19 @@ fn protocol_steps_light_surface() {
         "protocol_steps_light",
         vec![press(egui::Key::S, true)],
     );
-    // Guard the guard: a baseline of the wrong tab would still be perfectly
-    // stable and perfectly green forever. The canvas-tab baseline is the same
-    // window at the same size, so if the keypress did nothing these two files
-    // are identical — assert they are not.
+    // Guard the guard: compare the canvas body against `protocol_light` so a
+    // status-band-only change cannot pass while the canvas still draws the
+    // graph.
     let canvas = image::open(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/protocol_light.png"),
     )
-    .expect("canvas-tab baseline is committed next to this one")
+    .expect("protocol_light baseline is committed next to this one")
     .to_rgba8();
-    assert_ne!(
-        steps.as_raw(),
-        canvas.as_raw(),
-        "the steps capture is pixel-identical to the canvas capture — \
-         the steps verb did not dispatch, so this baseline photographs the wrong tab"
+    let body = protocol_canvas_body(Mode::Light);
+    assert!(
+        region_diff(&steps, &canvas, body).is_some(),
+        "the canvas body in protocol_steps_light is pixel-identical to protocol_light — \
+         shift-S did not draw the steps sheet on the canvas"
     );
     egui_kittest::image_snapshot(&steps, "protocol_steps_light");
 }

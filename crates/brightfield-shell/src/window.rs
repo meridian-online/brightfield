@@ -2948,14 +2948,11 @@ impl MeridianApp {
     }
 }
 
-/// Whether the window's tab strip has the steps sheet in front, or `None`
-/// when this tree has no such strip.
+/// Whether the window's persisted tab strip has the steps sheet in front, or
+/// `None` when this tree has no such strip.
 ///
-/// The one reader of the strip, so the restore path and the click-back path
-/// cannot disagree about which tab means what:
-/// [`MeridianApp::assemble`] seeds the model from it before the first frame,
-/// and [`MeridianApp::read_active_tab`] reads a user's click out of it after
-/// each one.
+/// [`MeridianApp::assemble`] seeds the model from it before the first frame so
+/// a layout saved with the Steps sheet open reopens on it.
 fn steps_tab_is_active(tree: &egui_tiles::Tree<PaneKey>) -> Option<bool> {
     let steps = tile_of(tree, PaneKey::new(STEPS))?;
     let tabs_id = tabs_holding(tree, steps)?;
