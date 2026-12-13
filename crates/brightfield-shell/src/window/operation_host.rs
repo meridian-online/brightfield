@@ -1157,11 +1157,19 @@ impl MeridianApp {
             self.charts.doc.preview_hooks().clone(),
             move || wake.request_repaint(),
         ));
-        if self.graph_on_canvas() {
+        let needs_grid_switch = !matches!(
+            self.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ) && self.split_partner().is_none();
+        if needs_grid_switch {
             // Prefer the already-held table so `follow_the_canvas` does not
             // trigger a node switch or close question when another node is
-            // selected on the graph; fall back to focus or first viewable table
-            // for graph-only Protocols with no held table.
+            // selected on the graph or a chart is on the canvas; fall back to
+            // focus or first viewable table for graph-only Protocols with no
+            // held table.
             let grid_node = self
                 .protocol
                 .doc

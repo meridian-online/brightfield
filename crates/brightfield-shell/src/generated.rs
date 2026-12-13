@@ -1720,7 +1720,11 @@ pub fn generated_protocol_of_folder_table(
             .iter()
             .any(|table| chain.contains(&table.to_lowercase()))
         {
-            if !matches!(parsed.effect, StepEffect::Check { .. }) {
+            if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
+                if let Some(produced) = manage_ddl_produced_table(&step.name, &model) {
+                    chain.insert(produced.to_lowercase());
+                }
+            } else if !matches!(parsed.effect, StepEffect::Check { .. }) {
                 chain.insert(step.name.to_lowercase());
             }
             listed.push(read.len());
@@ -2564,5 +2568,77 @@ mod tests {
             preview_chain_reading("root", &[create, unsaved_alter], &["items".to_string()]);
         let unsaved_names: Vec<&str> = unsaved.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(unsaved_names, ["items", "alter_items_unsaved"]);
+    }
+
+    #[test]
+    fn folder_table_reopen_tracks_manage_ddl_produced_table_and_skips_non_producing_ddl() {
+        let dir = std::env::temp_dir().join(format!(
+            "bf-folder-ddl-reopen-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).expect("create models dir");
+        let data = dir.join("orders.csv");
+        std::fs::write(&data, "id,amount\n1,10\n").expect("write data");
+        std::fs::write(
+            dir.join("models/orders.sql"),
+            "CREATE OR REPLACE TABLE \"orders\" AS SELECT * FROM read_csv('orders.csv');\n",
+        )
+        .expect("write root sql");
+        std::fs::write(
+            dir.join("models/orders_ddl_rename.sql"),
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"alter_table\",\"target\":\"orders\",\"alter_action\":\"rename_table\",\"new_name\":\"orders_v2\"}}\nALTER TABLE \"orders\" RENAME TO \"orders_v2\";\n",
+        )
+        .expect("write rename ddl");
+        std::fs::write(
+            dir.join("models/orders_ddl_index.sql"),
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"create_index\",\"target\":\"orders_v2\",\"index_name\":\"idx_id\",\"columns\":[\"id\"]}}\nCREATE INDEX \"idx_id\" ON \"orders_v2\" (\"id\");\n",
+        )
+        .expect("write index ddl");
+        std::fs::write(
+            dir.join("models/orders_filtered.sql"),
+            "-- generated: filter-rows on orders_v2\n-- operation: {\"arguments\":{\"where\":\"amount > 5\"},\"on\":\"orders_v2\",\"operation\":\"filter-rows\"}\nCREATE OR REPLACE TABLE \"orders_filtered\" AS\nSELECT *\nFROM orders_v2\nWHERE amount > 5;\n",
+        )
+        .expect("write downstream filter");
+        std::fs::write(
+            dir.join("models/bogus_after_index.sql"),
+            "-- generated: filter-rows on orders_ddl_index\n-- operation: {\"arguments\":{\"where\":\"amount > 5\"},\"on\":\"orders_ddl_index\",\"operation\":\"filter-rows\"}\nCREATE OR REPLACE TABLE \"bogus_after_index\" AS\nSELECT *\nFROM orders_ddl_index\nWHERE amount > 5;\n",
+        )
+        .expect("write bogus step reading index step name");
+
+        let manifest = r#"
+version: 1
+name: orders_proto
+steps:
+  - name: orders
+    sql: models/orders.sql
+  - name: orders_ddl_rename
+    sql: models/orders_ddl_rename.sql
+  - name: orders_ddl_index
+    sql: models/orders_ddl_index.sql
+  - name: orders_filtered
+    sql: models/orders_filtered.sql
+  - name: bogus_after_index
+    sql: models/bogus_after_index.sql
+"#;
+        let source = crate::one_step::OneStepProtocol::of(
+            &data,
+            &[],
+            &crate::dashboard::Dashboard::of(&data, &[]),
+        );
+        let made_with: std::collections::HashSet<String> =
+            ["orders".to_string()].into_iter().collect();
+        let proto = generated_protocol_of_folder_table(manifest, &dir, &source, &made_with)
+            .expect("folder table protocol parses");
+        let names: Vec<&str> = proto.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["orders_ddl_rename", "orders_ddl_index", "orders_filtered"],
+            "downstream step reading renamed table is kept while bogus step reading non-producing index step name is excluded"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

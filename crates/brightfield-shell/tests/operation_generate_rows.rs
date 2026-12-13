@@ -158,3 +158,47 @@ fn generate_rows_started_from_graph_switches_to_grid_and_stays_open() {
     );
     assert_eq!(win.grid_columns(), vec!["value"]);
 }
+
+#[test]
+fn generate_rows_started_from_chart_switches_to_grid_and_previews() {
+    use brightfield_shell::operation_ui::{self, Start};
+    use brightfield_shell::protocol::NodeView;
+    use brightfield_shell::window::CanvasHolds;
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    win.palette("show-chart");
+    win.settle();
+    if win.app.split_partner().is_some() {
+        win.palette("split-canvas");
+        win.settle();
+    }
+    assert!(
+        win.app.split_partner().is_none(),
+        "split should be closed so the chart holds the canvas alone"
+    );
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "dashboard chart should hold canvas before starting form: {:?}",
+        win.app.canvas_holds()
+    );
+
+    let spec = operation_ui::spec("generate-rows").expect("generate-rows is built");
+    until_making(&mut win, |win| {
+        win.app
+            .start_operation_spec(&win.ctx, spec, Start::Cell, None);
+        win.settle();
+    });
+    win.settle_reads();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "starting generate-rows from a chart switches canvas to the grid: {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(win.making().is_some(), "{:?}", win.said());
+    assert_eq!(win.grid_columns(), vec!["value"]);
+}

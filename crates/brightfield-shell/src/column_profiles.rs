@@ -120,10 +120,58 @@ pub(crate) fn op_file_stamp(
     }
 }
 
-/// Metadata stamp for a `list-files` local path or glob, folding the base
-/// directory's metadata and its entries' names, sizes, and modification times
-/// so adding, removing, or editing a matched file invalidates preview caches.
-fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+const LIST_FILES_STAMP_TTL: std::time::Duration = std::time::Duration::from_millis(500);
+const LIST_FILES_STAMP_CACHE_CAP: usize = 64;
+
+fn list_files_stamp_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(test)]
+fn clear_list_files_stamp_cache() {
+    if let Ok(mut guard) = list_files_stamp_cache().lock() {
+        guard.clear();
+    }
+}
+
+/// Metadata stamp for a `list-files` local path or glob, memoised with a short
+/// TTL ([`LIST_FILES_STAMP_TTL`]) so per-frame UI checks avoid repeated
+/// directory walks while external edits still invalidate preview caches promptly.
+fn list_files_stamp(pattern: &std::path::Path) -> FileStamp {
+    let now = std::time::Instant::now();
+    if let Ok(guard) = list_files_stamp_cache().lock() {
+        if let Some((at, stamp)) = guard.get(pattern) {
+            if now.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL {
+                return *stamp;
+            }
+        }
+    }
+    let stamp = list_files_stamp_uncached(pattern);
+    if let Ok(mut guard) = list_files_stamp_cache().lock() {
+        if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
+            guard.retain(|_, (at, _)| now.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL);
+            if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
+                guard.clear();
+            }
+        }
+        guard.insert(pattern.to_path_buf(), (now, stamp));
+    }
+    stamp
+}
+
+/// Uncached directory walk backing [`list_files_stamp`], sorting each
+/// directory's entries before truncation so the digest is independent of
+/// filesystem iteration order.
+fn list_files_stamp_uncached(pattern: &std::path::Path) -> FileStamp {
     let raw = pattern.to_string_lossy();
     let has_glob = raw.contains(['*', '?', '[']);
     if !has_glob {
@@ -167,14 +215,20 @@ fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::Syst
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for item in rd.flatten() {
+        let mut children: Vec<(std::path::PathBuf, std::fs::Metadata)> = rd
+            .flatten()
+            .filter_map(|item| {
+                let path = item.path();
+                let meta = item.metadata().ok()?;
+                Some((path, meta))
+            })
+            .collect();
+        children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+        for (path, meta) in children {
             if entries.len() >= MAX_ENTRIES {
                 break;
             }
-            let path = item.path();
-            let Ok(meta) = item.metadata() else {
-                continue;
-            };
             let mtime = meta.modified().ok();
             if let Some(t) = mtime {
                 if max_mtime.is_none_or(|cur| t > cur) {
@@ -186,11 +240,13 @@ fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::Syst
                 .map_or(0, |d| d.as_nanos());
             entries.push((path.to_string_lossy().into_owned(), meta.len(), nanos));
             if depth < max_depth && meta.is_dir() {
-                stack.push((path, depth + 1));
+                subdirs.push(path);
             }
         }
+        for sub in subdirs.into_iter().rev() {
+            stack.push((sub, depth + 1));
+        }
     }
-    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mix = |h: &mut u64, bytes: &[u8]| {
         for &b in bytes {
@@ -685,9 +741,13 @@ mod tests {
             path: dir.join("*.txt"),
             model: String::new(),
         };
+        clear_list_files_stamp_cache();
         let l1 = op_file_stamp(&list);
         assert_eq!(l1, op_file_stamp(&list), "unchanged folder is a cache hit");
         std::fs::write(dir.join("b.txt"), "hello").expect("add second file");
+        // Within TTL, the memoised stamp avoids a synchronous directory walk.
+        assert_eq!(l1, op_file_stamp(&list), "TTL cache avoids per-frame walk");
+        clear_list_files_stamp_cache();
         let l2 = op_file_stamp(&list);
         assert_ne!(l1, l2, "adding a file invalidates list-files stamp");
 
@@ -701,9 +761,11 @@ mod tests {
             path: dir.join("*").join("*.txt"),
             model: String::new(),
         };
+        clear_list_files_stamp_cache();
         let m1 = op_file_stamp(&multi);
         assert_eq!(m1, op_file_stamp(&multi), "unchanged nested glob hits");
         std::fs::write(&nested, "v2-longer").expect("edit nested file");
+        clear_list_files_stamp_cache();
         let m2 = op_file_stamp(&multi);
         assert_ne!(
             m1, m2,
