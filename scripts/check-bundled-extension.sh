@@ -36,11 +36,12 @@
 #   stamped, and the failure surfaces at runtime as an extension that simply
 #   is not there.
 #
-#   C_STRUCT. That is DuckDB's stable C API, and it is the only reason one
-#   extension artifact survives a DuckDB patch bump at all. An extension built
-#   against the unstable API is pinned to one exact DuckDB release; bundling
-#   one into an application whose own DuckDB moves independently produces a
-#   package that breaks on the next dependency bump, silently, for everyone.
+#   C_STRUCT or C_STRUCT_UNSTABLE. C_STRUCT is DuckDB's stable C API, where the
+#   stamped DuckDB version is a floor. C_STRUCT_UNSTABLE is DuckDB's unstable
+#   v2 C API (used by FineType v0.6.69+ for function metadata and built-in
+#   system-catalog table macros), which loads only on the exact DuckDB release
+#   it was built for; `semantic::check_abi` enforces exact version equality for
+#   C_STRUCT_UNSTABLE at load time. Other ABIs (such as CPP) remain refused.
 #
 #   The platform. Cross-packaging is the failure mode: a packaging run on an
 #   arm64 machine that produces the x86_64 artifact with an arm64 extension in
@@ -213,12 +214,14 @@ magic=$(field 224)
 an unstamped shared library will not LOAD"
 
 abi=$(field 96)
-[ "$abi" = "C_STRUCT" ] || fail "${STAMPED} declares ABI '${abi}', not C_STRUCT — only DuckDB's \
-stable C API survives a DuckDB version bump"
+case "$abi" in
+  C_STRUCT|C_STRUCT_UNSTABLE) ;;
+  *) fail "${STAMPED} declares ABI '${abi}', not C_STRUCT or C_STRUCT_UNSTABLE — only DuckDB's C API ABIs are accepted" ;;
+esac
 
 platform=$(field 192)
 version=$(field 128)
-duckdb_floor=$(field 160)
+duckdb_version=$(field 160)
 
 # The split library, signed on its own. Strict, because notarisation reads it
 # strictly: a signature that verifies only leniently is one Apple refuses.
@@ -266,4 +269,9 @@ packaging/finetype-pin.env declares '${WANT_VERSION}' — this bundle is not the
 this repository says it stages"
 fi
 
-echo "check-bundled-extension: finetype ${version}, ${abi}, ${platform}, DuckDB floor ${duckdb_floor}, ${layout_note}, no symlinks, ${manifest_note}."
+if [ "$abi" = "C_STRUCT_UNSTABLE" ]; then
+  duckdb_label="DuckDB ${duckdb_version} (exact)"
+else
+  duckdb_label="DuckDB floor ${duckdb_version}"
+fi
+echo "check-bundled-extension: finetype ${version}, ${abi}, ${platform}, ${duckdb_label}, ${layout_note}, no symlinks, ${manifest_note}."

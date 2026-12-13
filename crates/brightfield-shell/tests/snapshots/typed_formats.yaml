@@ -13,7 +13,7 @@ data:
   opened_rows:
     file: '<folder>/typed_formats.csv'
   opened: |-
-    SELECT * REPLACE (TRY(CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(CASE WHEN CAST("revenue" AS VARCHAR) LIKE '(%' THEN '-' || REPLACE(REPLACE(CAST("revenue" AS VARCHAR), '(', ''), ')', '') ELSE CAST("revenue" AS VARCHAR) END, '^[^0-9\-]+', ''), '[^0-9\.\-]', '', 'g'), ',', '', 'g'), '\s+', '', 'g') AS DECIMAL(18,2))) AS "revenue", TRY(CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(CASE WHEN CAST("price_usd" AS VARCHAR) LIKE '(%' THEN '-' || REPLACE(REPLACE(CAST("price_usd" AS VARCHAR), '(', ''), ')', '') ELSE CAST("price_usd" AS VARCHAR) END, '^[^0-9\-]+', ''), '[^0-9\.\-]', '', 'g'), ',', '', 'g'), '\s+', '', 'g') AS DECIMAL(18,2))) AS "price_usd", TRY(CAST(REGEXP_EXTRACT(CAST("share" AS VARCHAR), '^%?(-?[0-9]+(\.[0-9]+)?)', 1) || 'e-2' AS DOUBLE)) AS "share"), "revenue" AS "__raw__revenue", "price_usd" AS "__raw__price_usd", "share" AS "__raw__share" FROM "opened_rows"
+    SELECT * REPLACE (TRY(CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(CASE WHEN CAST("revenue" AS VARCHAR) LIKE '(%' THEN '-' || REPLACE(REPLACE(CAST("revenue" AS VARCHAR), '(', ''), ')', '') ELSE CAST("revenue" AS VARCHAR) END, '^[^0-9\-]+', ''), '[^0-9\.\-]', '', 'g'), ',', '', 'g'), '\s+', '', 'g') AS DECIMAL(18,2))) AS "revenue", TRY(CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(CASE WHEN CAST("price_usd" AS VARCHAR) LIKE '(%' THEN '-' || REPLACE(REPLACE(CAST("price_usd" AS VARCHAR), '(', ''), ')', '') ELSE CAST("price_usd" AS VARCHAR) END, '^[^0-9\-]+', ''), '[^0-9\.\-]', '', 'g'), ',', '', 'g'), '\s+', '', 'g') AS DECIMAL(18,2))) AS "price_usd", TRY(CAST(REGEXP_EXTRACT(CAST("share" AS VARCHAR), '^%?(-?[0-9]+(\.[0-9]+)?)', 1) || 'e-2' AS DOUBLE)) AS "share", TRY(CAST(REGEXP_REPLACE(CAST("yield" AS VARCHAR), '%$', '') AS DECIMAL(10,4)) / 100) AS "yield"), "revenue" AS "__raw__revenue", "price_usd" AS "__raw__price_usd", "share" AS "__raw__share", "yield" AS "__raw__yield" FROM "opened_rows"
 hconcat:
   - vconcat:
     # revenue: finance.currency.amount is a measure → binned-histogram; finance.currency.amount chose its format, and its scale (bn)
@@ -79,22 +79,24 @@ hconcat:
       xTickFormat: ".0%"
       xGrid: true
       yGrid: true
-    # yield: finance.rate.yield is a measure → ranked-category-bars
+    # yield: finance.rate.yield is a measure → binned-histogram; finance.rate.yield chose its format
     - plot:
-      - mark: barX
+      - mark: rectY
         data: { from: "opened" }
-        x: { count: }
-        y: "yield"
-        sort: { y: -x, limit: 10 }
-        label: count
-      - select: toggleY
+        x: { bin: "yield" }
+        y: { count: }
+        fill: "#b7b3ae"
+      - mark: rectY
+        data: { from: "opened", filterBy: $sel }
+        x: { bin: "yield" }
+        y: { count: }
+      - select: intervalX
         as: $sel
-      - select: highlight
-        by: $sel
-      yLabel: "yield"
+      xDomain: Fixed
+      xLabel: "yield (%)"
       width: 380
       height: 100
-      marginLeft: 90
+      xTickFormat: ".1%"
       xGrid: true
       yGrid: true
     # year: datetime.component.year is a category → counts-over-time; datetime.component.year chose its format

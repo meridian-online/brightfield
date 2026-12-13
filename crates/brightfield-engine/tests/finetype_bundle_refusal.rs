@@ -352,7 +352,7 @@ fn an_unstamped_extension_is_refused_by_the_abi_check() {
 ///
 /// This is the failure the canary exists for and it is invisible without one:
 /// with no model reachable the classifier panics inside its own
-/// `catch_unwind`, `ft_profile` returns `unknown` at confidence 0, and the SQL
+/// `catch_unwind`, `finetype_profile` returns `unknown` at confidence 0, and the SQL
 /// surface is byte-for-byte what an honest "I have nothing to say about this
 /// column" looks like. Every column in the application would quietly go
 /// unlabelled and nothing would be wrong anywhere a reader could look.

@@ -179,7 +179,10 @@ printf 'tiny' > "$TMP/short/finetype.duckdb_extension"
 expect_fail "a file shorter than the trailer" "shorter than the metadata trailer" "$TMP/short"
 
 make_bundle "$TMP/cpp" osx_arm64 CPP
-expect_fail "an unstable-C-API build" "not C_STRUCT" "$TMP/cpp"
+expect_fail "a C++ ABI build" "not C_STRUCT or C_STRUCT_UNSTABLE" "$TMP/cpp"
+
+make_bundle "$TMP/unstable" osx_arm64 C_STRUCT_UNSTABLE 0.6.69
+expect_pass "an unstable-C-API (v2) build" "$TMP/unstable" osx_arm64 v0.6.69
 
 make_bundle "$TMP/wrongarch" linux_amd64
 expect_fail "an extension for another platform" "built for 'linux_amd64'" \
@@ -193,8 +196,8 @@ echo "== a bundle that ships the extension split in two"
 # where the check reads it; scripts/split-extension.sh cuts a real extension at
 # the end of __LINKEDIT instead, and the trailer it leaves is longer.
 make_split_bundle() {
-  local dir="$1" ext
-  make_bundle "$dir"
+  local dir="$1" platform="${2:-osx_arm64}" abi="${3:-C_STRUCT}" ext_version="${4:-0.6.56}" ext
+  make_bundle "$dir" "$platform" "$abi" "$ext_version"
   ext="$dir/finetype.duckdb_extension"
   head -c "$(($(wc -c < "$ext") - 512))" "$ext" > "$dir/finetype.dylib"
   tail -c 512 "$ext" > "$dir/finetype.duckdb_extension.trailer"
@@ -218,6 +221,9 @@ done
 if command -v codesign >/dev/null 2>&1; then
   make_split_bundle "$TMP/split"
   expect_pass "a split bundle whose library verifies" "$TMP/split" osx_arm64 0.6.56
+
+  make_split_bundle "$TMP/split-unstable" osx_arm64 C_STRUCT_UNSTABLE 0.6.69
+  expect_pass "a split unstable-C-API bundle whose library verifies" "$TMP/split-unstable" osx_arm64 v0.6.69
 
   make_split_bundle "$TMP/split-tampered"
   printf 'x' >> "$TMP/split-tampered/finetype.dylib"

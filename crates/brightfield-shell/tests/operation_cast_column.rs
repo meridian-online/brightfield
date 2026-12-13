@@ -18,7 +18,7 @@ use operations::OpWindow;
 
 const SAMPLE: &str = "california_housing_sample.csv";
 const WITH_NULLS: &str = "with_nulls.csv";
-const DECIMAL: &str = "representation.numeric.decimal_number";
+const SCIENTIFIC: &str = "representation.numeric.scientific_notation";
 
 /// A copy of `fixture` whose record nominates each of `labels` for its
 /// column, opened.
@@ -45,10 +45,10 @@ fn labelled(fixture: &str, labels: &[(&str, &str)]) -> OpWindow {
     })
 }
 
-/// The housing sample with `house_age`, stored as `BIGINT`, labelled a
-/// decimal number, which FineType reads as `DOUBLE`.
+/// The housing sample with `house_age`, stored as `BIGINT`, labelled in
+/// scientific notation, which FineType reads as `DOUBLE` through a plain cast.
 fn house_age_as_decimal() -> OpWindow {
-    labelled(SAMPLE, &[("house_age", DECIMAL)])
+    labelled(SAMPLE, &[("house_age", SCIENTIFIC)])
 }
 
 /// Run `start` until arc's description has come and it begins a draft.
@@ -164,7 +164,7 @@ fn cast_column_starts_from_a_cell_and_the_menu_with_the_same_defaults() {
 fn cast_column_on_a_column_fine_type_agrees_with_opens_empty() {
     // `median_income` is stored as `DOUBLE`, and FineType reads its label as
     // `DOUBLE` too, so the field opens with no type in it.
-    let mut win = labelled(SAMPLE, &[("median_income", DECIMAL)]);
+    let mut win = labelled(SAMPLE, &[("median_income", SCIENTIFIC)]);
     cast_from_header(&mut win, "median_income");
     let draft = win.making().expect("the cast is being made");
     assert_eq!(draft.value("type"), Some(""));

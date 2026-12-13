@@ -10,10 +10,11 @@
 #      arc compares with its table of known DuckDB release commits;
 #   2. the seven built-in extensions are loaded and statically linked, read
 #      from `duckdb_extensions()`, in the shell and so in the library it loads,
-#      and a database opened read-only is read, which a FineType that panics
-#      when its macros are refused would abort; FineType's two table macros
-#      answer on a database opened read-write and on one opened read-only, and
-#      the database holds neither afterwards;
+#      and a database opened read-only is read, with FineType registering its
+#      table macros in DuckDB's system catalog under the v2 C API;
+#      `finetype_validate` answers and `finetype_profile` binds on databases
+#      opened read-write and read-only, and the database holds no FineType
+#      table macros afterwards;
 #   3. no `.duckdb_extension` file is anywhere in the output, and nothing is
 #      written to an empty extension directory and HOME while the shell runs;
 #   4. with the network available, the shell installs nothing and loads no
@@ -87,48 +88,47 @@ done
 probe=$(duck -c "SELECT
   (SELECT count(*) > 0 FROM sql_auto_complete('SELE')),
   ST_AsText(ST_Point(1, 2)),
-  ft_version() IS NOT NULL;" 2>&1) || true
+  finetype_version() IS NOT NULL;" 2>&1) || true
 if [ "$probe" = "true|POINT (1 2)|true" ]; then
   pass "autocomplete, spatial and FineType answer in the shell"
 else
   fail "a built-in extension's function did not answer: ${probe}"
 fi
 # A database opened read-only still opens. FineType is compiled in, so its
-# entry point runs on every open, and it registers two table macros with a
-# CREATE that a read-only database refuses. A FineType that panics on that
-# refusal aborts the shell here (exit 134), as it would abort arc, which opens
-# a run's database read-only to measure its tables.
+# entry point runs on every open. Under DuckDB's v2 C API, FineType registers
+# its table macros in the system catalog rather than writing to the database
+# being opened, so a read-only open succeeds and FineType answers there.
 duck "${SCRATCH}/read-only.duckdb" -c "CREATE TABLE t AS SELECT 42 AS answer;" > /dev/null 2>&1 || true
 status=0
-read_only=$(duck -readonly "${SCRATCH}/read-only.duckdb" -c "SELECT answer, ft_version() IS NOT NULL FROM t;" 2>&1) || status=$?
+read_only=$(duck -readonly "${SCRATCH}/read-only.duckdb" -c "SELECT answer, finetype_version() IS NOT NULL FROM t;" 2>&1) || status=$?
 if [ "$status" = 0 ] && [ "$read_only" = "42|true" ]; then
   pass "a database opened read-only is read, and FineType answers there"
 else
   fail "a database opened read-only: exit ${status}, output: ${read_only}"
 fi
-# FineType's two table macros answer however the database was opened, and are
-# written into none. The entry point registers them in DuckDB's system catalog;
-# a FineType left to CREATE them itself would write both into the read-write
-# database here and have neither in a database it could not write. The
-# read-only database is one the macros were never stored in, since the shell
-# above created it. ft_validate is run. ft_profile is only planned, with
-# EXPLAIN, which binds the macro and its SQL without running it: run, it would
-# fetch FineType's model over the network into HOME.
-MACRO_CALLS="SELECT count(*) FROM ft_validate('t', '{\"properties\": {\"answer\": {\"type\": \"integer\"}}}'); EXPLAIN FROM ft_profile('t');"
-STORED_MACROS="SELECT count(*) FROM duckdb_functions() WHERE function_name IN ('ft_validate', 'ft_profile') AND function_type = 'table_macro' AND (NOT internal OR database_name = current_database());"
+# FineType's table macros answer however the database was opened, and are
+# written into none. Under the v2 C API, FineType registers them in DuckDB's
+# system catalog directly; a regression that fell back to CREATE MACRO would
+# write them into the read-write database here and lack them on a read-only
+# database. The read-only database is one the macros were never stored in,
+# since the shell above created it. finetype_validate is run. finetype_profile
+# is only planned, with EXPLAIN, which binds the macro and its SQL without
+# running it: run, it would fetch FineType's model over the network into HOME.
+MACRO_CALLS="SELECT count(*) FROM finetype_validate('t', '{\"properties\": {\"answer\": {\"type\": \"integer\"}}}'); EXPLAIN FROM finetype_profile('t');"
+STORED_MACROS="SELECT count(*) FROM duckdb_functions() WHERE (function_name LIKE 'finetype_%' OR function_name LIKE 'ft_%') AND function_type = 'table_macro' AND (NOT internal OR database_name = current_database());"
 for mode in read-write read-only; do
   flag=(); [ "$mode" = read-only ] && flag=(-readonly)
   status=0
   answered=$(duck ${flag[@]+"${flag[@]}"} "${SCRATCH}/read-only.duckdb" -c "$MACRO_CALLS" 2>&1) || status=$?
   if [ "$status" = 0 ] && [ "$(printf '%s\n' "$answered" | head -1)" = "1" ]; then
-    pass "ft_validate answers and ft_profile binds, as table macros, on a database opened ${mode}"
+    pass "finetype_validate answers and finetype_profile binds, as table macros, on a database opened ${mode}"
   else
     fail "FineType's table macros on a database opened ${mode}: exit ${status}, output: $(printf '%s' "$answered" | head -5)"
   fi
 done
 stored=$(duck -readonly "${SCRATCH}/read-only.duckdb" -c "$STORED_MACROS" 2>&1) || true
 if [ "$stored" = "0" ]; then
-  pass "the database holds neither macro after being opened read-write"
+  pass "the database holds no FineType table macros after being opened read-write"
 else
   fail "the database holds FineType's table macros, or the query failed: ${stored}"
 fi

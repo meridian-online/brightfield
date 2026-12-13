@@ -31,9 +31,8 @@ use crate::pipeline::LiveDashboard;
 ///
 /// A column is a candidate when its label is trusted (its values do not contradict it), FineType's
 /// own projection casts it ([`cast_expr_over_text`], which passes through a label FineType types as
-/// VARCHAR, as it does twelve currency and rate labels whose transforms return numbers) to a type a
-/// format is chosen for ([`is_formatted_type`]), and DuckDB stored it as neither a number nor the
-/// type the label casts to.
+/// VARCHAR) to a type a format is chosen for ([`is_formatted_type`]), and DuckDB stored it as
+/// neither a number nor the type the label casts to.
 ///
 /// A label cast to any other type (JSON, UUID, INTERVAL, the coordinates struct) is read as it is
 /// (`a_label_no_format_needs_is_read_as_it_is`). No format reads it, and its cast may not even

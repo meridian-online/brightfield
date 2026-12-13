@@ -288,11 +288,11 @@ fn a_built_in_finetype_bundle_loads_no_file() {
 
     let conn = duckdb::Connection::open_in_memory().unwrap();
     let has_finetype = conn
-        .query_row("SELECT ft_version()", [], |r| r.get::<_, String>(0))
+        .query_row("SELECT finetype_version()", [], |r| r.get::<_, String>(0))
         .is_ok();
     match spec.open_for(&conn, Extensions::BuiltIn) {
         Err(e) if !has_finetype => assert!(
-            e.contains("ft_version()") && e.contains("no FineType compiled in"),
+            e.contains("finetype_version()") && e.contains("no FineType compiled in"),
             "the built-in open failed somewhere other than asking for FineType: {e}"
         ),
         // With FineType compiled in, the fake model fails the canary instead.
@@ -336,7 +336,7 @@ fn open_built_in(dir: &Path) -> String {
 /// **A built-in open refuses a bundle by its files before it asks DuckDB for
 /// FineType**: a catalogue that does not describe the model, a file the
 /// manifest contradicts, a manifest naming only the extension file, and a
-/// missing model. Each is refused naming its cause and not `ft_version()`; the
+/// missing model. Each is refused naming its cause and not `finetype_version()`; the
 /// same bundle put right gets past that check. A manifest entry for the
 /// extension file, which a built-in open neither needs nor reads, is passed
 /// over, so a manifest that names nothing else verifies nothing. A session whose bundle is refused still loads,
@@ -352,7 +352,7 @@ fn a_built_in_open_refuses_a_bad_bundle_before_asking_for_finetype() {
     );
     let e = open_built_in(&dir);
     assert!(
-        e.contains("different FineType versions") && !e.contains("ft_version()"),
+        e.contains("different FineType versions") && !e.contains("finetype_version()"),
         "{e}"
     );
     fake_bundle(&dir, agreed);
@@ -368,7 +368,7 @@ fn a_built_in_open_refuses_a_bad_bundle_before_asking_for_finetype() {
     assert!(
         e.contains("not the file that was packaged")
             && e.contains(semantic::SCHEMA_CATALOGUE)
-            && !e.contains("ft_version()"),
+            && !e.contains("finetype_version()"),
         "{e}"
     );
     std::fs::write(
@@ -378,7 +378,7 @@ fn a_built_in_open_refuses_a_bad_bundle_before_asking_for_finetype() {
     .unwrap();
     let e = open_built_in(&dir);
     assert!(
-        e.contains("names no files, so it verified nothing") && !e.contains("ft_version()"),
+        e.contains("names no files, so it verified nothing") && !e.contains("finetype_version()"),
         "a manifest naming only the extension verifies nothing in a built-in open: {e}"
     );
     let catalogue_hash: String = duckdb::Connection::open_in_memory()
@@ -411,7 +411,7 @@ fn a_built_in_open_refuses_a_bad_bundle_before_asking_for_finetype() {
     std::fs::remove_file(dir.join(semantic::MODEL_DIR).join("model.safetensors")).unwrap();
     let e = open_built_in(&dir);
     assert!(
-        e.contains("no model.safetensors") && !e.contains("ft_version()"),
+        e.contains("no model.safetensors") && !e.contains("finetype_version()"),
         "{e}"
     );
 

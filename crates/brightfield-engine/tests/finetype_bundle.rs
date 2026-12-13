@@ -231,9 +231,10 @@ fn the_bundled_extension_and_the_bundled_duckdb_agree() {
     };
     let bytes = std::fs::read(dir.join(semantic::EXTENSION_FILE)).expect("read the extension");
     let stamp: ExtensionStamp = semantic::read_stamp(&bytes).expect("a stamped extension");
-    assert_eq!(
-        stamp.abi_type, "C_STRUCT",
-        "only the stable C API survives a DuckDB bump"
+    assert!(
+        matches!(stamp.abi_type.as_str(), "C_STRUCT" | "C_STRUCT_UNSTABLE"),
+        "expected C_STRUCT or C_STRUCT_UNSTABLE, got {:?}",
+        stamp.abi_type
     );
 
     let session = session_with(&dir);

@@ -5,7 +5,7 @@
 // FineType's own. BRIGHTFIELD_FINETYPE_VERSION is FineType's release tag.
 #include "duckdb_static_extension.h"
 
-int brightfield_finetype_static_init(void *info, void *access);
+void brightfield_finetype_static_init(void *input);
 
 int32_t duckdb_extension_finetype_describe(duckdb_extension_descriptor *descriptor) {
 	if (descriptor->version < 1) {
@@ -15,9 +15,9 @@ int32_t duckdb_extension_finetype_describe(duckdb_extension_descriptor *descript
 	descriptor->version = 1;
 	descriptor->name = "finetype";
 	descriptor->extension_version = BRIGHTFIELD_FINETYPE_VERSION;
-	// The C API version FineType's entry point asks for (MIN_DUCKDB_VERSION in
-	// crates/finetype-duckdb/src/lib.rs of meridian-online/finetype).
-	descriptor->api_version = "v1.2.0";
-	descriptor->entry_capi_v1 = (void (*)(void))brightfield_finetype_static_init;
+	// The DuckDB release FineType's v2 C API bindings target (API_VERSION in
+	// crates/finetype-duckdb-sys/src/lib.rs of meridian-online/finetype).
+	descriptor->api_version = "v2.0.1";
+	descriptor->entry_capi_v2 = (void (*)(void))brightfield_finetype_static_init;
 	return 0;
 }

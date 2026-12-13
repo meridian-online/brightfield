@@ -833,16 +833,19 @@ fn the_window_raises_fitting_operations_for_the_cursors_column() {
     assert_eq!(shape_verbs_in(&pattern_rows), no_cursor_shape);
 
     // california_housing_sample.csv: house_age is BIGINT, median_income is DOUBLE.
-    // Labelling both as decimal_number (DOUBLE) raises cast-column on house_age
-    // and leaves median_income unchanged.
+    // Labelling both as scientific_notation (a plain DOUBLE cast) raises cast-column
+    // on house_age and leaves median_income unchanged.
     let cast_dir = TempDir::new("window-cast");
     let mut cast_win = Window::over_csv(
         &cast_dir,
         "california_housing_sample.csv",
         include_bytes!("data/california_housing_sample.csv"),
         &[
-            ("house_age", "representation.numeric.decimal_number"),
-            ("median_income", "representation.numeric.decimal_number"),
+            ("house_age", "representation.numeric.scientific_notation"),
+            (
+                "median_income",
+                "representation.numeric.scientific_notation",
+            ),
         ],
     );
     cast_win.show_grid();
