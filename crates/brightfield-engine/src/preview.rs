@@ -158,7 +158,7 @@ pub enum PreviewOp {
         model: String,
     },
     /// A `list-files` step over a local path or glob: its checked local path or
-    /// glob is pinned in [`validate_local_file_model`] before its arc-generated
+    /// glob is pinned by `validate_local_file_model` before its arc-generated
     /// `read_blob` model runs ahead of shutting external access.
     ListFiles {
         /// The resolved local path or glob checked as local before execution.
