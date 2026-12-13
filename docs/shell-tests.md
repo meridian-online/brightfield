@@ -95,7 +95,7 @@ So a new baseline is for a surface or a look. Its test asserts the facts first a
 
 ### The audit
 
-In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright. Of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken. The other 7 were kept, for the reason the table gives.
+In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table.
 
 Things the audit saw and left alone:
 
