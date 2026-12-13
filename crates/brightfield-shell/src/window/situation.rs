@@ -22,7 +22,8 @@ pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype i
 const FORMAT_NEEDS_SAVED_EDITS: &str =
     "Save or undo the window's unsaved edits, then choose the column's format.";
 
-/// What a toast says when a format is chosen while an open is fetching or the window is closing.
+/// What a toast says when a format is chosen while an open is fetching, reading on a worker or
+/// waiting on the close question, or while the window is closing.
 const FORMAT_NEEDS_A_SETTLED_WINDOW: &str =
     "The column's format can be chosen once the window has finished what it is doing.";
 
@@ -541,11 +542,11 @@ impl MeridianApp {
     /// its tiles, the grid and the tooltip are drawn from the record as it now stands, with the
     /// column still selected.
     ///
-    /// Nothing is written when the file cannot be opened again at once: while the window holds
-    /// edits no file holds, the dashboard's, the YAML editor's or the model pane's (opening the
-    /// file again would ask to drop them), while an open is
-    /// fetching, or while the window is closing. A toast says why, so the record never prefers a
-    /// format the window is not drawing.
+    /// Nothing is written when the file cannot be opened again at once: while an open is fetching,
+    /// reading on a worker or waiting on the close question, while the window is closing, or while
+    /// the window holds edits no file holds, the dashboard's, the YAML editor's or the model
+    /// pane's (opening the file again would ask to drop them). A toast says why, so the record
+    /// never prefers a format the window is not drawing.
     pub(super) fn take_inspector_format(&mut self, ctx: &egui::Context) {
         let Some((column, kind, format)) = self.charts.inspector_format.take_chosen() else {
             return;
@@ -554,10 +555,15 @@ impl MeridianApp {
             return;
         };
         ctx.request_repaint();
-        let refusal = if self.has_unsaved_work() {
-            Some(FORMAT_NEEDS_SAVED_EDITS)
-        } else if self.fetching.is_some() || self.closing || self.close_after_runs {
+        let refusal = if self.fetching.is_some()
+            || self.opening.is_some()
+            || self.landed.is_some()
+            || self.closing
+            || self.close_after_runs
+        {
             Some(FORMAT_NEEDS_A_SETTLED_WINDOW)
+        } else if self.has_unsaved_work() {
+            Some(FORMAT_NEEDS_SAVED_EDITS)
         } else {
             None
         };

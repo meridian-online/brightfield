@@ -321,3 +321,172 @@ fn a_lone_files_inspector_stays_open_once_a_format_is_chosen() {
     );
     assert_eq!(income_shown(&win).cell_format.as_deref(), Some(",.2f"));
 }
+
+/// A trusted saved Protocol over `site_readings_sample.csv` in a temp folder of its own, ready to
+/// open on a worker.
+fn saved_site_readings_protocol() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix("bf-format-other-")
+        .tempdir()
+        .expect("a temp folder for the other Protocol");
+    let csv = dir.path().join("site_readings_sample.csv");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/site_readings_sample.csv"),
+        &csv,
+    )
+    .expect("the fixture copies");
+    let opened = brightfield_shell::data_file::open(&csv.to_string_lossy())
+        .expect("the second fixture opens");
+    opened
+        .protocol
+        .save_to(dir.path())
+        .expect("the second Protocol saves");
+    brightfield_shell::trust::Store::current()
+        .trust(dir.path())
+        .expect("the second Protocol is trusted");
+    dir
+}
+
+/// Drive `win` until `done` holds, or fail saying `what`.
+fn step_until(win: &mut OpWindow, what: &str, done: impl Fn(&OpWindow) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done(win) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}; banners: {}",
+            win.banners()
+        );
+        win.run(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// **Choosing a column format while another Protocol is opening on a worker is refused and keeps
+/// that open**: the inspector stays clickable while the worker reads, and taking a format there
+/// must neither write the record nor drop the in-flight open.
+#[test]
+fn a_format_chosen_while_a_protocol_opens_on_a_worker_is_refused_and_keeps_the_open() {
+    let mut win = with_income();
+    let other = saved_site_readings_protocol();
+    let copy = grid_copy(&win);
+    let before = income_shown(&win);
+
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            other.path().join("arcform.yaml"),
+        ));
+    step_until(&mut win, "the second Protocol is read on its worker", |w| {
+        w.app.worker_open_read()
+    });
+    assert!(
+        win.app.opening_protocol().is_some(),
+        "the second Protocol is still opening on its worker"
+    );
+
+    let toasts = win.app.toasts().len();
+    let current = row_in_use(&win);
+    win.click_text(&current.words);
+    win.click_text(&row(&win, Some(",.2f")).words);
+
+    assert!(
+        win.app.opening_protocol().is_some(),
+        "choosing a format did not drop the Protocol opening on a worker"
+    );
+    assert!(
+        win.app.toasts().len() > toasts,
+        "a warning toast said why the format was not taken"
+    );
+    assert!(
+        win.texts
+            .iter()
+            .any(|t| t.contains("once the window has finished what it is doing")),
+        "the settled-window notice was drawn: {:?}",
+        win.texts
+    );
+    assert_eq!(
+        brightfield_shell::data_file::preference_of(&copy, INCOME).number_format,
+        None,
+        "nothing was written to the record"
+    );
+    assert_eq!(income_shown(&win), before);
+
+    win.app.hold_worker_opens(false);
+    step_until(&mut win, "the second Protocol lands", |w| {
+        w.app.opening_protocol().is_none()
+            && w.app
+                .chart_doc()
+                .tile_columns()
+                .iter()
+                .any(|c| c.column == "reading")
+    });
+}
+
+/// **Choosing a column format while a worker's landed open waits on the close question is refused
+/// with the settled-window notice and keeps the landed open.**
+#[test]
+fn a_format_chosen_while_a_landed_open_waits_on_the_close_question_keeps_the_open() {
+    let mut win = with_income();
+    let other = saved_site_readings_protocol();
+    let copy = grid_copy(&win);
+    let two_places = row(&win, Some(",.2f"));
+
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+    win.app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            other.path().join("arcform.yaml"),
+        ));
+    step_until(&mut win, "the second Protocol is read on its worker", |w| {
+        w.app.worker_open_read()
+    });
+    win.app.chart_doc_mut().mark_draft_edited();
+    win.app.hold_worker_opens(false);
+    step_until(
+        &mut win,
+        "the landed open waits on the close question",
+        |w| w.app.landed_open().is_some(),
+    );
+
+    let toasts = win.app.toasts().len();
+    win.app.inspector_format().choose(INCOME, &two_places);
+    win.run(Vec::new());
+
+    assert!(
+        win.app.landed_open().is_some(),
+        "choosing a format did not drop the landed open"
+    );
+    assert!(
+        win.app.toasts().len() > toasts,
+        "a warning toast said why the format was not taken"
+    );
+    assert!(
+        win.texts
+            .iter()
+            .any(|t| t.contains("once the window has finished what it is doing")),
+        "the settled-window notice was drawn: {:?}",
+        win.texts
+    );
+    assert_eq!(
+        brightfield_shell::data_file::preference_of(&copy, INCOME).number_format,
+        None,
+        "nothing was written to the record"
+    );
+
+    // This window keeps no versions, so the first answer says the draft cannot be kept, and the
+    // second closes with nothing kept so the landed Protocol takes the window.
+    win.click_text("Close without saving");
+    win.click_text("Close without saving");
+    step_until(&mut win, "the landed Protocol opens once agreed", |w| {
+        w.app.landed_open().is_none()
+            && w.app
+                .chart_doc()
+                .tile_columns()
+                .iter()
+                .any(|c| c.column == "reading")
+    });
+}
