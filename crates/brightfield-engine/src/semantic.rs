@@ -1208,8 +1208,7 @@ impl SchemaCatalogue {
     }
 
     /// The icon the catalogue names for this label, when its entry carries an
-    /// `x-finetype-icon`. The pinned catalogue's entries name no icon, so a
-    /// bundle at that pin answers `None` here.
+    /// `x-finetype-icon`.
     #[must_use]
     pub fn icon(&self, label: &str) -> Option<&str> {
         self.icons.get(label).map(String::as_str)

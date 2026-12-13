@@ -433,47 +433,47 @@
    "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(CASE WHEN {col} LIKE '(%' THEN '-' || REPLACE(REPLACE({col}, '(', ''), ')', '') ELSE {col} END, '^[^0-9\\-]+', ''), '[^0-9\\.\\-]', '', 'g'), ',', '', 'g'), '\\s+', '', 'g') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_accounting": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE({col}, '(', '-'), ')', ''), '$', ''), ',', ''), ' ', '') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_apostrophe": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, 'CHF\\s?', ''), '[''\\x{2019}]', '', 'g'), '\\s+', '', 'g') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_code_prefix": {
-   "duckdb_type": "VARCHAR",
-   "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE({col}, '^[A-Z]{3}\\s?', ''), ',', '', 'g') AS DECIMAL(18,2))"
+   "duckdb_type": "DECIMAL",
+   "transform": "CAST(REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '^[A-Z]{3}\\s?', ''), CASE WHEN {col} LIKE '%,%' AND {col} LIKE '%.%' THEN '[.,]([0-9]+)()$' WHEN REGEXP_MATCHES({col}, '^(KWD|BHD|OMR|JOD|TND|IQD|LYD)') AND {col} NOT LIKE '%.%.%' THEN '(?:\\.([0-9]{1,3})|,([0-9]{1,2}))$' ELSE '[.,]([0-9]{1,2})()$' END, 'D\\1\\2'), '[.,]', '', 'g'), 'D', '.') AS DECIMAL(18,3))"
   },
   "finance.currency.amount_comma": {
    "duckdb_type": "DECIMAL",
    "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[€\\$£¥₹₩₿\\p{Sc}]', '', 'g'), '\\s+', '', 'g'), '\\.', '', 'g'), ',', '.') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_comma_suffix": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[€$£¥₹₩₿\\p{Sc}]', '', 'g'), '\\s+', '', 'g'), '\\.', '', 'g'), ',', '.') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_crypto": {
-   "duckdb_type": "VARCHAR",
-   "transform": "CAST(REGEXP_REPLACE({col}, '\\s*[A-Z]{2,5}$', '') AS DECIMAL(18,8))"
+   "duckdb_type": "DECIMAL",
+   "transform": "CAST(REGEXP_REPLACE({col}, '\\s*[A-Z]{2,5}$', '') AS DECIMAL(38,18))"
   },
   "finance.currency.amount_lakh": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE({col}, '^(₹|Rs\\.?)\\s*', ''), ',', '', 'g') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_multisym": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '^[^0-9-]+|[^0-9]+$|[\\s\\x{A0}\\x{202F}]', '', 'g'), '[.,]([0-9]{1,2})$', 'D\\1'), '[.,]', '', 'g'), 'D', '.') AS DECIMAL(18,2))"
   },
   "finance.currency.amount_neg_trailing": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(CASE WHEN {col} LIKE '%-' OR {col} LIKE '%CR' THEN '-' || REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[-]$|\\s*(CR|DR)$', ''), '[\\$€£¥₹]', ''), ',', '', 'g') ELSE REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[-]$|\\s*(CR|DR)$', ''), '[\\$€£¥₹]', ''), ',', '', 'g') END AS DECIMAL(18,2))"
   },
   "finance.currency.amount_nodecimal": {
-   "duckdb_type": "VARCHAR",
-   "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[¥₩\\p{Sc}]', '', 'g'), ',', '', 'g') AS INTEGER)"
+   "duckdb_type": "BIGINT",
+   "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[¥₩\\p{Sc}]', '', 'g'), ',', '', 'g') AS BIGINT)"
   },
   "finance.currency.amount_space": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DECIMAL",
    "transform": "CAST(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE({col}, '[€$£¥₹₩₿\\p{Sc}]', '', 'g'), '[\\s\\x{00A0}]+', '', 'g'), ',', '.'), '\\.$', '') AS DECIMAL(18,2))"
   },
   "finance.currency.currency_code": {
@@ -489,11 +489,11 @@
    "transform": "CAST({col} AS VARCHAR)"
   },
   "finance.rate.basis_points": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DOUBLE",
    "transform": "CAST(REGEXP_REPLACE({col}, '\\s*(bps|bp)$', '') AS DECIMAL(18,4)) / 10000"
   },
   "finance.rate.yield": {
-   "duckdb_type": "VARCHAR",
+   "duckdb_type": "DOUBLE",
    "transform": "CAST(REGEXP_REPLACE({col}, '%$', '') AS DECIMAL(10,4)) / 100"
   },
   "finance.securities.cusip": {
@@ -589,6 +589,10 @@
    "transform": "CAST({col} AS VARCHAR)"
   },
   "geography.location.country_code": {
+   "duckdb_type": "VARCHAR",
+   "transform": "UPPER(CAST({col} AS VARCHAR))"
+  },
+  "geography.location.country_code_alpha3": {
    "duckdb_type": "VARCHAR",
    "transform": "UPPER(CAST({col} AS VARCHAR))"
   },
@@ -697,6 +701,10 @@
    "transform": "CAST({col} AS VARCHAR)"
   },
   "identity.medical.npi": {
+   "duckdb_type": "VARCHAR",
+   "transform": "CAST({col} AS VARCHAR)"
+  },
+  "identity.occupation.soc": {
    "duckdb_type": "VARCHAR",
    "transform": "CAST({col} AS VARCHAR)"
   },
@@ -818,7 +826,7 @@
   },
   "representation.numeric.decimal_number": {
    "duckdb_type": "DOUBLE",
-   "transform": "CAST({col} AS DOUBLE)"
+   "transform": "CAST(REPLACE({col}, ',', '') AS DOUBLE)"
   },
   "representation.numeric.decimal_number_comma": {
    "duckdb_type": "DOUBLE",
@@ -1006,5 +1014,5 @@
   }
  },
  "source": "https://github.com/meridian-online/finetype/blob/<tag>/labels/definitions_*.yaml",
- "tag": "v0.6.68"
+ "tag": "v0.6.69"
 }
