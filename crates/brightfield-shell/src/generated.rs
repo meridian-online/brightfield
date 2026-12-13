@@ -727,10 +727,29 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
     }
 }
 
+/// Table or view whose rows `step`'s grid displays: `inspect` for `manage-ddl`
+/// (the created, renamed, altered, or truncated relation, or `None` for
+/// `drop_*` and `*_index` steps that display a calm Run summary), `None` for
+/// checks, and `Some(step.name)` otherwise.
+#[must_use]
+pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
+    match &step.effect {
+        StepEffect::Check { .. } => None,
+        StepEffect::Generated(long) if long == "manage-ddl" => {
+            match manage_ddl_op(&step.name, &step.argument) {
+                brightfield_engine::PreviewOp::Ddl { inspect, .. } => inspect,
+                _ => None,
+            }
+        }
+        _ => Some(step.name.clone()),
+    }
+}
+
 /// Find the latest non-check step in `steps` matching a lowercased graph node
-/// `label`, checking `step.name` first (kept pre-save steps and default
-/// targets) and then the relation name `step_produced_table` returns
-/// (custom-target `manage-ddl` steps on reopen).
+/// `label`, checking the relation name [`step_produced_table`] returns first
+/// (matching [`preview_chain_reading`]'s `last_writer_before` priority when a
+/// later DDL step replaces a table) and then falling back to `step.name`
+/// (pre-save kept custom-target steps and non-producing DDL steps).
 #[must_use]
 pub fn find_step_for_label<'a>(
     steps: &'a [GeneratedStep],
@@ -738,13 +757,12 @@ pub fn find_step_for_label<'a>(
 ) -> Option<&'a GeneratedStep> {
     steps
         .iter()
-        .rfind(|s| {
-            !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == label_lower
-        })
+        .rfind(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower))
         .or_else(|| {
-            steps
-                .iter()
-                .rfind(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower))
+            steps.iter().rfind(|s| {
+                !matches!(s.effect, StepEffect::Check { .. })
+                    && s.name.to_lowercase() == label_lower
+            })
         })
 }
 
@@ -2681,6 +2699,18 @@ steps:
             Some("orders_v2")
         );
         assert_eq!(step_produced_table(&proto.steps[1]), None);
+        assert_eq!(
+            step_display_table(&proto.steps[0]).as_deref(),
+            Some("orders_v2")
+        );
+        assert_eq!(step_display_table(&proto.steps[1]), None);
+        let alter_step = parse_generated(
+            "table_ddl_alter_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"orders\",\"alter_action\":\"add_column\",\"column\":\"tag\",\"column_type\":\"TEXT\"}}\nALTER TABLE \"orders\" ADD COLUMN \"tag\" TEXT;\n",
+        )
+        .expect("alter parses");
+        assert_eq!(step_produced_table(&alter_step), None);
+        assert_eq!(step_display_table(&alter_step).as_deref(), Some("orders"));
         assert_eq!(
             find_step_for_label(&proto.steps, "orders_v2").map(|s| s.name.as_str()),
             Some("orders_ddl_rename")

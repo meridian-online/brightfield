@@ -121,6 +121,30 @@ fn manage_ddl_validates_non_tabular_actions_and_keeps_drop_table() {
         "{:?}",
         win.manifest_steps()
     );
+
+    // Viewing the saved `drop_table` step exposes no table in front, so
+    // opening `manage-ddl` there starts cleanly on `create_table` rather than
+    // seeding `create_view` with the nonexistent step name.
+    let mut reopened = win.reopen();
+    reopened.show_grid_of("table_ddl_drop_table");
+    reopened.settle();
+    let spec = brightfield_shell::operation_ui::spec("manage-ddl").expect("manage-ddl is built");
+    until_making(&mut reopened, |win| {
+        win.app.start_operation_spec(
+            &win.ctx,
+            spec,
+            brightfield_shell::operation_ui::Start::Cell,
+            None,
+        );
+        win.settle();
+    });
+    assert_eq!(
+        reopened
+            .making()
+            .and_then(|d| d.value("action").map(str::to_owned)),
+        Some("create_table".to_string()),
+        "drop_table step has no displayed relation, so manage-ddl opens on create_table"
+    );
 }
 
 #[test]
@@ -168,8 +192,27 @@ fn manage_ddl_custom_target_view_over_upstream_step_saves_and_reopens_cleanly() 
     win.key(egui::Key::Enter);
     assert_eq!(win.kept().len(), 2, "{:?}", win.said());
 
+    // View the kept step before Save, then Save: `adopt_saved_protocol` should
+    // rebind the canvas from pre-save `table_ddl_create_view` to saved
+    // `summary_view` instead of bouncing back to the root dashboard.
+    win.show_grid_of("table_ddl_create_view");
+    win.wait_for_preview();
     win.save()
         .expect("save records upstream step and custom-target view");
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::View {
+                node,
+                view: brightfield_shell::protocol::NodeView::Grid,
+            } if node.ends_with(".summary_view")
+        ),
+        "Save should keep the grid on `summary_view` rather than bouncing back: {:?}",
+        win.app.canvas_holds()
+    );
+    win.wait_for_preview();
+    assert_eq!(win.preview_columns(), vec!["value"]);
 
     // Reopen and preview the recorded view under its custom relation name
     // (`summary_view`), proving real `arc` `-- operation:` `"arguments"`

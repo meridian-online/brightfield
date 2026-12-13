@@ -480,7 +480,7 @@ impl MeridianApp {
                 })
                 .map_or_else(
                     || label.clone(),
-                    |s| crate::generated::step_produced_table(s).unwrap_or_else(|| s.name.clone()),
+                    |s| crate::generated::step_display_table(s).unwrap_or_default(),
                 ),
             None => root.clone().unwrap_or_default(),
         };

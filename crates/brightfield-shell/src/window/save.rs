@@ -701,6 +701,15 @@ impl MeridianApp {
         // still kept after it
         // (`a_refusal_leaves_what_was_recorded_and_lays_out_the_rest_unrecorded`
         // in `tests/typed_sql_save.rs`).
+        let held_view = match self.canvas_holds() {
+            CanvasHolds::View { node, view } => self
+                .protocol
+                .doc
+                .model
+                .label_of(node)
+                .map(|l| (l.to_lowercase(), *view)),
+            _ => None,
+        };
         let typed = self.charts.doc.typed_steps();
         match source.inputs_with_typed(typed) {
             Ok(inputs) => {
@@ -713,17 +722,58 @@ impl MeridianApp {
                             .rev()
                             .find(|step| !typed.iter().any(|t| t.name == step.name))
                     })
-                    .map(|step| step.name.clone());
+                    .map(|step| {
+                        (
+                            step.name.clone(),
+                            crate::generated::step_produced_table(step),
+                        )
+                    });
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
-                if let Some(newest) = &newest {
-                    self.protocol.doc.model.select_step_table(newest);
+                if let Some((step_name, produced)) = &newest {
+                    let target = produced
+                        .as_deref()
+                        .filter(|p| self.protocol.doc.model.node_of_step_table(p).is_some())
+                        .unwrap_or(step_name.as_str());
+                    self.protocol.doc.model.select_step_table(target);
+                }
+                // Rebind a pre-save `CanvasHolds::View` whose node was named
+                // after `step.name` when Save promotes it to a custom-target
+                // `manage-ddl` relation name (`step_produced_table`).
+                if let Some((old_label, view)) = held_view {
+                    let vanished = match self.canvas_holds() {
+                        CanvasHolds::View { node, .. } => {
+                            !self.protocol.doc.model.is_viewable(node)
+                        }
+                        _ => false,
+                    };
+                    if vanished {
+                        let rebound = self
+                            .protocol
+                            .doc
+                            .model
+                            .generated()
+                            .and_then(|g| {
+                                crate::generated::find_step_for_label(&g.steps, &old_label)
+                            })
+                            .and_then(crate::generated::step_produced_table)
+                            .and_then(|produced| {
+                                self.protocol
+                                    .doc
+                                    .model
+                                    .node_of_step_table(&produced)
+                                    .cloned()
+                            });
+                        if let Some(node) = rebound {
+                            self.canvas_holds = CanvasHolds::View { node, view };
+                        }
+                    }
                 }
                 // Only when the view's step is the newest: a statement kept after the view
                 // is the last thing made, and the spine selects its step.
                 if let Some(node) = view_recorded_as
-                    .filter(|step| newest.as_ref() == Some(step))
+                    .filter(|step| newest.as_ref().map(|(n, _)| n) == Some(step))
                     .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
                 {
                     self.canvas_holds = CanvasHolds::View {
