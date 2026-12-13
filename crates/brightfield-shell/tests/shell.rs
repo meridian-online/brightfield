@@ -242,6 +242,7 @@ mod remote_start;
 mod remove_step;
 mod rename_chart;
 mod rename_protocol;
+mod report_node;
 mod ribbon;
 mod ribbon_keys;
 mod rosetta_refusal;

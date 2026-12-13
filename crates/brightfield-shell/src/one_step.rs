@@ -488,10 +488,12 @@ impl OneStepProtocol {
             manifest.name,
             self.name.to_lowercase()
         ));
+        inputs.attach_report_node(&self.dir);
         inputs.add_chart_files(&crate::chart_files::chart_files_in(
             &self.dir,
             Some(&self.name),
         ));
+        inputs.attach_report_node(&self.dir);
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());
@@ -542,6 +544,7 @@ impl OneStepProtocol {
             manifest.name,
             self.name.to_lowercase()
         ));
+        inputs.attach_report_node(&self.dir);
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());

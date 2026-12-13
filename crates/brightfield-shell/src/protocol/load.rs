@@ -275,6 +275,21 @@ impl ProtocolInputs {
         }
     }
 
+    /// Attach the Protocol's bound report node and its upstream edges across
+    /// the four graphs when `dir` holds a report file (`report.md` or
+    /// `report:` in `arcform.yaml`).
+    pub fn attach_report_node(&mut self, dir: &Path) {
+        let protocol = self.protocol.clone();
+        for graph in [
+            &mut self.graph_collapsed,
+            &mut self.graph_full,
+            &mut self.graph_exploded,
+            &mut self.graph_contracted,
+        ] {
+            brightfield_protocol::report_file::attach_report_node(graph, dir, &protocol);
+        }
+    }
+
     /// Adopt the newest record in the Protocol folder `dir` of a run of `protocol` that matches
     /// these steps ([`Self::adopt_run`]), noting whether it was a preview
     /// ([`crate::run::preview_ids`]).
@@ -496,6 +511,7 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
+    inputs.attach_report_node(dir);
     Ok(inputs)
 }
 
@@ -564,6 +580,7 @@ pub fn load_protocol_through_arc_with_typed(
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
+    inputs.attach_report_node(dir);
     inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
     inputs.adopt_newest_run(dir, &manifest.name);
     Ok(inputs)

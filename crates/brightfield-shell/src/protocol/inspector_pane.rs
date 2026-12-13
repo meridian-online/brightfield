@@ -241,6 +241,14 @@ fn inspector_body(
             "The step / operator that builds this asset.",
             false,
         ),
+        None if facts.kind == AssetKind::Report => field(
+            ui,
+            mode,
+            "Produced by",
+            "bound report file",
+            "Rendered from this Protocol's tables, measures, checks, and charts.",
+            false,
+        ),
         None => field(
             ui,
             mode,
@@ -336,7 +344,7 @@ fn inspector_body(
                 false,
             );
         }
-    } else {
+    } else if facts.kind != AssetKind::Report {
         ui.add_space(spacing::SPACE_4);
         ui.label(
             egui::RichText::new(
@@ -424,6 +432,7 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
         AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
+        AssetKind::Report => "report · a bound markdown report rendered from this Protocol",
     }
 }
 

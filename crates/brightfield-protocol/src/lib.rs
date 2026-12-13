@@ -46,6 +46,7 @@ pub mod marks;
 pub mod nav;
 pub mod panel;
 pub mod preview;
+pub mod report_file;
 pub mod sheet;
 pub mod silver;
 pub mod sql_assets;
