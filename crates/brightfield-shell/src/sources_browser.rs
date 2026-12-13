@@ -90,6 +90,21 @@ pub enum PreviewMode {
 /// door still routes to the chart spec parser).
 const JSON_SOURCE_EXTENSIONS: &[&str] = &["json", "ndjson"];
 
+/// Whether `entry` is a data file discovered during a folder scan (matching
+/// [`brightfield_engine::sources::discover`]): `.json` files require explicit
+/// selection so metadata files like `datapackage.json` or `package.json` are
+/// excluded from folder adds and join previews, while `.ndjson` and other
+/// [`Kind::Data`] files are included.
+#[must_use]
+pub(crate) fn is_folder_discoverable_data(entry: &Entry) -> bool {
+    entry.kind == Kind::Data
+        && !entry
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
 /// What a row of a folder's list is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -869,8 +884,8 @@ impl Browser {
             Kind::Folder => self.add_folder(&entry.path, fs),
             Kind::Other => {
                 self.note = Some(format!(
-                    "{} is not a file Brightfield reads. It reads CSV, TSV and Parquet files, \
-                     Excel workbooks, and DuckDB and SQLite databases.",
+                    "{} is not a file Brightfield reads. It reads CSV, TSV, Parquet, JSON and \
+                     NDJSON files, Excel workbooks, and DuckDB and SQLite databases.",
                     entry.name()
                 ));
                 Effect::None
@@ -883,7 +898,7 @@ impl Browser {
     /// what is below. Before its joins are proposed the canvas shows none, and it is added with
     /// none.
     fn add_folder(&mut self, folder: &Path, fs: &dyn Listing) -> Effect {
-        if !fs.list(folder).iter().any(|e| e.kind == Kind::Data) {
+        if !fs.list(folder).iter().any(is_folder_discoverable_data) {
             let name = folder.file_name().map_or_else(
                 || folder.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
@@ -1686,6 +1701,13 @@ mod tests {
                 ("d.ndjson".to_string(), Kind::Data),
             ]
         );
+        let discoverable: Vec<String> = Disk
+            .list(dir.path())
+            .into_iter()
+            .filter(is_folder_discoverable_data)
+            .map(|e| e.name())
+            .collect();
+        assert_eq!(discoverable, ["a.csv", "d.ndjson"]);
         assert!(Disk.list(&dir.path().join("missing")).is_empty());
     }
 }

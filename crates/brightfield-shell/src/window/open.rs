@@ -418,8 +418,10 @@ impl MeridianApp {
                 .iter()
                 .any(|read| from_the_table.contains(&read.to_lowercase()))
             {
-                from_the_table.push(step.name.to_lowercase());
-                last = Some(step.name.clone());
+                if let Some(produced) = crate::generated::step_produced_table(step) {
+                    from_the_table.push(produced.to_lowercase());
+                    last = Some(produced);
+                }
             }
         }
         let Some(last) = last else {

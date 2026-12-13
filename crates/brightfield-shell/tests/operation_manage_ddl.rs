@@ -124,6 +124,63 @@ fn manage_ddl_validates_non_tabular_actions_and_keeps_drop_table() {
 }
 
 #[test]
+fn manage_ddl_custom_target_view_over_upstream_step_saves_and_reopens_cleanly() {
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    // Record a first step (`generate-rows`) so `manage-ddl` reads an upstream
+    // generated step table (not just the root table) through real `arc`
+    // `-- operation: {"arguments": ...}` headers on reopen.
+    win.cursor_on("city");
+    until_making(&mut win, |win| win.press("ctrl-g"));
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    assert_eq!(win.kept().len(), 1, "{:?}", win.said());
+    let upstream_step = win.kept()[0].name.clone();
+
+    // Open `manage-ddl` (`create_view`), point `source` at the upstream step,
+    // and set an explicit custom `target` name (`summary_view`) differing from
+    // the step name (`table_ddl_create_view`).
+    win.show_grid_of(&upstream_step);
+    win.wait_for_preview();
+    win.focus_grid();
+    until_making(&mut win, |win| win.press("ctrl-t"));
+    win.settle_reads();
+    assert_eq!(
+        win.making()
+            .and_then(|d| d.value("source").map(str::to_owned)),
+        Some(upstream_step.clone()),
+        "create_view defaults source to the upstream step in front"
+    );
+    win.click_text("defaults to step name");
+    win.type_text("summary_view");
+    win.settle_reads();
+    assert_eq!(
+        win.making()
+            .and_then(|d| d.value("target").map(str::to_owned)),
+        Some("summary_view".to_string()),
+        "custom target should be set in the draft"
+    );
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_columns(), vec!["value"]);
+
+    win.ctx
+        .memory_mut(|m| m.surrender_focus(egui::Id::new("manage-ddl-target")));
+    win.settle();
+    win.key(egui::Key::Enter);
+    assert_eq!(win.kept().len(), 2, "{:?}", win.said());
+
+    win.save()
+        .expect("save records upstream step and custom-target view");
+
+    // Reopen and preview the recorded view over `upstream_step`, proving real
+    // `arc` `-- operation:` `"arguments"` parsing pulls `upstream_step` into
+    // the preview chain cleanly.
+    let mut reopened = win.reopen();
+    reopened.show_grid_of("table_ddl_create_view");
+    reopened.wait_for_preview();
+    assert_eq!(reopened.preview_columns(), vec!["value"]);
+}
+
+#[test]
 fn manage_ddl_starts_from_palette_with_the_same_draft() {
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
     start_with_key(&mut win);

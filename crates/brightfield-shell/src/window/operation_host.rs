@@ -527,8 +527,10 @@ impl MeridianApp {
             ));
         }
         for step in model.generated().into_iter().flat_map(|g| &g.steps) {
-            if !matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
-                tables.push((step.name.clone(), None));
+            if let Some(table) = crate::generated::step_produced_table(step) {
+                if !tables.iter().any(|(t, _)| t.eq_ignore_ascii_case(&table)) {
+                    tables.push((table, None));
+                }
             }
         }
         // While the grid holds a table of a model, the Protocol's tables are the model's:

@@ -699,7 +699,7 @@ pub fn preview_chain_reading_in(
     )
 }
 
-/// The JSON `args` object on arc's optional `-- operation:` record line.
+/// The JSON `arguments` object on arc's optional `-- operation:` record line.
 pub(crate) fn operation_record_args(
     model: &str,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -710,7 +710,40 @@ pub(crate) fn operation_record_args(
         .strip_prefix(OPERATION_RECORD)?
         .trim();
     let parsed: serde_json::Value = serde_json::from_str(record).ok()?;
-    parsed.get("args")?.as_object().cloned()
+    parsed.get("arguments")?.as_object().cloned()
+}
+
+/// Table or view name produced by `step`, or `None` for checks and
+/// non-producing `manage-ddl` actions (`drop_table`, `drop_view`,
+/// `create_index`, `drop_index`, non-rename `alter_table`, `truncate_table`).
+#[must_use]
+pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
+    match &step.effect {
+        StepEffect::Check { .. } => None,
+        StepEffect::Generated(long) if long == "manage-ddl" => {
+            manage_ddl_produced_table(&step.name, &step.argument)
+        }
+        _ => Some(step.name.clone()),
+    }
+}
+
+/// Find the step in `steps` matching a lowercased graph node `label`, checking
+/// `step.name` first (kept pre-save steps and default targets) and then the
+/// relation name `step_produced_table` returns (custom-target `manage-ddl`
+/// steps on reopen).
+#[must_use]
+pub fn find_step_for_label<'a>(
+    steps: &'a [GeneratedStep],
+    label_lower: &str,
+) -> Option<&'a GeneratedStep> {
+    steps
+        .iter()
+        .find(|s| s.name.to_lowercase() == label_lower)
+        .or_else(|| {
+            steps
+                .iter()
+                .find(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower))
+        })
 }
 
 /// A non-empty trimmed string value from `args` under `key`.
@@ -2469,21 +2502,21 @@ mod tests {
 
     #[test]
     fn parse_any_generated_accepts_setseed_empty_values_and_manage_ddl() {
-        let seeded = "-- generated: generate-rows\n-- operation: {\"operation\":\"generate-rows\",\"args\":{\"mode\":\"repeat\",\"count\":5,\"seed\":0.5}}\nSELECT setseed(0.5);\nCREATE OR REPLACE TABLE \"gen\" AS\nSELECT __arc_i AS \"row_number\"\nFROM range(1, 6) AS __arc_t(__arc_i);\n";
+        let seeded = "-- generated: generate-rows\n-- operation: {\"operation\":\"generate-rows\",\"arguments\":{\"mode\":\"repeat\",\"count\":5,\"seed\":0.5}}\nSELECT setseed(0.5);\nCREATE OR REPLACE TABLE \"gen\" AS\nSELECT __arc_i AS \"row_number\"\nFROM range(1, 6) AS __arc_t(__arc_i);\n";
         let step = parse_generated("gen", seeded).expect("seeded generate-rows parses");
         assert_eq!(step.effect, StepEffect::Generated("generate-rows".into()));
 
-        let empty_values = "-- generated: generate-rows\n-- operation: {\"operation\":\"generate-rows\",\"args\":{\"mode\":\"values\",\"columns\":[{\"name\":\"id\",\"type\":\"INTEGER\"}]}}\nCREATE OR REPLACE TABLE \"empty_vals\" (\n    \"id\" INTEGER\n);\n";
+        let empty_values = "-- generated: generate-rows\n-- operation: {\"operation\":\"generate-rows\",\"arguments\":{\"mode\":\"values\",\"columns\":[{\"name\":\"id\",\"type\":\"INTEGER\"}]}}\nCREATE OR REPLACE TABLE \"empty_vals\" (\n    \"id\" INTEGER\n);\n";
         let step = parse_generated("empty_vals", empty_values).expect("empty values parses");
         assert_eq!(step.effect, StepEffect::Generated("generate-rows".into()));
 
-        let view_ddl = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"create_view\",\"source\":\"housing\"}}\nCREATE OR REPLACE VIEW \"v\" AS\nSELECT *\nFROM housing;\n";
+        let view_ddl = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_view\",\"source\":\"housing\"}}\nCREATE OR REPLACE VIEW \"v\" AS\nSELECT *\nFROM housing;\n";
         let step = parse_generated("v", view_ddl).expect("create_view manage-ddl parses");
         assert_eq!(step.effect, StepEffect::Generated("manage-ddl".into()));
         assert_eq!(step.reads, ["housing"]);
         assert_eq!(step.on, "housing");
 
-        let drop_ddl = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"drop_table\",\"target\":\"housing\"}}\nDROP TABLE \"housing\";\n";
+        let drop_ddl = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"drop_table\",\"target\":\"housing\"}}\nDROP TABLE \"housing\";\n";
         let step = parse_generated("drop_housing", drop_ddl).expect("drop_table manage-ddl parses");
         assert_eq!(step.reads, ["housing"]);
         assert!(matches!(
@@ -2533,7 +2566,7 @@ mod tests {
             reads: vec!["root".to_string()],
             argument: "SELECT 1 AS a".to_string(),
         };
-        let alter_sql = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"b\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n";
+        let alter_sql = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"b\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n";
         let alter = parse_generated("alter_items", alter_sql).expect("alter parses");
         let downstream = GeneratedStep {
             name: "filtered".to_string(),
@@ -2590,12 +2623,12 @@ mod tests {
         .expect("write root sql");
         std::fs::write(
             dir.join("models/orders_ddl_rename.sql"),
-            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"alter_table\",\"target\":\"orders\",\"alter_action\":\"rename_table\",\"new_name\":\"orders_v2\"}}\nALTER TABLE \"orders\" RENAME TO \"orders_v2\";\n",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"orders\",\"alter_action\":\"rename_table\",\"new_name\":\"orders_v2\"}}\nALTER TABLE \"orders\" RENAME TO \"orders_v2\";\n",
         )
         .expect("write rename ddl");
         std::fs::write(
             dir.join("models/orders_ddl_index.sql"),
-            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"args\":{\"action\":\"create_index\",\"target\":\"orders_v2\",\"index_name\":\"idx_id\",\"columns\":[\"id\"]}}\nCREATE INDEX \"idx_id\" ON \"orders_v2\" (\"id\");\n",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_index\",\"target\":\"orders_v2\",\"index_name\":\"idx_id\",\"columns\":[\"id\"]}}\nCREATE INDEX \"idx_id\" ON \"orders_v2\" (\"id\");\n",
         )
         .expect("write index ddl");
         std::fs::write(
@@ -2638,6 +2671,17 @@ steps:
             names,
             ["orders_ddl_rename", "orders_ddl_index", "orders_filtered"],
             "downstream step reading renamed table is kept while bogus step reading non-producing index step name is excluded"
+        );
+        // `step_produced_table` and `find_step_for_label` resolve renamed/custom
+        // DDL relations while omitting non-producing DDL steps (`create_index`).
+        assert_eq!(
+            step_produced_table(&proto.steps[0]).as_deref(),
+            Some("orders_v2")
+        );
+        assert_eq!(step_produced_table(&proto.steps[1]), None);
+        assert_eq!(
+            find_step_for_label(&proto.steps, "orders_v2").map(|s| s.name.as_str()),
+            Some("orders_ddl_rename")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1269,17 +1269,16 @@ impl MeridianApp {
         // The graph spells a table as DuckDB resolves it, case folded, while
         // the step keeps the case it was named with.
         let label = model.label_of(node)?.to_lowercase();
-        let step = generated
-            .steps
-            .iter()
-            .find(|s| s.name.to_lowercase() == label)?;
+        let step = crate::generated::find_step_for_label(&generated.steps, &label)?;
+        let relation =
+            crate::generated::step_produced_table(step).unwrap_or_else(|| step.name.clone());
         if !model.is_typed(&step.name) {
             if let Some(source) = model.source() {
                 let confined = self.restricted.is_some() || self.held_untrusted().is_some();
                 let keep = self.moved_rows().map(|(path, _)| path);
                 if self.table_sessions.has_run_table(
                     &source.dir,
-                    &step.name,
+                    &relation,
                     confined,
                     self.run_in_progress(),
                     keep,

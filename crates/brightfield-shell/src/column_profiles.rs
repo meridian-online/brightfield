@@ -156,14 +156,17 @@ fn list_files_stamp(pattern: &std::path::Path) -> FileStamp {
         }
     }
     let stamp = list_files_stamp_uncached(pattern);
+    let finished = std::time::Instant::now();
     if let Ok(mut guard) = list_files_stamp_cache().lock() {
         if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
-            guard.retain(|_, (at, _)| now.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL);
+            guard.retain(|_, (at, _)| {
+                finished.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL
+            });
             if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
                 guard.clear();
             }
         }
-        guard.insert(pattern.to_path_buf(), (now, stamp));
+        guard.insert(pattern.to_path_buf(), (finished, stamp));
     }
     stamp
 }
@@ -215,20 +218,17 @@ fn list_files_stamp_uncached(pattern: &std::path::Path) -> FileStamp {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut children: Vec<(std::path::PathBuf, std::fs::Metadata)> = rd
-            .flatten()
-            .filter_map(|item| {
-                let path = item.path();
-                let meta = item.metadata().ok()?;
-                Some((path, meta))
-            })
-            .collect();
+        let mut children: Vec<(std::path::PathBuf, std::fs::DirEntry)> =
+            rd.flatten().map(|item| (item.path(), item)).collect();
         children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
-        for (path, meta) in children {
+        for (path, item) in children {
             if entries.len() >= MAX_ENTRIES {
                 break;
             }
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
             let mtime = meta.modified().ok();
             if let Some(t) = mtime {
                 if max_mtime.is_none_or(|cur| t > cur) {
