@@ -774,4 +774,101 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn profile_key_builds_chain_for_step_named_and_custom_target_manage_ddl() {
+        use brightfield_engine::{
+            preview_profile_stoppable, FileReader, PreviewBounds, PreviewRefusal, PreviewStop,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "bf-ddl-profile-key-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let csv = dir.join("items.csv");
+        std::fs::write(&csv, "a,b\n1,x\n2,y\n").expect("write csv");
+
+        let alter = crate::generated::parse_generated(
+            "table_ddl_alter_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"extra\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"extra\" INTEGER;\n",
+        )
+        .expect("alter parses");
+        let view = crate::generated::parse_generated(
+            "table_ddl_create_view",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_view\",\"source\":\"items\",\"target\":\"summary_view\"}}\nCREATE OR REPLACE VIEW \"summary_view\" AS SELECT a FROM \"items\";\n",
+        )
+        .expect("view parses");
+        let drop = crate::generated::parse_generated(
+            "table_ddl_drop_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"drop_table\",\"target\":\"items\"}}\nDROP TABLE \"items\";\n",
+        )
+        .expect("drop parses");
+
+        let source = TypedSource {
+            data: csv.clone(),
+            reader: FileReader::Csv,
+            root_table: "items".to_string(),
+            steps: vec![alter, view, drop],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::default(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+        let stop = PreviewStop::default();
+        let bounds = PreviewBounds::new(&stop);
+
+        // Step-named `alter_table` profiles the altered relation (`a`, `b`, `extra`).
+        let alter_key = ColumnProfiles::key("table_ddl_alter_table", None, &source);
+        let (rows, cols) = preview_profile_stoppable(
+            &source.data,
+            source.reader,
+            &alter_key.chain.0,
+            &alter_key.chain.1,
+            &alter_key.table,
+            bounds,
+        )
+        .expect("alter_table profiles via step name");
+        assert_eq!(rows, 2);
+        let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "extra"]);
+
+        // Custom-target `create_view` profiles by both relation name and step name.
+        for label in ["summary_view", "table_ddl_create_view"] {
+            let k = ColumnProfiles::key(label, None, &source);
+            let (rows, cols) = preview_profile_stoppable(
+                &source.data,
+                source.reader,
+                &k.chain.0,
+                &k.chain.1,
+                &k.table,
+                bounds,
+            )
+            .unwrap_or_else(|e| panic!("view profiles via {label}: {e}"));
+            assert_eq!(rows, 2);
+            let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["a"]);
+        }
+
+        // Step-named `drop_table` returns its calm Run summary instead of a missing-table error.
+        let drop_key = ColumnProfiles::key("table_ddl_drop_table", None, &source);
+        assert_eq!(
+            preview_profile_stoppable(
+                &source.data,
+                source.reader,
+                &drop_key.chain.0,
+                &drop_key.chain.1,
+                &drop_key.table,
+                bounds,
+            )
+            .expect_err("drop_table returns calm summary"),
+            PreviewRefusal::Engine("DDL validated; Run drops the table.".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

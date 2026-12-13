@@ -171,11 +171,12 @@ fn manage_ddl_custom_target_view_over_upstream_step_saves_and_reopens_cleanly() 
     win.save()
         .expect("save records upstream step and custom-target view");
 
-    // Reopen and preview the recorded view over `upstream_step`, proving real
-    // `arc` `-- operation:` `"arguments"` parsing pulls `upstream_step` into
-    // the preview chain cleanly.
+    // Reopen and preview the recorded view under its custom relation name
+    // (`summary_view`), proving real `arc` `-- operation:` `"arguments"`
+    // parsing pulls `upstream_step` into the preview chain and both `one_step`
+    // lineage and `find_step_for_label` resolve `summary_view` cleanly.
     let mut reopened = win.reopen();
-    reopened.show_grid_of("table_ddl_create_view");
+    reopened.show_grid_of("summary_view");
     reopened.wait_for_preview();
     assert_eq!(reopened.preview_columns(), vec!["value"]);
 }

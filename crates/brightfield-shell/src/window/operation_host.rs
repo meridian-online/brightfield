@@ -476,11 +476,12 @@ impl MeridianApp {
             Some(label) => model
                 .generated()
                 .and_then(|g| {
-                    g.steps
-                        .iter()
-                        .find(|s| s.name.to_lowercase() == label.to_lowercase())
+                    crate::generated::find_step_for_label(&g.steps, &label.to_lowercase())
                 })
-                .map_or_else(|| label.clone(), |s| s.name.clone()),
+                .map_or_else(
+                    || label.clone(),
+                    |s| crate::generated::step_produced_table(s).unwrap_or_else(|| s.name.clone()),
+                ),
             None => root.clone().unwrap_or_default(),
         };
         let columns: Vec<String> = if loaded {

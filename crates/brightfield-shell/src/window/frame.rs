@@ -1181,7 +1181,10 @@ impl MeridianApp {
             let preview_source = preview.as_ref().and_then(|req| {
                 let source = self.typed_source(None)?;
                 let model = &self.protocol.doc.model;
-                let node = model.node_of_step_table(&req.step);
+                let node = match self.canvas_holds() {
+                    CanvasHolds::View { node, .. } => Some(node),
+                    _ => model.node_of_step_table(&req.step),
+                };
                 let table_name = node.and_then(|n| model.label_of(n)).unwrap_or(&req.step);
                 let hash = node.and_then(|n| model.content_hash_of(n));
                 Some((ColumnProfiles::key(table_name, hash, &source), source))

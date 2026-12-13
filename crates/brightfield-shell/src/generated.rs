@@ -675,7 +675,7 @@ pub fn preview_chain_reading(
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
     let read = tables
         .iter()
-        .filter_map(|t| last_writer_before(steps, steps.len(), t));
+        .filter_map(|t| last_writer_before(steps, steps.len(), t).or_else(|| index_of(steps, t)));
     chain_of(root_table, steps, with_what_they_read(steps, read), None)
 }
 
@@ -690,7 +690,7 @@ pub fn preview_chain_reading_in(
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
     let read = tables
         .iter()
-        .filter_map(|t| last_writer_before(steps, steps.len(), t));
+        .filter_map(|t| last_writer_before(steps, steps.len(), t).or_else(|| index_of(steps, t)));
     chain_of(
         root_table,
         steps,
@@ -727,10 +727,10 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
     }
 }
 
-/// Find the step in `steps` matching a lowercased graph node `label`, checking
-/// `step.name` first (kept pre-save steps and default targets) and then the
-/// relation name `step_produced_table` returns (custom-target `manage-ddl`
-/// steps on reopen).
+/// Find the latest non-check step in `steps` matching a lowercased graph node
+/// `label`, checking `step.name` first (kept pre-save steps and default
+/// targets) and then the relation name `step_produced_table` returns
+/// (custom-target `manage-ddl` steps on reopen).
 #[must_use]
 pub fn find_step_for_label<'a>(
     steps: &'a [GeneratedStep],
@@ -738,11 +738,13 @@ pub fn find_step_for_label<'a>(
 ) -> Option<&'a GeneratedStep> {
     steps
         .iter()
-        .find(|s| s.name.to_lowercase() == label_lower)
+        .rfind(|s| {
+            !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == label_lower
+        })
         .or_else(|| {
             steps
                 .iter()
-                .find(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower))
+                .rfind(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower))
         })
 }
 
