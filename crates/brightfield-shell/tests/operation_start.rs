@@ -266,6 +266,9 @@ fn filter_rows_on_a_steps_grid_says_the_steps_offer() {
         .into_iter()
         .find(|s| s.contains("filtered"))
         .expect("the filter is recorded");
+    // Without a runner an unrun step cannot be run automatically on filter/sort,
+    // so the palette greys its row with the step's offer and the key says it.
+    win.app = win.app.running_with(None);
     win.show_grid_of(&step);
     win.focus_grid();
     win.app.chart_doc_mut().grid_cursor =

@@ -95,11 +95,10 @@ So a new baseline is for a surface or a look. Its test asserts the facts first a
 
 ### The audit
 
-In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright. Of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken. The other 7 were kept, for the reason the table gives.
+In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table.
 
 Things the audit saw and left alone:
 
-- `protocol_steps_light` differs from `protocol_light` only in a strip of the status band; the steps sheet is not in the picture. Whether the sheet left the default layout or fails to draw is an open question, so the baseline stays.
 - Four dark legend baselines (`legend_heatmap_density_dark`, `legend_hexbin_count_dark`, `legend_short_chart_dark`, `legend_short_diverging_dark`) draw a light chart inside dark chrome: their tests compose the spec with no theme and pass the theme only to the capture.
 - `site_readings_dashboard_light` and `_dark` do not show the stacked column their doc comment says they pin; other tests hold the time axis.
 - Many baseline tests assert the picture alone, with their facts in a sibling test of the same file.
@@ -293,7 +292,7 @@ Things the audit saw and left alone:
 | `protocol_cte_light` | `surfaces.rs::protocol_cte_light_surface` | keep | The DAG with the CTE fold open on `sec_entities` (extra `ck`/`tk` nodes, re-laid edges), which only pixels can see. |
 | `protocol_dark` | `surfaces.rs::protocol_dark_surface` | keep | The same in dark, the DAG raster's ink included (the white-sheet regression it was drawn for). |
 | `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: spine rail, DAG raster (nodes, edges, selection), inspector, console. |
-| `protocol_steps_light` | `surfaces.rs::protocol_steps_light_surface` | replace, kept: the picture may hide a regression in the steps sheet, which is tracked on its own | The Protocol window after shift-S: identical to `protocol_light` except an 880x12 px strip of the status band ("... Steps" and the sheet's key hints); the steps sheet itself is not in the picture. |
+| `protocol_steps_light` | `surfaces.rs::protocol_steps_light_surface` | keep | The Protocol window after shift-S: the Steps sheet rendered on the canvas with its "Steps" head, six columns, row wash on the cursor row, and the sheet's status lead and key hints. |
 | `shell_dark` | `surfaces.rs::shell_dark_surface` | keep | The same window in dark, including the chart raster composed in dark. |
 | `shell_light` | `surfaces.rs::shell_light_surface` | keep | Whole window booted on a composed dashboard: title band, ribbon, three rails, console, and the Vello chart raster. |
 | `shell_palette_open_dark` | `surfaces.rs::shell_palette_open_dark_surface` | keep | The same overlay in dark. |

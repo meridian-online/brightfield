@@ -44,6 +44,8 @@ const ROWS: Requirement = Requirement::of(Need::Selected(Selected::GridRows));
 const COLUMN: Requirement = Requirement::of(Need::Selected(Selected::GridColumn));
 const RECORDED: Requirement = Requirement::of(Need::Condition(Condition::ViewRecorded));
 
+/// An operation on the Protocol as a whole, reading no cursor table.
+const NEEDS_PROTOCOL: &[Requirement] = &[SOURCE];
 /// An operation on the table in front as a whole.
 const NEEDS_TABLE: &[Requirement] = &[SOURCE, ROWS, RECORDED];
 /// An operation on one of its columns.
@@ -172,9 +174,79 @@ fn limit_rows() -> VerbEntry {
         "Limit rows",
         NEEDS_COLUMN,
         "shift-l",
-        "Keep the top rows by the cursor's column: ten, largest first, until changed",
+        "Keep the top rows or skip leading rows by the cursor's column: ten, largest first, until changed",
         (2, 4, 2),
         "L = limit; bare l moves the cursor right",
+    )
+}
+
+// ---- sample-rows ----
+const SAMPLE_ROWS_BUILT: bool = true;
+fn sample_rows() -> VerbEntry {
+    entry(
+        "sample-rows",
+        "Sample rows",
+        NEEDS_TABLE,
+        "shift-y",
+        "Take a repeatable random or stratified sample of rows, or label train and test splits",
+        (2, 3, 2),
+        "Y = sample; shift-s is split-table and shift-r is rename-column",
+    )
+}
+
+// ---- number-rows ----
+const NUMBER_ROWS_BUILT: bool = true;
+fn number_rows() -> VerbEntry {
+    entry(
+        "number-rows",
+        "Number or rank rows",
+        NEEDS_TABLE,
+        "shift-i",
+        "Add a row number, rank, dense rank, ntile bucket, or distribution column",
+        (2, 4, 2),
+        "I = index / row number; shift-n is normalise-table",
+    )
+}
+
+// ---- fill-rows ----
+const FILL_ROWS_BUILT: bool = true;
+fn fill_rows() -> VerbEntry {
+    entry(
+        "fill-rows",
+        "Fill down or up",
+        NEEDS_TABLE,
+        "shift-d",
+        "Fill missing values down or up across rows, or blank consecutive repeated values",
+        (2, 4, 2),
+        "D = fill down; f is fill-nulls and shift-f is summarise-rows",
+    )
+}
+
+// ---- expand-rows ----
+const EXPAND_ROWS_BUILT: bool = true;
+fn expand_rows() -> VerbEntry {
+    entry(
+        "expand-rows",
+        "Split a list into rows",
+        NEEDS_TABLE,
+        "shift-v",
+        "Unnest a list column, split delimited text, or expand a per-row range into rows",
+        (2, 3, 2),
+        "V = vertical expand into rows; shift-e is patch-rows and shift-x is transpose-table",
+    )
+}
+
+// ---- patch-rows ----
+const PATCH_ROWS_BUILT: bool = true;
+fn patch_rows() -> VerbEntry {
+    entry(
+        "patch-rows",
+        "Edit cells by hand",
+        NEEDS_TABLE,
+        "shift-e",
+        "Edit cells, delete rows, or insert new rows in the grid, saved as a patch file",
+        (2, 5, 3),
+        "E = edit cells by hand (VisiData e); shifted to stay beside the grid operation family",
     )
 }
 
@@ -239,6 +311,530 @@ fn append_rows() -> VerbEntry {
     )
 }
 
+// ---- join-positional ----
+const JOIN_POSITIONAL_BUILT: bool = true;
+fn join_positional() -> VerbEntry {
+    entry(
+        "join-positional",
+        "Put tables side by side",
+        NEEDS_JOIN_TABLES,
+        "p",
+        "Combine two tables side by side by row position, with optional ordering and column prefix",
+        (1, 4, 2),
+        "p = positional join, paired with shift-p (pivot-table)",
+    )
+}
+
+// ---- set-operation ----
+const SET_OPERATION_BUILT: bool = true;
+fn set_operation() -> VerbEntry {
+    entry(
+        "set-operation",
+        "Intersect or subtract tables",
+        NEEDS_JOIN_TABLES,
+        "n",
+        "Keep rows present in both tables (intersect) or only in the first table (except)",
+        (2, 3, 2),
+        "n = intersection symbol (cap), paired with shift-n (normalise-table)",
+    )
+}
+
+// ---- compare-tables ----
+const COMPARE_TABLES_BUILT: bool = true;
+fn compare_tables() -> VerbEntry {
+    entry(
+        "compare-tables",
+        "Compare two tables",
+        NEEDS_JOIN_TABLES,
+        "d",
+        "Compare two tables to flag added, removed, and changed rows, list differing cells, or summarise counts",
+        (2, 5, 3),
+        "d = diff / compare tables, paired with shift-d (fill-rows)",
+    )
+}
+
+// ---- join-range ----
+const JOIN_RANGE_BUILT: bool = true;
+fn join_range() -> VerbEntry {
+    entry(
+        "join-range",
+        "Join on a range or nearest time",
+        NEEDS_JOIN_TABLES,
+        "r",
+        "Join two tables by nearest ordered key (as-of), value in range, or overlapping intervals",
+        (2, 4, 2),
+        "r = range / as-of join, paired with shift-r (rename-column)",
+    )
+}
+
+// ---- join-fuzzy ----
+const JOIN_FUZZY_BUILT: bool = true;
+fn join_fuzzy() -> VerbEntry {
+    entry(
+        "join-fuzzy",
+        "Join on approximate matches",
+        NEEDS_JOIN_TABLES,
+        "z",
+        "Join two tables on approximate string similarity or edit distance",
+        (2, 4, 2),
+        "z = fuzzy join, paired with shift-z (scale-column)",
+    )
+}
+
+// ---- group-matches ----
+const GROUP_MATCHES_BUILT: bool = true;
+fn group_matches() -> VerbEntry {
+    entry(
+        "group-matches",
+        "Group matched records",
+        NEEDS_TABLE,
+        "g",
+        "Assign one cluster id to each transitively connected group of matched record ids",
+        (1, 4, 2),
+        "g = group matched records, paired with shift-g (rollup-rows)",
+    )
+}
+
+// ---- merge-tables ----
+const MERGE_TABLES_BUILT: bool = true;
+fn merge_tables() -> VerbEntry {
+    entry(
+        "merge-tables",
+        "Merge into a table",
+        NEEDS_JOIN_TABLES,
+        "shift-j",
+        "Merge incoming rows into a target table by upsert, update, insert, sync flag, slice replacement, or history",
+        (2, 3, 2),
+        "J = join-merge / upsert into a table, paired with j (move-cursor-down)",
+    )
+}
+
+// ---- pick-survivor ----
+const PICK_SURVIVOR_BUILT: bool = true;
+fn pick_survivor() -> VerbEntry {
+    entry(
+        "pick-survivor",
+        "Pick a surviving record",
+        NEEDS_TABLE,
+        "c",
+        "Collapse each group of matched records into one surviving record using per-field rules",
+        (1, 3, 2),
+        "c = collapse group to surviving record, paired with shift-c (add-check)",
+    )
+}
+
+// ---- pivot-table ----
+const PIVOT_TABLE_BUILT: bool = true;
+fn pivot_table() -> VerbEntry {
+    entry(
+        "pivot-table",
+        "Pivot a table",
+        NEEDS_COLUMN,
+        "shift-p",
+        "Turn distinct values of a column into new columns, aggregating a measure",
+        (2, 4, 3),
+        "P = pivot; shift-w is keep-selection-as-filter",
+    )
+}
+
+// ---- unpivot-table ----
+const UNPIVOT_TABLE_BUILT: bool = true;
+fn unpivot_table() -> VerbEntry {
+    entry(
+        "unpivot-table",
+        "Unpivot a table",
+        NEEDS_COLUMN,
+        "shift-m",
+        "Melt chosen columns into name and value rows",
+        (2, 4, 4),
+        "M = melt, VisiData's and Polars' word for unpivot",
+    )
+}
+
+// ---- transpose-table ----
+const TRANSPOSE_TABLE_BUILT: bool = true;
+fn transpose_table() -> VerbEntry {
+    entry(
+        "transpose-table",
+        "Transpose a table",
+        NEEDS_TABLE,
+        "shift-x",
+        "Swap the table's rows and columns",
+        (2, 3, 2),
+        "X = transpose; leave-out-table is the model's, in its own context",
+    )
+}
+
+// ---- rollup-rows ----
+const ROLLUP_ROWS_BUILT: bool = true;
+fn rollup_rows() -> VerbEntry {
+    entry(
+        "rollup-rows",
+        "Add subtotals",
+        NEEDS_COLUMN,
+        "shift-g",
+        "Summarise rows with hierarchical subtotals, a cube, or custom grouping sets",
+        (2, 4, 2),
+        "G = grouping sets and grand totals",
+    )
+}
+
+// ---- window-column ----
+const WINDOW_COLUMN_BUILT: bool = true;
+fn window_column() -> VerbEntry {
+    entry(
+        "window-column",
+        "Calculate across rows",
+        NEEDS_COLUMN,
+        "shift-o",
+        "Add a column computed across a SQL OVER window",
+        (2, 4, 2),
+        "O = OVER window; bare o sorts rows",
+    )
+}
+
+// ---- normalise-table ----
+const NORMALISE_TABLE_BUILT: bool = true;
+fn normalise_table() -> VerbEntry {
+    entry(
+        "normalise-table",
+        "Gather rows into columns",
+        NEEDS_COLUMN,
+        "shift-n",
+        "Flatten each group's values from a column into numbered columns",
+        (1, 4, 2),
+        "N = normalise",
+    )
+}
+
+// ---- split-table ----
+const SPLIT_TABLE_BUILT: bool = true;
+fn split_table() -> VerbEntry {
+    entry(
+        "split-table",
+        "Split a table",
+        NEEDS_COLUMN,
+        "shift-s",
+        "Divide a table into branches or chunks by key, size, parts, or condition",
+        (2, 4, 2),
+        "S = split",
+    )
+}
+
+// ---- correlate-columns ----
+const CORRELATE_COLUMNS_BUILT: bool = true;
+fn correlate_columns() -> VerbEntry {
+    entry(
+        "correlate-columns",
+        "Measure correlation",
+        NEEDS_TABLE,
+        "shift-k",
+        "Compute pairwise correlations, covariances, or a cross-tabulation",
+        (2, 4, 2),
+        "K = correlation; bare k moves the cursor up and shift-c is add-check",
+    )
+}
+
+// ---- reorder-columns ----
+const REORDER_COLUMNS_BUILT: bool = true;
+fn reorder_columns() -> VerbEntry {
+    entry(
+        "reorder-columns",
+        "Reorder columns",
+        NEEDS_TABLE,
+        "shift-q",
+        "Put chosen columns first in the order named, keeping or dropping the rest",
+        (2, 3, 2),
+        "Q = sequence columns; bare q is Workspace pop-out in its own context",
+    )
+}
+
+// ---- split-column ----
+const SPLIT_COLUMN_BUILT: bool = true;
+fn split_column() -> VerbEntry {
+    entry(
+        "split-column",
+        "Split a column",
+        NEEDS_COLUMN,
+        "s",
+        "Split the cursor's column into several columns by delimiter, position, or list",
+        (2, 4, 2),
+        "s = split a column, paired with shift-s (split-table)",
+    )
+}
+
+// ---- promote-headers ----
+const PROMOTE_HEADERS_BUILT: bool = true;
+fn promote_headers() -> VerbEntry {
+    entry(
+        "promote-headers",
+        "Promote a row to headers",
+        NEEDS_TABLE,
+        "shift-h",
+        "Promote a data row to column headers, demote headers into a row, or clean column names",
+        (2, 5, 2),
+        "H = headers; bare h moves the cursor left",
+    )
+}
+
+// ---- set-column-metadata ----
+const SET_COLUMN_METADATA_BUILT: bool = true;
+fn set_column_metadata() -> VerbEntry {
+    entry(
+        "set-column-metadata",
+        "Set column metadata or role",
+        NEEDS_COLUMN,
+        "i",
+        "Attach an analytical role, description, display format, or unit to the cursor's column",
+        (2, 4, 2),
+        "i = info and metadata for a column, paired with shift-i (number-rows)",
+    )
+}
+
+// ---- encode-column ----
+const ENCODE_COLUMN_BUILT: bool = true;
+fn encode_column() -> VerbEntry {
+    entry(
+        "encode-column",
+        "Encode categories as numbers",
+        NEEDS_COLUMN,
+        "e",
+        "Turn categorical values into 0/1 indicators, integer codes, or target means, or collapse indicators",
+        (2, 5, 2),
+        "e = encode categories, paired with shift-e (patch-rows)",
+    )
+}
+
+// ---- scale-column ----
+const SCALE_COLUMN_BUILT: bool = true;
+fn scale_column() -> VerbEntry {
+    entry(
+        "scale-column",
+        "Rescale a number column",
+        NEEDS_COLUMN,
+        "shift-z",
+        "Rescale a numeric column by z-score, min-max range, robust IQR, or logarithm",
+        (2, 4, 2),
+        "Z = z-score and numeric scaling",
+    )
+}
+
+// ---- map-schema ----
+const MAP_SCHEMA_BUILT: bool = true;
+fn map_schema() -> VerbEntry {
+    entry(
+        "map-schema",
+        "Fit columns to a layout",
+        NEEDS_TABLE,
+        "m",
+        "Map, rename, cast, and fill columns so a table fits a target schema",
+        (2, 3, 2),
+        "m = map schema, paired with shift-m (unpivot-table)",
+    )
+}
+
+// ---- cluster-values ----
+const CLUSTER_VALUES_BUILT: bool = true;
+fn cluster_values() -> VerbEntry {
+    entry(
+        "cluster-values",
+        "Merge near-duplicate values",
+        NEEDS_COLUMN,
+        "v",
+        "Group near-duplicate text values by fingerprint, Soundex, or edit distance",
+        (2, 4, 2),
+        "v = cluster values, paired with shift-v (expand-rows)",
+    )
+}
+
+// ---- find-similar ----
+const FIND_SIMILAR_BUILT: bool = true;
+fn find_similar() -> VerbEntry {
+    entry(
+        "find-similar",
+        "Find similar rows",
+        NEEDS_TABLE,
+        "[",
+        "Measure vector distance or similarity across rows and return top-k matches or pairwise scores",
+        (2, 3, 2),
+        "[ = vector literal for similarity search, paired beside ] (classify-neighbours)",
+    )
+}
+
+// ---- find-outliers ----
+const FIND_OUTLIERS_BUILT: bool = true;
+fn find_outliers() -> VerbEntry {
+    entry(
+        "find-outliers",
+        "Find outliers",
+        NEEDS_COLUMN,
+        "a",
+        "Detect numeric outliers by IQR fence, z-score, or modified z-score and flag, keep, or drop them",
+        (2, 5, 2),
+        "a = anomaly / outlier detection, paired with shift-a (append-rows)",
+    )
+}
+
+// ---- find-itemsets ----
+const FIND_ITEMSETS_BUILT: bool = true;
+fn find_itemsets() -> VerbEntry {
+    entry(
+        "find-itemsets",
+        "Find items that occur together",
+        NEEDS_TABLE,
+        "b",
+        "Find co-occurring item pairs or directed association rules with support, confidence, and lift",
+        (1, 4, 2),
+        "b = basket analysis, paired with shift-b (derive-by-example)",
+    )
+}
+
+// ---- evaluate-model ----
+const EVALUATE_MODEL_BUILT: bool = true;
+fn evaluate_model() -> VerbEntry {
+    entry(
+        "evaluate-model",
+        "Evaluate a model",
+        NEEDS_TABLE,
+        "q",
+        "Compute classification metrics, a confusion matrix, regression errors, or a ROC curve",
+        (2, 4, 2),
+        "q = model quality evaluation, paired with shift-q (reorder-columns)",
+    )
+}
+
+// ---- build-features ----
+const BUILD_FEATURES_BUILT: bool = true;
+fn build_features() -> VerbEntry {
+    entry(
+        "build-features",
+        "Build features for a model",
+        NEEDS_TABLE,
+        "x",
+        "Add scaled, encoded, lagged, rolling, weighted, or binned model feature columns",
+        (2, 4, 2),
+        "x = feature matrix X, paired with shift-x (transpose-table)",
+    )
+}
+
+// ---- walk-graph ----
+const WALK_GRAPH_BUILT: bool = true;
+fn walk_graph() -> VerbEntry {
+    entry(
+        "walk-graph",
+        "Analyse a network",
+        NEEDS_TABLE,
+        "u",
+        "Walk edges or parent-child hierarchies for reachability, paths, closure, rollup, or degree",
+        (1, 3, 2),
+        "u = graph node u -> v traversal, paired with shift-u (dedupe-rows)",
+    )
+}
+
+// ---- fit-regression ----
+const FIT_REGRESSION_BUILT: bool = true;
+fn fit_regression() -> VerbEntry {
+    entry(
+        "fit-regression",
+        "Fit a regression",
+        NEEDS_TABLE,
+        "y",
+        "Fit an ordinary least-squares linear regression and return fit summary or predicted rows",
+        (2, 5, 2),
+        "y = regress target y on x, paired with shift-y (sample-rows)",
+    )
+}
+
+// ---- classify-neighbours ----
+const CLASSIFY_NEIGHBOURS_BUILT: bool = true;
+const NEEDS_CLASSIFY_NEIGHBOURS: &[Requirement] = &[
+    SOURCE,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+fn classify_neighbours() -> VerbEntry {
+    entry(
+        "classify-neighbours",
+        "Classify by nearest neighbours",
+        NEEDS_CLASSIFY_NEIGHBOURS,
+        "]",
+        "Classify or predict each row from its k nearest labelled neighbours in a training table",
+        (1, 3, 2),
+        "] = k-nearest-neighbours vector distance, paired beside [ (find-similar)",
+    )
+}
+
+// ---- resample-series ----
+const RESAMPLE_SERIES_BUILT: bool = true;
+fn resample_series() -> VerbEntry {
+    entry(
+        "resample-series",
+        "Resample a time series",
+        NEEDS_TABLE,
+        "t",
+        "Bucket a time series, fill missing periods, difference, decompose, or compute autocorrelation",
+        (2, 5, 2),
+        "t = time series transform, paired with shift-t (cast-column)",
+    )
+}
+
+// ---- read-delimited ----
+const READ_DELIMITED_BUILT: bool = true;
+fn read_delimited() -> VerbEntry {
+    entry(
+        "read-delimited",
+        "Read a CSV or delimited file",
+        NEEDS_PROTOCOL,
+        "ctrl-r",
+        "Read a delimited or fixed-width text file with explicit dialect or column slices",
+        (2, 4, 2),
+        "ctrl-r = read delimited file; Control avoids every bare and shifted Grid letter",
+    )
+}
+
+// ---- list-files ----
+const LIST_FILES_BUILT: bool = true;
+fn list_files() -> VerbEntry {
+    entry(
+        "list-files",
+        "List files in a folder",
+        NEEDS_PROTOCOL,
+        "ctrl-d",
+        "List files matching a path or glob with their sizes, timestamps, and optional raw bytes",
+        (2, 4, 2),
+        "ctrl-d = directory listing; Control avoids every bare and shifted Grid letter",
+    )
+}
+
+// ---- generate-rows ----
+const GENERATE_ROWS_BUILT: bool = true;
+fn generate_rows() -> VerbEntry {
+    entry(
+        "generate-rows",
+        "Generate rows",
+        NEEDS_PROTOCOL,
+        "ctrl-g",
+        "Create a table of integer series, date spines, repeated rows, or inline values",
+        (2, 5, 2),
+        "ctrl-g = generate rows; Control avoids every bare and shifted Grid letter",
+    )
+}
+
+// ---- manage-ddl ----
+const MANAGE_DDL_BUILT: bool = true;
+fn manage_ddl() -> VerbEntry {
+    entry(
+        "manage-ddl",
+        "Create or change tables",
+        NEEDS_PROTOCOL,
+        "ctrl-t",
+        "Create, alter, truncate, drop, or index tables and views",
+        (2, 4, 2),
+        "ctrl-t = table DDL; Control avoids every bare and shifted Grid letter",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -252,9 +848,51 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (SUMMARISE_ROWS_BUILT, summarise_rows()),
         (DEDUPE_ROWS_BUILT, dedupe_rows()),
         (LIMIT_ROWS_BUILT, limit_rows()),
+        (SAMPLE_ROWS_BUILT, sample_rows()),
+        (NUMBER_ROWS_BUILT, number_rows()),
+        (FILL_ROWS_BUILT, fill_rows()),
+        (EXPAND_ROWS_BUILT, expand_rows()),
+        (PATCH_ROWS_BUILT, patch_rows()),
         (FILL_NULLS_BUILT, fill_nulls()),
         (JOIN_TABLES_BUILT, join_tables()),
         (APPEND_ROWS_BUILT, append_rows()),
+        (JOIN_POSITIONAL_BUILT, join_positional()),
+        (SET_OPERATION_BUILT, set_operation()),
+        (COMPARE_TABLES_BUILT, compare_tables()),
+        (JOIN_RANGE_BUILT, join_range()),
+        (JOIN_FUZZY_BUILT, join_fuzzy()),
+        (GROUP_MATCHES_BUILT, group_matches()),
+        (MERGE_TABLES_BUILT, merge_tables()),
+        (PICK_SURVIVOR_BUILT, pick_survivor()),
+        (PIVOT_TABLE_BUILT, pivot_table()),
+        (UNPIVOT_TABLE_BUILT, unpivot_table()),
+        (TRANSPOSE_TABLE_BUILT, transpose_table()),
+        (ROLLUP_ROWS_BUILT, rollup_rows()),
+        (WINDOW_COLUMN_BUILT, window_column()),
+        (NORMALISE_TABLE_BUILT, normalise_table()),
+        (SPLIT_TABLE_BUILT, split_table()),
+        (CORRELATE_COLUMNS_BUILT, correlate_columns()),
+        (REORDER_COLUMNS_BUILT, reorder_columns()),
+        (SPLIT_COLUMN_BUILT, split_column()),
+        (PROMOTE_HEADERS_BUILT, promote_headers()),
+        (SET_COLUMN_METADATA_BUILT, set_column_metadata()),
+        (ENCODE_COLUMN_BUILT, encode_column()),
+        (SCALE_COLUMN_BUILT, scale_column()),
+        (MAP_SCHEMA_BUILT, map_schema()),
+        (CLUSTER_VALUES_BUILT, cluster_values()),
+        (FIND_SIMILAR_BUILT, find_similar()),
+        (FIND_OUTLIERS_BUILT, find_outliers()),
+        (FIND_ITEMSETS_BUILT, find_itemsets()),
+        (EVALUATE_MODEL_BUILT, evaluate_model()),
+        (BUILD_FEATURES_BUILT, build_features()),
+        (WALK_GRAPH_BUILT, walk_graph()),
+        (FIT_REGRESSION_BUILT, fit_regression()),
+        (CLASSIFY_NEIGHBOURS_BUILT, classify_neighbours()),
+        (RESAMPLE_SERIES_BUILT, resample_series()),
+        (READ_DELIMITED_BUILT, read_delimited()),
+        (LIST_FILES_BUILT, list_files()),
+        (GENERATE_ROWS_BUILT, generate_rows()),
+        (MANAGE_DDL_BUILT, manage_ddl()),
     ]
 }
 
@@ -274,7 +912,26 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "join-tables" | "append-rows" => Some(Stage::Model),
+        "read-delimited" | "list-files" | "generate-rows" => Some(Stage::Connect),
+        "join-tables"
+        | "append-rows"
+        | "join-positional"
+        | "set-operation"
+        | "compare-tables"
+        | "join-range"
+        | "join-fuzzy"
+        | "group-matches"
+        | "merge-tables"
+        | "pick-survivor"
+        | "find-similar"
+        | "find-outliers"
+        | "find-itemsets"
+        | "evaluate-model"
+        | "build-features"
+        | "walk-graph"
+        | "fit-regression"
+        | "classify-neighbours"
+        | "resample-series" => Some(Stage::Model),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -368,9 +1025,51 @@ mod tests {
             "summarise-rows",
             "dedupe-rows",
             "limit-rows",
+            "sample-rows",
+            "number-rows",
+            "fill-rows",
+            "expand-rows",
+            "patch-rows",
             "fill-nulls",
             "join-tables",
             "append-rows",
+            "join-positional",
+            "set-operation",
+            "compare-tables",
+            "join-range",
+            "join-fuzzy",
+            "group-matches",
+            "merge-tables",
+            "pick-survivor",
+            "pivot-table",
+            "unpivot-table",
+            "transpose-table",
+            "rollup-rows",
+            "window-column",
+            "normalise-table",
+            "split-table",
+            "correlate-columns",
+            "reorder-columns",
+            "split-column",
+            "promote-headers",
+            "set-column-metadata",
+            "encode-column",
+            "scale-column",
+            "map-schema",
+            "cluster-values",
+            "find-similar",
+            "find-outliers",
+            "find-itemsets",
+            "evaluate-model",
+            "build-features",
+            "walk-graph",
+            "fit-regression",
+            "classify-neighbours",
+            "resample-series",
+            "read-delimited",
+            "list-files",
+            "generate-rows",
+            "manage-ddl",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

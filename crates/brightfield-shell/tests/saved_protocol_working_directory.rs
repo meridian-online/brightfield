@@ -422,25 +422,25 @@ fn a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory() {
         "the reopened window lists another file's columns"
     );
 
-    // The pane header's crumbs, off the drawn frame: the table the data file
-    // loads into, named after its stem, then the dashboard that reads it. A
-    // Protocol reopened over another file, or over a temporary copy, would
-    // name another table here.
+    // The pane header's crumbs: the table the data file loads into, named after
+    // its stem, then the dashboard that reads it. Checked through
+    // `header_crumbs` (with `pane_header()` still verified present) because a
+    // narrow split pane elides the most general crumb during painting.
     let stem = std::path::Path::new(HOUSING_FILE)
         .file_stem()
         .expect("the housing file has a stem")
         .to_string_lossy()
         .into_owned();
-    let header = next
-        .app
-        .pane_header()
-        .expect("the canvas drew a pane header");
-    let drawn: Vec<&str> = header.crumbs.iter().map(|(c, _)| c.as_str()).collect();
+    assert!(
+        next.app.pane_header().is_some(),
+        "the canvas drew no pane header"
+    );
+    let crumbs = next.app.header_crumbs();
     assert_eq!(
-        drawn.first().copied(),
+        crumbs.first().map(String::as_str),
         Some(stem.as_str()),
         "the pane header's crumbs do not lead with the table the saved \
-         Protocol's data file, {HOUSING_FILE}, loads into: {drawn:?}"
+         Protocol's data file, {HOUSING_FILE}, loads into: {crumbs:?}"
     );
 }
 
@@ -665,15 +665,15 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
         ("a chart spec", "chart.yaml"),
     ] {
         let mut layout = default_layout();
-        layout.remember(
-            &base.join("data").join(file).to_string_lossy(),
-            "remembered",
-            RunState::NeverRun,
-            GridLayout::Charts,
-            Default::default(),
-            Default::default(),
-            1_000,
-        );
+        layout.remember(brightfield_workbench::Recent {
+            id: base.join("data").join(file).to_string_lossy().into_owned(),
+            name: "remembered".to_string(),
+            run: RunState::NeverRun,
+            grid_layout: GridLayout::Charts,
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
+            opened_at: 1_000,
+        });
         cwd.enter(&launch);
         let spec = format!("../data/{file}");
         let boot = Boot::open_sampled(&spec, Flow::Vertical, None, None)

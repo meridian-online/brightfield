@@ -1334,15 +1334,15 @@ fn going_home_takes_the_save_offer_with_the_start() {
     let dir = TempDir::new("home-then-start");
     let path = dir.write("harbour.csv", HARBOUR_CSV);
     let mut remembering = default_layout();
-    remembering.remember(
-        brightfield_shell::starts::DASHBOARD,
-        "signals-dashboard",
-        RunState::NeverRun,
-        brightfield_workbench::GridLayout::Rows,
-        Default::default(),
-        Default::default(),
-        1,
-    );
+    remembering.remember(brightfield_workbench::Recent {
+        id: brightfield_shell::starts::DASHBOARD.to_string(),
+        name: "signals-dashboard".to_string(),
+        run: RunState::NeverRun,
+        grid_layout: brightfield_workbench::GridLayout::Rows,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 1,
+    });
     let mut win = Window::with_layout(
         Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"),
         remembering,
@@ -2576,24 +2576,24 @@ fn each_remembered_document_restores_its_own_grid_layout() {
     );
 
     let mut layout = default_layout();
-    layout.remember(
-        &spelled_a,
-        "A",
-        RunState::NeverRun,
-        brightfield_workbench::GridLayout::Charts,
-        Default::default(),
-        Default::default(),
-        1_000,
-    );
-    layout.remember(
-        &spelled_b,
-        "B",
-        RunState::NeverRun,
-        brightfield_workbench::GridLayout::Rows,
-        Default::default(),
-        Default::default(),
-        2_000,
-    );
+    layout.remember(brightfield_workbench::Recent {
+        id: spelled_a.clone(),
+        name: "A".to_string(),
+        run: RunState::NeverRun,
+        grid_layout: brightfield_workbench::GridLayout::Charts,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 1_000,
+    });
+    layout.remember(brightfield_workbench::Recent {
+        id: spelled_b.clone(),
+        name: "B".to_string(),
+        run: RunState::NeverRun,
+        grid_layout: brightfield_workbench::GridLayout::Rows,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 2_000,
+    });
 
     let mut win = Window::with_layout(Boot::empty(), layout);
 
@@ -2641,15 +2641,15 @@ fn a_launch_over_a_saved_path_opens_on_its_own_grid_layout() {
     let spelled = path.to_str().expect("utf-8 fixture path").to_string();
 
     let mut saved = default_layout();
-    saved.remember(
-        &spelled,
-        "Harbour",
-        RunState::NeverRun,
-        brightfield_workbench::GridLayout::Charts,
-        Default::default(),
-        Default::default(),
-        1_000,
-    );
+    saved.remember(brightfield_workbench::Recent {
+        id: spelled.clone(),
+        name: "Harbour".to_string(),
+        run: RunState::NeverRun,
+        grid_layout: brightfield_workbench::GridLayout::Charts,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 1_000,
+    });
 
     let boot =
         opening_boot(Some(&spelled), None, Flow::Vertical, None).expect("the named file opens");

@@ -133,6 +133,52 @@ fn an_agents_read_file_of_a_url_says_it_previews_local_files_only() {
     assert!(win.making().is_none());
     assert_eq!(
         refusal.as_deref(),
-        Some("Brightfield previews a local CSV or Parquet file; Run reads https://example.com/x.csv.")
+        Some("Brightfield previews a local CSV, Parquet, or JSON file; Run reads https://example.com/x.csv.")
+    );
+}
+
+#[test]
+fn an_agents_read_file_of_json_and_ndjson_opens_and_previews() {
+    let win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        std::fs::write(
+            dir.join("events.json"),
+            "[{\"id\":1,\"kind\":\"click\"},{\"id\":2,\"kind\":\"view\"}]\n",
+        )
+        .expect("json fixture writes");
+        std::fs::write(
+            dir.join("logs.ndjson"),
+            "{\"id\":10,\"level\":\"info\"}\n{\"id\":11,\"level\":\"warn\"}\n",
+        )
+        .expect("ndjson fixture writes");
+        read_file_step(dir, "events", "events.json");
+        let ndjson_request = StepRequest {
+            long_name: "read-file".to_string(),
+            on: None,
+            reads: Vec::new(),
+            args: vec![("path".to_string(), "logs.ndjson".to_string())],
+        };
+        operation::record_step(&runner(), dir, "logs", &ndjson_request)
+            .expect("arc records ndjson read-file");
+    });
+    let mut win = win.reopen();
+    win.show_grid_of("events");
+    assert_eq!(win.grid_columns(), ["id", "kind"]);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .grid_preview()
+            .and_then(|p| p.page())
+            .map(|page| page.rows.len()),
+        Some(2)
+    );
+    win.show_grid_of("logs");
+    assert_eq!(win.grid_columns(), ["id", "level"]);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .grid_preview()
+            .and_then(|p| p.page())
+            .map(|page| page.rows.len()),
+        Some(2)
     );
 }

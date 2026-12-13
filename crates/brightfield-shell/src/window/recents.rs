@@ -101,15 +101,17 @@ impl MeridianApp {
         let run = crate::door_tree::run_state(dir);
         // And what the next launch reopens, as it was last saved.
         self.layout.live_mut().reopen_protocol_at(dir);
-        self.layout.live_mut().remember(
-            &id,
-            &display_name(dir),
-            run,
-            grid_layout,
-            grid_sort,
-            grid_scale,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(brightfield_workbench::Recent {
+                id,
+                name: display_name(dir),
+                run,
+                grid_layout,
+                grid_sort,
+                grid_scale,
+                opened_at: now_secs(),
+            });
     }
 }
 

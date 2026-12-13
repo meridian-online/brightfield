@@ -169,13 +169,15 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
     let home = root.0.clone();
     let mut asked = false;
     let (w, h) = brightfield_shell::capture::capture_png_staged(
-        boot(),
-        brightfield_shell::startup::default_layout(),
-        mode,
-        1.0,
-        WINDOW,
-        &out,
-        probe.frames.clone(),
+        brightfield_shell::capture::WindowCapture {
+            boot: boot(),
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: WINDOW,
+            out: &out,
+            script: probe.frames.clone(),
+        },
         |app| {
             // The shelf band is authoring chrome, which a capture leaves out;
             // the column is put by the Outline's chips, which it holds, and

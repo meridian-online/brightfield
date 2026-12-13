@@ -1132,6 +1132,8 @@ def changed_files(repo: Path, base: str, head: str) -> list[Path]:
         capture_output=True,
         text=True,
     )
+    if out.returncode != 0:
+        sys.exit(f"check-comment-citations: git diff failed: {(out.stderr or '').strip()}")
     return [
         repo / f
         for f in (out.stdout or "").split()
@@ -1143,18 +1145,28 @@ def added_comment_lines(path: Path, repo: Path, base: str, head: str) -> list[tu
     """(line-number, comment-body) for lines this diff ADDED, numbered at `head`."""
     rel = path.relative_to(repo)
     out = subprocess.run(
-        ["git", "-C", str(repo), "diff", "-U0", base, head, "--", str(rel)],
+        [
+            "git", "-C", str(repo), "diff", "-U0", "--no-color", "--no-ext-diff",
+            base, head, "--", str(rel),
+        ],
         capture_output=True,
         text=True,
     )
+    if out.returncode != 0:
+        sys.exit(f"check-comment-citations: git diff failed: {(out.stderr or '').strip()}")
     hits: list[tuple[int, str]] = []
+    in_hunk = False
     lineno = 0
     for line in (out.stdout or "").splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+            continue
         hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
         if hunk:
             lineno = int(hunk.group(1))
+            in_hunk = True
             continue
-        if line.startswith("+") and not line.startswith("+++"):
+        if in_hunk and line.startswith("+"):
             m = COMMENT.match(line[1:])
             if m:
                 hits.append((lineno, m.group(1)))
@@ -1177,30 +1189,52 @@ def moved_comment_lines(repo: Path, base: str, head: str) -> dict[str, set[int]]
     A claim that is cut once and pasted twice is one move and one new line,
     and the second copy is read.
 
-    One diff for the whole change, with rename detection off. A renamed file
-    is then a file deleted and a file added, which is what the per-file diff
-    in added_comment_lines() sees of it as well, so both name the same lines.
+    One diff for the whole change, with rename detection off and explicit
+    `a/` / `b/` prefixes so user `diff.noprefix` or `diff.mnemonicPrefix`
+    settings cannot change header paths. A renamed file is then a file deleted
+    and a file added, which is what the per-file diff in added_comment_lines()
+    sees of it as well, so both name the same lines. File headers (`--- ` /
+    `+++ `) are read only between `diff --git ` and `@@`, so added lines
+    starting with `++ ` or deleted lines starting with `-- ` inside a hunk
+    stay hunk content.
     """
     out = subprocess.run(
-        ["git", "-C", str(repo), "diff", "-U0", "--no-renames", "--no-color",
-         base, head, "--", "*.rs"],
+        [
+            "git", "-C", str(repo), "diff", "-U0", "--no-renames", "--no-color",
+            "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+            base, head, "--", "*.rs",
+        ],
         capture_output=True,
         text=True,
     )
+    if out.returncode != 0:
+        sys.exit(f"check-comment-citations: git diff failed: {(out.stderr or '').strip()}")
     deleted: dict[str, int] = {}
     added: list[tuple[str, int, str]] = []
     old = new = ""
+    in_header = False
+    in_hunk = False
     lineno = 0
     for line in (out.stdout or "").splitlines():
-        if line.startswith("--- "):
-            old = line[6:] if line.startswith("--- a/") else ""
+        if line.startswith("diff --git "):
+            old = new = ""
+            in_header = True
+            in_hunk = False
             continue
-        if line.startswith("+++ "):
-            new = line[6:] if line.startswith("+++ b/") else ""
-            continue
+        if in_header:
+            if line.startswith("--- "):
+                old = line[6:] if line.startswith("--- a/") else ""
+                continue
+            if line.startswith("+++ "):
+                new = line[6:] if line.startswith("+++ b/") else ""
+                continue
         hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
         if hunk:
             lineno = int(hunk.group(1))
+            in_header = False
+            in_hunk = True
+            continue
+        if not in_hunk:
             continue
         if line.startswith("-"):
             if COMMENT.match(line[1:]) and not is_third_party(old):
@@ -1460,10 +1494,15 @@ def unchanged_line_maps(
 ) -> tuple[dict[int, int], dict[int, int]]:
     """Exact 1-indexed `(base_to_head, head_to_base)` maps for unchanged lines."""
     out = subprocess.run(
-        ["git", "-C", str(repo), "diff", "-U0", "--no-color", base, head, "--", rel],
+        [
+            "git", "-C", str(repo), "diff", "-U0", "--no-color", "--no-ext-diff",
+            base, head, "--", rel,
+        ],
         capture_output=True,
         text=True,
     )
+    if out.returncode != 0:
+        sys.exit(f"check-comment-citations: git diff failed: {(out.stderr or '').strip()}")
     hunks: list[tuple[int, int, int, int]] = []
     for line in (out.stdout or "").splitlines():
         m = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
@@ -2103,6 +2142,165 @@ def moved_comment_guards() -> list[tuple[bool, str]]:
             "the exemption is rule D's alone, five findings in all",
         ),
     ]
+
+
+def moved_comment_diff_guards() -> list[tuple[bool, str]]:
+    """Prove moved-line diff parsing resists git prefix config and `++ `/`-- ` lines.
+
+    Three orthogonal fixtures:
+
+      1. `diff.noprefix` and `diff.mnemonicPrefix`: both `--src-prefix=a/` and
+         `--dst-prefix=b/` are pinned — moving a claim from `src/a.rs` to
+         `src/b.rs` stays quiet (pins `b/`), while deleting a claim from
+         third-party code does not excuse a fresh copy in `src/b.rs` (pins `a/`).
+      2. Added `++ ` line inside a hunk: a literal line starting with `++ `
+         above a moved claim and a fresh claim in `src/b.rs` must neither
+         clobber the file header nor shift line numbers in `moved_comment_lines`
+         or `added_comment_lines`.
+      3. Deleted `-- ` lines inside a hunk: a deleted `-- a/vendor/...` line
+         above a moved claim in `src/a.rs` must not forge a third-party header
+         and drop the move, and a deleted `-- ` line in third-party code must
+         not clear the third-party header and excuse a fresh claim in `src/b.rs`.
+    """
+    results: list[tuple[bool, str]] = []
+    moved_claim = "// every path through here re-checks [`Widget`]"
+    third_claim = "// every third-party path touches [`Widget`]"
+    fresh_claim = "// every new row here repaints [`Widget`]"
+    third_rel = "vendor/libduckdb-sys/third.rs"
+
+    def run_repo(
+        base_files: dict[str, list[str]],
+        head_files: dict[str, list[str]],
+        configs: list[tuple[str, str]] | None = None,
+    ) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    [
+                        "git", "-C", str(repo),
+                        "-c", "user.name=citation gate",
+                        "-c", "user.email=gate@invalid",
+                        "-c", "commit.gpgsign=false",
+                        "-c", f"core.hooksPath={repo / 'absent-hooks'}",
+                        *args,
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+
+            git("init", "-q")
+            for rel, lines in base_files.items():
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("\n".join(lines) + "\n")
+            git("add", *sorted(base_files))
+            git("commit", "-qm", "base")
+            base = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+            ).stdout.strip()
+            git("update-ref", "refs/remotes/origin/main", base)
+
+            for rel, lines in head_files.items():
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("\n".join(lines) + "\n")
+            git("add", *sorted(head_files))
+            git("commit", "-qm", "head")
+
+            for key, val in configs or []:
+                git("config", key, val)
+
+            return check(diff_units(repo))
+
+    # 1. Git prefix settings: `diff.noprefix` and `diff.mnemonicPrefix`.
+    prefix_base = {
+        "src/a.rs": [moved_claim, "fn a() {}"],
+        third_rel: [third_claim, "fn third() {}"],
+    }
+    prefix_b = [moved_claim, "fn b() {}", "", third_claim, "fn b_third() {}"]
+    prefix_head = {
+        "src/a.rs": ["fn a() {}"],
+        third_rel: ["fn third() {}"],
+        "src/b.rs": prefix_b,
+    }
+    prefix_moved_line = prefix_b.index(moved_claim) + 1
+    prefix_third_line = prefix_b.index(third_claim) + 1
+    found_prefix = run_repo(
+        prefix_base,
+        prefix_head,
+        configs=[("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")],
+    )
+    results.append((
+        not any(m.startswith(f"src/b.rs:{prefix_moved_line} ") for m in found_prefix)
+        and any(m.startswith(f"src/b.rs:{prefix_third_line} ") for m in found_prefix)
+        and len(found_prefix) == 1,
+        "moved-line diff parsing resists `diff.noprefix` and `diff.mnemonicPrefix` "
+        "(exempts moved claim, keeps third-party deletion out)",
+    ))
+
+    # 2. Added line starting with `++ ` inside a hunk.
+    plus_b = [
+        'const TEXT: &str = "',
+        "++ not a diff header",
+        '";',
+        moved_claim,
+        "fn b() {}",
+        "",
+        fresh_claim,
+        "fn b_fresh() {}",
+    ]
+    plus_moved_line = plus_b.index(moved_claim) + 1
+    plus_fresh_line = plus_b.index(fresh_claim) + 1
+    found_plus = run_repo(
+        {"src/a.rs": [moved_claim, "fn a() {}"]},
+        {"src/a.rs": ["fn a() {}"], "src/b.rs": plus_b},
+    )
+    results.append((
+        not any(m.startswith(f"src/b.rs:{plus_moved_line} ") for m in found_plus)
+        and any(m.startswith(f"src/b.rs:{plus_fresh_line} ") for m in found_plus)
+        and len(found_plus) == 1,
+        f"an added `++ ` line inside a hunk neither clobbers headers nor shifts "
+        f"line numbers (src/b.rs:{plus_moved_line} quiet, src/b.rs:{plus_fresh_line} reported)",
+    ))
+
+    # 3. Deleted lines starting with `-- ` inside a hunk.
+    minus_b = [moved_claim, "fn b() {}", "", third_claim, "fn b_third() {}"]
+    minus_moved_line = minus_b.index(moved_claim) + 1
+    minus_third_line = minus_b.index(third_claim) + 1
+    found_minus = run_repo(
+        {
+            "src/a.rs": [
+                'const FORGED: &str = "',
+                "-- a/vendor/libduckdb-sys/forged.rs",
+                '";',
+                moved_claim,
+                "fn a() {}",
+            ],
+            third_rel: [
+                'const SQL: &str = "',
+                "-- plain sql comment",
+                '";',
+                third_claim,
+                "fn third() {}",
+            ],
+        },
+        {
+            "src/a.rs": ["fn a() {}"],
+            third_rel: ["fn third() {}"],
+            "src/b.rs": minus_b,
+        },
+    )
+    results.append((
+        not any(m.startswith(f"src/b.rs:{minus_moved_line} ") for m in found_minus)
+        and any(m.startswith(f"src/b.rs:{minus_third_line} ") for m in found_minus)
+        and len(found_minus) == 1,
+        f"a deleted `-- ` line inside a hunk neither forges nor clears the file header "
+        f"(src/b.rs:{minus_moved_line} quiet, src/b.rs:{minus_third_line} reported)",
+    ))
+
+    return results
 
 
 def resolver_stub_guard() -> list[tuple[bool, str]]:
@@ -2846,7 +3044,7 @@ def self_test() -> int:
          "DEFN does not read `type` inside `retype` as a definition of `only`"),
         (bool(re.search(DEFN.format(sym="only"), "pub type only = u8;")),
          "DEFN still reads a real `type only` as a definition"),
-    ] + resolver_verdicts + revision_guards() + moved_comment_guards() + doc_attachment_guards() + resolver_stub_guard() + acknowledged_kind_guard()
+    ] + resolver_verdicts + revision_guards() + moved_comment_guards() + moved_comment_diff_guards() + doc_attachment_guards() + resolver_stub_guard() + acknowledged_kind_guard()
 
     # A finding has to say WHERE, or a reader cannot act on it. Asserted on
     # every case that is meant to be reported, not on a sample of them.

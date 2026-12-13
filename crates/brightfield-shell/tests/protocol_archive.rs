@@ -1139,15 +1139,15 @@ fn a_brightfield_made_protocol_in_recents_from_before_trust_opens_trusted() {
     let mut layout = brightfield_shell::startup::default_layout();
     for dir in [&one_step_dir, &foreign] {
         let id = dir.join("arcform.yaml").to_string_lossy().into_owned();
-        layout.remember(
-            &id,
-            "recent",
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            1,
-        );
+        layout.remember(brightfield_workbench::Recent {
+            id,
+            name: "recent".to_string(),
+            run: Default::default(),
+            grid_layout: Default::default(),
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
+            opened_at: 1,
+        });
     }
     let mut app = MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light)
         .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
@@ -1191,15 +1191,15 @@ fn a_brightfield_made_protocol_in_recents_from_before_trust_opens_trusted() {
         .join("arcform.yaml")
         .to_string_lossy()
         .into_owned();
-    layout.remember(
-        &id,
-        "later",
-        Default::default(),
-        Default::default(),
-        Default::default(),
-        Default::default(),
-        2,
-    );
+    layout.remember(brightfield_workbench::Recent {
+        id,
+        name: "later".to_string(),
+        run: Default::default(),
+        grid_layout: Default::default(),
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 2,
+    });
     let mut later = MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light);
     assert!(!later.record_older_protocols_once(), "recorded once only");
     assert!(

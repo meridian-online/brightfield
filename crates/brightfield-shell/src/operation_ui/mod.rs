@@ -36,23 +36,66 @@ use crate::one_step::ColumnFacts;
 use crate::operation::{OperationDescription, StepRequest};
 
 pub mod append_rows;
+pub mod build_features;
 pub mod cast_column;
+pub mod classify_neighbours;
+pub mod cluster_values;
+pub mod compare_tables;
+pub mod correlate_columns;
 pub mod dedupe_rows;
 pub mod derive_column;
 pub mod draft;
+pub mod encode_column;
+pub mod evaluate_model;
+pub mod expand_rows;
 pub mod fill_nulls;
+pub mod fill_rows;
 pub mod filter_rows;
+pub mod find_itemsets;
+pub mod find_outliers;
+pub mod find_similar;
+pub mod fit_regression;
+mod form;
+pub mod generate_rows;
+pub mod group_matches;
 pub mod header;
 pub mod hide_column;
+pub mod join_fuzzy;
+pub mod join_positional;
+pub mod join_range;
 pub mod join_tables;
 pub mod limit_rows;
+pub mod list_files;
+pub mod manage_ddl;
+pub mod map_schema;
+pub mod merge_tables;
+pub mod normalise_table;
+pub mod number_rows;
 pub mod open;
+pub mod patch_rows;
+pub mod pick_survivor;
+pub mod pivot_table;
+pub mod promote_headers;
+pub mod read_delimited;
 pub mod read_file;
 pub mod reads;
 pub mod rename_column;
+pub mod reorder_columns;
+pub mod resample_series;
+pub mod rollup_rows;
+pub mod sample_rows;
+pub mod scale_column;
 mod scan;
+pub mod set_column_metadata;
+pub mod set_operation;
 pub mod sort_rows;
+pub mod split_column;
+pub mod split_table;
 pub mod summarise_rows;
+pub mod transpose_table;
+pub mod unpivot_table;
+pub mod walk_graph;
+pub mod window_column;
 
 pub use reads::DraftAnswer;
 
@@ -164,6 +207,9 @@ pub struct Draft {
     pub values: Vec<(&'static str, String)>,
     /// The value a field or form opens on, when one is named.
     pub focus: Option<&'static str>,
+    /// Form-local mode chosen in the inspector, omitted from [`Self::request`]
+    /// so clearing a mode's field mid-edit keeps the form in that mode.
+    pub form_mode: Option<&'static str>,
 }
 
 impl Draft {
@@ -176,6 +222,7 @@ impl Draft {
             reads: Vec::new(),
             values: Vec::new(),
             focus: None,
+            form_mode: None,
         }
     }
 
@@ -206,7 +253,13 @@ impl Draft {
             args: self
                 .values
                 .iter()
-                .filter(|(_, value)| !value.trim().is_empty())
+                .filter(|(key, value)| {
+                    if *key == "delimiter" {
+                        !value.is_empty()
+                    } else {
+                        !value.trim().is_empty()
+                    }
+                })
                 .map(|(key, value)| ((*key).to_string(), value.clone()))
                 .collect(),
         }
@@ -219,7 +272,15 @@ impl Draft {
     /// draft that holds each of them.
     #[must_use]
     pub fn missing(&self, description: &OperationDescription) -> Option<String> {
-        let given = |key: &str| self.value(key).is_some_and(|v| !v.trim().is_empty());
+        let given = |key: &str| {
+            self.value(key).is_some_and(|v| {
+                if key == "delimiter" {
+                    !v.is_empty()
+                } else {
+                    !v.trim().is_empty()
+                }
+            })
+        };
         let needs = |what: &str| Some(format!("{} needs {what}", self.long_name));
         for role in &description.reads {
             if !role.required || role.kind != "table" {
@@ -298,6 +359,9 @@ pub struct BegunWith {
     /// The Protocol's model of its tables' relationships, when it has one and
     /// the operation started from the spine.
     pub model: Option<Model>,
+    /// Other tables in the Protocol (excluding the table in front), each with
+    /// its known columns when available, for forms with optional table roles.
+    pub other_tables: Vec<(String, Vec<String>)>,
 }
 
 /// FineType's vendored transforms, read once for the process.
@@ -342,6 +406,8 @@ pub struct FormCx<'a> {
     pub begin: &'a Begin<'a>,
     /// The answer to the draft as it stands, when one has come.
     pub answer: Option<&'a DraftAnswer>,
+    /// Other tables in the Protocol, each with its known columns when available.
+    pub other_tables: &'a [(String, Vec<String>)],
     /// The theme's mode.
     pub mode: crate::design::Mode,
 }
@@ -379,6 +445,14 @@ pub enum By {
     /// The draft's value of this key, read as SQL spells it: a column, or a
     /// list of them with directions, where an expression names nothing.
     Value(&'static str),
+    /// The draft's value of `primary`, or when empty, `fallback` under
+    /// `fallback_word` (used by `limit-rows` for `<table>_first_<count>` vs
+    /// `<table>_skip_<offset>`).
+    ValueOr {
+        primary: &'static str,
+        fallback_word: &'static str,
+        fallback: &'static str,
+    },
     /// The draft's value of this key, a column's name given bare, as arc takes
     /// a name: the whole of it, spaces and all.
     Name(&'static str),
@@ -388,6 +462,49 @@ pub enum By {
 }
 
 impl NameRule {
+    /// The word and optional last part for `draft`: honours [`By::ValueOr`]'s
+    /// fallback word when its primary key is empty and its fallback key is set.
+    #[must_use]
+    pub fn parts(&self, draft: &Draft) -> (&'static str, Option<String>) {
+        if let By::ValueOr {
+            primary,
+            fallback_word,
+            fallback,
+        } = self.from
+        {
+            if let Some(part) = Self::plain_value(draft, primary) {
+                return (self.word, Some(part));
+            }
+            if let Some(part) = Self::plain_value(draft, fallback) {
+                return (fallback_word, Some(part));
+            }
+            return (self.word, None);
+        }
+        (self.word, self.last_part(draft))
+    }
+
+    fn plain_value(draft: &Draft, key: &str) -> Option<String> {
+        let first = draft.value(key)?.split(',').next()?.trim();
+        let lower = first.to_ascii_lowercase();
+        let first = [" asc", " desc"]
+            .iter()
+            .find(|direction| lower.ends_with(*direction))
+            .map_or(first, |direction| {
+                first[..first.len() - direction.len()].trim_end()
+            });
+        // A space is part of a name inside quotes, and SQL outside them, as
+        // in `house_age desc nulls last`.
+        let quoted = first
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'));
+        let name = quoted.unwrap_or(first);
+        let plain = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || (c == ' ' && quoted.is_some()));
+        plain.then(|| name.to_string())
+    }
+
     /// The last part of the name for `draft`: the value [`By::Name`] names, or
     /// the table read under the role [`By::Read`] names, whole, or the first comma-separated item of the value [`By::Value`] names, without a surrounding `"` pair and
     /// without a trailing `asc` or `desc`. `None` when the rule is [`By::Nothing`],
@@ -412,26 +529,14 @@ impl NameRule {
                     .map(|(_, table)| table.clone())
             }
             By::Value(key) => key,
+            By::ValueOr {
+                primary, fallback, ..
+            } => {
+                return Self::plain_value(draft, primary)
+                    .or_else(|| Self::plain_value(draft, fallback));
+            }
         };
-        let first = draft.value(key)?.split(',').next()?.trim();
-        let lower = first.to_ascii_lowercase();
-        let first = [" asc", " desc"]
-            .iter()
-            .find(|direction| lower.ends_with(*direction))
-            .map_or(first, |direction| {
-                first[..first.len() - direction.len()].trim_end()
-            });
-        // A space is part of a name inside quotes, and SQL outside them, as
-        // in `house_age desc nulls last`.
-        let quoted = first
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'));
-        let name = quoted.unwrap_or(first);
-        let plain = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || (c == ' ' && quoted.is_some()));
-        plain.then(|| name.to_string())
+        Self::plain_value(draft, key)
     }
 }
 
@@ -439,7 +544,7 @@ impl NameRule {
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
 /// Every operation arc holds with its slot, in the order arc lists them.
-pub const OPERATIONS: [(&str, Slot); 13] = [
+pub const OPERATIONS: [(&str, Slot); 55] = [
     ("filter-rows", filter_rows::ui),
     ("sort-rows", sort_rows::ui),
     ("hide-column", hide_column::ui),
@@ -449,10 +554,52 @@ pub const OPERATIONS: [(&str, Slot); 13] = [
     ("summarise-rows", summarise_rows::ui),
     ("dedupe-rows", dedupe_rows::ui),
     ("limit-rows", limit_rows::ui),
+    ("sample-rows", sample_rows::ui),
+    ("number-rows", number_rows::ui),
+    ("fill-rows", fill_rows::ui),
+    ("expand-rows", expand_rows::ui),
+    ("patch-rows", patch_rows::ui),
     ("fill-nulls", fill_nulls::ui),
     ("join-tables", join_tables::ui),
     ("append-rows", append_rows::ui),
+    ("join-positional", join_positional::ui),
+    ("set-operation", set_operation::ui),
+    ("compare-tables", compare_tables::ui),
+    ("join-range", join_range::ui),
+    ("join-fuzzy", join_fuzzy::ui),
+    ("group-matches", group_matches::ui),
+    ("merge-tables", merge_tables::ui),
+    ("pick-survivor", pick_survivor::ui),
     ("read-file", read_file::ui),
+    ("pivot-table", pivot_table::ui),
+    ("unpivot-table", unpivot_table::ui),
+    ("transpose-table", transpose_table::ui),
+    ("rollup-rows", rollup_rows::ui),
+    ("window-column", window_column::ui),
+    ("normalise-table", normalise_table::ui),
+    ("split-table", split_table::ui),
+    ("correlate-columns", correlate_columns::ui),
+    ("reorder-columns", reorder_columns::ui),
+    ("split-column", split_column::ui),
+    ("promote-headers", promote_headers::ui),
+    ("set-column-metadata", set_column_metadata::ui),
+    ("encode-column", encode_column::ui),
+    ("scale-column", scale_column::ui),
+    ("map-schema", map_schema::ui),
+    ("cluster-values", cluster_values::ui),
+    ("find-similar", find_similar::ui),
+    ("find-outliers", find_outliers::ui),
+    ("find-itemsets", find_itemsets::ui),
+    ("evaluate-model", evaluate_model::ui),
+    ("build-features", build_features::ui),
+    ("walk-graph", walk_graph::ui),
+    ("fit-regression", fit_regression::ui),
+    ("classify-neighbours", classify_neighbours::ui),
+    ("resample-series", resample_series::ui),
+    ("read-delimited", read_delimited::ui),
+    ("list-files", list_files::ui),
+    ("generate-rows", generate_rows::ui),
+    ("manage-ddl", manage_ddl::ui),
 ];
 
 /// The built operation arc calls `long_name`.

@@ -85,7 +85,7 @@ use crate::inspector::{
 };
 use crate::panel_tiles::PanelTiles;
 use crate::pipeline::Composed;
-use crate::protocol::{protocol_registry, NodeView, ProtocolDoc, ProtocolModel, SpineRole, STEPS};
+use crate::protocol::{protocol_registry, NodeView, ProtocolDoc, ProtocolModel, STEPS};
 use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 
 // ---------------------------------------------------------------------------
@@ -1403,7 +1403,7 @@ impl MeridianApp {
         let protocol = protocol_registry();
 
         // The registry still lays CONTROLS out as a rail of the dock's own
-        // `Slot::Rail` — that declaration stays app.rs's, untouched, so
+        // `Slot::Rail` — that declaration stays `app/controls.rs`'s, untouched, so
         // `chart_contract.rs`'s registry-level assertions about it keep
         // passing (see `crate::inspector`'s module docs). What draws there
         // now is a genuine `Panel::right` (`Self::draw`), sized from
@@ -1461,7 +1461,7 @@ impl MeridianApp {
         }
 
         // The registry still builds a `ControlsPane` at `CONTROLS` — that
-        // declaration lives in `app.rs` and stays untouched, so the
+        // declaration lives in `app/controls.rs` and stays untouched, so the
         // registry-level assertions in `chart_contract.rs` keep passing. What
         // actually draws is swapped here, one map entry, right after
         // construction: an `InspectorPane` sharing a `Selection` cell with
@@ -2103,6 +2103,11 @@ impl MeridianApp {
         self.typed_in_grid = None;
         self.typed_where_in_grid = None;
         self.typed_counts.clear();
+        self.charts.doc.take_making_check();
+        self.operation.clear_check_state();
+        self.charts.doc.take_making_by_example();
+        self.operation.clear_by_example_state();
+        self.operation.clear_patch_state();
         // The places were the document that left; the next frame's
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).
@@ -2846,14 +2851,11 @@ impl MeridianApp {
             controls.push(chrome::NamedControl::hovered(mark.rect, label));
         }
         for row in &self.protocol.doc.spine_drawn {
-            // A spine row is drawn by the step row, which senses a click on the
-            // whole row whether or not the row answers one, and on its fold
-            // control, which it names by the row's label: so each is named.
-            let step_row = matches!(
-                row.role,
-                SpineRole::Asset | SpineRole::Step | SpineRole::View | SpineRole::Model
-            );
-            if row.control || step_row {
+            // An interactive spine row senses a click on the whole row; an
+            // inert row (`!row.control`) is a readout and registers no click
+            // widget of its own, though its fold control and graph chip still
+            // do when present.
+            if row.control {
                 controls.push(chrome::NamedControl::labelled(row.rect, &row.label));
             }
             if let Some(fold) = row.fold_rect {
@@ -2943,14 +2945,11 @@ impl MeridianApp {
     }
 }
 
-/// Whether the window's tab strip has the steps sheet in front, or `None`
-/// when this tree has no such strip.
+/// Whether the window's persisted tab strip has the steps sheet in front, or
+/// `None` when this tree has no such strip.
 ///
-/// The one reader of the strip, so the restore path and the click-back path
-/// cannot disagree about which tab means what:
-/// [`MeridianApp::assemble`] seeds the model from it before the first frame,
-/// and [`MeridianApp::read_active_tab`] reads a user's click out of it after
-/// each one.
+/// [`MeridianApp::assemble`] seeds the model from it before the first frame so
+/// a layout saved with the Steps sheet open reopens on it.
 fn steps_tab_is_active(tree: &egui_tiles::Tree<PaneKey>) -> Option<bool> {
     let steps = tile_of(tree, PaneKey::new(STEPS))?;
     let tabs_id = tabs_holding(tree, steps)?;

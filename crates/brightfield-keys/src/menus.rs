@@ -142,24 +142,30 @@ pub fn menu_bar() -> Vec<Menu> {
         },
         Menu {
             title: "Protocol",
-            items: vec![
-                acts("run-protocol"),
-                Separator,
-                asks("open-sources-browser"),
-                asks("organise-joins"),
-                acts("remove-step"),
-                asks("focus-jump"),
-                Separator,
-                acts("reload-data"),
-                acts("untrust-protocol"),
-            ],
+            items: [
+                vec![
+                    acts("run-protocol"),
+                    Separator,
+                    asks("open-sources-browser"),
+                ],
+                operations(Stage::Connect),
+                vec![
+                    asks("organise-joins"),
+                    acts("remove-step"),
+                    asks("focus-jump"),
+                    Separator,
+                    acts("reload-data"),
+                    acts("untrust-protocol"),
+                ],
+            ]
+            .concat(),
         },
         Menu {
             title: "Data",
             items: [
                 vec![asks("filter-rows-at-cursor"), asks("sort-rows-at-cursor")],
                 operations(Stage::Shape),
-                vec![Separator],
+                vec![asks("derive-by-example"), asks("add-check"), Separator],
                 operations(Stage::Model),
                 vec![Separator],
             ]

@@ -408,22 +408,32 @@ impl MeridianApp {
             return;
         };
         let mut from_the_table = vec![generated.root_table.to_lowercase()];
-        let mut last = None;
+        let mut last: Option<(String, String)> = None;
         for step in &generated.steps {
+            if matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
+                continue;
+            }
             if step
                 .reads
                 .iter()
                 .any(|read| from_the_table.contains(&read.to_lowercase()))
             {
-                from_the_table.push(step.name.to_lowercase());
-                last = Some(step.name.clone());
+                if let Some(produced) = crate::generated::step_produced_table(step) {
+                    from_the_table.push(produced.to_lowercase());
+                    last = Some((step.name.clone(), produced));
+                }
             }
         }
-        let Some(last) = last else {
+        let Some((step_name, produced)) = last else {
             return;
         };
-        model.select_step_table(&last);
-        if let Some(node) = model.node_of_step_table(&last).cloned() {
+        let target = if model.node_of_step_table(&produced).is_some() {
+            &produced
+        } else {
+            &step_name
+        };
+        model.select_step_table(target);
+        if let Some(node) = model.node_of_step_table(target).cloned() {
             self.canvas_holds = CanvasHolds::View {
                 node,
                 view: NodeView::Grid,
@@ -1668,15 +1678,17 @@ impl MeridianApp {
         self.restore_grid_view(&id);
         // A Protocol opens split; a standalone chart opens as one pane.
         self.split_open = !self.is_standalone_chart();
-        self.layout.live_mut().remember(
-            &id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(brightfield_workbench::Recent {
+                id,
+                name,
+                run,
+                grid_layout: self.grid_layout,
+                grid_sort: self.grid_sort,
+                grid_scale: self.grid_scale,
+                opened_at: now_secs(),
+            });
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),

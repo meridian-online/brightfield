@@ -557,7 +557,7 @@ fn apply_keeping_headers(text: &str, edits: &[SpecEdit]) -> Result<String, Chart
 
 /// The keys a chart file's root mapping holds for the spec rather than for its
 /// root component — the keys the parser's root walk takes before it reads the
-/// rest as the component (`parse.rs`, `walk_root`'s match).
+/// rest as the component (`parse/walk.rs`, `walk_spec`'s match).
 const SPEC_KEYS: &[&str] = &["meta", "data", "params", "config", "plotDefaults"];
 
 /// The key a below placement nests the plot's lines under.

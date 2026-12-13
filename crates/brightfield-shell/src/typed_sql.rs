@@ -136,8 +136,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use brightfield_engine::{
-    preview_row_count_stoppable, statement_reading, FileReader, PreviewOp, PreviewRefusal,
-    PreviewStop, StatementReading, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    preview_row_count_stoppable, statement_reading, FileReader, PreviewBounds, PreviewOp,
+    PreviewRefusal, PreviewStop, StatementReading, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
@@ -157,12 +157,43 @@ pub fn typed_step_name(reading: &StatementReading, taken: &BTreeSet<String>) -> 
     )
 }
 
+/// What a kept `check:` step carries beyond its name, query and reads: its
+/// required one-line `risk:` and its `severity:`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckStep {
+    /// One line saying what goes wrong if the check fails.
+    pub risk: String,
+    /// `error` (default) or `warn`.
+    pub severity: crate::generated::CheckSeverity,
+}
+
+/// What a kept `patch-rows` step created from grid editing carries beyond its
+/// `StepRequest` and arc model: the companion `read-file` step name, relative
+/// patch path under `patches/`, DuckDB SQL constructing the patch table in
+/// memory (for previews before Save and Parquet export at Save), and the
+/// staged edits so reopening the kept step for correction restores them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchStep {
+    /// Step and table name for the `read-file` step loading the patch file.
+    pub patch_table: String,
+    /// Protocol-relative path written at Save (`patches/<patch_table>.parquet`).
+    pub patch_rel_path: String,
+    /// DuckDB SQL constructing `patch_table` in memory.
+    pub setup_sql: String,
+    /// Key column(s) identifying rows, restored when correcting the kept step.
+    pub keys: Vec<String>,
+    /// Staged grid edits, restored when correcting the kept step.
+    pub edits: Vec<crate::operation_ui::patch_rows::RowEdit>,
+    /// DuckDB storage type per column captured from the base table's schema.
+    pub column_types: std::collections::BTreeMap<String, String>,
+}
+
 /// **A statement kept from the palette and not yet saved**: a step of the
 /// Protocol that no file records, with the tables it reads and, once counted,
 /// the rows its table holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedStep {
-    /// The step's name, which is also the table it makes.
+    /// The step's name, which is also the table it makes (except for a check step).
     pub name: String,
     /// The statement, as typed.
     pub statement: String,
@@ -174,30 +205,63 @@ pub struct TypedStep {
     /// [`Self::statement`] is then the model arc writes for it, and Save
     /// records the request and not the text.
     pub operation: Option<crate::operation::StepRequest>,
+    /// Present for a kept `check:` step: Save writes its SQL file and appends
+    /// the `check:` step to `arcform.yaml` through arc.
+    pub check: Option<CheckStep>,
+    /// Present for a kept `patch-rows` step built from inline grid editing:
+    /// Save writes its Parquet file under `patches/`, records its `read-file`
+    /// step, and then records the `patch-rows` step through arc.
+    pub patch: Option<PatchStep>,
 }
 
 impl TypedStep {
     /// The step as one of the steps after the load, on the first table it
-    /// reads: a SQL step with the statement as its argument, or, for a step an
-    /// operation made, that operation's generated step with arc's model as its
-    /// argument.
+    /// reads: a SQL step with the statement as its argument, a check step, or,
+    /// for a step an operation made, that operation's generated step with
+    /// arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
+        let effect = if let Some(check) = &self.check {
+            StepEffect::Check {
+                risk: check.risk.clone(),
+                severity: check.severity,
+            }
+        } else if let Some(request) = &self.operation {
+            StepEffect::Generated(request.long_name.clone())
+        } else {
+            StepEffect::Sql
+        };
+        let on = self.reads.first().cloned().unwrap_or_default();
+        // Before Save, the patch file's `read-file` step is not yet in the
+        // manifest, so preview runs `setup_sql` ahead of arc's model and the
+        // unsaved step lists its base table in `reads`.
+        let (reads, argument) = if let Some(patch) = &self.patch {
+            (
+                if on.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![on.clone()]
+                },
+                format!("{}\n{}", patch.setup_sql, self.statement),
+            )
+        } else {
+            (self.reads.clone(), self.statement.clone())
+        };
         GeneratedStep {
             name: self.name.clone(),
-            effect: match &self.operation {
-                Some(request) => StepEffect::Generated(request.long_name.clone()),
-                None => StepEffect::Sql,
-            },
-            on: self.reads.first().cloned().unwrap_or_default(),
-            reads: self.reads.clone(),
-            argument: self.statement.clone(),
+            effect,
+            on,
+            reads,
+            argument,
         }
     }
 }
 
 /// The tables `request` reads, each once in any case: the one it is on, then
-/// the others in the order it names them.
+/// the others in the order it names them, plus any table referenced by
+/// `manage-ddl` (`source` for `create_view`, `target` for `alter_table`,
+/// `truncate_table`, `create_index`, `drop_index`, and non-`if_exists`
+/// `drop_table`/`drop_view`).
 #[must_use]
 pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
     let mut tables: Vec<String> = Vec::new();
@@ -210,6 +274,23 @@ pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
             tables.push(table.clone());
         }
     }
+    if request.long_name == "manage-ddl" {
+        let arg = |key: &str| {
+            request
+                .args
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim())
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(table) = crate::generated::manage_ddl_referenced_table(arg, |key| {
+            arg(key).is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        }) {
+            if !tables.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+                tables.push(table.to_string());
+            }
+        }
+    }
     tables
 }
 
@@ -220,6 +301,10 @@ pub fn tables_read(request: &crate::operation::StepRequest) -> Vec<String> {
 /// statement that opens with `FROM`
 /// (`a_from_first_statement_still_makes_a_node` in `tests/typed_sql_nodes.rs`).
 pub(crate) fn lineage_model(step: &TypedStep) -> String {
+    if step.patch.is_some() {
+        let on = step.reads.first().cloned().into_iter().collect::<Vec<_>>();
+        return lineage_model_of(&step.name, &on);
+    }
     lineage_model_of(&step.name, &step.reads)
 }
 
@@ -270,6 +355,20 @@ pub struct TypedSource {
 }
 
 impl TypedSource {
+    /// The Protocol folder relative step paths resolve against: the parent of
+    /// `.grid/` when `data` is an own-files grid copy, else `data.parent()`.
+    #[must_use]
+    pub fn protocol_dir(&self) -> Option<&std::path::Path> {
+        let parent = self.data.parent()?;
+        if parent
+            .file_name()
+            .is_some_and(|name| name == crate::model_inspector::GRID_DIR)
+        {
+            parent.parent().or(Some(parent))
+        } else {
+            Some(parent)
+        }
+    }
     /// The table the file loads as and the steps after it, for a read of `chain` over the root
     /// table as the session reads it: with no casts, the root table and `chain`; with casts, the
     /// file loads under a name of its own, the session's raw rows' name unless the root table or
@@ -303,11 +402,12 @@ impl TypedSource {
     }
 
     /// The steps a read of `tables` is read after, in order: of [`Self::steps`], those that make
-    /// one of `tables`, and the steps those read. A `read-file` step's relative path is read
-    /// against the data file's folder, which is the Protocol's. Each of [`Self::file_roots`] that
-    /// `tables` or one of those steps reads is loaded ahead of them.
+    /// one of `tables`, and the steps those read. A file-reading step's relative path is read
+    /// against [`Self::protocol_dir`], which is the Protocol's folder (stepping out of `.grid/`
+    /// for an own-files Protocol). Each of [`Self::file_roots`] that `tables` or one of those
+    /// steps reads is loaded ahead of them.
     pub(crate) fn chain_reading(&self, tables: &[String]) -> Vec<(String, PreviewOp)> {
-        let chain = match self.data.parent() {
+        let chain = match self.protocol_dir() {
             Some(dir) => crate::generated::preview_chain_reading_in(
                 dir,
                 &self.root_table,
@@ -321,6 +421,43 @@ impl TypedSource {
             &self.steps,
             chain,
             tables,
+            &self.file_roots,
+        )
+    }
+
+    /// The steps that produce a specific displayed table or step `table`
+    /// without pulling later mutating DDL steps, for profiling the table or
+    /// step already shown on screen.
+    pub(crate) fn chain_for_display(&self, table: &str) -> Vec<(String, PreviewOp)> {
+        let chain = crate::generated::preview_chain_for_display(
+            self.protocol_dir(),
+            &self.root_table,
+            &self.steps,
+            table,
+        );
+        crate::generated::with_file_roots(
+            &self.root_table,
+            &self.steps,
+            chain,
+            &[table.to_string()],
+            &self.file_roots,
+        )
+    }
+
+    /// The steps ending at the exact step named `step_name`, for profiling a
+    /// displayed step already resolved by [`crate::generated::find_step_for_label`].
+    pub(crate) fn chain_for_exact_step(&self, step_name: &str) -> Vec<(String, PreviewOp)> {
+        let chain = crate::generated::preview_chain_for_exact_step(
+            self.protocol_dir(),
+            &self.root_table,
+            &self.steps,
+            step_name,
+        );
+        crate::generated::with_file_roots(
+            &self.root_table,
+            &self.steps,
+            chain,
+            &[step_name.to_string()],
             &self.file_roots,
         )
     }
@@ -1017,9 +1154,7 @@ pub(crate) fn spawn_row_count_behind(
                     source.reader,
                     &root,
                     &chain,
-                    PREVIEW_FILE_LIMIT_BYTES,
-                    PREVIEW_DEADLINE,
-                    &stopped,
+                    PreviewBounds::new(&stopped),
                 )
             },
         ) else {
@@ -1351,5 +1486,34 @@ mod tests {
             0,
             "sibling row count still inside DuckDB after drop"
         );
+    }
+
+    #[test]
+    fn chain_reading_resolves_relative_paths_against_protocol_dir_for_own_files() {
+        let source = TypedSource {
+            data: PathBuf::from("/protocols/sales/.grid/orders.parquet"),
+            reader: FileReader::Parquet,
+            root_table: "orders".to_owned(),
+            steps: vec![GeneratedStep {
+                name: "extra".to_owned(),
+                effect: StepEffect::Generated("read-delimited".to_owned()),
+                on: String::new(),
+                reads: Vec::new(),
+                argument: "-- generated: read-delimited\nCREATE OR REPLACE TABLE \"extra\" AS\nSELECT *\nFROM read_csv('data/raw.csv');\n".to_owned(),
+            }],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+        let chain = source.chain_reading(&["extra".to_owned()]);
+        assert_eq!(chain.len(), 1);
+        match &chain[0].1 {
+            PreviewOp::ReadDelimited { path, .. } => {
+                assert_eq!(path, &PathBuf::from("/protocols/sales/data/raw.csv"));
+            }
+            other => panic!("expected ReadDelimited, got {other:?}"),
+        }
     }
 }

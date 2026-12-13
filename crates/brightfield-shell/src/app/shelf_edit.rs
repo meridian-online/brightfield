@@ -1,0 +1,1967 @@
+//! Chart shelf editing, worker-backed previews, axis settings edits, and shelf undo.
+
+use std::collections::BTreeSet;
+
+use brightfield_engine::ColumnProfile;
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::SpecValue;
+use brightfield_spec::edit::{self, ChartEdit, UndoOutcome, UndoStack};
+use brightfield_spec::layout::{
+    plot_scale_key, PlotAxis, ScaleType, StackOffset, STACK_OFFSET_KEY,
+};
+use brightfield_spec::vocab::MarkKind;
+use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::Activity;
+
+use super::save::SteppedBack;
+use super::{ChartDoc, ChartFault, ENGINE_REFUSED, GRID_CONTRIBUTOR};
+use crate::design::Mode;
+use crate::pipeline::{Composed, LiveDashboard};
+use crate::shelf::{Binding, RowEdit, ShelfChannels};
+
+/// What a refused edit says on a dashboard that arranges saved charts.
+pub const NAMED_CHARTS_REFUSAL: &str =
+    "This dashboard arranges saved charts, so it takes no edits here; open a chart to change it.";
+
+/// The headline over a column the shelf could not put on a channel, the chart
+/// left as it was kept.
+const SHELF_REFUSED: &str = "The column could not be put on the chart";
+
+/// What loading a page hands back: its live session and its composition.
+type LoadedPage = Result<(LiveDashboard, Composed), String>;
+
+/// **A shelf page loading on a worker**, and what it is drawn as once it lands.
+///
+/// Loading a page opens a DuckDB session over the chart's data and runs every
+/// mark, which over a table of some thousands of rows takes long enough for the
+/// window to stop answering while it runs. A window that loads the shelf's pages
+/// on a worker ([`ChartDoc::set_shelf_pages_on_a_worker`]) keeps drawing the page
+/// it has until this lands.
+pub(super) struct ShelfLoad {
+    /// The channel the column is drawn on.
+    channel: ShelfChannel,
+    /// The column under the list's cursor. Empty where [`Self::row`] is held.
+    column: String,
+    /// The settings row whose typed value is drawn, when the preview is a row's.
+    row: Option<&'static str>,
+    /// The edits that put it there, onto the kept spec.
+    ///
+    /// Nothing replaces the kept page while this loads: every edit to it (a
+    /// switch, a settings row, an undo, another column, a restack in columns),
+    /// a version drawn and a document handed over either lets a kept load land
+    /// first or drops a preview's. What may change meanwhile is the page's layout, which the pane
+    /// writes into its spec as it resizes, and a landed page takes the layout
+    /// drawn now.
+    edits: Vec<ChartEdit>,
+    /// The plot to keep it on once it lands, when a keep asked for it before it
+    /// had.
+    pub(super) keep: Option<usize>,
+    /// Where the worker sends the page.
+    answer: std::sync::mpsc::Receiver<LoadedPage>,
+}
+
+/// **Load a page from `spec`**, set to what the window decided about the page
+/// it replaces: its viewport, ink mode, the profiled columns the region names
+/// read, and whether it is stacked in columns. `dir` is the base the first load
+/// resolved relative `file:` sources against.
+fn load_page(
+    spec: brightfield_spec::ast::Spec,
+    dir: Option<&std::path::Path>,
+    viewport: brightfield_spec::layout::Rect,
+    mode: Mode,
+    region_columns: Vec<crate::regions::KnownColumn>,
+    stacked: bool,
+) -> LoadedPage {
+    LiveDashboard::load(spec, dir).and_then(|mut live| {
+        live.set_viewport(viewport);
+        live.set_mode(mode);
+        live.set_region_columns(region_columns);
+        live.set_column_stacked_flag(stacked);
+        live.present().map(|composed| (live, composed))
+    })
+}
+
+/// A page asked of [`ShelfWorker`]: what [`load_page`] takes, and where to send
+/// the page.
+struct PageRequest {
+    spec: brightfield_spec::ast::Spec,
+    dir: Option<std::path::PathBuf>,
+    viewport: brightfield_spec::layout::Rect,
+    mode: Mode,
+    region_columns: Vec<crate::regions::KnownColumn>,
+    stacked: bool,
+    send: std::sync::mpsc::Sender<LoadedPage>,
+}
+
+/// **The one thread the shelf's pages load on.**
+///
+/// A load opens a DuckDB session over the chart's data and runs every mark, and
+/// one already running cannot be stopped. A cursor held down on a column list,
+/// or a title typed into a settings row, asks for a page on almost every frame;
+/// a thread for each would run dozens of loads at once, each holding its own
+/// copy of the data, and the page finally wanted would wait behind them all. So
+/// one load runs at a time, and a request made meanwhile waits in a single slot,
+/// where a newer request replaces it. The thread ends when the slot is empty.
+#[derive(Default)]
+pub(super) struct ShelfWorker {
+    /// The newest request not yet taken.
+    next: std::sync::Arc<std::sync::Mutex<Option<PageRequest>>>,
+    /// Whether a thread is serving the slot.
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many loads have begun, for a test that holds requests made during a
+    /// load to one more.
+    begun: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Each worker started and not yet seen to finish, so dropping the worker
+    /// waits for any in-flight DuckDB load to finish.
+    workers: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for ShelfWorker {
+    fn drop(&mut self) {
+        self.withdraw();
+        let workers = std::mem::take(
+            &mut *self
+                .workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        crate::data_grid::join_preview_workers(workers);
+    }
+}
+
+impl ShelfWorker {
+    /// Ask for `request`'s page, replacing any request still waiting. `Err`
+    /// when no thread could be started to serve it; the request is withdrawn.
+    fn ask(&self, request: PageRequest) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        *self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+        if self.busy.swap(true, Ordering::AcqRel) {
+            // The thread serving the slot takes it once its load finishes.
+            return Ok(());
+        }
+        let (next, busy, begun) = (self.next.clone(), self.busy.clone(), self.begun.clone());
+        let spawned = std::thread::Builder::new()
+            .name("shelf-page".to_string())
+            .spawn(move || Self::serve(&next, &busy, &begun));
+        match spawned {
+            Ok(worker) => {
+                let mut workers = self
+                    .workers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                workers.retain(|w| !w.is_finished());
+                workers.push(worker);
+            }
+            Err(e) => {
+                self.next
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                self.busy.store(false, Ordering::Release);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Take back the request waiting in the slot, if one is: its page is no
+    /// longer wanted. A load already running runs to its end.
+    fn withdraw(&self) {
+        self.next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
+    /// Load the slot's requests, newest first, until it is empty.
+    fn serve(
+        next: &std::sync::Mutex<Option<PageRequest>>,
+        busy: &std::sync::atomic::AtomicBool,
+        begun: &std::sync::atomic::AtomicUsize,
+    ) {
+        use std::sync::atomic::Ordering;
+        let take = || {
+            next.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
+        loop {
+            if let Some(r) = take() {
+                begun.fetch_add(1, Ordering::Relaxed);
+                let PageRequest {
+                    spec,
+                    dir,
+                    viewport,
+                    mode,
+                    region_columns,
+                    stacked,
+                    send,
+                } = r;
+                // A load that panics fails its own request and no other: the
+                // thread goes on serving the slot, so a keep waiting on a later
+                // load is not left waiting on a thread that has gone.
+                let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    load_page(
+                        spec,
+                        dir.as_deref(),
+                        viewport,
+                        mode,
+                        region_columns,
+                        stacked,
+                    )
+                }))
+                .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
+                // A request replaced since has dropped its receiver.
+                let _ = send.send(page);
+                continue;
+            }
+            busy.store(false, Ordering::Release);
+            // A request put in after the slot was found empty, whose asker saw
+            // this thread still busy, is served here unless another thread has
+            // since started for it.
+            let waiting = next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if !waiting || busy.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        }
+    }
+}
+
+/// **A column the shelf's list is drawing on a channel and has not kept.**
+///
+/// The page is drawn from the previewed spec while the cursor is on the
+/// column, and [`ChartDoc::live_dashboard`] is that page. What this holds is
+/// what the preview replaced — the live session and the composition of the
+/// kept spec — so backing out puts that page back as it stood, without a load,
+/// and a cursor moved on to another column is put on the kept spec and not on
+/// the column before it. A preview abandoned leaves the kept spec as it was,
+/// because the kept spec was never edited: the preview's edits went onto a
+/// copy.
+pub(super) struct ShelfPreview {
+    /// The channel the column is drawn on.
+    channel: ShelfChannel,
+    /// The column under the list's cursor. Empty where [`Self::row`] is held.
+    column: String,
+    /// The settings row of `channel`'s axis whose typed value is drawn, when the
+    /// preview is a row's and not a column's.
+    row: Option<&'static str>,
+    /// The edits that put it there, onto the kept spec, in the order
+    /// [`crate::shelf_edit`] made them: what keeping it adds to the edits Save
+    /// writes.
+    edits: Vec<ChartEdit>,
+    /// The page of the kept spec: its live session and its composition.
+    kept: (LiveDashboard, Composed),
+}
+
+/// One column kept from the shelf's list, or one step back to a saved version,
+/// as undo takes it back.
+pub(super) struct KeptShelfEdit {
+    /// What the edit did, in the shelf's words: `x axis: longitude →
+    /// median_income`. What the status band names.
+    pub(super) words: String,
+    /// How many of [`ChartDoc::pending_edits`] keeping it added, which undo
+    /// takes off the end again.
+    pub(super) added: usize,
+    /// Whether the spec snapshot in `before` was stacked by
+    /// [`LiveDashboard::set_column_stack`].
+    pub(super) stacked: bool,
+    /// For a step back, the unsaved change it went over, which undo puts back
+    /// whole; `None` for a column kept.
+    pub(super) unstep: Option<Unstep>,
+}
+
+/// **What a step back went over**: the edits held and the version stepped back
+/// to before it, put back by `u` as they stood
+/// (`enter_on_an_earlier_version_then_u_draws_the_unsaved_edit_again`).
+pub(super) struct Unstep {
+    pub(super) pending: Vec<ChartEdit>,
+    pub(super) stepped: Option<SteppedBack>,
+}
+
+/// **The kept shelf edits since the last Save, and the page each began from.**
+///
+/// The spec crate's [`UndoStack`] holds the specs and the barrier a Save sets;
+/// what it cannot hold is what the shell says about an edit and how many of the
+/// document's pending edits it made, so those are kept beside it, one for one.
+/// [`Self::push`], [`Self::take`] and [`Self::seal`] each change both, which is
+/// what keeps [`Self::words`] naming the edit [`Self::take`] would hand back
+/// (`u_takes_back_the_colour_and_a_second_u_takes_back_x`).
+///
+/// A Save seals the stack ([`Self::seal`]): the edits before it are in the
+/// file, and a `u` after it takes back none of them
+/// (`after_a_save_u_takes_back_nothing_made_before_it`). A tile's switch seals
+/// it too, because the specs here are whole snapshots: restoring one older than
+/// a switch would take the switch back as well, and the pending edit it made
+/// would stay on the list Save writes
+/// (`u_takes_back_nothing_across_a_tiles_switch`).
+#[derive(Default)]
+pub(super) struct ShelfUndo {
+    stack: UndoStack,
+    kept: Vec<KeptShelfEdit>,
+}
+
+impl ShelfUndo {
+    /// Record a kept edit: `before` is the spec it was made to.
+    pub(super) fn push(&mut self, before: brightfield_spec::ast::Spec, edit: KeptShelfEdit) {
+        self.stack.push(before);
+        self.kept.push(edit);
+    }
+
+    /// The last kept edit's words, or `None` where no kept edit is left to take
+    /// back.
+    pub(super) fn words(&self) -> Option<&str> {
+        self.kept.last().map(|k| k.words.as_str())
+    }
+
+    /// Take back the last kept edit: the spec it was made to, and the edit.
+    pub(super) fn take(&mut self) -> Option<(brightfield_spec::ast::Spec, KeptShelfEdit)> {
+        match self.stack.undo() {
+            UndoOutcome::Restored(spec) => self.kept.pop().map(|edit| (*spec, edit)),
+            UndoOutcome::NothingToUndo | UndoOutcome::PastCommitBarrier => None,
+        }
+    }
+
+    /// Seal what is kept: nothing before this can be taken back.
+    pub(super) fn seal(&mut self) {
+        self.stack.commit_barrier();
+        self.kept.clear();
+    }
+}
+
+/// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
+/// columns the binding names (a bin's operand, an aggregate's column, the quoted or bare
+/// identifiers of an SQL expression) are `column` and no other. `{ bin: { sql: '"revenue" / 1e9' } }`
+/// qualifies for `revenue`, `"revenue" / "units"` does not, and `{ count: }` names no column.
+fn expression_names_only(
+    plot: &brightfield_spec::ast::PlotNode,
+    channel: &str,
+    column: &str,
+) -> bool {
+    let mut named = BTreeSet::new();
+    for mark in crate::shelf_edit::marks_of(plot) {
+        if let Some(brightfield_spec::ast::ValueOrParamRef::Value(value)) =
+            mark.options.get(channel)
+        {
+            columns_named(value, &mut named);
+        }
+    }
+    named.len() == 1 && named.contains(column)
+}
+
+/// The columns `value` names, into `out`.
+fn columns_named(value: &SpecValue, out: &mut BTreeSet<String>) {
+    use brightfield_spec::ast::BinOperand;
+    match value {
+        SpecValue::String(text) => {
+            out.insert(text.clone());
+        }
+        SpecValue::Aggregate { column, .. } => out.extend(column.clone()),
+        SpecValue::Bin { operand, .. } => match operand {
+            BinOperand::Column(name) => {
+                out.insert(name.clone());
+            }
+            BinOperand::Expression(sql) => sql_columns(sql, out),
+        },
+        SpecValue::Expression(node) => node.spans.iter().for_each(|span| sql_columns(span, out)),
+        SpecValue::Array(items) => items.iter().for_each(|v| columns_named(v, out)),
+        SpecValue::Object(map) => {
+            for (key, v) in map {
+                match v {
+                    SpecValue::String(sql) if key == "sql" => sql_columns(sql, out),
+                    _ => columns_named(v, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The column names an SQL expression reads, as near as a scan without a parser can say: each
+/// quoted identifier, with `""` read as a quote inside it, and each bare word, except a function
+/// call (a word before `(`), a table's name before a `.`, the type after `::` or `AS`, and the
+/// SQL keywords and type names in its list. Text in single quotes is a literal, and a number,
+/// exponent and all, is no column.
+fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
+    const WORDS: [&str; 34] = [
+        "and", "or", "not", "null", "case", "when", "then", "else", "end", "as", "cast", "is",
+        "true", "false", "like", "ilike", "in", "between", "distinct", "interval", "exists",
+        "similar", "glob", "escape", "double", "float", "real", "integer", "bigint", "smallint",
+        "tinyint", "hugeint", "decimal", "varchar",
+    ];
+    let chars: Vec<char> = sql.chars().collect();
+    let next_is = |from: usize, want: char| {
+        chars[from.min(chars.len())..]
+            .iter()
+            .find(|c| !c.is_whitespace())
+            == Some(&want)
+    };
+    let mut at = 0;
+    // The word after `::` or `AS` is a type.
+    let mut typed = false;
+    while at < chars.len() {
+        match chars[at] {
+            quote @ ('"' | '\'') => {
+                let mut text = String::new();
+                at += 1;
+                while at < chars.len() {
+                    if chars[at] == quote {
+                        if chars.get(at + 1) == Some(&quote) {
+                            text.push(quote);
+                            at += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    text.push(chars[at]);
+                    at += 1;
+                }
+                at += 1;
+                if quote == '"' && !next_is(at, '.') {
+                    out.insert(text);
+                }
+                typed = false;
+            }
+            ':' if chars.get(at + 1) == Some(&':') => {
+                typed = true;
+                at += 2;
+            }
+            c if c.is_alphabetic() || c == '_' => {
+                let start = at;
+                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                let word: String = chars[start..at].iter().collect();
+                let lower = word.to_lowercase();
+                let named = !typed && !next_is(at, '(') && !next_is(at, '.');
+                if named && !WORDS.contains(&lower.as_str()) {
+                    out.insert(word);
+                }
+                typed = lower == "as";
+            }
+            c if c.is_ascii_digit() => {
+                // A number, with its exponent: `1e9` is no column.
+                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '.') {
+                    at += 1;
+                }
+                typed = false;
+            }
+            c => {
+                at += 1;
+                if !c.is_whitespace() {
+                    typed = false;
+                }
+            }
+        }
+    }
+}
+
+impl ChartDoc {
+    /// **Put `kind` on the plot's binned axis, and recompose the page from the
+    /// rewritten spec.**
+    ///
+    /// The switch's whole effect, in one call. It is a document EDIT and not
+    /// view state: [`ChartEdit::SetPlotAttribute`] writes `xScale: log` into
+    /// the live AST through [`brightfield_spec::edit::apply`], and the page is
+    /// then rebuilt by [`LiveDashboard::load`] over the rewritten spec — which
+    /// re-analyses, re-lowers and re-queries, so the tile's bins are cut in
+    /// the new space by the engine rather than redrawn from the old ones.
+    ///
+    /// **What survives the rebuild and what does not.** The viewport, the hero
+    /// bound and the ink mode are put back onto the new dashboard before it
+    /// presents, because they are facts about the window this page is drawn in
+    /// and the edit did not change the window. The engine session does not
+    /// survive: a committed selection is dropped, because the reload builds a
+    /// fresh coordinator. Today the switch is thrown before a brush is swept.
+    ///
+    /// Returns whether the picture changed. `false` — with the previous page
+    /// standing, the way a refused gesture leaves it — for a document with no
+    /// live session behind it, a plot index off the end, an axis with no
+    /// attribute key, an edit the reload gate refused, and a reload or a
+    /// present the engine refused.
+    pub fn set_plot_scale(&mut self, plot: usize, axis: PlotAxis, kind: ScaleType) -> bool {
+        let Some(key) = plot_scale_key(axis) else {
+            return false;
+        };
+        self.set_plot_attribute(plot, key, kind.wire_name(), "the scale switch was refused")
+    }
+
+    /// **Write one plot's `stackOffset` and rebuild the page from it** — the
+    /// normalise control's half of [`Self::set_plot_scale`], through the same
+    /// edit, the same reload gate and the same rebuild.
+    ///
+    /// Returns whether the picture changed, refusing on the same five
+    /// conditions the scale switch does.
+    pub fn set_plot_stack_offset(&mut self, plot: usize, offset: StackOffset) -> bool {
+        self.set_plot_attribute(
+            plot,
+            STACK_OFFSET_KEY,
+            offset.wire_name(),
+            "the normalise control was refused",
+        )
+    }
+
+    /// Write one string attribute onto one plot's node in the LIVE spec and
+    /// rebuild the page from it.
+    ///
+    /// The one write path both tile controls take, so what survives a pick —
+    /// the viewport, the hero bound, the ink mode; not the engine session —
+    /// cannot come to depend on which control was thrown. It holds the edit
+    /// for the next Save, which marks the document [`Self::has_unsaved_edit`],
+    /// after the rebuild succeeds: a refused switch leaves the previous page
+    /// standing, and a page rebuilt over the spec it already had is not an
+    /// edit.
+    fn set_plot_attribute(&mut self, plot: usize, key: &str, value: &str, refused: &str) -> bool {
+        let edit = |plot| ChartEdit::SetPlotAttribute {
+            plot,
+            key: key.to_string(),
+            value: SpecValue::String(value.to_string()),
+        };
+        self.edit_plot(plot, edit, refused)
+    }
+
+    /// **Turn one plot's regions off or on, and rebuild the page.** Off writes
+    /// `regions: off` on the plot through the edit the scale switch makes, so
+    /// Save keeps it; on takes the key out, so a spec turned off and on again
+    /// saves as it was, with no key that is not plain Mosaic.
+    ///
+    /// Returns whether the picture changed. `false`, with the previous page
+    /// standing, for a plot index off the end, a document with no live session
+    /// behind it, an edit [`brightfield_spec::edit::apply`] refused, and a
+    /// reload or a present the engine refused.
+    pub fn set_plot_regions(&mut self, plot: usize, on: bool) -> bool {
+        let refused = "the regions switch was refused";
+        if on {
+            let edit = |plot| ChartEdit::RemovePlotAttribute {
+                plot,
+                key: brightfield_spec::parse::REGIONS_KEY.to_string(),
+            };
+            self.edit_plot(plot, edit, refused)
+        } else {
+            self.set_plot_attribute(
+                plot,
+                brightfield_spec::parse::REGIONS_KEY,
+                brightfield_spec::parse::REGIONS_OFF,
+                refused,
+            )
+        }
+    }
+
+    /// Whether the dashboard names saved charts, in which case the edit is
+    /// refused: the file holds an entry for each such chart where the edit would
+    /// need the plot's own text. Raises [`NAMED_CHARTS_REFUSAL`] as the fault.
+    fn refuse_edit_on_named_charts(&mut self) -> bool {
+        if !self.live.as_ref().is_some_and(LiveDashboard::names_charts) {
+            return false;
+        }
+        self.interaction_fault = Some(ChartFault {
+            title: NAMED_CHARTS_REFUSAL.to_string(),
+            detail: String::new(),
+        });
+        true
+    }
+
+    /// Apply `edit`, made for one plot's node, to the LIVE spec and rebuild the
+    /// page from it: what [`Self::set_plot_attribute`] and
+    /// [`Self::set_plot_regions`] share.
+    fn edit_plot(
+        &mut self,
+        plot: usize,
+        edit: impl FnOnce(ComponentPath) -> ChartEdit,
+        refused: &str,
+    ) -> bool {
+        // A switch thrown while the shelf's list draws a column it has not
+        // kept is made to the kept page: the preview is put back first, so the
+        // switch's edit is not made on a spec whose other edit is never saved.
+        // A version the Versions panel's cursor draws is put back for the same
+        // reason.
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
+        // A column kept while its page loads is on the page this edit is made to.
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let path = ComponentPath(handle.path.clone());
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let stacked = live.is_column_stacked();
+        let mut spec = live.spec_without_grid_scales();
+        let clean_before = spec.clone();
+        let edit = edit(path);
+        if let Err(reason) = edit::apply(&mut spec, &edit) {
+            self.interaction_fault = Some(ChartFault {
+                title: refused.to_string(),
+                detail: reason.reason().to_string(),
+            });
+            return false;
+        }
+        // A pick of the state already showing writes the value the spec holds,
+        // and that is not an edit: it rebuilds the page and leaves the file
+        // exactly as it was.
+        let changed = spec != clean_before;
+        match self.rebuild(spec, stacked) {
+            Ok((live, composed)) => {
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                if changed {
+                    let canonical = self.canonicalize_edit(edit);
+                    self.pending_edits.push(canonical);
+                    // The shelf's snapshots are whole specs, so one older than
+                    // this switch would take the switch back with it.
+                    self.shelf_undo.seal();
+                }
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault {
+                    title: ENGINE_REFUSED.to_string(),
+                    detail: e,
+                });
+                false
+            }
+        }
+    }
+
+    /// Forget the gestures this document recorded, keeping the grid's: what a
+    /// page drawn from a fresh session needs, since that session holds no
+    /// gesture's clause and the grid's is published to it again. Without it
+    /// the document would report a selection held over a session holding
+    /// none, and Escape would be spent clearing nothing.
+    pub(super) fn forget_gestures(&mut self) {
+        self.active_selections
+            .retain(|(_, c)| c.0 == GRID_CONTRIBUTOR);
+    }
+
+    /// **Load the page again from `spec`**, with what the window decided about
+    /// the page it replaces put back onto it: the viewport, the ink mode, the
+    /// table's profiled columns the region names read, and `stacked` for
+    /// whether `spec` is currently stacked in columns layout.
+    /// The engine session is the new load's, so a committed selection is not
+    /// carried. `Err` with the engine's words for a spec it would not load or
+    /// present. The one rebuild the tile switches and the shelf both take.
+    pub(super) fn rebuild(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        stacked: bool,
+    ) -> Result<(LiveDashboard, Composed), String> {
+        // A column kept while its page loads lands before another page replaces
+        // the one it was kept over.
+        self.settle_shelf_keep();
+        let Some(live) = self.live.as_ref() else {
+            return Err("no live session is behind this chart".to_string());
+        };
+        let viewport = live.viewport();
+        let mode = live.mode();
+        // The open profiled the table once; the spec's edit did not change it,
+        // so the region names keep reading the columns as typed.
+        let region_columns = live.region_columns().to_vec();
+        // The base the FIRST load resolved this spec's relative `file:` sources
+        // against, carried on the dashboard itself — see
+        // [`LiveDashboard::base_dir`]. NOT the parent of `spec_path`, which for
+        // a dashboard generated from a data file is the scratch directory that
+        // generated spec was written to: a file named by a relative path was
+        // then looked for underneath it, and the switch replaced the picture
+        // with the engine's refusal to query a file that is not there.
+        let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        self.activity.begin(Activity::EngineQuery);
+        let rebuilt = load_page(
+            spec,
+            dir.as_deref(),
+            viewport,
+            mode,
+            region_columns,
+            stacked,
+        );
+        self.activity.end(Activity::EngineQuery);
+        // A page that drew is a new picture, and the fault described the last.
+        if rebuilt.is_ok() {
+            self.interaction_fault = None;
+        }
+        rebuilt.map_err(|e| e.to_string())
+    }
+
+    /// **Draw the plot at `plot` with `column` on `channel`, as a preview**: the
+    /// page is loaded from the kept spec with the column put on the channel,
+    /// and nothing is added to the edits Save writes, so the window is not
+    /// marked unsaved by it.
+    ///
+    /// The column is put on the **kept** spec, not on the one drawn: a cursor
+    /// moved from one column to the next previews the next one alone. A column
+    /// the kept spec already has on the channel puts the kept page back, which
+    /// is how a cursor moved back to the channel's own column draws the chart
+    /// as it was. x and y are put by [`crate::shelf_edit::put_column`] and
+    /// colour by [`crate::shelf_edit::put_colour`], against `table`, the
+    /// profile of the table the chart reads; the mark's cell takes no column.
+    ///
+    /// Returns whether the page drawn changed. A refusal — a column the table
+    /// does not have, a plot with no mark, a spec the engine will not load —
+    /// puts the kept page back and says why in [`Self::chart_fault`], so the
+    /// chart is not left drawn with a column the cursor is not on.
+    pub fn preview_shelf_column(
+        &mut self,
+        plot: usize,
+        channel: ShelfChannel,
+        column: &str,
+        table: &[ColumnProfile],
+    ) -> bool {
+        if self
+            .shelf_load
+            .as_ref()
+            .is_some_and(|l| l.row.is_none() && l.channel == channel && l.column == column)
+        {
+            // Its page is already loading, as a preview or kept: asked for
+            // again, as a chip still under the pointer after its click asks, it
+            // is not waited for.
+            return false;
+        }
+        // A column kept while its page loads is part of the spec this one is
+        // put on, so it lands first.
+        self.settle_shelf_keep();
+        // A version the Versions panel's cursor draws is not the chart the
+        // shelf edits: the chart as it is now is put back first.
+        self.return_to_now();
+        if self
+            .shelf_preview
+            .as_ref()
+            .is_some_and(|p| p.row.is_none() && p.channel == channel && p.column == column)
+        {
+            // The cursor came back to the column drawn: a page loading for
+            // another is not wanted.
+            self.cancel_shelf_load();
+            return false;
+        }
+        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+            return false;
+        };
+        let put = match channel {
+            ShelfChannel::X | ShelfChannel::Y => {
+                let axis = if channel == ShelfChannel::X {
+                    PlotAxis::X
+                } else {
+                    PlotAxis::Y
+                };
+                let old = self.rule_written(plot, &spec, &path, axis);
+                crate::shelf_edit::put_column_over(&mut spec, &path, axis, column, table, &old)
+            }
+            ShelfChannel::Colour => crate::shelf_edit::put_colour(&mut spec, &path, column, table),
+            ShelfChannel::Mark => return false,
+        };
+        let edits = match put {
+            Ok(edits) => edits,
+            Err(refusal) => {
+                self.drop_shelf_preview();
+                self.interaction_fault = Some(ChartFault {
+                    title: SHELF_REFUSED.to_string(),
+                    detail: refusal.to_string(),
+                });
+                return false;
+            }
+        };
+        if edits.is_empty() {
+            // The kept spec already has the column there.
+            return self.drop_shelf_preview();
+        }
+        self.install_shelf_preview(spec, channel, column.to_string(), None, edits, stacked)
+    }
+
+    /// **Preview `kind` as the mark of `plot`**, without marking the window
+    /// unsaved or writing into Save's pending edits.
+    ///
+    /// Applies [`crate::shelf_edit::put_mark`] onto the kept spec (so moving
+    /// across marks previews each mark against the kept chart alone). Asking
+    /// for the kind the kept plot already holds drops the preview and restores
+    /// the kept page.
+    pub fn preview_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
+        let wire = kind.wire_name();
+        if self
+            .shelf_load
+            .as_ref()
+            .is_some_and(|l| l.row.is_none() && l.channel == ShelfChannel::Mark && l.column == wire)
+        {
+            return false;
+        }
+        self.settle_shelf_keep();
+        self.return_to_now();
+        if self
+            .shelf_preview
+            .as_ref()
+            .is_some_and(|p| p.row.is_none() && p.channel == ShelfChannel::Mark && p.column == wire)
+        {
+            self.cancel_shelf_load();
+            return false;
+        }
+        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+            return false;
+        };
+        let edits = match crate::shelf_edit::put_mark(&mut spec, &path, kind) {
+            Ok(edits) => edits,
+            Err(refusal) => {
+                self.drop_shelf_preview();
+                self.interaction_fault = Some(ChartFault {
+                    title: SHELF_REFUSED.to_string(),
+                    detail: refusal.to_string(),
+                });
+                return false;
+            }
+        };
+        if edits.is_empty() {
+            return self.drop_shelf_preview();
+        }
+        self.install_shelf_preview(
+            spec,
+            ShelfChannel::Mark,
+            wire.to_string(),
+            None,
+            edits,
+            stacked,
+        )
+    }
+
+    /// The kept page: the one a preview standing replaced, or else the page
+    /// drawn. What the shelf's band and an open list read as the channels the
+    /// plot holds, since a preview is not kept.
+    pub(crate) fn shelf_kept_page(&self) -> Option<(&LiveDashboard, &Composed)> {
+        match &self.shelf_preview {
+            Some(preview) => Some((&preview.kept.0, &preview.kept.1)),
+            None => self.live.as_ref().map(|live| (live, &self.composed)),
+        }
+    }
+
+    /// Plot path, kept spec, and column-stack state for the page a shelf
+    /// preview edits: `preview.kept` when a preview is already up, or
+    /// `self.live` otherwise.
+    fn shelf_kept_target(
+        &self,
+        plot: usize,
+    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec, bool)> {
+        match (&self.shelf_preview, &self.live) {
+            (Some(preview), _) => preview.kept.1.plots.get(plot).map(|h| {
+                (
+                    ComponentPath(h.path.clone()),
+                    preview.kept.0.spec_without_grid_scales(),
+                    preview.kept.0.is_column_stacked(),
+                )
+            }),
+            (None, Some(live)) => self.composed.plots.get(plot).map(|h| {
+                (
+                    ComponentPath(h.path.clone()),
+                    live.spec_without_grid_scales(),
+                    live.is_column_stacked(),
+                )
+            }),
+            (None, None) => None,
+        }
+    }
+
+    /// **Draw the page loaded from `spec` as the shelf's preview**, keeping the
+    /// page it replaces so backing out puts it back as it stood: the tail a
+    /// column's preview and a typed row's share. A spec the engine will not load
+    /// puts the kept page back and says why in [`Self::chart_fault`].
+    ///
+    /// Where the shelf's pages load on a worker
+    /// ([`Self::set_shelf_pages_on_a_worker`]) the page is asked for here and
+    /// drawn on the frame it lands ([`Self::poll_shelf_load`]); until then the
+    /// page drawn stays up and the window answers input. Returns whether the
+    /// page drawn changed, or whether its load began.
+    fn install_shelf_preview(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+        stacked: bool,
+    ) -> bool {
+        if self.shelf_pages_on_a_worker {
+            return self.begin_shelf_load(spec, channel, column, row, edits, stacked);
+        }
+        let rebuilt = self.rebuild(spec, stacked);
+        self.show_shelf_page(rebuilt, channel, column, row, edits)
+    }
+
+    /// Draw `page`, when it loaded, as the shelf's preview of `column` (or of
+    /// `row`) on `channel`, keeping the page it replaces; put the kept page
+    /// back and say why when it did not.
+    fn show_shelf_page(
+        &mut self,
+        page: LoadedPage,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+    ) -> bool {
+        match page {
+            Ok((live, composed)) => {
+                let shown_live = self.live.replace(live);
+                let shown_composed = std::mem::replace(&mut self.composed, composed);
+                // The page before this one is the kept page when no preview
+                // was up, and the previous preview's — dropped — when one was.
+                let kept = match self.shelf_preview.take() {
+                    Some(previous) => previous.kept,
+                    None => match shown_live {
+                        Some(live) => (live, shown_composed),
+                        None => return false,
+                    },
+                };
+                self.shelf_preview = Some(ShelfPreview {
+                    channel,
+                    column,
+                    row,
+                    edits,
+                    kept,
+                });
+                self.publish_grid_condition();
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.drop_shelf_preview();
+                self.interaction_fault = Some(ChartFault {
+                    title: ENGINE_REFUSED.to_string(),
+                    detail: e,
+                });
+                false
+            }
+        }
+    }
+
+    /// **Load the shelf's pages on a worker**, `on`, or on the window's thread
+    /// before the call that asked for one returns, which is what a test that
+    /// reads the page in the next line needs. The window `main` builds turns it
+    /// on: a page's load opens a DuckDB session over the chart's data and runs
+    /// every mark, and over a file of thousands of rows the window stopped
+    /// answering for as long as each column under the list's cursor took.
+    pub fn set_shelf_pages_on_a_worker(&mut self, on: bool) {
+        self.shelf_pages_on_a_worker = on;
+    }
+
+    /// The column, and its channel, the shelf last asked to draw as a preview:
+    /// the one whose page is loading on a worker, or else the one drawn
+    /// ([`Self::shelf_preview`]).
+    #[must_use]
+    pub fn shelf_preview_asked(&self) -> Option<(ShelfChannel, &str)> {
+        match self.shelf_load.as_ref() {
+            Some(load) if load.keep.is_none() && load.row.is_none() => {
+                Some((load.channel, load.column.as_str()))
+            }
+            _ => self.shelf_preview(),
+        }
+    }
+
+    /// How many of the shelf's pages have begun loading on its worker.
+    #[must_use]
+    pub fn shelf_pages_begun(&self) -> usize {
+        self.shelf_worker
+            .begun
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether a shelf page is loading on a worker.
+    #[must_use]
+    pub fn shelf_page_loading(&self) -> bool {
+        self.shelf_load.is_some()
+    }
+
+    /// Ask a worker for the page `spec` draws, as the shelf's preview of
+    /// `column` (or of `row`) on `channel`. A load already under way is
+    /// dropped: the last page asked for is the one drawn.
+    fn begin_shelf_load(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+        stacked: bool,
+    ) -> bool {
+        // A keep under way is never replaced: it lands first.
+        self.settle_shelf_keep();
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let viewport = live.viewport();
+        let mode = live.mode();
+        let region_columns = live.region_columns().to_vec();
+        let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        let (send, answer) = std::sync::mpsc::channel();
+        let asked = self.shelf_worker.ask(PageRequest {
+            spec,
+            dir,
+            viewport,
+            mode,
+            region_columns,
+            stacked,
+            send,
+        });
+        if let Err(e) = asked {
+            // No thread to load on: the page drawn stays, and the preview is not drawn.
+            eprintln!("warning: no thread to load the chart's page on: {e}");
+            self.cancel_shelf_load();
+            return false;
+        }
+        if self.shelf_load.is_none() {
+            self.activity.begin(Activity::EngineQuery);
+        }
+        self.shelf_load = Some(ShelfLoad {
+            channel,
+            column,
+            row,
+            edits,
+            keep: None,
+            answer,
+        });
+        true
+    }
+
+    /// Drop the shelf page loading on a worker as a preview, if one is: its
+    /// page is not drawn when it lands. A page whose keep was asked for is an
+    /// edit made, not a preview, and is left to land.
+    pub(super) fn cancel_shelf_load(&mut self) {
+        if self.shelf_load.as_ref().is_some_and(|l| l.keep.is_none()) {
+            self.forget_shelf_load();
+        }
+    }
+
+    /// Drop the shelf page loading on a worker, kept or not: what a document
+    /// replaced by another does, since the edit was the replaced document's.
+    pub(super) fn forget_shelf_load(&mut self) {
+        if self.shelf_load.take().is_some() {
+            // The slot holds this load's request, if any: the newest asked for.
+            self.shelf_worker.withdraw();
+            self.activity.end(Activity::EngineQuery);
+        }
+    }
+
+    /// **Draw the shelf's page if its worker has loaded it**: called once a
+    /// frame. The page is drawn at the viewport and ink the window has now, and
+    /// a keep asked for while it loaded is kept. Nothing compares specs here:
+    /// every edit to the kept page, a version drawn and a document replaced
+    /// either lets a kept load land first or drops a preview's. Returns whether
+    /// a page landed, drawn or not.
+    pub fn poll_shelf_load(&mut self) -> bool {
+        let Some(load) = self.shelf_load.as_ref() else {
+            return false;
+        };
+        let page = match load.answer.try_recv() {
+            Ok(page) => page,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the chart's page stopped loading before it finished".to_string())
+            }
+        };
+        self.land_shelf_load(page);
+        true
+    }
+
+    /// Whether a keep asked for while its page loaded has landed since the
+    /// last call, by [`Self::poll_shelf_load`] or [`Self::settle_shelf_keep`]:
+    /// the edit kept changed the channels the page binds, and the shelf's band
+    /// and an open list read them before it. The window rebinds them when this
+    /// answers true. Clears what it reports.
+    pub fn take_shelf_keep_landed(&mut self) -> bool {
+        std::mem::take(&mut self.shelf_keep_landed)
+    }
+
+    /// Whether a keep has landed that [`Self::take_shelf_keep_landed`] has
+    /// not yet reported.
+    #[must_use]
+    pub fn shelf_keep_landed(&self) -> bool {
+        self.shelf_keep_landed
+    }
+
+    /// Wait for a shelf page whose keep was asked for, and keep it: what Save
+    /// and undo need before they read the edits kept.
+    pub fn settle_shelf_keep(&mut self) {
+        let Some(load) = self.shelf_load.as_ref().filter(|l| l.keep.is_some()) else {
+            return;
+        };
+        let page = load.answer.recv().unwrap_or_else(|_| {
+            Err("the chart's page stopped loading before it finished".to_string())
+        });
+        self.land_shelf_load(page);
+    }
+
+    /// Draw `page`, the one [`Self::shelf_load`] asked for, and keep it where a
+    /// keep was asked for, which [`Self::take_shelf_keep_landed`] then reports.
+    fn land_shelf_load(&mut self, page: LoadedPage) {
+        let Some(load) = self.shelf_load.take() else {
+            return;
+        };
+        self.activity.end(Activity::EngineQuery);
+        // The window may have resized or changed its ink while the page loaded.
+        let page = page.map(|(mut live, mut composed)| {
+            if let Some(shown) = self.live.as_ref() {
+                let moved = live.set_viewport(shown.viewport());
+                let inked = live.set_mode(shown.mode());
+                if moved || inked {
+                    if let Ok(again) = live.present() {
+                        composed = again;
+                    }
+                }
+            }
+            (live, composed)
+        });
+        if page.is_ok() {
+            self.interaction_fault = None;
+        }
+        let ShelfLoad {
+            channel,
+            column,
+            row,
+            edits,
+            keep,
+            ..
+        } = load;
+        let shown = self.show_shelf_page(page, channel, column.clone(), row, edits);
+        if let (true, Some(plot)) = (shown, keep) {
+            if self.keep_standing_preview(plot, channel, &column) {
+                self.shelf_keep_landed = true;
+            }
+        }
+    }
+
+    /// **Keep `column` on `channel`**: the page is drawn with it, as
+    /// [`Self::preview_shelf_column`] draws it, and its edits join the edits
+    /// Save writes, which marks the window [`Self::has_unsaved_edit`].
+    ///
+    /// A column already previewed there is kept without loading the page
+    /// again. A column the kept spec already has on the channel is no edit, and
+    /// keeping it adds nothing. A column whose page is loading on a worker is
+    /// kept when the page lands ([`Self::poll_shelf_load`]). Returns whether an
+    /// edit was kept, or will be once its page lands.
+    pub fn keep_shelf_column(
+        &mut self,
+        plot: usize,
+        channel: ShelfChannel,
+        column: &str,
+        table: &[ColumnProfile],
+    ) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
+        self.preview_shelf_column(plot, channel, column, table);
+        if let Some(load) = self
+            .shelf_load
+            .as_mut()
+            .filter(|l| l.row.is_none() && l.channel == channel && l.column == column)
+        {
+            // Its page is loading on a worker: it is kept when it lands.
+            load.keep = Some(plot);
+            return true;
+        }
+        self.keep_standing_preview(plot, channel, column)
+    }
+
+    /// **Keep `kind` as the mark of `plot`**: the page is drawn with it, as
+    /// [`Self::preview_shelf_mark`] draws it, and its [`ChartEdit::ChangeMarkType`]
+    /// edits join the edits Save writes, marking the window
+    /// [`Self::has_unsaved_edit`].
+    pub fn keep_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
+        let wire = kind.wire_name();
+        self.preview_shelf_mark(plot, kind);
+        if let Some(load) = self
+            .shelf_load
+            .as_mut()
+            .filter(|l| l.row.is_none() && l.channel == ShelfChannel::Mark && l.column == wire)
+        {
+            load.keep = Some(plot);
+            return true;
+        }
+        self.keep_standing_preview(plot, ShelfChannel::Mark, wire)
+    }
+
+    /// Keep the shelf's preview of `column` on `channel` standing on the plot at
+    /// `plot`: the tail of [`Self::keep_shelf_column`]. Returns whether an edit
+    /// was kept; a preview standing of another column is backed out of.
+    fn keep_standing_preview(&mut self, plot: usize, channel: ShelfChannel, column: &str) -> bool {
+        let Some(preview) = self.shelf_preview.take() else {
+            return false;
+        };
+        if preview.channel != channel || preview.column != column {
+            // The preview standing is another column's: put it back.
+            self.shelf_preview = Some(preview);
+            self.drop_shelf_preview();
+            return false;
+        }
+        let before = preview.kept.0.spec_without_grid_scales();
+        let stacked = preview.kept.0.is_column_stacked();
+        let words = format!(
+            "{}{}",
+            Self::shelf_words(plot, channel, &preview.kept.1, &before, column),
+            self.range_note(plot, channel, &preview.kept.1, &before, &preview.edits)
+        );
+        self.shelf_undo.push(
+            before,
+            KeptShelfEdit {
+                words,
+                added: preview.edits.len(),
+                stacked,
+                unstep: None,
+            },
+        );
+        let canonical: Vec<ChartEdit> = preview
+            .edits
+            .into_iter()
+            .map(|e| self.canonicalize_edit_for(e, stacked))
+            .collect();
+        self.pending_edits.extend(canonical);
+        // The preview's page, drawn from a fresh session, is now the kept one.
+        self.forget_gestures();
+        true
+    }
+
+    /// **Write one settings row of the plot's `channel` axis and draw the chart
+    /// at once**: a step of `h` `l`, a click on the row's value, a value typed
+    /// into a row, or the `⌫` that puts it back to auto.
+    ///
+    /// The write is the shelf's edit path ([`crate::shelf_edit::put_setting`]):
+    /// the value goes in as the type the key takes (a string, a switch, a
+    /// number), a value equal to brightfield's own comes out as the key taken
+    /// out, and the edit is applied as a fresh load applies it, so a title needs
+    /// no writer of its own. The edit is kept at once, joins the edits Save
+    /// writes, and is one `u` takes back; unlike a tile's switch it does not
+    /// seal the shelf's undo, so a `u` steps over it to the edits before it.
+    /// A scale change on the axis puts a range the file set back to auto in the
+    /// same edit, so the one `u` takes both back.
+    /// Returns whether the picture changed.
+    pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
+        // A column kept while its page loads is on the page this edit is made to.
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let Some(handle) = self.composed.plots.get(plot) else {
+            return false;
+        };
+        let path = ComponentPath(handle.path.clone());
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let stacked = live.is_column_stacked();
+        let before = live.spec_without_grid_scales();
+        let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
+            Ok(Some(written)) => written,
+            Ok(None) => return false,
+            Err(refusal) => {
+                self.interaction_fault = Some(ChartFault {
+                    title: SHELF_REFUSED.to_string(),
+                    detail: refusal.to_string(),
+                });
+                return false;
+            }
+        };
+        let was = self.setting_text(plot, &before, &path, edit.channel, edit.row);
+        // Only an axis has a range, and a scale change there is the one write of
+        // more than one edit that takes it out; colour's scale writes several
+        // keys and has no range to name.
+        let axis = matches!(edit.channel, ShelfChannel::X | ShelfChannel::Y);
+        let range_note = if axis && applied.len() > 1 {
+            let ends =
+                self.setting_text(plot, &before, &path, edit.channel, crate::shelf::RANGE_ROW);
+            format!(", and its range {ends} \u{2192} auto")
+        } else {
+            String::new()
+        };
+        let added = applied.len();
+        match self.rebuild(spec, stacked) {
+            Ok((live, composed)) => {
+                // The plot is read where the rebuilt page holds it: a legend
+                // moved below wraps the plot in a `vconcat`, and one moved from
+                // below unwraps it.
+                let after = composed
+                    .plots
+                    .get(plot)
+                    .map_or(path, |h| ComponentPath(h.path.clone()));
+                let now = self.setting_text(plot, live.spec(), &after, edit.channel, edit.row);
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                self.shelf_undo.push(
+                    before,
+                    KeptShelfEdit {
+                        words: format!(
+                            "{} {}: {was} \u{2192} {now}{range_note}",
+                            edit.channel.word(),
+                            edit.row
+                        ),
+                        added,
+                        stacked,
+                        unstep: None,
+                    },
+                );
+                let canonical: Vec<ChartEdit> = applied
+                    .into_iter()
+                    .map(|e| self.canonicalize_edit(e))
+                    .collect();
+                self.pending_edits.extend(canonical);
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault {
+                    title: ENGINE_REFUSED.to_string(),
+                    detail: e,
+                });
+                false
+            }
+        }
+    }
+
+    /// **Draw the plot at `plot` with a settings row set to what is being typed
+    /// into it, as a preview**: the title's words or the tick count, drawn on the
+    /// axis as they are typed, with nothing added to the edits Save writes and
+    /// the window not marked unsaved.
+    ///
+    /// The value is written onto the **kept** spec by the path [`Self::set_axis_row`]
+    /// keeps it by, so what the preview draws is what keeping it draws, and a
+    /// value typed after another previews the new one alone. A value that is no
+    /// edit — brightfield's own, or what the file already says — puts the kept
+    /// page back, which is how a field typed back to the title the axis already
+    /// has draws the chart as it was. Returns whether the page drawn changed.
+    pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        self.settle_shelf_keep();
+        self.return_to_now();
+        let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
+            return false;
+        };
+        match Self::axis_row_written(&kept_spec, &path, edit) {
+            Ok(Some((spec, applied))) => self.install_shelf_preview(
+                spec,
+                edit.channel,
+                String::new(),
+                Some(edit.row),
+                applied,
+                stacked,
+            ),
+            Ok(None) => self.drop_shelf_preview(),
+            Err(refusal) => {
+                self.drop_shelf_preview();
+                self.interaction_fault = Some(ChartFault {
+                    title: SHELF_REFUSED.to_string(),
+                    detail: refusal.to_string(),
+                });
+                false
+            }
+        }
+    }
+
+    /// `edit` written onto `before`, the plot at `path`: the spec it makes and the
+    /// edit applied, or `None` where the spec already reads as asked or the row
+    /// has no key to write.
+    ///
+    /// The value goes in as the type the key takes, and one equal to brightfield's
+    /// own comes out as the key taken out. For the title brightfield's own is the
+    /// column's name, which only the plot knows, so it is read off the plot's
+    /// binding; a plot that binds no column has no derived title, and no typed
+    /// words equal it.
+    fn axis_row_written(
+        before: &brightfield_spec::ast::Spec,
+        path: &ComponentPath,
+        edit: &RowEdit,
+    ) -> Result<
+        Option<(brightfield_spec::ast::Spec, Vec<ChartEdit>)>,
+        crate::shelf_edit::ShelfRefusal,
+    > {
+        use crate::shelf::SettingValue;
+        use crate::shelf_edit::SettingWrite;
+        if let SettingValue::ColourScale(write) = &edit.value {
+            let mut spec = before.clone();
+            let edits = crate::shelf_edit::put_colour_scale(&mut spec, path, write)?;
+            return Ok((!edits.is_empty()).then_some((spec, edits)));
+        }
+        if edit.channel == ShelfChannel::Colour
+            && edit.row == crate::shelf::SCALE_ROW
+            && edit.value == SettingValue::Auto
+        {
+            let mut spec = before.clone();
+            let edits = crate::shelf_edit::put_colour_scale(
+                &mut spec,
+                path,
+                &crate::shelf::ColourScaleWrite::Linear,
+            )?;
+            return Ok((!edits.is_empty()).then_some((spec, edits)));
+        }
+        // A count typed into the steps row is always written: Mosaic's
+        // thresholds differ from the default's, so the file names the count the
+        // scale is drawn with, and auto is the default count by name.
+        if let (ShelfChannel::Colour, crate::shelf::STEPS_ROW) = (edit.channel, edit.row) {
+            let count = match &edit.value {
+                SettingValue::Count(count) => *count,
+                SettingValue::Auto => brightfield_spec::layout::DEFAULT_COLOUR_STEPS,
+                _ => return Ok(None),
+            };
+            let mut spec = before.clone();
+            let edits = crate::shelf_edit::put_colour_scale(
+                &mut spec,
+                path,
+                &crate::shelf::ColourScaleWrite::Steps { count },
+            )?;
+            return Ok((!edits.is_empty()).then_some((spec, edits)));
+        }
+        // The pivot is written by name for the same reason: Mosaic's is 0. Its
+        // auto is a number only the column's profile knows, which the list sends
+        // as one, so an auto with no number has nothing to write.
+        if edit.channel == ShelfChannel::Colour
+            && edit.row == crate::shelf::PIVOT_ROW
+            && edit.value == SettingValue::Auto
+        {
+            return Ok(None);
+        }
+        // On a diverging scale the scheme row chooses between brightfield's
+        // pair, held as its colours, and `rdbu`, which the pair's `colorRange`
+        // would otherwise cover. Either replaces colours of the analyst's own.
+        if edit.channel == ShelfChannel::Colour && edit.row == crate::shelf::SCHEME_ROW {
+            let rdbu = match &edit.value {
+                SettingValue::Word(word) if word == "rdbu" => Some(true),
+                SettingValue::Auto => Some(false),
+                _ => None,
+            };
+            let diverging = edit::plot_at_path(before, &path.0).is_some_and(|plot| {
+                brightfield_spec::layout::resolve_colour_scale_diverging(plot, &before.params)
+            });
+            if let (true, Some(rdbu)) = (diverging, rdbu) {
+                let mut spec = before.clone();
+                let edits = crate::shelf_edit::put_diverging_scheme(&mut spec, path, rdbu)?;
+                return Ok((!edits.is_empty()).then_some((spec, edits)));
+            }
+            // On a linear or stepped scale over colours of the analyst's own, a
+            // scheme chosen, or `⌫`, takes the colours out: they are drawn in
+            // place of any scheme.
+            let own_colours = edit::plot_at_path(before, &path.0)
+                .is_some_and(|plot| crate::shelf::own_colour_range(before, plot).is_some());
+            if !diverging && own_colours {
+                let scheme = match &edit.value {
+                    SettingValue::Word(word) => {
+                        match brightfield_render::scale::SequentialScheme::from_wire(word) {
+                            Some(scheme) => Some(scheme),
+                            None => return Ok(None),
+                        }
+                    }
+                    SettingValue::Auto => None,
+                    _ => return Ok(None),
+                };
+                let mut spec = before.clone();
+                let edits = crate::shelf_edit::put_scheme_over_range(&mut spec, path, scheme)?;
+                return Ok((!edits.is_empty()).then_some((spec, edits)));
+            }
+        }
+        // Colour's legend row places the legend. Right is what the colour edit
+        // writes, so a file with no legend node is given one at the right
+        // rather than the choice being dropped as a default.
+        if edit.channel == ShelfChannel::Colour && edit.row == crate::shelf::LEGEND_ROW {
+            let at = match &edit.value {
+                SettingValue::Word(word) => edit::LegendPlacement::from_wire(word),
+                SettingValue::Auto => Some(edit::LegendPlacement::Right),
+                _ => None,
+            };
+            let Some(at) = at else { return Ok(None) };
+            if edit::colour_legend_placement(before, &path.0) == at {
+                return Ok(None);
+            }
+            let mut spec = before.clone();
+            let placed = ChartEdit::PlaceColourLegend {
+                plot: path.clone(),
+                at,
+            };
+            edit::apply_for_fresh_load(&mut spec, &placed)
+                .map_err(crate::shelf_edit::ShelfRefusal::Edit)?;
+            return Ok(Some((spec, vec![placed])));
+        }
+        let Some(key) = crate::shelf::row_key(edit.channel, edit.row) else {
+            return Ok(None);
+        };
+        let default = if edit.row == crate::shelf::TITLE_ROW {
+            SpecValue::String(Self::derived_title(before, path, edit.channel).unwrap_or_default())
+        } else if let Some(default) = crate::shelf::row_default(edit.row) {
+            default
+        } else {
+            return Ok(None);
+        };
+        // `⌫` on colour's scheme row names viridis where the plot names a scheme
+        // and is no edit where it names none: a saved file names the scheme it
+        // is drawn in, since brightfield's default is not Mosaic's.
+        if edit.row == crate::shelf::SCHEME_ROW && edit.value == SettingValue::Auto {
+            let names_one =
+                edit::plot_at_path(before, &path.0).is_some_and(|p| p.attributes.contains_key(key));
+            if !names_one {
+                return Ok(None);
+            }
+        }
+        let write = match &edit.value {
+            SettingValue::Auto if edit.row == crate::shelf::SCHEME_ROW => {
+                SettingWrite::Value(SpecValue::String(
+                    brightfield_render::scale::SequentialScheme::default()
+                        .wire_name()
+                        .to_string(),
+                ))
+            }
+            // Mosaic reads `Fixed` with its capital.
+            SettingValue::Word(word)
+                if edit.row == crate::shelf::DOMAIN_ROW && word == crate::shelf::FIXED_DOMAIN =>
+            {
+                SettingWrite::Value(SpecValue::String("Fixed".to_string()))
+            }
+            SettingValue::Word(word) => SettingWrite::Value(SpecValue::String(word.clone())),
+            SettingValue::Text(words) => SettingWrite::Value(SpecValue::String(words.clone())),
+            SettingValue::Switch(on) => SettingWrite::Value(SpecValue::Bool(*on)),
+            SettingValue::Count(n) => {
+                SettingWrite::Value(SpecValue::Integer(i64::try_from(*n).unwrap_or(i64::MAX)))
+            }
+            SettingValue::Ends(ends) => SettingWrite::Value(SpecValue::Array(vec![
+                crate::shelf_edit::number_value(ends.lo),
+                crate::shelf_edit::number_value(ends.hi),
+            ])),
+            SettingValue::Number(n) => {
+                SettingWrite::Value(crate::shelf_edit::number_value(n.get()))
+            }
+            // Written whole above.
+            SettingValue::ColourScale(_) => return Ok(None),
+            SettingValue::Auto => SettingWrite::Auto,
+        };
+        let mut spec = before.clone();
+        // `⌫` on the range row takes the axis's ends out wherever the file holds
+        // them: a pair under `xyDomain` is handed to the other axis, which the
+        // axis's own key does not name.
+        if edit.row == crate::shelf::RANGE_ROW && write == SettingWrite::Auto {
+            let axis = match edit.channel {
+                ShelfChannel::X => PlotAxis::X,
+                ShelfChannel::Y => PlotAxis::Y,
+                ShelfChannel::Mark | ShelfChannel::Colour => return Ok(None),
+            };
+            let edits = crate::shelf_edit::put_range_to_auto(&mut spec, path, axis)?;
+            return Ok((!edits.is_empty()).then_some((spec, edits)));
+        }
+        let Some(applied) = crate::shelf_edit::put_setting(&mut spec, path, key, &default, &write)?
+        else {
+            return Ok(None);
+        };
+        let mut edits = vec![applied];
+        // A scale change puts a range the file set back to auto, in the same edit.
+        if edit.row == crate::shelf::SCALE_ROW {
+            let axis = match edit.channel {
+                ShelfChannel::X => Some(PlotAxis::X),
+                ShelfChannel::Y => Some(PlotAxis::Y),
+                ShelfChannel::Mark | ShelfChannel::Colour => None,
+            };
+            if let Some(axis) = axis {
+                edits.extend(crate::shelf_edit::put_range_to_auto(&mut spec, path, axis)?);
+            }
+        }
+        Ok(Some((spec, edits)))
+    }
+
+    /// The words that add a range put back to auto to an edit's, from the spec
+    /// `before` it: empty where `edits` take no range out.
+    fn range_note(
+        &self,
+        plot: usize,
+        channel: ShelfChannel,
+        composed: &Composed,
+        before: &brightfield_spec::ast::Spec,
+        edits: &[ChartEdit],
+    ) -> String {
+        let cleared = edits.iter().any(|e| match e {
+            ChartEdit::RemovePlotAttribute { key, .. }
+            | ChartEdit::SetPlotAttribute { key, .. } => key.ends_with("Domain"),
+            _ => false,
+        });
+        let Some(handle) = composed.plots.get(plot) else {
+            return String::new();
+        };
+        // Only an axis has a range: a column put on colour takes the old
+        // column's domain out, which is no range.
+        if !cleared || !matches!(channel, ShelfChannel::X | ShelfChannel::Y) {
+            return String::new();
+        }
+        let ends = self.setting_text(
+            plot,
+            before,
+            &ComponentPath(handle.path.clone()),
+            channel,
+            crate::shelf::RANGE_ROW,
+        );
+        format!(", and its range {ends} \u{2192} auto")
+    }
+
+    /// The title brightfield draws on `channel`'s axis of the plot at `path` when
+    /// the file names none: the name of the column the axis holds.
+    fn derived_title(
+        spec: &brightfield_spec::ast::Spec,
+        path: &ComponentPath,
+        channel: ShelfChannel,
+    ) -> Option<String> {
+        let plot = edit::plot_at_path(spec, &path.0)?;
+        let channels = ShelfChannels::of_plot(plot)?;
+        let held = match channel {
+            ShelfChannel::X => channels.x,
+            ShelfChannel::Y => channels.y,
+            ShelfChannel::Colour | ShelfChannel::Mark => return None,
+        };
+        match held {
+            Binding::Column(name) => Some(name),
+            Binding::Unset | Binding::Expression => None,
+        }
+    }
+
+    /// What `channel`'s settings row `row` reads on the plot at `path` in `spec`,
+    /// which stands as the page's plot number `plot`: the words the shelf names an
+    /// edit by. The rows are read as the inspector reads them, with the formats the
+    /// rule gives each axis's column.
+    fn setting_text(
+        &self,
+        plot: usize,
+        spec: &brightfield_spec::ast::Spec,
+        path: &ComponentPath,
+        channel: ShelfChannel,
+        row: &str,
+    ) -> String {
+        edit::plot_at_path(spec, &path.0)
+            .and_then(|node| {
+                let channels = ShelfChannels::of_plot(node)?;
+                let (x, y) = self.rule_formats(plot, node, &channels);
+                let settings =
+                    crate::shelf::ChannelSettings::of_plot(spec, node, &path.0, &channels)
+                        .with_rule_formats(x.as_deref(), y.as_deref());
+                settings
+                    .rows(channel)
+                    .iter()
+                    .find(|r| r.name == row)
+                    .map(|r| r.value.clone())
+            })
+            .unwrap_or_else(|| crate::shelf::AUTO.to_string())
+    }
+
+    /// The format the rule gives each of `node`'s axes from its column's type, for the
+    /// page's plot number `plot`: the held column's own, or, on an axis drawn from an
+    /// expression, the tile column's when the expression names that column and no other.
+    pub(crate) fn rule_formats(
+        &self,
+        plot: usize,
+        node: &brightfield_spec::ast::PlotNode,
+        channels: &ShelfChannels,
+    ) -> (Option<String>, Option<String>) {
+        let rule = |axis: &Binding, key: &str| {
+            let column = self.rule_column(plot, node, axis, key)?;
+            self.column_facts
+                .get(column)?
+                .representation
+                .tick_format
+                .clone()
+        };
+        (rule(&channels.x, "x"), rule(&channels.y, "y"))
+    }
+
+    /// The column the rule reads for an axis of `node`, the page's plot number `plot`, that
+    /// holds `binding` under the channel `key`: the held column, or, for an expression, the
+    /// tile column when the expression names that column and no other.
+    fn rule_column<'a>(
+        &'a self,
+        plot: usize,
+        node: &brightfield_spec::ast::PlotNode,
+        binding: &'a Binding,
+        key: &str,
+    ) -> Option<&'a str> {
+        match binding {
+            Binding::Column(name) => Some(name.as_str()),
+            Binding::Expression => self
+                .tile_columns()
+                .get(plot)
+                .map(|c| c.column.as_str())
+                .filter(|t| expression_names_only(node, key, t)),
+            Binding::Unset => None,
+        }
+    }
+
+    /// What a generated tile writes on `axis` of the plot at `path` in `spec`, the page's plot
+    /// number `plot`, for the column the axis holds: the rule's tick format for it, and its name
+    /// with and without the rule's unit. Empty where the axis holds no column the rule reads.
+    fn rule_written(
+        &self,
+        plot: usize,
+        spec: &brightfield_spec::ast::Spec,
+        path: &ComponentPath,
+        axis: PlotAxis,
+    ) -> crate::shelf_edit::RuleWritten {
+        let Some(node) = edit::plot_at_path(spec, &path.0) else {
+            return crate::shelf_edit::RuleWritten::default();
+        };
+        let Some(channels) = ShelfChannels::of_plot(node) else {
+            return crate::shelf_edit::RuleWritten::default();
+        };
+        let (binding, key) = match axis {
+            PlotAxis::X => (&channels.x, "x"),
+            PlotAxis::Y => (&channels.y, "y"),
+        };
+        let Some(column) = self.rule_column(plot, node, binding, key) else {
+            return crate::shelf_edit::RuleWritten::default();
+        };
+        let shown = self.column_facts.get(column).map(|f| &f.representation);
+        let mut titles = vec![column.to_string()];
+        if let Some(unit) = shown.and_then(|r| r.title_unit.as_ref()) {
+            titles.push(format!("{column} ({unit})"));
+        }
+        crate::shelf_edit::RuleWritten {
+            tick_format: shown.and_then(|r| r.tick_format.clone()),
+            titles,
+        }
+    }
+
+    /// **The shelf's words for putting `column` on `channel`**, from the spec
+    /// `before` the edit: `x axis: longitude → median_income`. A channel that
+    /// held no column reads `none` and one that held an expression reads
+    /// [`crate::shelf::AN_EXPRESSION`].
+    fn shelf_words(
+        plot: usize,
+        channel: ShelfChannel,
+        composed: &Composed,
+        before: &brightfield_spec::ast::Spec,
+        column: &str,
+    ) -> String {
+        if channel == ShelfChannel::Mark {
+            let was = composed
+                .plots
+                .get(plot)
+                .and_then(|h| edit::plot_at_path(before, &h.path))
+                .and_then(ShelfChannels::of_plot)
+                .map(|c| c.mark)
+                .unwrap_or_else(|| "none".to_string());
+            return format!("{}: {was} \u{2192} {column}", channel.word());
+        }
+        let held = composed
+            .plots
+            .get(plot)
+            .and_then(|h| edit::plot_at_path(before, &h.path))
+            .and_then(ShelfChannels::of_plot)
+            .map(|c| match channel {
+                ShelfChannel::X => c.x,
+                ShelfChannel::Y => c.y,
+                ShelfChannel::Colour => c.colour,
+                ShelfChannel::Mark => Binding::Unset,
+            });
+        let was = match held {
+            Some(Binding::Column(name)) => name,
+            Some(Binding::Expression) => crate::shelf::AN_EXPRESSION.to_string(),
+            Some(Binding::Unset) | None => "none".to_string(),
+        };
+        format!("{}: {was} \u{2192} {column}", channel.word())
+    }
+
+    /// **Take back the last column kept from the shelf**: the page is drawn
+    /// from the spec the column was kept onto, and the edits it added come off
+    /// the edits Save writes, so a window with no other edit is no longer marked
+    /// [`Self::has_unsaved_edit`] and a Save writes no trace of it
+    /// (`after_the_only_edit_is_taken_back_the_title_is_clean_and_save_writes_no_trace`).
+    ///
+    /// A column the list is previewing and has not kept is backed out of first,
+    /// so what `u` takes back is a kept edit and not the preview. Where the shelf
+    /// has no column kept since the last Save, the document is as it was; so it
+    /// is where the engine would not load the page the edit began from, which
+    /// leaves the edit kept and says why in [`Self::chart_fault`]. Returns
+    /// the words of the edit taken back.
+    pub fn undo_shelf_edit(&mut self) -> Option<String> {
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let (before, edit) = self.shelf_undo.take()?;
+        match self.rebuild(before.clone(), edit.stacked) {
+            Ok((live, composed)) => {
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                let KeptShelfEdit {
+                    words,
+                    added,
+                    stacked: _,
+                    unstep,
+                } = edit;
+                if let Some(unstep) = unstep {
+                    // A step back taken back: the change it went over is held
+                    // again, as it stood.
+                    self.pending_edits = unstep.pending;
+                    self.stepped_back = unstep.stepped;
+                } else {
+                    let kept = self.pending_edits.len().saturating_sub(added);
+                    self.pending_edits.truncate(kept);
+                }
+                self.canvas.invalidate();
+                Some(words)
+            }
+            Err(e) => {
+                self.shelf_undo.push(before, edit);
+                self.interaction_fault = Some(ChartFault {
+                    title: ENGINE_REFUSED.to_string(),
+                    detail: e,
+                });
+                None
+            }
+        }
+    }
+
+    /// The sentence the status band says while an open settings field refuses
+    /// its text.
+    #[must_use]
+    pub fn shelf_refusal(&self) -> Option<&str> {
+        self.shelf_refusal.as_deref()
+    }
+
+    /// Record this frame's open-field refusal for the status band, or clear it.
+    pub fn set_shelf_refusal(&mut self, sentence: Option<String>) {
+        self.shelf_refusal = sentence;
+    }
+
+    /// Note that a key performed `verb` in one of the document's panes.
+    pub fn note_key_answered(&mut self, verb: &'static str) {
+        self.keys_answered.push(verb);
+    }
+
+    /// The verbs a key performed in the document's panes since this was last
+    /// called.
+    pub fn take_keys_answered(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.keys_answered)
+    }
+
+    /// The last column kept from the shelf since the last Save, in the shelf's
+    /// words — what `u` would take back, which the status band names.
+    #[must_use]
+    pub fn last_shelf_edit(&self) -> Option<&str> {
+        self.shelf_undo.words()
+    }
+
+    /// **Back out of the column previewed**: the kept page is put back as it
+    /// stood, the viewport and ink mode the window has now carried onto it,
+    /// and nothing is added to the edits Save writes. Returns whether a
+    /// preview was up to back out of.
+    pub fn drop_shelf_preview(&mut self) -> bool {
+        self.cancel_shelf_load();
+        let Some(preview) = self.shelf_preview.take() else {
+            return false;
+        };
+        self.put_back(preview.kept);
+        true
+    }
+
+    /// Put `kept` back as the page drawn, the viewport and ink mode the window
+    /// has now carried onto it: what backing out of a preview does, the
+    /// shelf's column or the Versions panel's version.
+    pub(super) fn put_back(&mut self, kept: (LiveDashboard, Composed)) {
+        let (mut live, mut composed) = kept;
+        if let Some(shown) = self.live.as_ref() {
+            let moved = live.set_viewport(shown.viewport());
+            let inked = live.set_mode(shown.mode());
+            if moved || inked {
+                self.activity.begin(Activity::EngineQuery);
+                if let Ok(again) = live.present() {
+                    composed = again;
+                }
+                self.activity.end(Activity::EngineQuery);
+            }
+        }
+        self.live = Some(live);
+        self.composed = composed;
+        self.publish_grid_condition();
+        self.canvas.invalidate();
+    }
+
+    /// The column the shelf's list is drawing and has not kept, and the
+    /// channel it is drawn on.
+    #[must_use]
+    pub fn shelf_preview(&self) -> Option<(ShelfChannel, &str)> {
+        self.shelf_preview
+            .as_ref()
+            .map(|p| (p.channel, p.column.as_str()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expression_names_only, sql_columns};
+    use brightfield_spec::edit;
+    use std::collections::BTreeSet;
+
+    /// The plot of `yaml`'s one histogram-shaped mark, with `x` written as `x`.
+    fn plot_with_x(x: &str) -> brightfield_spec::ast::Spec {
+        let text = format!(
+            "data:\n  t:\n    - {{ revenue: 1, units: 2 }}\nplot:\n  - mark: rectY\n    data: {{ from: t }}\n    x: {x}\n    y: {{ count: }}\nwidth: 600\nheight: 300\n"
+        );
+        brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+            .expect("the spec parses")
+            .spec
+    }
+
+    fn names_only(x: &str, column: &str) -> bool {
+        let spec = plot_with_x(x);
+        let plot = edit::plot_at_path(&spec, "root").expect("a plot");
+        expression_names_only(plot, "x", column)
+    }
+
+    /// A bin over one column's expression follows that column; Debug-only names such as
+    /// `steps` or `operand` match nothing, and a second column in the expression
+    /// takes the claim away.
+    #[test]
+    fn an_expression_names_the_tile_column_only_when_it_names_no_other() {
+        assert!(names_only(
+            "{ bin: { sql: '\"revenue\" / 1e9' } }",
+            "revenue"
+        ));
+        assert!(names_only("{ bin: revenue }", "revenue"));
+        assert!(
+            !names_only("{ bin: { sql: '\"revenue\" / 1e9' } }", "operand"),
+            "a name the expression does not hold, even one the AST's own words spell"
+        );
+        assert!(!names_only("{ bin: { sql: '\"revenue\" / 1e9' } }", "sql"));
+        assert!(
+            !names_only("{ bin: { sql: '\"revenue\" / \"units\"' } }", "revenue"),
+            "a ratio of two columns is neither's"
+        );
+        assert!(!names_only("{ count: }", "revenue"));
+    }
+
+    fn columns_of(sql: &str) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        sql_columns(sql, &mut out);
+        out.into_iter().collect()
+    }
+
+    /// The scan reads a quote escaped inside an identifier, as the generator writes one, and
+    /// counts no type, keyword or table name as a column.
+    #[test]
+    fn an_sql_expression_names_its_columns_and_no_keyword_type_or_table() {
+        assert_eq!(columns_of(r#""a""b" / 1e9"#), [r#"a"b"#]);
+        assert!(names_only(r#"{ bin: { sql: '"a""b" / 1e9' } }"#, r#"a"b"#));
+        assert_eq!(columns_of("revenue::FLOAT / 1e9"), ["revenue"]);
+        assert_eq!(columns_of("CAST(revenue AS VARCHAR)"), ["revenue"]);
+        assert_eq!(columns_of("CAST(revenue AS DECIMAL(18, 2))"), ["revenue"]);
+        assert_eq!(
+            columns_of("revenue IS NOT NULL AND flag = TRUE"),
+            ["flag", "revenue"]
+        );
+        assert_eq!(columns_of("t.revenue / 1e9"), ["revenue"]);
+        assert_eq!(columns_of(r#""t"."revenue" / 1e9"#), ["revenue"]);
+        assert_eq!(columns_of("'it''s' || name"), ["name"]);
+        assert_eq!(
+            columns_of(r#""rev"#),
+            ["rev"],
+            "an unclosed quote ends the text"
+        );
+    }
+}

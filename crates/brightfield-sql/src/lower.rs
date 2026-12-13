@@ -881,16 +881,16 @@ impl MarkLower for HexbinLowerer {
         // Default aggregate is count (Mosaic's hexbin default fill).
         let agg = opt_aggregate(&mark.options, "fill").unwrap_or((AggregateFunc::Count, None));
 
-        Ok(build_hexbin_plan(
-            &source,
+        Ok(build_hexbin_plan(HexbinInputs {
+            table: &source,
             x_col,
             y_col,
             bin_width,
             plot_w,
             plot_h,
-            &agg,
-            filter.as_deref(),
-        ))
+            agg: &agg,
+            filter: filter.as_deref(),
+        }))
     }
 }
 
@@ -907,18 +907,30 @@ fn opt_aggregate(
     }
 }
 
-/// Build the hexbin QueryPlan. See [`HexbinLowerer`] for the geometry.
-#[allow(clippy::too_many_arguments)]
-fn build_hexbin_plan(
-    table: &str,
-    x_col: &str,
-    y_col: &str,
+/// Borrowed inputs for [`build_hexbin_plan`].
+struct HexbinInputs<'a> {
+    table: &'a str,
+    x_col: &'a str,
+    y_col: &'a str,
     bin_width: f64,
     plot_w: f64,
     plot_h: f64,
-    agg: &(AggregateFunc, Option<String>),
-    filter: Option<&str>,
-) -> QueryPlan {
+    agg: &'a (AggregateFunc, Option<String>),
+    filter: Option<&'a str>,
+}
+
+/// Build the hexbin QueryPlan. See [`HexbinLowerer`] for the geometry.
+fn build_hexbin_plan(inputs: HexbinInputs<'_>) -> QueryPlan {
+    let HexbinInputs {
+        table,
+        x_col,
+        y_col,
+        bin_width,
+        plot_w,
+        plot_h,
+        agg,
+        filter,
+    } = inputs;
     // √3 and the hex size. size = binWidth/√3 makes the horizontal centre
     // spacing exactly binWidth (Observable Plot parity). (`f64::consts::SQRT_3`
     // is still unstable at the 1.95 floor, so the literal is pinned here.)

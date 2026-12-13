@@ -1403,13 +1403,15 @@ fn capture_the_versions_panel(mode: Mode, name: &str) -> image::RgbaImage {
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
     std::fs::create_dir_all(out.parent().expect("a parent")).expect("the capture's folder");
     let (w, h) = brightfield_shell::capture::capture_png_prepared(
-        boot,
-        brightfield_shell::startup::default_layout(),
-        mode,
-        1.0,
-        BASELINE_WINDOW,
-        &out,
-        probe.frames.clone(),
+        brightfield_shell::capture::WindowCapture {
+            boot,
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: BASELINE_WINDOW,
+            out: &out,
+            script: probe.frames.clone(),
+        },
         |app| {
             app.set_history(Some(store));
             app.set_versions_env(clock, Some(home));

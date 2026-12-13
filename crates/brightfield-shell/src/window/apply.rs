@@ -197,6 +197,16 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == OPEN_VERB => {
                     self.pick_requested = true;
                 }
+                // Opening the check form in the inspector's Operation section.
+                Request::Verb(verb) if verb.as_str() == crate::check_form::ADD_CHECK_VERB => {
+                    taken = self.start_check_form(ctx);
+                }
+                // Opening the derive-by-example form in the inspector's Operation section.
+                Request::Verb(verb)
+                    if verb.as_str() == crate::by_example::DERIVE_BY_EXAMPLE_VERB =>
+                {
+                    taken = self.start_by_example_form(ctx);
+                }
                 // An operation's verb is the window's: chosen from a palette or a menu, it starts
                 // the operation as its key does, or says what it needs. `open-sources-browser` is
                 // `read-file`'s, so it comes here too and opens the browser over the Protocol the
@@ -414,12 +424,15 @@ impl MeridianApp {
                 }
                 Request::Verb(verb) if graph_on_canvas => {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
-                    taken = self
+                    let performed = self
                         .protocol
                         .doc
                         .model
-                        .perform(verb.as_str(), canvas_node.as_ref())
-                        .is_some();
+                        .perform(verb.as_str(), canvas_node.as_ref());
+                    taken = performed.is_some();
+                    if performed == Some(true) {
+                        ctx.request_repaint();
+                    }
                 }
                 Request::Verb(verb) => {
                     taken = matches!(verb.as_str(), CLEAR_SELECTION | "save-spec")
@@ -593,17 +606,16 @@ impl MeridianApp {
             let model = &self.protocol.doc.model;
             let generated = model.generated()?;
             let label = model.label_of(node)?.to_lowercase();
-            let step = generated
-                .steps
-                .iter()
-                .find(|s| s.name.to_lowercase() == label)?;
+            let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+                model.is_typed(&s.name)
+            })?;
             match &step.effect {
                 // The model as arc wrote it is what the grid runs, kept or recorded, so the
                 // Editor shows that text and no file is read.
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
                 StepEffect::Operation(_) => Some(Err((step.name.clone(), generated.dir.clone()))),
-                StepEffect::Sql => None,
+                StepEffect::Sql | StepEffect::Check { .. } => None,
             }
         })();
         let (name, dir) = match found {

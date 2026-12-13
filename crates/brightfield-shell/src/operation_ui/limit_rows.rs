@@ -9,13 +9,17 @@
 //! `limit_rows_opens_on_ten_rows_largest_first_and_keeps_on_enter`).
 //!
 //! The form holds the count, a number field where Up and Down change it by
-//! one and Shift with them by ten; the direction, as the two words *largest
-//! first* and *smallest first*, which set the direction of the order's first
-//! item; and the order as text, for an order over several columns. The count
-//! field takes the keyboard when the form opens and whenever nothing else
-//! holds it. Each change re-reads the rows. A count arc refuses, such as
-//! `ten` or `-1`, keeps the last good rows faded with arc's reason on the
-//! status band. The step is named for its count (`<table>_first_<count>`).
+//! one and Shift with them by ten; the optional skip/offset field, which
+//! steps the same way and may be used alone when count is cleared to skip
+//! leading rows; the direction, as the two words *largest first* and *smallest
+//! first*, which set the direction of the order's first item; and the order as
+//! text, for an order over several columns. The count field takes the keyboard
+//! when the form opens and whenever nothing else holds it. Each change
+//! re-reads the rows. A count or offset arc refuses, such as `ten` or `-1`, or
+//! clearing both count and offset, keeps the last good rows faded with arc's
+//! reason on the status band. The step is named for its count
+//! (`<table>_first_<count>`), or for its skip (`<table>_skip_<offset>`) when
+//! count is cleared and offset is set.
 
 use brightfield_workbench::chrome;
 use egui::{Key, Modifiers};
@@ -143,6 +147,18 @@ fn stepped(count: &str, by: i64) -> Option<String> {
     Some(now.saturating_add(by).max(0).to_string())
 }
 
+/// An optional whole-number offset stepped by `by`, treating empty text as 0
+/// and leaving non-numeric text as typed.
+fn stepped_offset(offset: &str, by: i64) -> Option<String> {
+    let trimmed = offset.trim();
+    let now: i64 = if trimmed.is_empty() {
+        0
+    } else {
+        trimmed.parse().ok()?
+    };
+    Some(now.saturating_add(by).max(0).to_string())
+}
+
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let column = b
         .column
@@ -155,8 +171,15 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
 }
 
 /// The id of the form's count field.
-fn count_id() -> egui::Id {
+#[must_use]
+pub fn count_id() -> egui::Id {
     egui::Id::new("limit-rows-count")
+}
+
+/// The id of the form's skip/offset field.
+#[must_use]
+pub fn offset_id() -> egui::Id {
+    egui::Id::new("limit-rows-offset")
 }
 
 /// The id of the form's order field.
@@ -222,8 +245,40 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
                 .color(secondary),
         );
     });
-    if draft.value("count") != Some(count.as_str()) {
+    if draft.value("count").unwrap_or_default() != count.as_str() {
         draft.set("count", count);
+        changed = true;
+    }
+
+    let mut offset = draft.value("offset").unwrap_or_default().to_string();
+    if ui.memory(|m| m.has_focus(offset_id())) {
+        let by = count_step(ui);
+        if let Some(next) = stepped_offset(&offset, by).filter(|_| by != 0) {
+            offset = next;
+        }
+    }
+    ui.add_space(spacing::SPACE_2);
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Skip")
+                .font(font.clone())
+                .color(secondary),
+        );
+        egui::TextEdit::singleline(&mut offset)
+            .id(offset_id())
+            .font(font.clone())
+            .text_color(primary)
+            .hint_text("0")
+            .desired_width(spacing::SPACE_4 * 4.0)
+            .show(ui);
+        ui.label(
+            egui::RichText::new("rows")
+                .font(font.clone())
+                .color(secondary),
+        );
+    });
+    if draft.value("offset").unwrap_or_default() != offset.as_str() {
+        draft.set("offset", offset);
         changed = true;
     }
 
@@ -274,7 +329,11 @@ static UI: OperationUi = OperationUi {
     form: Some(form),
     name: NameRule {
         word: "first",
-        from: By::Value("count"),
+        from: By::ValueOr {
+            primary: "count",
+            fallback_word: "skip",
+            fallback: "offset",
+        },
         with_by: false,
     },
 };
@@ -287,7 +346,7 @@ pub fn ui() -> Option<&'static OperationUi> {
 
 #[cfg(test)]
 mod tests {
-    use super::{direction, stepped, with_direction, Direction};
+    use super::{direction, stepped, stepped_offset, with_direction, Direction};
 
     #[test]
     fn an_orders_direction_is_its_first_items() {
@@ -352,5 +411,10 @@ mod tests {
         assert_eq!(stepped(" 7 ", 10).as_deref(), Some("17"));
         assert_eq!(stepped("ten", 1), None);
         assert_eq!(stepped("", 1), None);
+        assert_eq!(stepped_offset("", 1).as_deref(), Some("1"));
+        assert_eq!(stepped_offset("", 10).as_deref(), Some("10"));
+        assert_eq!(stepped_offset("", -1).as_deref(), Some("0"));
+        assert_eq!(stepped_offset("5", 1).as_deref(), Some("6"));
+        assert_eq!(stepped_offset("ten", 1), None);
     }
 }

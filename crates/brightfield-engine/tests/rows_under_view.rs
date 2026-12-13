@@ -223,6 +223,14 @@ fn the_columns_a_condition_names_are_listed() {
             .unwrap(),
         ["house_age", "median_income"]
     );
+    assert_eq!(
+        session
+            .condition_columns(
+                "round(median_income * 10000) > 30000 AND coalesce(house_age, 0) < 50"
+            )
+            .unwrap(),
+        ["median_income", "house_age"]
+    );
     assert!(session.condition_columns("1 = 1").unwrap().is_empty());
 }
 
@@ -232,6 +240,12 @@ fn the_columns_an_order_names_are_listed() {
     assert_eq!(
         session
             .order_columns("median_income DESC, house_age")
+            .unwrap(),
+        ["median_income", "house_age"]
+    );
+    assert_eq!(
+        session
+            .order_columns("round(median_income * 10000) DESC, coalesce(house_age, 0)")
             .unwrap(),
         ["median_income", "house_age"]
     );

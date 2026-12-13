@@ -494,9 +494,7 @@ fn step_columns(source: &TypedSource, table: &str, stop: &PreviewStop) -> Vec<St
         &root,
         &chain,
         MOST_COLUMNS,
-        brightfield_engine::PREVIEW_FILE_LIMIT_BYTES,
-        brightfield_engine::PREVIEW_DEADLINE,
-        stop,
+        brightfield_engine::PreviewBounds::new(stop),
     ) else {
         return Vec::new();
     };

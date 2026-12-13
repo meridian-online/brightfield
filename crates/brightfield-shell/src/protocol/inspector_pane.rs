@@ -1,0 +1,740 @@
+//! The inspector rail's Step section: node facts, run state, operator step
+//! values, and table checks and measures.
+
+use brightfield_keys::BindingContext;
+use brightfield_protocol::checks::CheckOutcome;
+use brightfield_protocol::contract::CheckSection;
+use brightfield_protocol::graph::AssetKind;
+use brightfield_protocol::panel::InspectorFacts;
+use brightfield_workbench::subject::RunState;
+use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject, Tone};
+use meridian_design::{semantic, spacing};
+
+use crate::design::Mode;
+
+use super::run_state::{
+    check_message, human_bytes, run_state_recorded, step_status_gloss, step_status_word,
+};
+use super::{mono_font, ui_font, ProtocolDoc, StepValuesView, ICON_INSPECTOR, INSPECTOR};
+
+/// The inspector rail: the selected asset's detail, each field with a
+/// plain-language explainer.
+pub(super) struct InspectorPane;
+
+impl Item<ProtocolDoc> for InspectorPane {
+    fn item_id(&self) -> ItemId {
+        INSPECTOR
+    }
+
+    fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
+        (!doc.model.has_selection(doc.canvas_holds.node())).then(|| {
+            EmptyState::new(
+                ICON_INSPECTOR,
+                "Nothing selected",
+                // True whichever the canvas holds. A manifest Protocol's
+                // canvas holds the graph, where a node is a real click
+                // target; a data-file Protocol's canvas holds a view of the
+                // one table (dashboard or grid), which has no node on it at
+                // all — an "or" rather than a "click both" leaves the second
+                // reader with one fewer option rather than a false one.
+                // Neither names "the outline": that word is the column list
+                // under the spine now, not this whole rail, whose own strip
+                // reads "Protocol".
+                "Click a node in the canvas, or an asset row in the rail, to \
+                 see its facts here.",
+            )
+        })
+    }
+
+    fn describe(&self, _doc: &ProtocolDoc) -> Subject {
+        // "Operator", not "Inspector": this pane is the body of the one
+        // inspector's Step section, and the rail itself is "Inspector". What
+        // this one shows is the selected operator — its address, what
+        // produced it, its status.
+        Subject::new("Operator", ICON_INSPECTOR, BindingContext::Protocol)
+    }
+
+    fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        let facts = doc.model.inspector(doc.canvas_holds.node());
+        let mode = cx.mode;
+        // The status band carries the graph's key grammar while the graph is on
+        // the canvas, and the key feed runs under that condition plus no
+        // overlay open. With an overlay open the status band still reads
+        // `y yank` and this clause is still drawn while the key goes to the
+        // overlay: the same exposure for both, kept deliberately so the two say
+        // the same thing. `CanvasHolds::Graph` is the latched form of the
+        // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
+        // at the head of a frame and then mirrors it onto this document, and
+        // the mirror is the assignment beside that call rather than something
+        // `reconcile_canvas_holds` does — that method writes the window's own
+        // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
+        // pins the latch against the derived answer on a manifest window and on
+        // a data-file window.
+        let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
+        // Drawn straight into the inspector's Step section, whose own scroll
+        // area scrolls it and keeps its bar clear of the rows' ends.
+        let step_values = doc.step_values.as_ref();
+        let stale = doc.model.node_stale_state(&facts.address).is_some();
+        inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+        if facts.present {
+            let checks = doc.model.checks_on(&facts.address);
+            let measures = doc.model.measures_on(&facts.address);
+            checks_and_measures_ui(ui, &checks, &measures, mode);
+        }
+    }
+}
+
+/// The heading over the checks that read the picked table.
+pub const CHECKS_LABEL: &str = "Checks";
+
+/// The heading over the picked table's measures.
+pub const MEASURES_LABEL: &str = "Measures";
+
+/// Under the Step section's facts: each check that reads the table with how
+/// it fared, its risk line and any failing rows, then each measure of the
+/// table with its value and how it moved since the comparison run. Draws
+/// nothing for a table the last run neither checked nor measured.
+fn checks_and_measures_ui(
+    ui: &mut egui::Ui,
+    checks: &[CheckSection],
+    measures: &[brightfield_protocol::checks::MeasureMove],
+    mode: Mode,
+) {
+    let sem = semantic(mode.is_dark());
+    if !checks.is_empty() {
+        section_label(ui, mode, CHECKS_LABEL);
+        for check in checks {
+            check_ui(ui, check, mode);
+        }
+    }
+    if !measures.is_empty() {
+        section_label(ui, mode, MEASURES_LABEL);
+        for m in measures {
+            ui.label(
+                egui::RichText::new(&m.name)
+                    .font(mono_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            ui.label(
+                egui::RichText::new(format!("{} \u{b7} {}", m.value_text(), m.change_text()))
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+        }
+    }
+}
+
+/// A field heading in the Step section's muted capitals, as [`field`] draws
+/// its label.
+fn section_label(ui: &mut egui::Ui, mode: Mode, label: &str) {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    ui.label(
+        egui::RichText::new(label.to_uppercase())
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+}
+
+/// One check: its name in the ink of how it fared, [`check_message`] under
+/// it, and the rows the run recorded it returning in the grid's table.
+fn check_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode) {
+    let sem = semantic(mode.is_dark());
+    let ink = match CheckOutcome::of(check) {
+        CheckOutcome::Passed => chrome::tone_colour(Tone::Good, mode),
+        CheckOutcome::Warned => chrome::tone_colour(Tone::Warning, mode),
+        CheckOutcome::Failed | CheckOutcome::DidNotRun => chrome::tone_colour(Tone::Critical, mode),
+    };
+    ui.label(egui::RichText::new(&check.name).font(ui_font()).color(ink));
+    ui.label(
+        egui::RichText::new(check_message(check))
+            .font(ui_font())
+            .color(chrome::colour(sem.text.secondary)),
+    );
+    check_rows_ui(ui, check, mode);
+    ui.add_space(spacing::SPACE_4);
+}
+
+/// The rows a flagged check's query returned, as the run recorded them, with
+/// a line saying how many more it returned than the record keeps.
+pub(super) fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode) {
+    if check.sample.is_empty() || check.sample_columns.is_empty() {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let mut source = crate::data_grid::SampleRows::new(&check.sample_columns, &check.sample);
+    let _ =
+        crate::data_grid::show_sample(ui, &format!("check-rows-{}", check.name), mode, &mut source);
+    let kept = check.sample.len() as u64;
+    if check.rows_returned > kept {
+        ui.label(
+            egui::RichText::new(format!(
+                "First {kept} of {} rows, as the run recorded them.",
+                check.rows_returned
+            ))
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+        );
+    }
+}
+
+/// The heading the Step section draws over a picked step's reason.
+pub const REASON_LABEL: &str = "Why";
+
+/// Muted line drawn in the Step section while `arc step describe` is in flight.
+pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
+
+/// Render the selected asset's fields with explainers.
+///
+/// The asset's label used to be a `heading()` here — a second type size inside
+/// a pane whose header band is already its name. It is the pane's content now,
+/// at the one UI size, in primary ink.
+///
+/// `key_grammar_fed` is whether this window feeds the Protocol key grammar
+/// this frame — see [`InspectorPane::ui`]. The Address field's explainer
+/// names `y` when it is fed, and drops the clause when it is not: this pane
+/// draws on a data-file window too, where no keystroke reaches the model,
+/// and a hint for a key that does nothing is worse than no hint.
+///
+/// `stale` is whether an edit since the run has made the producing step stale
+/// ([`super::ProtocolModel::node_stale_state`]), which takes back the Status field's
+/// claim that a skipped step is up to date.
+fn inspector_body(
+    ui: &mut egui::Ui,
+    facts: &InspectorFacts,
+    step_values: Option<&StepValuesView>,
+    mode: Mode,
+    key_grammar_fed: bool,
+    stale: bool,
+) {
+    let sem = semantic(mode.is_dark());
+    ui.label(
+        egui::RichText::new(&facts.label)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.primary)),
+    );
+    ui.label(
+        egui::RichText::new(kind_gloss(facts.kind))
+            .font(ui_font())
+            .color(chrome::colour(sem.text.secondary)),
+    );
+
+    field(
+        ui,
+        mode,
+        "Address",
+        &facts.address,
+        if key_grammar_fed {
+            "Stable dotted id for this asset — press y to copy it."
+        } else {
+            "Stable dotted id for this asset."
+        },
+        true,
+    );
+
+    match &facts.producing_step {
+        Some(step) => field(
+            ui,
+            mode,
+            "Produced by",
+            step,
+            "The step / operator that builds this asset.",
+            false,
+        ),
+        None => field(
+            ui,
+            mode,
+            "Produced by",
+            "external input",
+            "Fetched from outside the build — nothing in the protocol produces it.",
+            false,
+        ),
+    }
+
+    // Why the step is in the Protocol, in its author's words, beside the step
+    // it is the reason for: what it does follows in the Transform below.
+    if let Some(reason) = &facts.reason {
+        field(
+            ui,
+            mode,
+            REASON_LABEL,
+            reason,
+            "What this step is for in the Protocol, as its author wrote it.",
+            false,
+        );
+    }
+
+    if let Some(t) = &facts.transform {
+        field(
+            ui,
+            mode,
+            "Transform",
+            t,
+            "How that step derives the asset (operator or SQL model).",
+            false,
+        );
+    }
+
+    field(
+        ui,
+        mode,
+        "Status",
+        step_status_word(facts.status, facts.skip_reason, stale),
+        step_status_gloss(facts.status, facts.skip_reason, stale),
+        false,
+    );
+
+    // The data-honesty channel, beside the execution channel above: what the
+    // previewed data is worth against the pipeline as it stands, ingested
+    // from the contract's recorded state + typed skip reason (see
+    // `run_state_recorded`). Only for produced assets — an external input is
+    // not run. The view is read-only today, so nothing is locally edited and
+    // the recorded verdict is composed against an empty `EditOverlay`; the
+    // editing bridge reports into that overlay when it lands.
+    if facts.producing_step.is_some() {
+        run_state_field(
+            ui,
+            mode,
+            run_state_recorded(facts.step_state, facts.skip_reason),
+        );
+    }
+
+    // Measured values exist only after a real run; the offline manifest carries
+    // lineage only, so say that rather than show blank rows. This is a *field*
+    // that is not yet measured, not a pane with nothing in it — the pane's
+    // empty state is the `Subject`'s, and it says something else entirely.
+    let measured =
+        facts.row_count.is_some() || facts.bytes.is_some() || facts.materialized.is_some();
+    if measured {
+        if let Some(rc) = facts.row_count {
+            field(
+                ui,
+                mode,
+                "Rows",
+                &rc.to_string(),
+                "Row count measured on the last run.",
+                false,
+            );
+        }
+        if let Some(b) = facts.bytes {
+            field(
+                ui,
+                mode,
+                "Size",
+                &human_bytes(b),
+                "Bytes written on the last run.",
+                false,
+            );
+        }
+        if let Some(m) = facts.materialized {
+            field(
+                ui,
+                mode,
+                "Materialized",
+                if m { "yes" } else { "no" },
+                "Whether the run actually wrote this asset.",
+                false,
+            );
+        }
+    } else {
+        ui.add_space(spacing::SPACE_4);
+        ui.label(
+            egui::RichText::new(
+                "No measured values yet — this is the offline manifest, which carries lineage \
+                 only. Row count, size, and content hash appear once the protocol is run.",
+            )
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted))
+            .italics(),
+        );
+    }
+
+    if let Some(issue) = &facts.issue {
+        field(
+            ui,
+            mode,
+            "Issue",
+            issue,
+            "Why this step is degraded or opaque, or what it lacks against the open standard and \
+             how to fix it.",
+            false,
+        );
+    }
+
+    if let Some(step_values) = step_values {
+        match step_values {
+            StepValuesView::Pending => {
+                ui.add_space(spacing::SPACE_4);
+                ui.label(
+                    egui::RichText::new(ASKING_STEP_VALUES)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            }
+            StepValuesView::Ready(values) => {
+                crate::step_values::draw_step_values(ui, values, mode);
+            }
+            StepValuesView::Failed(sentence) => {
+                ui.add_space(spacing::SPACE_4);
+                ui.label(
+                    egui::RichText::new(sentence)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+            }
+        }
+    }
+}
+
+/// One inspector field: a muted caption, the value, and a one-line explainer.
+///
+/// `mono` picks the face the *value* is set in. It is true for a value the
+/// reader compares character by character — the address — and false for prose.
+/// See [`mono_font`] for why it selects a `FontId` rather than chaining
+/// `RichText::monospace`.
+fn field(ui: &mut egui::Ui, mode: Mode, label: &str, value: &str, explain: &str, mono: bool) {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    ui.label(
+        egui::RichText::new(label.to_uppercase())
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+    ui.label(
+        egui::RichText::new(value)
+            .font(if mono { mono_font() } else { ui_font() })
+            .color(chrome::colour(sem.text.primary)),
+    );
+    ui.label(
+        egui::RichText::new(explain)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+}
+
+/// A plain-language gloss of an [`AssetKind`] for the inspector subtitle.
+fn kind_gloss(kind: AssetKind) -> &'static str {
+    match kind {
+        AssetKind::Source => "source · an external origin fetched into the build",
+        AssetKind::File => "file · a file on disk a step writes or reads",
+        AssetKind::Table => "table · a durable relation other steps read",
+        AssetKind::Internal => "internal · a statement intermediate inside one model",
+        AssetKind::Dataset => "dataset · the published output artefact (the sink)",
+        AssetKind::Family => "family · a collapsed group of parameterised steps",
+        AssetKind::Opaque => "opaque · a degraded or unreadable step",
+        AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
+        AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
+    }
+}
+
+/// One inspector row for the data-honesty channel: caption, the run-state's
+/// own label in its own tone ink, and its gloss. Not [`field`], deliberately —
+/// a run-state is the one inspector value whose *ink* carries meaning (fresh
+/// green, stale warning, never-run neutral), and the label + tone pair is
+/// what keeps never-run visually distinct from fresh.
+fn run_state_field(ui: &mut egui::Ui, mode: Mode, state: RunState) {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    ui.label(
+        egui::RichText::new("DATA")
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+    ui.label(
+        egui::RichText::new(state.label())
+            .font(ui_font())
+            .color(chrome::tone_colour(state.tone(), mode)),
+    );
+    ui.label(
+        egui::RichText::new(state.gloss())
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use brightfield_protocol::contract::CheckSection;
+    use brightfield_protocol::graph::AssetKind;
+    use brightfield_protocol::layout::Flow;
+    use brightfield_protocol::panel::InspectorFacts;
+
+    use crate::design::Mode;
+
+    use super::super::load::{load_contract_str, load_protocol_str, ProtocolInputs};
+    use super::super::tests::EDGAR;
+    use super::super::{ProtocolModel, StepValuesView};
+    use super::{
+        checks_and_measures_ui, inspector_body, ASKING_STEP_VALUES, CHECKS_LABEL, MEASURES_LABEL,
+        REASON_LABEL,
+    };
+
+    /// The text each shape painted, nested shapes included.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// **The Step section draws a table's checks and measures**: each check's
+    /// name, how it fared with its risk line, the failing rows in the grid's
+    /// table, and each measure with its value and its move. Two frames, since
+    /// the table measures its columns on the first.
+    #[test]
+    fn the_step_section_draws_a_tables_checks_and_measures() {
+        let check = CheckSection {
+            name: "unique".into(),
+            risk: "a duplicated code publishes two meanings for one key".into(),
+            severity: "error".into(),
+            success: false,
+            rows_returned: 25,
+            sample: vec![vec![Some("C".into()), None]],
+            sample_columns: vec!["code".into(), "label".into()],
+            error: None,
+        };
+        let measure = brightfield_protocol::checks::MeasureMove {
+            name: "size.codes".into(),
+            value: Some(1012.0),
+            previous: Some(Some(1000.0)),
+        };
+        let ctx = egui::Context::default();
+        let mut painted = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                checks_and_measures_ui(
+                    ui,
+                    std::slice::from_ref(&check),
+                    std::slice::from_ref(&measure),
+                    Mode::Light,
+                );
+            });
+            painted = painted_text(&output.shapes);
+        }
+        for want in [
+            CHECKS_LABEL.to_uppercase().as_str(),
+            "unique",
+            "failed, 25 rows: a duplicated code publishes two meanings for one key",
+            "code",
+            "C",
+            "NULL",
+            "First 1 of 25 rows, as the run recorded them.",
+            MEASURES_LABEL.to_uppercase().as_str(),
+            "size.codes",
+            "1,012 \u{b7} +12 (+1.2%)",
+        ] {
+            assert!(
+                painted.iter().any(|t| t == want),
+                "no {want:?} in {painted:?}"
+            );
+        }
+
+        // A table no check reads and no step measured draws nothing.
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            checks_and_measures_ui(ui, &[], &[], Mode::Light);
+        });
+        assert!(painted_text(&output.shapes).is_empty());
+    }
+
+    /// **Every step of every Protocol the front door opens says why it is in
+    /// the Protocol, and picking it draws that reason in the Step section.**
+    ///
+    /// The getting-started Protocols are there to show a newcomer how an
+    /// analysis is built, so a step that loses its reason, or a Step section
+    /// that stops drawing it, fails here. That holds for the run card too: a
+    /// shipped Protocol's reasons are its manifest's step descriptions, and
+    /// the run's are its record's `narrative.doc`, which is all a record read
+    /// alone has. Each step's table is picked the way a click on its row picks
+    /// it, and the section is drawn in a headless frame and read back as
+    /// painted text.
+    #[test]
+    fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
+        let ctx = egui::Context::default();
+        let mut checked = 0;
+        let mut runs = 0;
+        for start in crate::starts::on_door() {
+            // The model the start opens, and each step's reason read straight
+            // from the file it ships, not from the graph the model built.
+            let (inputs, reasons): (ProtocolInputs, Vec<(String, Option<String>)>) = match &start
+                .protocol
+            {
+                Some(shipped) => {
+                    let text = shipped
+                        .manifest()
+                        .expect("a shipped Protocol ships its manifest");
+                    let models: Vec<(&str, &str)> = shipped
+                        .files
+                        .iter()
+                        .filter(|(path, _)| path.ends_with(".sql"))
+                        .filter_map(|(path, bytes)| Some((*path, std::str::from_utf8(bytes).ok()?)))
+                        .collect();
+                    let manifest = brightfield_protocol::parse_manifest_str(text).expect("parses");
+                    let inputs = load_protocol_str(text, &models)
+                        .unwrap_or_else(|e| panic!("{}: {e}", start.id));
+                    let reasons = manifest
+                        .steps
+                        .iter()
+                        .map(|step| (step.name.clone(), step.description.clone()))
+                        .collect();
+                    (inputs, reasons)
+                }
+                None if start.id == crate::starts::CROSSWALK_RUN => {
+                    let record =
+                        brightfield_protocol::parse_contract(crate::starts::CROSSWALK_RUN_CONTRACT)
+                            .expect("the run record parses");
+                    let inputs = load_contract_str(crate::starts::CROSSWALK_RUN_CONTRACT)
+                        .expect("the run record loads");
+                    let reasons = record
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            let doc = step.narrative.as_ref().and_then(|n| n.doc.clone());
+                            (step.name.clone(), doc)
+                        })
+                        .collect();
+                    runs += 1;
+                    (inputs, reasons)
+                }
+                None => continue,
+            };
+            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            for (step, reason) in &reasons {
+                let reason = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| panic!("{}: step {step} gives no reason", start.id));
+                let node = model
+                    .graph_collapsed
+                    .nodes
+                    .values()
+                    .find(|node| node.step.as_deref() == Some(step.as_str()))
+                    .map(|node| node.id.clone())
+                    .unwrap_or_else(|| panic!("{}: step {step} has no node", start.id));
+                model.select_id(node);
+                let facts = model.inspector(None);
+                assert_eq!(
+                    facts.reason.as_deref(),
+                    Some(reason),
+                    "{}: picking {step} carries its reason",
+                    start.id,
+                );
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    inspector_body(ui, &facts, None, Mode::Light, true, false);
+                });
+                let painted = painted_text(&output.shapes);
+                assert!(
+                    painted.iter().any(|t| *t == REASON_LABEL.to_uppercase()),
+                    "{}: {step} draws no {REASON_LABEL} heading in {painted:?}",
+                    start.id,
+                );
+                assert!(
+                    painted.iter().any(|t| t == reason),
+                    "{}: {step} draws no reason in {painted:?}",
+                    start.id,
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(runs, 1, "the door's run card is checked");
+        assert!(
+            checked >= 14,
+            "the door's Protocols have their steps: {checked}"
+        );
+    }
+
+    /// **The crosswalk's run gives each step the reason its manifest gives.**
+    ///
+    /// arc does not copy a step's description into a run record, so the run
+    /// card's reasons are written into the record's `narrative.doc` by hand,
+    /// from the vendored manifest. This keeps the two the same text, and keeps
+    /// every step of the manifest giving one, since the protocol view's empty
+    /// pane still opens that manifest on its own.
+    #[test]
+    fn the_crosswalk_run_gives_each_step_its_manifests_reason() {
+        let manifest = brightfield_protocol::parse_manifest_str(
+            &std::fs::read_to_string(EDGAR).expect("the vendored manifest reads"),
+        )
+        .expect("parses");
+        let described: BTreeMap<&str, &str> = manifest
+            .steps
+            .iter()
+            .map(|step| {
+                let reason = step
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| panic!("crosswalk step {} gives no reason", step.name));
+                (step.name.as_str(), reason)
+            })
+            .collect();
+        let record = brightfield_protocol::parse_contract(crate::starts::CROSSWALK_RUN_CONTRACT)
+            .expect("the run record parses");
+        assert!(!record.steps.is_empty(), "the run record has steps");
+        for step in &record.steps {
+            let doc = step.narrative.as_ref().and_then(|n| n.doc.as_deref());
+            assert_eq!(
+                doc,
+                described.get(step.name.as_str()).copied(),
+                "the run's {} gives its manifest's reason",
+                step.name
+            );
+        }
+    }
+
+    #[test]
+    fn inspector_body_draws_pending_and_failed_step_values() {
+        let facts = InspectorFacts {
+            present: true,
+            label: "build/out.parquet".to_string(),
+            address: "file.umap-step.build/out.parquet".to_string(),
+            kind: AssetKind::Dataset,
+            producing_step: Some("project".to_string()),
+            ..InspectorFacts::empty()
+        };
+        let ctx = egui::Context::default();
+        let pending = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(
+                ui,
+                &facts,
+                Some(&StepValuesView::Pending),
+                Mode::Light,
+                true,
+                false,
+            );
+        });
+        let pending_texts = painted_text(&pending.shapes);
+        assert!(
+            pending_texts.iter().any(|t| t == ASKING_STEP_VALUES),
+            "pending state draws asking line: {pending_texts:?}"
+        );
+
+        let sentence = "step 'project' uses unknown operator 'not_an_operator'";
+        let failed = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(
+                ui,
+                &facts,
+                Some(&StepValuesView::Failed(sentence.to_string())),
+                Mode::Light,
+                true,
+                false,
+            );
+        });
+        let failed_texts = painted_text(&failed.shapes);
+        assert!(
+            failed_texts.iter().any(|t| t == sentence),
+            "failed state draws arc's refusal sentence: {failed_texts:?}"
+        );
+    }
+}

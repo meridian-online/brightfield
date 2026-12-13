@@ -1,0 +1,234 @@
+//! The Protocol view's bottom-dock console panes: the Steps sheet, the run
+//! log, and the Problems list.
+
+use brightfield_keys::BindingContext;
+use brightfield_protocol::checks::CheckOutcome;
+use brightfield_protocol::contract_graph::SeamStatus;
+use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject, Tone};
+use meridian_design::{semantic, spacing};
+
+use super::inspector_pane::check_rows_ui;
+use super::run_state::{
+    not_run_headline, run_header, status_colour, status_word, NO_PROBLEMS, NO_RECORD,
+};
+use super::{
+    mono_font, ui_font, ProtocolDoc, ICON_LOG, ICON_QUALITY, ICON_STEPS, LOG, QUALITY, STEPS,
+};
+
+/// The S steps sheet: the flat run-ordered step list as a grid.
+pub(super) struct StepsPane;
+
+impl Item<ProtocolDoc> for StepsPane {
+    fn item_id(&self) -> ItemId {
+        STEPS
+    }
+
+    fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
+        doc.model.sheet().is_empty().then(|| {
+            EmptyState::new(
+                ICON_STEPS,
+                "No steps yet",
+                "This protocol runs nothing. A manifest with op: or sql: steps \
+                 fills this list in run order.",
+            )
+        })
+    }
+
+    fn describe(&self, _doc: &ProtocolDoc) -> Subject {
+        Subject::new("Steps", ICON_STEPS, BindingContext::Protocol)
+    }
+
+    fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        // The one Meridian table chrome (`crate::data_grid`): sticky header,
+        // the dense row rung, the cursor row under the one selection wash,
+        // and the order column right-aligned in the tabular-numeral scope.
+        // This retires the bespoke `egui::Grid` render that stood here — and
+        // with it the mono-font order column, which was alignment-by-font,
+        // the thing the density guideline forbids. The sheet CORE — rows,
+        // cursor, ordering — stays in `brightfield_protocol::sheet`,
+        // untouched; this pane is only its projection.
+        let sheet = doc.model.sheet();
+        let mut source = crate::data_grid::StepSheetRows::new(sheet.rows(), sheet.cursor());
+        let _ = crate::data_grid::show_table(
+            ui,
+            "proto-steps-grid",
+            cx.mode,
+            &mut source,
+            crate::data_grid::ColumnWidths::Declared,
+            // The plain header: this sheet's columns are a fixed vocabulary of
+            // step metadata rather than a table's own, and no profile stands
+            // behind them for a band to draw.
+            crate::data_grid::HeaderStyle::Plain,
+        );
+    }
+}
+
+/// The console's Run log pane: the log of the last run.
+///
+/// A unit struct for [`StepsPane`]'s reason — it holds no view-local state.
+///
+/// **Three states, from two sources.** With no run and no log it draws its
+/// empty state — see [`Self::empty_state`]. With a run it heads with that
+/// run's id and outcome, the line [`QualityPane`] heads with too. And under
+/// the header it draws what the run printed, when the run was taken in this
+/// window: `arc` writes no log file, so [`super::ProtocolModel::run_log`] is carried
+/// back from the child the ledger strip's Run control started (see
+/// [`crate::run`]), and a document opened from a record draws the header
+/// alone. A failed step's error text reaches the reader here.
+pub(super) struct LogPane;
+
+impl Item<ProtocolDoc> for LogPane {
+    fn item_id(&self) -> ItemId {
+        LOG
+    }
+
+    /// The not-run empty state, shown while [`super::ProtocolModel::run`] is `None`
+    /// and no run taken in this window left a log.
+    ///
+    /// The second half is for a run that ended before `arc` wrote a record —
+    /// a manifest it refused, a runner that would not start. There is still no
+    /// run to head the pane with, but there is text saying why, and an empty
+    /// state over it would hide the one answer the reader has.
+    ///
+    /// The headline is [`super::NOT_RUN`] with its first letter raised, so the word
+    /// the strip reads and the word this pane heads with cannot drift apart
+    /// — `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
+    /// reads both off one frame.
+    fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
+        (doc.model.run().is_none()
+            && doc.model.run_log().is_none()
+            && doc.model.step_lines().is_empty())
+        .then(|| {
+            EmptyState::new(
+                ICON_LOG,
+                not_run_headline(),
+                "The last run's log appears here once the Protocol runs.",
+            )
+        })
+    }
+
+    fn describe(&self, _doc: &ProtocolDoc) -> Subject {
+        Subject::new("Run log", ICON_LOG, BindingContext::Protocol)
+    }
+
+    fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        let sem = semantic(cx.mode.is_dark());
+        if doc.model.has_live_step_lines() {
+            ui.label(
+                egui::RichText::new(status_word(SeamStatus::Running))
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.muted)),
+            );
+        } else {
+            run_header(ui, &doc.model, cx.mode);
+        }
+        let lines = doc.model.step_lines();
+        let log = doc
+            .model
+            .run_log()
+            .map(str::trim_end)
+            .filter(|text| !text.is_empty());
+        if !lines.is_empty() || log.is_some() {
+            egui::ScrollArea::vertical()
+                .id_salt("run-log")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for line in lines {
+                        ui.label(
+                            egui::RichText::new(line)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
+                    if let Some(log) = log {
+                        ui.label(
+                            egui::RichText::new(log)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
+                });
+        }
+    }
+}
+
+/// The console's Problems pane: each step the last run failed, with what the
+/// run record says of it.
+///
+/// [`LogPane`]'s twin, and separate from it: a log is the run's narration and
+/// its problems are what went wrong, and a reader looking for one is not
+/// looking for the other. Its id is the Quality pane's it was, so a layout
+/// that names that pane still loads.
+pub(super) struct QualityPane;
+
+impl Item<ProtocolDoc> for QualityPane {
+    fn item_id(&self) -> ItemId {
+        QUALITY
+    }
+
+    /// [`LogPane::empty_state`]'s twin, over the same predicate: with no run
+    /// and no log it shows the not-run state, and a run that left a log and
+    /// no record is one the body says so of.
+    fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
+        (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
+            EmptyState::new(
+                ICON_QUALITY,
+                not_run_headline(),
+                "Each step the last run failed appears here, with why, once the \
+                 Protocol runs.",
+            )
+        })
+    }
+
+    fn describe(&self, _doc: &ProtocolDoc) -> Subject {
+        Subject::new("Problems", ICON_QUALITY, BindingContext::Protocol)
+    }
+
+    fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        run_header(ui, &doc.model, cx.mode);
+        let sem = semantic(cx.mode.is_dark());
+        let problems = doc.model.problems();
+        if problems.is_empty() {
+            let said = if doc.model.last_run_unrecorded() {
+                NO_RECORD
+            } else {
+                NO_PROBLEMS
+            };
+            ui.label(
+                egui::RichText::new(said)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("run-problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for problem in &problems {
+                    let warned = problem
+                        .check
+                        .as_ref()
+                        .is_some_and(|c| CheckOutcome::of(c) == CheckOutcome::Warned);
+                    ui.label(
+                        egui::RichText::new(&problem.step)
+                            .font(ui_font())
+                            .color(if warned {
+                                chrome::tone_colour(Tone::Warning, cx.mode)
+                            } else {
+                                status_colour(SeamStatus::Failed, cx.mode)
+                            }),
+                    );
+                    ui.label(
+                        egui::RichText::new(&problem.message)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.secondary)),
+                    );
+                    if let Some(check) = &problem.check {
+                        check_rows_ui(ui, check, cx.mode);
+                    }
+                    ui.add_space(spacing::SPACE_4);
+                }
+            });
+    }
+}

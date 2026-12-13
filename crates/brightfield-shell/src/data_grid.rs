@@ -189,6 +189,9 @@ pub struct GridColumn {
     /// What the header names after the name (`revenue · £`): the currency symbol or `%` of a
     /// column shown as its label implies. `None` for a column shown as it is stored.
     pub unit: Option<String>,
+    /// The DuckDB-spelled storage type of the batch's column (`BIGINT`, `DOUBLE`, `VARCHAR`, …)
+    /// when read from Arrow batches, or `None` for synthetic row sources or unmapped types.
+    pub storage: Option<String>,
 }
 
 impl GridColumn {
@@ -488,6 +491,8 @@ pub struct TableDrawn {
     /// to answer. `None` on a frame with no press on a cell, and for a table
     /// drawn without one.
     pub pressed: Option<GridCursor>,
+    /// The cell a double-click landed on this frame, when one occurred.
+    pub double_clicked: Option<GridCursor>,
 }
 
 impl TableDrawn {
@@ -662,6 +667,8 @@ pub struct CursorDrawn {
     /// The cursor cell's rect and the stroke its ring was drawn in, or `None`
     /// where the cell was not among the cells drawn this frame.
     pub ring: Option<(egui::Rect, egui::Stroke)>,
+    /// The clip rect `egui_table` gave the cursor's cell, or `None` when not drawn.
+    pub ring_clip: Option<egui::Rect>,
     /// The strip along the foot of the cursor column's header and the fill it
     /// was drawn in, or `None` where that header was not drawn.
     pub header_foot: Option<(egui::Rect, egui::Color32)>,
@@ -720,10 +727,12 @@ pub fn show_table(
         salt,
         mode,
         source,
-        widths,
-        header,
-        &SetWidths::new(),
-        None,
+        TableOptions {
+            widths,
+            header,
+            set: &SetWidths::new(),
+            cursor: None,
+        },
     )
 }
 
@@ -731,26 +740,42 @@ pub fn show_table(
 /// is drawn at in place of its natural width. See [`DataGridItem`].
 pub type SetWidths = std::collections::BTreeMap<String, f32>;
 
+/// Column-width, header-style, reader-width, and cell-cursor options for
+/// [`show_table_sized`].
+pub struct TableOptions<'a> {
+    /// How column widths are chosen (`Declared` or `Natural`).
+    pub widths: ColumnWidths,
+    /// Plain single-row header or column statistics band.
+    pub header: HeaderStyle<'a>,
+    /// Reader-dragged column widths by column name.
+    pub set: &'a SetWidths,
+    /// Optional cell cursor state; `None` draws a non-pointable table.
+    pub cursor: Option<TableCursor>,
+}
+
 /// [`show_table`], with the widths a reader has set standing in for the natural
-/// width of the columns they name. [`ColumnWidths::Natural`] reads `set`; a
-/// declared table ignores it and is resized by `egui_table`'s own handle.
+/// width of the columns they name. [`ColumnWidths::Natural`] reads
+/// [`TableOptions::set`]; a declared table ignores it and is resized by
+/// `egui_table`'s own handle.
 ///
-/// And with the cell cursor `cursor`, where the caller has one: its cell
-/// ringed, its row and column on a quiet ground, its column's header with the
-/// focus ink along its foot, and a press on a cell reported back as
+/// And with the cell cursor [`TableOptions::cursor`], where the caller has one:
+/// its cell ringed, its row and column on a quiet ground, its column's header
+/// with the focus ink along its foot, and a press on a cell reported back as
 /// [`TableDrawn::pressed`]. Passed `None`, the table is drawn as the Steps
 /// sheet draws it.
-#[allow(clippy::too_many_arguments)]
 pub fn show_table_sized(
     ui: &mut egui::Ui,
     salt: &str,
     mode: Mode,
     source: &mut dyn RowSource,
-    widths: ColumnWidths,
-    header: HeaderStyle<'_>,
-    set: &SetWidths,
-    cursor: Option<TableCursor>,
+    options: TableOptions<'_>,
 ) -> TableDrawn {
+    let TableOptions {
+        widths,
+        header,
+        set,
+        cursor,
+    } = options;
     let binding = control::binding(spacing::ROW_DENSE);
     let stored = showing_stored(ui.ctx());
     let frame = header.frame(mode).map(|mut frame| {
@@ -836,12 +861,14 @@ pub fn show_table_sized(
                 column: None,
                 value: None,
                 ring: None,
+                ring_clip: None,
                 header_foot: None,
                 column_ground: Vec::new(),
                 ground: cursor_ground(mode),
             }),
             controls: Vec::new(),
             pressed: None,
+            double_clicked: None,
         },
     };
     let mut table = egui_table::Table::new()
@@ -1155,6 +1182,9 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
             if response.clicked() {
                 self.drawn.pressed = Some(here);
             }
+            if response.double_clicked() {
+                self.drawn.double_clicked = Some(here);
+            }
             self.drawn
                 .controls
                 .push(brightfield_workbench::chrome::NamedControl::labelled(
@@ -1189,6 +1219,7 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
                 .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
             if let Some(drawn) = self.drawn.cursor.as_mut() {
                 drawn.ring = Some((rect, stroke));
+                drawn.ring_clip = Some(ui.clip_rect());
             }
         }
     }
@@ -1252,11 +1283,19 @@ impl MeridianTableDelegate<'_> {
             CellInk::Muted => sem.text.muted,
         };
         self.cell_layout(ui, numeric, |ui| {
-            ui.label(
+            let label = egui::Label::new(
                 egui::RichText::new(value.drawn(self.stored))
                     .font(cell_font())
                     .color(chrome::colour(ink)),
             );
+            // When the cell itself is a click/double-click target, keep the
+            // text non-selectable so clicks on the words reach `"cell-press"`
+            // instead of starting label text selection.
+            ui.add(if self.pointable {
+                label.selectable(false)
+            } else {
+                label
+            });
         });
     }
 }
@@ -1347,6 +1386,44 @@ pub fn fetch_page_shown(
     })
 }
 
+/// The DuckDB `DESCRIBE` spelling of an Arrow batch column's storage type,
+/// used by the Outline for a previewed step before or without a full profile.
+fn duckdb_type_name(dt: &DataType) -> Option<String> {
+    match dt {
+        DataType::Boolean => Some("BOOLEAN".to_owned()),
+        DataType::Int8 => Some("TINYINT".to_owned()),
+        DataType::Int16 => Some("SMALLINT".to_owned()),
+        DataType::Int32 => Some("INTEGER".to_owned()),
+        DataType::Int64 => Some("BIGINT".to_owned()),
+        DataType::UInt8 => Some("UTINYINT".to_owned()),
+        DataType::UInt16 => Some("USMALLINT".to_owned()),
+        DataType::UInt32 => Some("UINTEGER".to_owned()),
+        DataType::UInt64 => Some("UBIGINT".to_owned()),
+        DataType::Float16 | DataType::Float32 => Some("FLOAT".to_owned()),
+        DataType::Float64 => Some("DOUBLE".to_owned()),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Some("VARCHAR".to_owned()),
+        DataType::Binary
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::FixedSizeBinary(_) => Some("BLOB".to_owned()),
+        DataType::Date32 | DataType::Date64 => Some("DATE".to_owned()),
+        DataType::Time32(_) | DataType::Time64(_) => Some("TIME".to_owned()),
+        DataType::Timestamp(_, Some(_)) => Some("TIMESTAMP WITH TIME ZONE".to_owned()),
+        DataType::Timestamp(_, None) => Some("TIMESTAMP".to_owned()),
+        DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale) => {
+            Some(format!("DECIMAL({precision},{scale})"))
+        }
+        DataType::Interval(_) | DataType::Duration(_) => Some("INTERVAL".to_owned()),
+        DataType::Dictionary(_, value) => duckdb_type_name(value),
+        DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
+            Some("LIST".to_owned())
+        }
+        DataType::Struct(_) => Some("STRUCT".to_owned()),
+        DataType::Map(_, _) => Some("MAP".to_owned()),
+        _ => None,
+    }
+}
+
 /// Turn Arrow batches into columns + cells. Every column is rendered through
 /// one universal path — an Arrow cast to `Utf8` — so a type this module never
 /// anticipated still displays rather than panicking; a NULL is spelled `NULL`
@@ -1405,6 +1482,7 @@ fn tabulate(
                     Look::Number(rep) => rep.grid_unit(),
                     _ => None,
                 },
+                storage: duckdb_type_name(f.data_type()),
             }
         })
         .collect();
@@ -2205,9 +2283,11 @@ struct PreviewKey {
     chain: Vec<(String, brightfield_engine::PreviewOp)>,
     modified: Option<std::time::SystemTime>,
     len: Option<u64>,
-    /// The modified time and length of each file a
-    /// [`brightfield_engine::PreviewOp::ReadFile`] of the chain loads, in the
-    /// chain's order; `None` for one that is not there.
+    /// The modified time and length (or directory digest) of each file or glob
+    /// a [`brightfield_engine::PreviewOp::ReadFile`],
+    /// [`brightfield_engine::PreviewOp::ReadDelimited`], or
+    /// [`brightfield_engine::PreviewOp::ListFiles`] step of the chain reads, in
+    /// the chain's order; `None` for one that is not there.
     further: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
     limit: u64,
     shown: Shown,
@@ -2219,14 +2299,7 @@ impl PreviewKey {
         let further = request
             .chain
             .iter()
-            .filter_map(|(_, op)| match op {
-                brightfield_engine::PreviewOp::ReadFile { path, .. } => Some(
-                    std::fs::metadata(path)
-                        .ok()
-                        .map(|m| (m.modified().ok(), m.len())),
-                ),
-                _ => None,
-            })
+            .filter_map(|(_, op)| crate::column_profiles::op_file_stamp(op))
             .collect();
         Self {
             step: request.step.clone(),
@@ -2878,9 +2951,11 @@ fn read_preview(
         &request.root_table,
         &request.chain,
         PREVIEW_ROWS,
-        limit,
-        brightfield_engine::PREVIEW_DEADLINE,
-        stop,
+        brightfield_engine::PreviewBounds {
+            file_limit_bytes: limit,
+            deadline: brightfield_engine::PREVIEW_DEADLINE,
+            stop,
+        },
     )?;
     Ok(page_of(&batches, &request.shown))
 }
@@ -2992,10 +3067,14 @@ impl ChartDoc {
     /// **Show a typed statement's rows in the grid**: `preview`, built by
     /// [`GridPreview::of_typed`]. The caller hands a page over when it changes,
     /// and as with [`Self::show_preview`] that change of what the grid shows
-    /// lets go of the cursor and of any field being edited.
+    /// cancels any foot-row field being edited and lets go of the cursor,
+    /// except while a `patch-rows` session is open so the Selected Cell and
+    /// inline editor stay on the edited cell across preview refreshes.
     pub(crate) fn show_typed_preview(&mut self, preview: GridPreview) {
         self.grid_foot.cancel();
-        self.grid_cursor = None;
+        if self.making().is_none_or(|m| m.patch.is_none()) {
+            self.grid_cursor = None;
+        }
         self.grid_preview = Some(preview);
     }
 
@@ -3180,6 +3259,7 @@ impl SampleRows {
                     name: name.clone(),
                     numeric: false,
                     unit: None,
+                    storage: None,
                 })
                 .collect(),
             rows: rows
@@ -3265,6 +3345,7 @@ impl<'a> StepSheetRows<'a> {
                 name: (*name).to_string(),
                 numeric: i == 0,
                 unit: None,
+                storage: None,
             })
             .collect();
         Self {
@@ -3492,10 +3573,12 @@ impl DataGridItem {
                                 DATA.as_str(),
                                 mode,
                                 &mut source,
-                                ColumnWidths::Natural,
-                                header,
-                                set,
-                                Some(cursor),
+                                TableOptions {
+                                    widths: ColumnWidths::Natural,
+                                    header,
+                                    set,
+                                    cursor: Some(cursor),
+                                },
                             )
                         },
                     )
@@ -3549,14 +3632,227 @@ impl DataGridItem {
                 cx.take_focus();
                 cx.request_repaint();
             }
+            if let Some(cell) = drawn.double_clicked {
+                doc.grid_cursor = Some(cell);
+                cx.take_focus();
+                cx.request_repaint();
+            }
+            if let Some(at) = doc.grid_cursor.as_mut() {
+                if drawn.rows > 0 && drawn.columns > 0 {
+                    at.row = at.row.min(drawn.rows - 1);
+                    at.col = at.col.min(drawn.columns - 1);
+                }
+            }
             // A preview's plain header offers its names, and the field in place.
             let names: Vec<String> = preview
                 .page()
                 .map(|page| page.columns.iter().map(|c| c.name.clone()).collect())
                 .unwrap_or_default();
+            if let Some(page) = preview.page() {
+                let row_source = PreviewRows::whole(page);
+                patch_grid_pass(ui, doc, drawn, &names, &row_source, mode, cx);
+            }
             crate::operation_ui::header::header_pass(ui, doc, drawn, &names, mode);
         }
         doc.file_table_drawn(drawn);
+    }
+}
+
+/// Extract the exact stored cell values for `row` across `columns` from
+/// `source`, returning `None` if the row is not currently fetched.
+fn row_values_from_source(
+    source: &dyn RowSource,
+    columns: &[String],
+    row: u64,
+) -> Option<std::collections::BTreeMap<String, Option<String>>> {
+    if columns.is_empty() || row >= source.total_rows() {
+        return None;
+    }
+    let mut map = std::collections::BTreeMap::new();
+    let mut any = false;
+    for (col_idx, name) in columns.iter().enumerate() {
+        if let Some(cell) = source.cell_text(row, col_idx) {
+            any = true;
+            let stored = if cell.ink == CellInk::Muted && cell.text == "NULL" {
+                None
+            } else {
+                Some(cell.full().to_string())
+            };
+            map.insert(name.clone(), stored);
+        }
+    }
+    any.then_some(map)
+}
+
+/// Stored row values captured during the grid draw for `patch-rows`.
+struct PatchRowSnapshot {
+    cursor_row: Option<std::collections::BTreeMap<String, Option<String>>>,
+    dbl_row: Option<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+/// Sync `patch-rows` selected cell and inline grid editor over a `RowSource`.
+fn patch_grid_pass(
+    ui: &mut egui::Ui,
+    doc: &mut ChartDoc,
+    drawn: &TableDrawn,
+    columns: &[String],
+    source: &dyn RowSource,
+    mode: Mode,
+    cx: &mut ItemCtx<'_>,
+) {
+    if doc.making().is_none_or(|m| m.patch.is_none()) {
+        return;
+    }
+    let cursor_row = doc
+        .grid_cursor
+        .and_then(|at| row_values_from_source(source, columns, at.row));
+    let dbl_row = drawn
+        .double_clicked
+        .and_then(|at| row_values_from_source(source, columns, at.row));
+    patch_grid_pass_values(
+        ui,
+        doc,
+        drawn,
+        columns,
+        PatchRowSnapshot {
+            cursor_row,
+            dbl_row,
+        },
+        mode,
+        cx,
+    );
+}
+
+/// Sync `patch-rows` selected cell, handle double-click to open an inline cell
+/// editor, and draw any open inline cell editor directly over its grid cell.
+fn patch_grid_pass_values(
+    ui: &mut egui::Ui,
+    doc: &mut ChartDoc,
+    drawn: &TableDrawn,
+    columns: &[String],
+    rows: PatchRowSnapshot,
+    mode: Mode,
+    cx: &mut ItemCtx<'_>,
+) {
+    let cursor = doc.grid_cursor;
+    let Some(making) = doc.making_mut() else {
+        return;
+    };
+    let Some(patch) = making.patch.as_mut() else {
+        return;
+    };
+    if patch.mode != crate::operation_ui::patch_rows::PatchMode::Grid {
+        return;
+    }
+    let drawn_cursor_row = rows.cursor_row.clone();
+    patch.sync_selected_cell(cursor, columns, rows.cursor_row);
+    let mut just_opened = false;
+    if let (Some(cell), Some(row_values)) = (drawn.double_clicked, rows.dbl_row) {
+        patch.begin_inline_edit(cell, columns, row_values);
+        cx.request_repaint();
+        just_opened = true;
+    }
+    let Some(inline_pos) = patch.inline_edit.as_ref().map(|i| GridCursor {
+        row: i.row,
+        col: i.col,
+    }) else {
+        patch.inline_was_focused = false;
+        return;
+    };
+    let row_shifted = !just_opened
+        && cursor == Some(inline_pos)
+        && drawn_cursor_row
+            .as_ref()
+            .is_some_and(|drawn_row| !patch.sync_inline_row_identity(drawn_row));
+    let cursor_drawn = drawn.cursor.as_ref().filter(|c| c.at == inline_pos);
+    let ring = cursor_drawn.and_then(|c| c.ring);
+    let ring_clip = cursor_drawn.and_then(|c| c.ring_clip);
+    if just_opened && ring.is_none() {
+        // Double-clicking a cell outside the previous cursor moves the cursor
+        // onto it; the ring (and inline editor rect) draws on the next frame.
+        return;
+    }
+    let visible = match (ring, ring_clip) {
+        (Some((rect, _)), Some(clip)) => {
+            let overlap = rect.intersect(clip);
+            overlap.width() > CLIP_SLACK && overlap.height() > CLIP_SLACK
+        }
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if cursor != Some(inline_pos) || !visible || row_shifted {
+        // Cursor left the edited cell, the cell scrolled wholly out of its
+        // viewport clip, or a preview refresh moved a different row into this
+        // position: commit to the pinned row identity and close the inline
+        // editor so no hidden or mismatched widget stays drawn or captures
+        // Enter/Esc. Partly visible cells stay open and are clipped to
+        // `area_rect` in the grid's own layer (`ui.scope_builder` below).
+        let prev_rev = patch.revision;
+        patch.commit_inline_edit();
+        if patch.revision != prev_rev {
+            let table_columns = making.with.columns.clone();
+            patch.sync_draft(&mut making.draft, &table_columns);
+        }
+        ui.ctx()
+            .memory_mut(|m| m.surrender_focus(crate::operation_ui::patch_rows::inline_cell_id()));
+        cx.request_repaint();
+        return;
+    }
+    let Some((rect, _)) = ring else {
+        return;
+    };
+    let Some(inline) = patch.inline_edit.as_mut() else {
+        return;
+    };
+    let area_rect = ring_clip.map_or(rect, |clip| rect.intersect(clip));
+    let sem = semantic(mode.is_dark());
+    let bg = chrome::colour(sem.surfaces.raised);
+    let fg = chrome::colour(sem.text.primary);
+    let stroke = egui::Stroke::new(CURSOR_RING_WIDTH, focus_ink(mode));
+    let id = crate::operation_ui::patch_rows::inline_cell_id();
+    let mut still_focused = false;
+    let mut should_close = false;
+    // Draw directly in the grid's own layer clipped to `area_rect` rather than
+    // in a Foreground `Area`, so both painting and `TextEdit`'s hit rect stay
+    // inside the visible portion of the cell and do not swallow clicks on the
+    // sticky header or neighbouring rails
+    // (`patch_rows_partly_visible_cell_keeps_inline_editor_open`).
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(area_rect);
+        egui::Frame::NONE.fill(bg).stroke(stroke).show(ui, |ui| {
+            ui.set_min_size(rect.size());
+            ui.set_max_size(rect.size());
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut inline.text)
+                    .id(id)
+                    .font(cell_font())
+                    .text_color(fg)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(rect.width()),
+            );
+            if std::mem::take(&mut inline.needs_focus) {
+                resp.request_focus();
+                still_focused = true;
+            } else if resp.has_focus() {
+                still_focused = true;
+            } else {
+                should_close = true;
+            }
+        });
+    });
+    if should_close {
+        // Focus moved to another widget (such as Selected Cell or an insert
+        // field): commit any changed text and close the inline editor so
+        // Enter/Esc route to the widget that actually holds focus.
+        let prev_rev = patch.revision;
+        patch.commit_inline_edit();
+        if patch.revision != prev_rev {
+            let table_columns = making.with.columns.clone();
+            patch.sync_draft(&mut making.draft, &table_columns);
+        }
+        cx.request_repaint();
+    } else {
+        patch.inline_was_focused = still_focused;
     }
 }
 
@@ -3804,16 +4100,20 @@ impl Item<ChartDoc> for DataGridItem {
                         DATA.as_str(),
                         mode,
                         source,
-                        ColumnWidths::Natural,
-                        header,
-                        set,
-                        Some(cursor),
+                        TableOptions {
+                            widths: ColumnWidths::Natural,
+                            header,
+                            set,
+                            cursor: Some(cursor),
+                        },
                     )
                 },
             )
             .inner
         };
         let mut typed_empty = None;
+        let mut patch_cursor_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
+        let mut patch_dbl_row: Option<std::collections::BTreeMap<String, Option<String>>> = None;
         if let Some(typed) = &typed {
             let mut source = match typed.rows {
                 Some(total) => PreviewRows {
@@ -3825,11 +4125,25 @@ impl Item<ChartDoc> for DataGridItem {
             drawn = Some(draw(ui, &mut source));
             names = source.columns().iter().map(|c| c.name.clone()).collect();
             typed_empty = Some(source.total_rows() == 0);
+            if doc.making().is_some_and(|m| m.patch.is_some()) {
+                let cursor = drawn
+                    .as_ref()
+                    .and_then(|d| d.double_clicked.or(d.pressed))
+                    .or(doc.grid_cursor);
+                if let Some(at) = cursor {
+                    patch_cursor_row = row_values_from_source(&source, &names, at.row);
+                }
+                if let Some(at) = drawn.as_ref().and_then(|d| d.double_clicked) {
+                    patch_dbl_row = row_values_from_source(&source, &names, at.row);
+                }
+            }
         } else {
             let was_querying = doc.activity.is_live(Activity::EngineQuery);
             if !was_querying {
                 doc.activity.begin(Activity::EngineQuery);
             }
+            let has_patch = doc.making().is_some_and(|m| m.patch.is_some());
+            let saved_cursor = doc.grid_cursor;
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -3845,6 +4159,18 @@ impl Item<ChartDoc> for DataGridItem {
                 );
                 drawn = Some(draw(ui, &mut source));
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
+                if has_patch {
+                    let cursor = drawn
+                        .as_ref()
+                        .and_then(|d| d.double_clicked.or(d.pressed))
+                        .or(saved_cursor);
+                    if let Some(at) = cursor {
+                        patch_cursor_row = row_values_from_source(&source, &names, at.row);
+                    }
+                    if let Some(at) = drawn.as_ref().and_then(|d| d.double_clicked) {
+                        patch_dbl_row = row_values_from_source(&source, &names, at.row);
+                    }
+                }
             }
             if !was_querying {
                 doc.activity.end(Activity::EngineQuery);
@@ -3884,6 +4210,11 @@ impl Item<ChartDoc> for DataGridItem {
                 cx.take_focus();
                 cx.request_repaint();
             }
+            if let Some(cell) = drawn.double_clicked {
+                doc.grid_cursor = Some(cell);
+                cx.take_focus();
+                cx.request_repaint();
+            }
             // A table that has narrowed under the cursor — a brush, a smaller
             // result — keeps the cursor on its last row or column rather than
             // on a cell it no longer has.
@@ -3893,6 +4224,18 @@ impl Item<ChartDoc> for DataGridItem {
                     at.col = at.col.min(drawn.columns - 1);
                 }
             }
+            patch_grid_pass_values(
+                ui,
+                doc,
+                drawn,
+                &names,
+                PatchRowSnapshot {
+                    cursor_row: patch_cursor_row,
+                    dbl_row: patch_dbl_row,
+                },
+                mode,
+                cx,
+            );
         }
         // What the frame laid out, back on the document: the frame around this
         // pane draws the readout that says how much of the table is on screen,
@@ -4174,9 +4517,66 @@ mod tests {
             name: "share".to_owned(),
             numeric: true,
             unit: Some("%".to_owned()),
+            storage: None,
         };
         assert_eq!(share.header_text_shown(false), "share · %");
         assert_eq!(share.header_text_shown(true), "share");
+    }
+
+    #[test]
+    fn tabulate_records_duckdb_storage_type_names() {
+        use arrow::array::{
+            BooleanArray, Decimal128Array, Float64Array, Int64Array, StringArray,
+            TimestampMicrosecondArray,
+        };
+        use arrow::datatypes::{Field, Schema, TimeUnit};
+        use std::sync::Arc;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("house_age", DataType::Float64, false),
+            Field::new("name", DataType::Utf8, false),
+            Field::new("ok", DataType::Boolean, false),
+            Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+                false,
+            ),
+            Field::new("amount", DataType::Decimal128(10, 2), false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![1])),
+                Arc::new(Float64Array::from(vec![2.5])),
+                Arc::new(StringArray::from(vec!["a"])),
+                Arc::new(BooleanArray::from(vec![true])),
+                Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC")),
+                Arc::new(
+                    Decimal128Array::from(vec![1234])
+                        .with_precision_and_scale(10, 2)
+                        .expect("valid decimal"),
+                ),
+            ],
+        )
+        .expect("valid batch");
+        let page = page_of(&[batch], &Shown::new());
+        let types: Vec<(&str, Option<&str>)> = page
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.storage.as_deref()))
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                ("n", Some("BIGINT")),
+                ("house_age", Some("DOUBLE")),
+                ("name", Some("VARCHAR")),
+                ("ok", Some("BOOLEAN")),
+                ("ts", Some("TIMESTAMP WITH TIME ZONE")),
+                ("amount", Some("DECIMAL(10,2)")),
+            ]
+        );
     }
 
     fn column(name: &str, storage: &str, rows: u64, nulls: u64) -> crate::one_step::ColumnFacts {

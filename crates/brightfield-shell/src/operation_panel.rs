@@ -203,8 +203,11 @@ impl Item<ChartDoc> for OperationPane {
     /// Empty while no operation is in hand: it names the keys that put one
     /// there.
     fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        // An operation being made with a form of its own is in hand too.
-        if doc.making().is_some_and(|making| making.form().is_some()) {
+        // An operation, check, or derive-by-example form is in hand too.
+        if doc.making().is_some_and(|making| making.form().is_some())
+            || doc.making_check().is_some()
+            || doc.making_by_example().is_some()
+        {
             return None;
         }
         doc.operation_in_hand().is_none().then(|| {
@@ -222,6 +225,21 @@ impl Item<ChartDoc> for OperationPane {
     }
 
     fn ui(&mut self, doc: &mut ChartDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        if let Some(making) = doc.making_check_mut() {
+            let event = crate::check_form::draw_check_form(making, ui, cx.mode);
+            if event != crate::check_form::CheckFormEvent::None {
+                making.event = event;
+            }
+            return;
+        }
+        if let Some(making) = doc.making_by_example_mut() {
+            let event = crate::by_example::draw_by_example_form(making, ui, cx.mode);
+            if event != crate::by_example::ByExampleEvent::None {
+                making.event = event;
+                cx.request_repaint();
+            }
+            return;
+        }
         // **The form of the operation being made**, when it has one: the
         // operation draws it, over its own draft, and says what it asked for.
         // The section adds the operation's name above it and draws no control
@@ -236,15 +254,22 @@ impl Item<ChartDoc> for OperationPane {
                 );
                 let (with, answer) = (making.with.clone(), making.answer.clone());
                 let event = with.with_begin(|begin| {
-                    form(
-                        &mut making.draft,
-                        ui,
-                        &crate::operation_ui::FormCx {
-                            begin,
-                            answer: answer.as_ref(),
-                            mode: cx.mode,
-                        },
-                    )
+                    let form_cx = crate::operation_ui::FormCx {
+                        begin,
+                        answer: answer.as_ref(),
+                        other_tables: &with.other_tables,
+                        mode: cx.mode,
+                    };
+                    if let Some(patch) = making.patch.as_mut() {
+                        crate::operation_ui::patch_rows::draw_form(
+                            &mut making.draft,
+                            patch,
+                            ui,
+                            &form_cx,
+                        )
+                    } else {
+                        form(&mut making.draft, ui, &form_cx)
+                    }
                 });
                 if event != crate::operation_ui::FormEvent::None {
                     making.form_event = event;

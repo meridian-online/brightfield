@@ -10,7 +10,7 @@
 #
 # Run it on a COPY. It edits the folder's arcform.yaml, through arc's own
 # `edit-protocol delete`, and arc records the edit in the folder's
-# arcform-log.txt and in its history store.
+# protocol-versions.jsonl and in its history store.
 #
 # Why drop rather than run: arc's http_fetch does not take an existing file as
 # done. Unless the step pins a sha256 the file matches, it GETs the URL again

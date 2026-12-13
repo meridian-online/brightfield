@@ -151,10 +151,31 @@ impl MeridianApp {
     /// to write ([`Self::anything_to_save`]). With no work pending it writes no file
     /// (`cmd_s_with_nothing_pending_writes_nothing`).
     pub(super) fn save_everything(&mut self, ctx: &egui::Context) {
-        // An operation being made is kept first, when Enter would keep it, and recorded with
-        // the rest. One that cannot be kept stays open, saying why, and the rest is saved.
+        // An operation or check form being made is kept first, when Enter / Cmd+Enter would
+        // keep it, and recorded with the rest. One that cannot be kept stays open, saying why,
+        // and the rest is saved.
         if self.charts.doc.making().is_some() {
-            self.keep_making(ctx);
+            if self.charts.doc.making().is_some_and(|m| m.patch.is_some()) {
+                self.commit_pending_patch_and_keep(ctx);
+                if self.operation.pending_patch_keep.is_some() {
+                    self.operation.pending_patch_save = true;
+                    return;
+                }
+            } else {
+                self.keep_making(ctx);
+            }
+        }
+        self.save_everything_after_making(ctx);
+    }
+
+    /// Finish [`Self::save_everything`] after any open operation making has
+    /// either been kept or stayed open with its refusal.
+    pub(super) fn save_everything_after_making(&mut self, ctx: &egui::Context) {
+        if self.charts.doc.making_check().is_some() {
+            self.keep_check_form(ctx);
+        }
+        if self.charts.doc.making_by_example().is_some() {
+            self.keep_by_example_form(ctx);
         }
         if !self.anything_to_save() {
             return;
@@ -285,26 +306,33 @@ impl MeridianApp {
                 // relative path — and the next launch starts in another.
                 let id = remembered_id(&path.to_string_lossy());
                 self.open_doc_id = Some(id.clone());
-                self.layout.live_mut().remember(
-                    &id,
-                    &name,
-                    run,
-                    self.grid_layout,
-                    self.grid_sort,
-                    self.grid_scale,
-                    now_secs(),
-                );
+                self.layout
+                    .live_mut()
+                    .remember(brightfield_workbench::Recent {
+                        id,
+                        name,
+                        run,
+                        grid_layout: self.grid_layout,
+                        grid_sort: self.grid_sort,
+                        grid_scale: self.grid_scale,
+                        opened_at: now_secs(),
+                    });
                 self.save_chart_beside_protocol(&source);
                 recorded.map(|_| path).map_err(Refused::Recording)
             });
         // What a refusal left unrecorded leads the pending work, since what
         // was made before it was recorded and left it.
         let refused_first = self.charts.doc.pending_in_order().first().cloned();
-        // Whether that work is a step an operation made, which is named a step and not SQL.
+        // Whether that work is a step an operation made, or a check step.
         let refused_operation = matches!(
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.operation.is_some())
+        );
+        let refused_check = matches!(
+            &refused_first,
+            Some(crate::app::PendingWork::Typed(name))
+                if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.check.is_some())
         );
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
@@ -335,6 +363,9 @@ impl MeridianApp {
                         }
                         Some(crate::app::PendingWork::Remove(_)) => {
                             ("Could not remove the step", why)
+                        }
+                        Some(crate::app::PendingWork::Typed(_)) if refused_check => {
+                            ("Could not record the check step", why)
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_operation => {
                             ("Could not record the step", why)
@@ -399,25 +430,60 @@ impl MeridianApp {
                     else {
                         continue;
                     };
-                    // A step an operation made is recorded as that operation, so the file is
-                    // the one arc writes for it however it is recorded; a statement as typed.
-                    match &step.operation {
-                        Some(request) => {
-                            crate::operation::record_step(
+                    // A check step writes its SQL file and appends a `check:` entry through
+                    // arc; an operation step records through `arc operation record`; a SQL
+                    // statement records through `arc sql record`.
+                    if let Some(check) = &step.check {
+                        crate::operation::record_check(
+                            &runner,
+                            &source.dir,
+                            &step.name,
+                            &step.statement,
+                            &check.risk,
+                            check.severity,
+                        )?;
+                    } else if let (Some(patch), Some(request)) = (&step.patch, &step.operation) {
+                        let patch_path = source.dir.join(&patch.patch_rel_path);
+                        brightfield_engine::write_patch_parquet(
+                            &patch.setup_sql,
+                            &patch.patch_table,
+                            &patch_path,
+                        )?;
+                        let read_request = crate::operation::StepRequest {
+                            long_name: "read-file".to_string(),
+                            on: None,
+                            reads: Vec::new(),
+                            args: vec![("path".to_string(), patch.patch_rel_path.clone())],
+                        };
+                        if let Err(err) = crate::operation::record_step(
+                            &runner,
+                            &source.dir,
+                            &patch.patch_table,
+                            &read_request,
+                        ) {
+                            let _ = std::fs::remove_file(&patch_path);
+                            return Err(err);
+                        }
+                        if let Err(err) =
+                            crate::operation::record_step(&runner, &source.dir, &step.name, request)
+                        {
+                            let _ = crate::operation::remove_step(
                                 &runner,
                                 &source.dir,
-                                &step.name,
-                                request,
-                            )?;
+                                &patch.patch_table,
+                            );
+                            let _ = std::fs::remove_file(&patch_path);
+                            return Err(err);
                         }
-                        None => {
-                            crate::operation::record_sql(
-                                &runner,
-                                &source.dir,
-                                &step.statement,
-                                &step.name,
-                            )?;
-                        }
+                    } else if let Some(request) = &step.operation {
+                        crate::operation::record_step(&runner, &source.dir, &step.name, request)?;
+                    } else {
+                        crate::operation::record_sql(
+                            &runner,
+                            &source.dir,
+                            &step.statement,
+                            &step.name,
+                        )?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
                     // A step this edition cannot run is recorded as typed, and said so as it is
@@ -635,6 +701,15 @@ impl MeridianApp {
         // still kept after it
         // (`a_refusal_leaves_what_was_recorded_and_lays_out_the_rest_unrecorded`
         // in `tests/typed_sql_save.rs`).
+        let held_view = match self.canvas_holds() {
+            CanvasHolds::View { node, view } => self
+                .protocol
+                .doc
+                .model
+                .label_of(node)
+                .map(|l| (l.to_lowercase(), *view)),
+            _ => None,
+        };
         let typed = self.charts.doc.typed_steps();
         match source.inputs_with_typed(typed) {
             Ok(inputs) => {
@@ -647,17 +722,60 @@ impl MeridianApp {
                             .rev()
                             .find(|step| !typed.iter().any(|t| t.name == step.name))
                     })
-                    .map(|step| step.name.clone());
+                    .map(|step| {
+                        (
+                            step.name.clone(),
+                            crate::generated::step_produced_table(step),
+                        )
+                    });
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
-                if let Some(newest) = &newest {
-                    self.protocol.doc.model.select_step_table(newest);
+                if let Some((step_name, produced)) = &newest {
+                    let target = produced
+                        .as_deref()
+                        .filter(|p| self.protocol.doc.model.node_of_step_table(p).is_some())
+                        .unwrap_or(step_name.as_str());
+                    self.protocol.doc.model.select_step_table(target);
+                }
+                // Rebind a pre-save `CanvasHolds::View` whose node was named
+                // after `step.name` when Save promotes it to a custom-target
+                // `manage-ddl` relation name (`step_produced_table`).
+                if let Some((old_label, view)) = held_view {
+                    let vanished = match self.canvas_holds() {
+                        CanvasHolds::View { node, .. } => {
+                            !self.protocol.doc.model.is_viewable(node)
+                        }
+                        _ => false,
+                    };
+                    if vanished {
+                        let rebound = self
+                            .protocol
+                            .doc
+                            .model
+                            .generated()
+                            .and_then(|g| {
+                                crate::generated::find_step_for_label(&g.steps, &old_label, |s| {
+                                    self.protocol.doc.model.is_typed(&s.name)
+                                })
+                            })
+                            .and_then(crate::generated::step_produced_table)
+                            .and_then(|produced| {
+                                self.protocol
+                                    .doc
+                                    .model
+                                    .node_of_step_table(&produced)
+                                    .cloned()
+                            });
+                        if let Some(node) = rebound {
+                            self.canvas_holds = CanvasHolds::View { node, view };
+                        }
+                    }
                 }
                 // Only when the view's step is the newest: a statement kept after the view
                 // is the last thing made, and the spine selects its step.
                 if let Some(node) = view_recorded_as
-                    .filter(|step| newest.as_ref() == Some(step))
+                    .filter(|step| newest.as_ref().map(|(n, _)| n) == Some(step))
                     .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
                 {
                     self.canvas_holds = CanvasHolds::View {

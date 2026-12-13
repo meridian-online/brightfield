@@ -806,3 +806,69 @@ fn option_and_a_tabs_letter_opens_that_tab() {
     win.press("alt-s");
     assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Shape));
 }
+
+#[test]
+fn steps_sheet_draws_on_the_canvas_from_shift_s_and_from_the_graph_ribbon() {
+    let mut win = scenes::crosswalk();
+    let canvas = win.app.region_rect(CANVAS).expect("the canvas region");
+    let in_canvas = |w: &Window, text: &str| {
+        w.drawn
+            .iter()
+            .any(|(rect, drawn)| canvas.contains(rect.center()) && drawn.contains(text))
+    };
+
+    assert!(!win.app.protocol_model().show_sheet());
+    assert!(
+        in_canvas(&win, "Protocol"),
+        "the graph canvas head names Protocol"
+    );
+    assert!(
+        !in_canvas(&win, "datapackage_describe"),
+        "the steps sheet's rows are not drawn before the sheet opens"
+    );
+
+    // Shift-S switches the canvas to the Steps sheet and Esc returns to the graph.
+    win.press("shift-s");
+    assert!(win.app.protocol_model().show_sheet());
+    assert!(
+        in_canvas(&win, "Steps"),
+        "the canvas head names Steps while the sheet is open"
+    );
+    assert!(
+        in_canvas(&win, "fetch_edgar") && in_canvas(&win, "datapackage_describe"),
+        "shift-S drew no steps sheet rows inside the canvas"
+    );
+
+    win.press("escape");
+    assert!(!win.app.protocol_model().show_sheet());
+    assert!(
+        !in_canvas(&win, "datapackage_describe"),
+        "Esc did not return the canvas to the graph"
+    );
+
+    // Clicking Steps sheet on the Graph contextual tab opens and closes it too.
+    win.click(tab(&win, RibbonPick::Context).center());
+    let button =
+        command(&win, "open-steps-sheet").expect("the Graph ribbon tab lists open-steps-sheet");
+    win.click(button.center());
+    win.settle();
+    assert!(
+        win.app.protocol_model().show_sheet(),
+        "clicking Steps sheet on the Graph ribbon did not keep the sheet open"
+    );
+    assert!(
+        in_canvas(&win, "Steps") && in_canvas(&win, "datapackage_describe"),
+        "clicking Steps sheet on the Graph ribbon did not draw the sheet on the canvas"
+    );
+
+    win.click(button.center());
+    win.settle();
+    assert!(
+        !win.app.protocol_model().show_sheet(),
+        "clicking Steps sheet a second time did not close the sheet"
+    );
+    assert!(
+        !in_canvas(&win, "datapackage_describe"),
+        "closing the sheet from the Graph ribbon left sheet rows on the canvas"
+    );
+}

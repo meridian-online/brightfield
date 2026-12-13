@@ -374,7 +374,7 @@ fn each_rail_refuses_to_narrow_past_its_declared_floor() {
 /// `audit_arrangement` cannot run inside `brightfield-workbench`: the ids it
 /// checks are published by the shell's registries, and a workbench test has no
 /// registry to publish. This is where both halves exist, so a pane renamed in
-/// `app.rs` or `protocol.rs` reddens here rather than leaving a region drawing
+/// `app/controls.rs` or `protocol.rs` reddens here rather than leaving a region drawing
 /// nothing.
 #[test]
 fn the_shipped_arrangement_names_only_panes_this_build_has() {

@@ -448,9 +448,11 @@ impl OneStepProtocol {
         // statements, which reads the tables its header lists.
         for step in generated.iter().flat_map(|g| &g.steps) {
             if matches!(step.effect, StepEffect::Sql | StepEffect::Generated(_)) {
+                let produced = crate::generated::step_produced_table(step)
+                    .unwrap_or_else(|| step.name.clone());
                 sources.insert(
                     step.name.clone(),
-                    Ok(crate::typed_sql::lineage_model_of(&step.name, &step.reads)),
+                    Ok(crate::typed_sql::lineage_model_of(&produced, &step.reads)),
                 );
             }
         }
@@ -464,8 +466,17 @@ impl OneStepProtocol {
                 })
                 .steps;
             for step in typed {
-                manifest.steps.push(typed_manifest_step(&step.name)?);
-                sources.insert(step.name.clone(), Ok(crate::typed_sql::lineage_model(step)));
+                if let Some(check) = &step.check {
+                    manifest.steps.push(check_manifest_step(
+                        &step.name,
+                        &check.risk,
+                        check.severity,
+                    )?);
+                    sources.insert(step.name.clone(), Ok(step.statement.clone()));
+                } else {
+                    manifest.steps.push(typed_manifest_step(&step.name)?);
+                    sources.insert(step.name.clone(), Ok(crate::typed_sql::lineage_model(step)));
+                }
                 steps.push(step.as_generated());
             }
         }
@@ -723,6 +734,24 @@ type Declared = (
     Option<crate::generated::GeneratedProtocol>,
     Option<String>,
 );
+
+/// The manifest step for a kept `check:` step: a `check:` step at
+/// `checks/<name>.sql`, a path no file is written at until Save.
+pub(crate) fn check_manifest_step(
+    name: &str,
+    risk: &str,
+    severity: crate::generated::CheckSeverity,
+) -> Result<brightfield_protocol::Step, String> {
+    let mut step = serde_yaml::Mapping::new();
+    step.insert("name".into(), name.into());
+    step.insert("check".into(), format!("checks/{name}.sql").into());
+    step.insert("risk".into(), risk.into());
+    if severity == crate::generated::CheckSeverity::Warn {
+        step.insert("severity".into(), "warn".into());
+    }
+    serde_yaml::from_value(serde_yaml::Value::Mapping(step))
+        .map_err(|e| format!("the check step {name:?} will not make a manifest step: {e}"))
+}
 
 /// The manifest step for a step made from typed SQL: a `sql:` step whose
 /// model is at `models/typed/<name>.sql`, a path no file is written at, since

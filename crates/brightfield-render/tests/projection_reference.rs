@@ -8,7 +8,7 @@
 //!
 //! A test that computes its expectation from the function under test pins
 //! nothing. Every literal below was produced by an oracle written independently
-//! of `src/mark.rs`, and cross-checked twice:
+//! of `src/mark/projection.rs`, and cross-checked twice:
 //!
 //! 1. **A transcription of d3-geo's JavaScript into Python**, from
 //!    `d3-geo/src/projection/*.js`, at d3's own default parameters.
@@ -30,7 +30,7 @@
 //!   compared directly. (1) composes the rotation and the raw, and the result
 //!   matches **Snyder's closed form** for the spherical transverse Mercator —
 //!   `x = atanh(cos φ sin λ)`, `y = atan2(tan φ, cos λ)` — to machine
-//!   precision. That closed form is what `src/mark.rs` implements, and
+//!   precision. That closed form is what `src/mark/projection.rs` implements, and
 //!   [`transverse_mercator_matches_snyders_closed_form`] re-derives it here from
 //!   the two elementary functions rather than from the projection.
 //!

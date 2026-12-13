@@ -182,9 +182,9 @@ fn finetype_validate_is_a_shield_not_a_node() {
     );
 }
 
-/// An asset whose `produced_by` step was SKIPPED is not treated as materialised
-/// (its `row_count` is null) — flagged with an issue, and never the Dataset
-/// sink.
+/// An asset whose `produced_by` step was skipped for a reason that proves
+/// nothing (`upstream failed`) is not treated as materialised (its `row_count`
+/// is null): flagged with an issue, and never the Dataset sink.
 #[test]
 fn skipped_producer_asset_is_not_materialised() {
     let json = r#"{
@@ -267,6 +267,90 @@ fn a_table_a_step_skipped_as_current_left_in_place_is_there() {
                 .as_deref()
                 .is_some_and(|issue| issue.starts_with("not materialised") && issue.contains(step)),
             "{id} says it was not made"
+        );
+    }
+}
+
+/// A `parquet_export` destination skipped for a reason that proves the data
+/// current (`hash_clean`, `precondition_fresh`, `precondition_modified_after`)
+/// keeps its `Dataset` kind and carries no issue. A failed export, an export
+/// skipped for an unproven reason, and an export whose state is unknown do not.
+#[test]
+fn an_export_skipped_as_current_keeps_its_dataset_kind() {
+    let json = r#"{
+      "contract_version": "b5/1",
+      "run": { "run_id": "r", "protocol": { "name": "p" }, "outcome": "partial" },
+      "assets": [
+        { "id": "file:build/clean.parquet", "kind": "file", "name": "clean.parquet",
+          "produced_by": "export_clean", "consumed_by": [] },
+        { "id": "file:build/fresh.parquet", "kind": "file", "name": "fresh.parquet",
+          "produced_by": "export_fresh", "consumed_by": [] },
+        { "id": "file:build/modified.parquet", "kind": "file", "name": "modified.parquet",
+          "produced_by": "export_modified", "consumed_by": [] },
+        { "id": "file:build/failed.parquet", "kind": "file", "name": "failed.parquet",
+          "produced_by": "export_failed", "consumed_by": [] },
+        { "id": "file:build/unproven.parquet", "kind": "file", "name": "unproven.parquet",
+          "produced_by": "export_unproven", "consumed_by": [] },
+        { "id": "file:build/no_reason.parquet", "kind": "file", "name": "no_reason.parquet",
+          "produced_by": "export_no_reason", "consumed_by": [] },
+        { "id": "file:build/unknown.parquet", "kind": "file", "name": "unknown.parquet",
+          "produced_by": "export_unknown", "consumed_by": [] }
+      ],
+      "steps": [
+        { "name": "export_clean", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "skipped", "skip_reason": "hash_clean" } },
+        { "name": "export_fresh", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "skipped", "skip_reason": "precondition_fresh" } },
+        { "name": "export_modified", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "skipped", "skip_reason": "precondition_modified_after" } },
+        { "name": "export_failed", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "failed" } },
+        { "name": "export_unproven", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "skipped", "skip_reason": "upstream failed" } },
+        { "name": "export_no_reason", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "skipped" } },
+        { "name": "export_unknown", "kind": "op",
+          "op_ref": { "name": "parquet_export", "version_resolved": "1" },
+          "status": { "state": "not_run" } }
+      ]
+    }"#;
+    let view = view_from_contract_bytes(json.as_bytes()).expect("build");
+
+    for id in [
+        "file.p.build/clean.parquet",
+        "file.p.build/fresh.parquet",
+        "file.p.build/modified.parquet",
+    ] {
+        let meta = &view.assets[id];
+        assert!(meta.in_place, "{id} was left in place");
+        assert!(!meta.materialized, "this run did not rewrite {id}");
+        let node = &view.graph.nodes[id];
+        assert_eq!(
+            node.kind,
+            AssetKind::Dataset,
+            "{id} skipped as current must keep Dataset kind"
+        );
+        assert_eq!(node.issue, None, "{id} is in place and has no issue");
+    }
+
+    for id in [
+        "file.p.build/failed.parquet",
+        "file.p.build/unproven.parquet",
+        "file.p.build/no_reason.parquet",
+        "file.p.build/unknown.parquet",
+    ] {
+        let meta = &view.assets[id];
+        assert!(!meta.in_place, "{id} was not proved current");
+        assert_eq!(
+            view.graph.nodes[id].kind,
+            AssetKind::File,
+            "{id} must not be re-kinded to Dataset"
         );
     }
 }

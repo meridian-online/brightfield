@@ -198,6 +198,8 @@ Under the table sits a band with a `where` field and an `order by` field. A key 
 | `filter-rows-at-cursor` | `w` | 4 / 5 / 3 | `w` = where, the clause the field writes; `o` beside it for order by |
 | `keep-selection-as-filter` | `shift-w` | 4 / 5 / 3 | `shift-w` = promote the current brushed selection into the grid's `where` filter (pairs with `w` for where) |
 | `sort-rows-at-cursor` | `o` | 3 / 5 / 3 | `o` = order by, the clause the field writes; `w` beside it for where |
+| `add-check` | `shift-c` | 2 / 4 / 2 | `C` = check; bare `c` is free and Workspace `shift-c` is `change-join-keys` in its own context |
+| `derive-by-example` | `shift-b` | 2 / 5 / 3 | `B` = by example; proposes a `derive-column` SQL expression from typed examples |
 
 ### The operations started from the grid's cursor — arc's operations on the cursor's column
 
@@ -215,6 +217,48 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `dedupe-rows` | `shift-u` | 2 / 3 / 2 | `U` = unique; bare `u` is undo elsewhere, and "Remove duplicate rows" on a header's menu does the same |
 | `append-rows` | `shift-a` | 2 / 4 / 3 | `A` = append; the tables are picked in the spine next, and "Append rows of other tables" on a header's menu does the same |
 | `join-tables` | `&` | 2 / 4 / 5 | `&` is VisiData's join; it first picks the other table in the spine, and "Join on this column" on a header's menu does the same |
+| `pivot-table` | `shift-p` | 2 / 4 / 3 | `P` = pivot; `shift-w` is `keep-selection-as-filter`, and "Pivot a table" on a header's menu does the same |
+| `unpivot-table` | `shift-m` | 2 / 4 / 4 | `M` = melt, VisiData's and Polars' word for unpivot; "Unpivot a table" on a header's menu does the same |
+| `transpose-table` | `shift-x` | 2 / 3 / 2 | `X` = transpose; `leave-out-table` is the model's, in its own context, and "Transpose a table" on a header's menu does the same |
+| `rollup-rows` | `shift-g` | 2 / 4 / 2 | `G` = grouping sets and grand totals; "Add subtotals" on a header's menu does the same |
+| `window-column` | `shift-o` | 2 / 4 / 2 | `O` = `OVER` window; bare `o` sorts rows, and "Calculate across rows" on a header's menu does the same |
+| `normalise-table` | `shift-n` | 1 / 4 / 2 | `N` = normalise; "Gather rows into columns" on a header's menu does the same |
+| `split-table` | `shift-s` | 2 / 4 / 2 | `S` = split; "Split a table" on a header's menu does the same |
+| `correlate-columns` | `shift-k` | 2 / 4 / 2 | `K` = correlation; bare `k` moves the cursor up, `shift-c` is `add-check`, and "Measure correlation" on a header's menu does the same |
+| `sample-rows` | `shift-y` | 2 / 3 / 2 | `Y` = sample; `shift-s` is `split-table`, `shift-r` is `rename-column`, and "Sample rows" on a header's menu does the same |
+| `number-rows` | `shift-i` | 2 / 4 / 2 | `I` = index / row number; `shift-n` is `normalise-table`, and "Number or rank rows" on a header's menu does the same |
+| `fill-rows` | `shift-d` | 2 / 4 / 2 | `D` = fill down; `f` is `fill-nulls`, `shift-f` is `summarise-rows`, and "Fill down or up" on a header's menu does the same |
+| `expand-rows` | `shift-v` | 2 / 3 / 2 | `V` = vertical expand into rows; `shift-e` is `patch-rows`, `shift-x` is `transpose-table`, and "Split a list into rows" on a header's menu does the same |
+| `patch-rows` | `shift-e` | 2 / 5 / 3 | `E` = edit cells by hand; shifted to stay beside the grid operation family, and "Edit cells by hand" on a header's menu does the same |
+| `reorder-columns` | `shift-q` | 2 / 3 / 2 | `Q` = sequence columns; bare `q` is Workspace pop-out in its own context, and "Reorder columns" on a header's menu does the same |
+| `split-column` | `s` | 2 / 4 / 2 | `s` = split a column, paired with `shift-s` (`split-table`); bare `s` refuses a held Shift, and "Split a column" on a header's menu does the same |
+| `promote-headers` | `shift-h` | 2 / 5 / 2 | `H` = headers; bare `h` moves the cursor left, and "Promote a row to headers" on a header's menu does the same |
+| `set-column-metadata` | `i` | 2 / 4 / 2 | `i` = info and metadata for a column, paired with `shift-i` (`number-rows`); bare `i` refuses a held Shift, and "Set column metadata or role" on a header's menu does the same |
+| `encode-column` | `e` | 2 / 5 / 2 | `e` = encode categories, paired with `shift-e` (`patch-rows`); bare `e` refuses a held Shift, and "Encode categories as numbers" on a header's menu does the same |
+| `scale-column` | `shift-z` | 2 / 4 / 2 | `Z` = z-score and numeric scaling, and "Rescale a number column" on a header's menu does the same |
+| `map-schema` | `m` | 2 / 3 / 2 | `m` = map schema, paired with `shift-m` (`unpivot-table`); bare `m` refuses a held Shift, and "Fit columns to a layout" on a header's menu does the same |
+| `cluster-values` | `v` | 2 / 4 / 2 | `v` = cluster values, paired with `shift-v` (`expand-rows`); bare `v` refuses a held Shift, and "Merge near-duplicate values" on a header's menu does the same |
+| `join-positional` | `p` | 1 / 4 / 2 | `p` = positional join, paired with `shift-p` (`pivot-table`); bare `p` refuses a held Shift, and "Put tables side by side" on a header's menu does the same |
+| `set-operation` | `n` | 2 / 3 / 2 | `n` = intersection symbol (cap), paired with `shift-n` (`normalise-table`); bare `n` refuses a held Shift, and "Intersect or subtract tables" on a header's menu does the same |
+| `compare-tables` | `d` | 2 / 5 / 3 | `d` = diff / compare tables, paired with `shift-d` (`fill-rows`); bare `d` refuses a held Shift, and "Compare two tables" on a header's menu does the same |
+| `join-range` | `r` | 2 / 4 / 2 | `r` = range / as-of join, paired with `shift-r` (`rename-column`); bare `r` refuses a held Shift, and "Join on a range or nearest time" on a header's menu does the same |
+| `join-fuzzy` | `z` | 2 / 4 / 2 | `z` = fuzzy join, paired with `shift-z` (`scale-column`); bare `z` refuses a held Shift, and "Join on approximate matches" on a header's menu does the same |
+| `group-matches` | `g` | 1 / 4 / 2 | `g` = group matched records, paired with `shift-g` (`rollup-rows`); bare `g` refuses a held Shift, and "Group matched records" on a header's menu does the same |
+| `merge-tables` | `shift-j` | 2 / 3 / 2 | `J` = join-merge / upsert into a table, paired with `j` (`move-cursor-down`); bare `j` refuses a held Shift, and "Merge into a table" on a header's menu does the same |
+| `pick-survivor` | `c` | 1 / 3 / 2 | `c` = collapse group to surviving record, paired with `shift-c` (`add-check`); bare `c` refuses a held Shift, and "Pick a surviving record" on a header's menu does the same |
+| `find-similar` | `[` | 2 / 3 / 2 | `[` = vector literal for similarity search, paired beside `]` (`classify-neighbours`); bare `[` refuses a held Shift, and "Find similar rows" on a header's menu does the same |
+| `find-outliers` | `a` | 2 / 5 / 2 | `a` = anomaly / outlier detection, paired with `shift-a` (`append-rows`); bare `a` refuses a held Shift, and "Find outliers" on a header's menu does the same |
+| `find-itemsets` | `b` | 1 / 4 / 2 | `b` = basket analysis, paired with `shift-b` (`derive-by-example`); bare `b` refuses a held Shift, and "Find items that occur together" on a header's menu does the same |
+| `evaluate-model` | `q` | 2 / 4 / 2 | `q` = model quality evaluation, paired with `shift-q` (`reorder-columns`); bare `q` refuses a held Shift, and "Evaluate a model" on a header's menu does the same |
+| `build-features` | `x` | 2 / 4 / 2 | `x` = feature matrix X, paired with `shift-x` (`transpose-table`); bare `x` refuses a held Shift, and "Build features for a model" on a header's menu does the same |
+| `walk-graph` | `u` | 1 / 3 / 2 | `u` = graph node `u -> v` traversal, paired with `shift-u` (`dedupe-rows`); bare `u` refuses a held Shift, and "Analyse a network" on a header's menu does the same |
+| `fit-regression` | `y` | 2 / 5 / 2 | `y` = regress target `y` on `x`, paired with `shift-y` (`sample-rows`); bare `y` refuses a held Shift, and "Fit a regression" on a header's menu does the same |
+| `classify-neighbours` | `]` | 1 / 3 / 2 | `]` = k-nearest-neighbours vector distance, paired beside `[` (`find-similar`); bare `]` refuses a held Shift, picks the `train` table in the spine, and "Classify by nearest neighbours" on a header's menu does the same |
+| `resample-series` | `t` | 2 / 5 / 2 | `t` = time series transform, paired with `shift-t` (`cast-column`); bare `t` refuses a held Shift, and "Resample a time series" on a header's menu does the same |
+| `read-delimited` | `ctrl-r` | 2 / 4 / 2 | `ctrl-r` = read delimited file; Control avoids every bare and shifted Grid letter |
+| `list-files` | `ctrl-d` | 2 / 4 / 2 | `ctrl-d` = directory listing; Control avoids every bare and shifted Grid letter |
+| `generate-rows` | `ctrl-g` | 2 / 5 / 2 | `ctrl-g` = generate rows; Control avoids every bare and shifted Grid letter |
+| `manage-ddl` | `ctrl-t` | 2 / 4 / 2 | `ctrl-t` = table DDL; Control avoids every bare and shifted Grid letter |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

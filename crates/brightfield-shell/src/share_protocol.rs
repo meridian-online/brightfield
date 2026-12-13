@@ -835,6 +835,18 @@ fn archive_top_name(manifest_name: &str, canonical_dir: &Path) -> String {
         clean.trim().to_string()
     };
     let named = sanitize(manifest_name);
+    if let Some(dir_name) = canonical_dir.file_name().and_then(|n| n.to_str()) {
+        // arc requires `arcform.yaml`'s `name:` to match `[a-z][a-z0-9_]*`, so a
+        // Protocol folder carrying spaces or non-ASCII letters stores the
+        // normalised form in the manifest while keeping the human name on the
+        // folder. Keep that folder name when it normalises to the manifest's.
+        if !named.is_empty() && crate::one_step::protocol_name(dir_name) == manifest_name {
+            let folder = sanitize(dir_name);
+            if !folder.is_empty() {
+                return folder;
+            }
+        }
+    }
     if !named.is_empty() {
         return named;
     }
@@ -2053,11 +2065,13 @@ fn collect_sql_text(
                 }
                 classify_attach(
                     canonical_dir,
-                    &path,
-                    read_only,
-                    alias.as_deref(),
-                    data_path.as_deref(),
-                    attach_type.as_deref(),
+                    AttachTarget {
+                        raw: &path,
+                        read_only,
+                        alias: alias.as_deref(),
+                        data_path: data_path.as_deref(),
+                        attach_type: attach_type.as_deref(),
+                    },
                     written_catalogs,
                     produced,
                     builder,
@@ -2085,6 +2099,15 @@ fn collect_sql_text(
     }
 }
 
+/// Borrowed fields of a parsed `ATTACH` statement passed to [`classify_attach`].
+struct AttachTarget<'a> {
+    raw: &'a str,
+    read_only: bool,
+    alias: Option<&'a str>,
+    data_path: Option<&'a str>,
+    attach_type: Option<&'a str>,
+}
+
 /// Classify an `ATTACH` target: a non-file engine type (such as `TYPE postgres` or `TYPE mysql`)
 /// travels as a [`Fate::Reference`] (`a_remote_type_attach_connection_string_travels_as_a_reference`),
 /// a writable inside database that does not yet exist or is written to by `sql` is treated as run
@@ -2092,18 +2115,20 @@ fn collect_sql_text(
 /// classified as a source (`a_writable_attached_inside_database_is_treated_as_produced`). For a
 /// read local `ducklake:` catalog, also classifies its `DATA_PATH` option (or an existing
 /// `<catalog>.files` directory beside the catalog; `a_local_ducklake_attach_checks_its_data_path`).
-#[allow(clippy::too_many_arguments)]
 fn classify_attach(
     canonical_dir: &Path,
-    raw: &str,
-    read_only: bool,
-    alias: Option<&str>,
-    data_path: Option<&str>,
-    attach_type: Option<&str>,
+    attach: AttachTarget<'_>,
     written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
+    let AttachTarget {
+        raw,
+        read_only,
+        alias,
+        data_path,
+        attach_type,
+    } = attach;
     let trimmed = raw.trim();
     if let Some(ty) = attach_type {
         let lower = ty.to_ascii_lowercase();
@@ -4827,6 +4852,19 @@ mod tests {
                 "local.sqlite",
                 "data/seed_dump",
             ]
+        );
+    }
+
+    #[test]
+    fn archive_top_name_keeps_spaced_unicode_folder_matching_manifest() {
+        assert_eq!(
+            archive_top_name("ventes__t__2026", Path::new("/tmp/Ventes été 2026")),
+            "Ventes été 2026"
+        );
+        assert_eq!(archive_top_name("sales", Path::new("/tmp/source")), "sales");
+        assert_eq!(
+            archive_top_name("", Path::new("/tmp/Ventes été 2026")),
+            "Ventes été 2026"
         );
     }
 }

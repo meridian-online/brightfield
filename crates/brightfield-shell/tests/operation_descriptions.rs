@@ -12,7 +12,7 @@ use brightfield_shell::operation::{
     self, OperationDescription, Parameter, SqlKind, StepRequest, ValueShape,
 };
 
-/// The 13 operations a window offers, by arc's long names.
+/// The original 13 operations whose parameter shapes are enumerated below.
 const LONG_NAMES: [&str; 13] = [
     "filter-rows",
     "sort-rows",
@@ -131,10 +131,13 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 fn every_operation_arc_lists_is_described() {
     let mut listed = operation::list_operations(&runner()).expect("arc lists its operations");
     listed.sort();
-    let mut want: Vec<String> = LONG_NAMES.iter().map(|n| (*n).to_string()).collect();
+    let mut want: Vec<String> = brightfield_shell::operation_ui::OPERATIONS
+        .iter()
+        .map(|(n, _)| (*n).to_string())
+        .collect();
     want.sort();
     assert_eq!(listed, want);
-    for name in LONG_NAMES {
+    for (name, _) in brightfield_shell::operation_ui::OPERATIONS {
         let d = described(name);
         assert_eq!(d.long_name, name);
         assert!(!d.summary.is_empty(), "{name} has a summary");
@@ -201,7 +204,16 @@ fn each_value_has_the_shape_arc_gives_it() {
                 minimum: Some(0),
                 maximum: Some(i64::MAX),
             },
-            true,
+            false,
+        ),
+        (
+            "limit-rows",
+            "offset",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
         ),
         ("limit-rows", "order_by", Sql(Order), false),
         ("summarise-rows", "aggregates", Sql(SelectList), true),
@@ -239,6 +251,371 @@ fn each_value_has_the_shape_arc_gives_it() {
     );
     assert!(!kind.required);
     assert!(described("append-rows").parameters.is_empty());
+
+    // Parameter shapes for the 8 table-shaping and correlation operations.
+    let table_ops = [
+        ("pivot-table", "on", Columns, true),
+        ("pivot-table", "values", Sql(SelectList), true),
+        ("pivot-table", "group_by", Columns, false),
+        ("unpivot-table", "columns", Columns, true),
+        ("unpivot-table", "name_column", Column, false),
+        ("unpivot-table", "value_column", Column, false),
+        ("transpose-table", "header_column", Column, false),
+        ("transpose-table", "columns", Columns, false),
+        ("transpose-table", "name_column", Column, false),
+        ("transpose-table", "value_type", Sql(Type), false),
+        ("rollup-rows", "aggregates", Sql(SelectList), true),
+        ("rollup-rows", "group_by", Columns, true),
+        ("rollup-rows", "sets", Text, false),
+        ("rollup-rows", "grouping_column", Column, false),
+        ("window-column", "column", Column, true),
+        ("window-column", "expression", Sql(Expression), true),
+        ("window-column", "partition_by", Sql(Partition), false),
+        ("window-column", "order_by", Sql(Order), false),
+        ("window-column", "frame", Text, false),
+        ("normalise-table", "group_by", Columns, true),
+        ("normalise-table", "value", Column, true),
+        (
+            "normalise-table",
+            "count",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(1000),
+            },
+            true,
+        ),
+        ("normalise-table", "order_by", Sql(Order), false),
+        ("normalise-table", "prefix", Text, false),
+        ("split-table", "column", Column, false),
+        ("split-table", "value", Sql(Expression), false),
+        (
+            "split-table",
+            "size",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        (
+            "split-table",
+            "parts",
+            Integer {
+                minimum: Some(2),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        (
+            "split-table",
+            "part",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("split-table", "condition", Sql(Condition), false),
+        ("split-table", "order_by", Sql(Order), false),
+        ("split-table", "split_column", Column, false),
+        ("correlate-columns", "columns", Columns, true),
+    ];
+    for (long_name, key, shape, required) in table_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
+
+    // Parameter shapes for the 5 new row-shaping operations (limit-rows offset
+    // is already checked above).
+    let row_ops = [
+        (
+            "sample-rows",
+            "count",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("sample-rows", "percent", Text, false),
+        (
+            "sample-rows",
+            "seed",
+            Integer {
+                minimum: Some(0),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("sample-rows", "stratify_by", Sql(Partition), false),
+        ("sample-rows", "split_column", Column, false),
+        ("sample-rows", "validation_percent", Text, false),
+        ("number-rows", "column", Column, true),
+        ("number-rows", "order_by", Sql(Order), false),
+        ("number-rows", "partition_by", Sql(Partition), false),
+        (
+            "number-rows",
+            "buckets",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        (
+            "number-rows",
+            "start",
+            Integer {
+                minimum: Some(i64::MIN),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("fill-rows", "columns", Columns, true),
+        ("fill-rows", "order_by", Sql(Order), false),
+        ("fill-rows", "partition_by", Sql(Partition), false),
+        ("expand-rows", "column", Column, false),
+        ("expand-rows", "separator", Text, false),
+        ("expand-rows", "range_start", Sql(Expression), false),
+        ("expand-rows", "range_stop", Sql(Expression), false),
+        ("expand-rows", "range_step", Sql(Expression), false),
+        ("expand-rows", "into", Column, false),
+        ("expand-rows", "keep_empty", Text, false),
+        ("patch-rows", "keys", Columns, true),
+        ("patch-rows", "columns", Columns, false),
+        ("patch-rows", "action_column", Column, false),
+    ];
+    for (long_name, key, shape, required) in row_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
+    let patch_desc = described("patch-rows");
+    let patch_role = patch_desc
+        .reads
+        .iter()
+        .find(|r| r.name == "patch")
+        .expect("patch role");
+    assert!(patch_role.required && !patch_role.list, "{patch_role:?}");
+    assert_eq!(patch_role.kind, "table");
+
+    // Parameter shapes for the 8 column-shaping operations.
+    let column_ops = [
+        ("reorder-columns", "columns", Columns, true),
+        ("reorder-columns", "keep_others", Text, false),
+        ("split-column", "column", Column, true),
+        ("split-column", "into", Columns, true),
+        ("split-column", "delimiter", Text, false),
+        ("split-column", "widths", Text, false),
+        ("split-column", "starts", Text, false),
+        ("split-column", "keep_source", Text, false),
+        (
+            "promote-headers",
+            "row",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(i64::MAX),
+            },
+            false,
+        ),
+        ("set-column-metadata", "column", Column, false),
+        ("set-column-metadata", "description", Text, false),
+        ("set-column-metadata", "format", Text, false),
+        ("set-column-metadata", "unit", Text, false),
+        ("set-column-metadata", "columns", Text, false),
+        ("encode-column", "column", Column, false),
+        ("encode-column", "columns", Columns, false),
+        ("encode-column", "into", Column, false),
+        ("encode-column", "target", Column, false),
+        ("encode-column", "categories", Text, false),
+        ("encode-column", "prefix", Text, false),
+        ("encode-column", "include_null", Text, false),
+        ("encode-column", "keep_source", Text, false),
+        ("scale-column", "column", Column, true),
+        ("scale-column", "into", Column, false),
+        ("scale-column", "partition_by", Sql(Partition), false),
+        ("scale-column", "min", Text, false),
+        ("scale-column", "max", Text, false),
+        ("map-schema", "mapping", Text, true),
+        ("map-schema", "try_cast", Text, false),
+        ("map-schema", "keep_unmapped", Text, false),
+        ("cluster-values", "column", Column, true),
+        (
+            "cluster-values",
+            "max_distance",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(5),
+            },
+            false,
+        ),
+        ("cluster-values", "into", Column, false),
+    ];
+    for (long_name, key, shape, required) in column_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
+
+    // Parameter shapes for the 9 SQL modelling operations.
+    let model_ops = [
+        ("find-similar", "id_column", Column, true),
+        ("find-similar", "other_id_column", Column, false),
+        ("find-similar", "columns", Columns, true),
+        ("find-similar", "other_columns", Columns, false),
+        ("find-similar", "vector", Text, false),
+        (
+            "find-similar",
+            "k",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("find-similar", "threshold", Text, false),
+        ("find-similar", "score_column", Column, false),
+        ("find-outliers", "column", Column, true),
+        ("find-outliers", "threshold", Text, false),
+        ("find-outliers", "partition_by", Sql(Partition), false),
+        ("find-outliers", "flag_column", Column, false),
+        ("find-outliers", "score_column", Column, false),
+        ("find-itemsets", "transaction_column", Column, true),
+        ("find-itemsets", "item_column", Column, true),
+        (
+            "find-itemsets",
+            "min_count",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("find-itemsets", "min_support", Text, false),
+        ("find-itemsets", "min_confidence", Text, false),
+        ("find-itemsets", "min_lift", Text, false),
+        ("find-itemsets", "normalise", Text, false),
+        ("evaluate-model", "actual_column", Column, true),
+        ("evaluate-model", "predicted_column", Column, true),
+        ("evaluate-model", "positive_label", Text, false),
+        ("evaluate-model", "group_by", Columns, false),
+        ("build-features", "columns", Columns, false),
+        ("build-features", "column", Column, false),
+        ("build-features", "suffix", Text, false),
+        ("build-features", "categories", Text, false),
+        ("build-features", "prefix", Text, false),
+        ("build-features", "into", Column, false),
+        ("build-features", "partition_by", Sql(Partition), false),
+        ("build-features", "order_by", Sql(Order), false),
+        ("build-features", "lags", Text, false),
+        ("build-features", "windows", Text, false),
+        (
+            "build-features",
+            "buckets",
+            Integer {
+                minimum: Some(2),
+                maximum: None,
+            },
+            false,
+        ),
+        ("walk-graph", "source_column", Column, false),
+        ("walk-graph", "target_column", Column, false),
+        ("walk-graph", "start", Sql(Expression), false),
+        ("walk-graph", "directed", Text, false),
+        ("walk-graph", "id_column", Column, false),
+        ("walk-graph", "parent_column", Column, false),
+        ("walk-graph", "label_column", Column, false),
+        ("walk-graph", "separator", Text, false),
+        ("walk-graph", "value_column", Column, false),
+        (
+            "walk-graph",
+            "max_depth",
+            Integer {
+                minimum: Some(1),
+                maximum: Some(1000),
+            },
+            false,
+        ),
+        ("fit-regression", "target_column", Column, true),
+        ("fit-regression", "predictor_column", Column, true),
+        ("fit-regression", "group_by", Columns, false),
+        ("fit-regression", "predicted_column", Column, false),
+        ("fit-regression", "residual_column", Column, false),
+        ("classify-neighbours", "features", Columns, true),
+        ("classify-neighbours", "train_features", Columns, false),
+        ("classify-neighbours", "label_column", Column, true),
+        (
+            "classify-neighbours",
+            "k",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("classify-neighbours", "standardise", Text, false),
+        ("classify-neighbours", "prediction_column", Column, false),
+        ("resample-series", "time_column", Column, true),
+        ("resample-series", "value_column", Column, true),
+        ("resample-series", "interval", Text, false),
+        ("resample-series", "inserted_column", Column, false),
+        (
+            "resample-series",
+            "lag",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        (
+            "resample-series",
+            "window",
+            Integer {
+                minimum: Some(2),
+                maximum: None,
+            },
+            false,
+        ),
+        ("resample-series", "into", Column, false),
+        (
+            "resample-series",
+            "period",
+            Integer {
+                minimum: Some(2),
+                maximum: None,
+            },
+            false,
+        ),
+        (
+            "resample-series",
+            "max_lag",
+            Integer {
+                minimum: Some(1),
+                maximum: None,
+            },
+            false,
+        ),
+        ("resample-series", "group_by", Columns, false),
+    ];
+    for (long_name, key, shape, required) in model_ops {
+        let d = described(long_name);
+        let p = parameter(&d, key);
+        assert_eq!(p.shape, shape, "{long_name} {key}");
+        assert_eq!(p.required, required, "{long_name} {key} required");
+    }
+    let knn_desc = described("classify-neighbours");
+    let train_role = knn_desc
+        .reads
+        .iter()
+        .find(|r| r.name == "train")
+        .expect("train role");
+    assert!(train_role.required && !train_role.list, "{train_role:?}");
+    assert_eq!(train_role.kind, "table");
 }
 
 #[test]

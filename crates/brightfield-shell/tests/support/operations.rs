@@ -810,8 +810,14 @@ impl OpWindow {
         };
         match token {
             "cmd-s" => self.key_with(egui::Key::S, egui::Modifiers::COMMAND),
+            ctrl if ctrl.starts_with("ctrl-") => {
+                let c = ctrl.chars().last().expect("a letter");
+                self.key_with(letter(c), egui::Modifiers::CTRL);
+            }
             "-" => self.letter(egui::Key::Minus, "-"),
             "=" => self.letter(egui::Key::Equals, "="),
+            "[" => self.letter(egui::Key::OpenBracket, "["),
+            "]" => self.letter(egui::Key::CloseBracket, "]"),
             "&" => self.type_text("&"),
             shifted if shifted.starts_with("shift-") => {
                 let c = shifted.chars().last().expect("a letter");

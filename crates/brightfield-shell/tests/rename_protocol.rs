@@ -1316,15 +1316,15 @@ fn a_door_row_of_a_protocol_the_window_would_not_rename_offers_no_rename() {
     .expect("a manifest");
     let id = dir.join("arcform.yaml").to_string_lossy().into_owned();
     let mut layout = brightfield_shell::startup::default_layout();
-    layout.remember(
-        &id,
-        "agent_written",
-        brightfield_workbench::RunState::NeverRun,
-        brightfield_workbench::GridLayout::Rows,
-        Default::default(),
-        Default::default(),
-        1_000,
-    );
+    layout.remember(brightfield_workbench::Recent {
+        id: id.clone(),
+        name: "agent_written".to_string(),
+        run: brightfield_workbench::RunState::NeverRun,
+        grid_layout: brightfield_workbench::GridLayout::Rows,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
+        opened_at: 1_000,
+    });
     scratch();
     let mut win = Window {
         app: MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light),

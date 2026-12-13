@@ -8,7 +8,7 @@
 //! whose picture the widened catalogue can change — so it is the one to pin.
 //!
 //! This drives the real chain a plot goes through: parse the file on disk, join
-//! each mark to its plot the way `pipeline.rs` does (`plot_of_each_mark`),
+//! each mark to its plot the way `pipeline/compose.rs` does (`plot_of_each_mark`),
 //! deliver the plot's projection through the one delivery
 //! (`ChannelMap::from_mark_in`), infer and augment the shared scales, render,
 //! and read `Encoding::path_data`. Three separate seams have to be right for it

@@ -585,15 +585,17 @@ impl MeridianApp {
         let name = self.subject_name();
         let run = self.recorded_run_state();
         self.restore_grid_view(id);
-        self.layout.live_mut().remember(
-            id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(brightfield_workbench::Recent {
+                id: id.to_string(),
+                name,
+                run,
+                grid_layout: self.grid_layout,
+                grid_sort: self.grid_sort,
+                grid_scale: self.grid_scale,
+                opened_at: now_secs(),
+            });
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),

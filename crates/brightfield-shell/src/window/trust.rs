@@ -407,15 +407,17 @@ impl MeridianApp {
         let run = self.recorded_run_state();
         let id = remembered_id(&spec);
         self.restore_grid_view(&id);
-        self.layout.live_mut().remember(
-            &id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(brightfield_workbench::Recent {
+                id,
+                name,
+                run,
+                grid_layout: self.grid_layout,
+                grid_sort: self.grid_sort,
+                grid_scale: self.grid_scale,
+                opened_at: now_secs(),
+            });
         let opened = if beyond.is_some() {
             format!(
                 "Opened {}, restricted: this edition can't run it",

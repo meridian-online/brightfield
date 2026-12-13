@@ -1,6 +1,6 @@
 # Source layout
 
-No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the window's code lives now that `window.rs` is a family of modules, and which files and attributes are still over the line. Read it before splitting a source file, adding a module under `crates/brightfield-shell/src/window/`, moving code between the window's modules, or giving a function a parameter struct.
+No source file under `crates/*/src` is meant to pass 5,000 lines, and no function there is meant to carry `#[allow(clippy::too_many_arguments)]`. This doc says how a file that has grown past that is split, how a split is checked, where the split families (`window/`, `protocol/`, `app/`, `pipeline/`, `shelf/`, `mark/`, `scale/`, `brightfield-engine`'s child modules, `layout/`, and `parse/`) put their code, and which parameter structs replace long argument lists. Read it before splitting a source file, adding or moving code in those module families, or giving a function a parameter struct.
 
 ## Why
 
@@ -31,7 +31,7 @@ A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct
 - **Arguments that travel together share one struct.** A struct is not made per function when two functions pass the same six things.
 - **`ui: &mut egui::Ui` and `&mut self` stay as arguments.** A struct holding `&mut` borrows of several fields of `MeridianApp` is avoided where it would force the caller to restructure its borrows; such a function becomes a method or takes fewer things.
 - **Evaluation order at the call site is kept.** Struct fields are written in the order the arguments were, since an argument expression may have an effect.
-- **An attribute that allows a second lint keeps it.** Where one `#[allow]` names `too_many_arguments` beside another lint, only `too_many_arguments` goes.
+- **An attribute that allows a second lint keeps it only while the new signature still trips it.** Where one `#[allow]` names `too_many_arguments` beside another lint, `too_many_arguments` always goes, and the second lint goes too when moving arguments into the struct removes what triggered it (for example `fn_params_excessive_bools` when the bools move into the struct).
 - **A parameter struct is its own commit,** apart from any move, because it changes code and a move does not.
 
 ## Checking a move
@@ -101,42 +101,144 @@ Code for a region goes in that region's module. What a verb does once its key or
 
 `MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
 
+## The render crate's mark and scale modules
+
+`crates/brightfield-render/src/mark.rs` holds the `MarkRenderer` trait, `Interpolation`, `HighlightStyle` and `HighlightState`, shared column, colour, opacity and dash helpers, the renderer registry (`default_renderers`, `configured_renderer`, `ColourOverrideRenderer`, `find_renderer`), scene counters, `mod` and `pub use` re-exports, and cross-mark tests. Each mark kind lives in its own child module under `crates/brightfield-render/src/mark/`:
+
+| Module | Holds |
+| --- | --- |
+| `area.rs` | `AreaAxis` and `AreaRenderer` (`areaY` and `areaX`). |
+| `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
+| `cell.rs` | `CellRenderer` (`cell` categorical grid). |
+| `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
+| `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
+| `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
+| `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
+| `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
+| `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
+| `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
+| `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
+| `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
+| `raster.rs` | `RasterRenderer` (`raster` binned 2D heatmap) and `bin_step` recovery. |
+| `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |
+| `regression.rs` | `RegressionRenderer` (`regressionY` and `regressionX`) and confidence-band drawing. |
+| `rule.rs` | `RuleAxis` and `RuleRenderer` (`ruleX` and `ruleY`). |
+| `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
+
+`crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its four child modules under `crates/brightfield-render/src/scale/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `anchor.rs` | `anchor_scales` and `anchor_scale` for widen-only crossfilter scale reconciliation. |
+| `colour.rs` | `SequentialScheme`, built-in colour stop tables, `ColourScale`, diverging scale construction, and `OTHER_CATEGORY` overflow folding. |
+| `infer.rs` | Single- and multi-layer scale inference, scale unioning, radial range inference, `AxisClass`, and Arrow `Decimal128` conversion helpers. |
+| `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
+
+In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, `draw_plot_with_appearance`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes`, `draw_multi_mark_scene`, and `draw_multi_mark_scene_with_appearance`.
+
+## The engine crate's modules
+
+`crates/brightfield-engine/src/lib.rs` holds the crate's doc comment, `pub mod` and private `mod` declarations, `pub use` re-exports keeping every public item at the crate root, `BatchAssemblyError`, DuckDB connection and User-Agent helpers, `DispatchResult`, the `Session` struct, `CachedStatement` and `SqlCache`, core session accessors and lifecycle (`reload_spec`, `invalidate_derived_state`, `observe_data_fingerprint`, `set_sample`, `set_geometry_keys`, scan tally bookkeeping, query classification, and `build_mark_index_map`), and cross-module tests. Its eight private child modules under `crates/brightfield-engine/src/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `execute.rs` | Mark SQL emission, DuckDB execution (`execute_mark`, `execute_all`, `execute_emitted`), `mark_schema`, `unsampled_mark_facts`, and `drawn_primitive_estimate`. |
+| `load.rs` | `Engine`, `LoadOptions`, `LoadResult`, `NetworkPolicy`, source DDL execution, extension setup, and offline/network failure classification. |
+| `materialise.rs` | `MATERIALISE_BUDGET_FLOOR_BYTES`, `Session::materialise_source`, `reshape_copy`, `hidden_columns`, `set_hidden_columns`, and `in_memory_table_bytes`. |
+| `navigation.rs` | `AxisExtent`, `NavigationExtent`, `DeclinedMark`, plot pan/zoom navigation extents, `NavigationFilterPass` construction, `navigate`, `update_extent`, and `declined_navigation`. |
+| `profiler.rs` | `Profiler`, `Session::profile_sources`, `profile_sources_counting_scans`, `profile_columns_with`, distribution histograms, and exact distinct-count queries. |
+| `reactive.rs` | Reactive parameter and crossfilter selection state, `propagate_param`, `update_param`, `propagate_selection`, `clear_selection`, and contributor predicates. |
+| `rows.rs` | `DistinctValues`, `Unmatched`, `UNMATCHED_BLANK`, `RegionReader`, `RowsView`, `CellLiteral`, step row queries and windowed grid reads, `cell_literal`, `nearest_row`, `bin_at`, `unmatched`, and `distinct_values`. |
+| `sql_gate.rs` | `condition_statement_count`, `order_statement_count`, `read_only_statement`, `PlainSelect`, `plain_select`, `StatementReading`, `statement_reading`, AST inspection helpers, and windowed SQL builders. |
+
+In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.
+
+## The spec crate's layout and parse modules
+
+`crates/brightfield-spec/src/layout.rs` holds `Rect`, default size constants (`DEFAULT_PLOT_WIDTH` to `DEFAULT_BASE_FONT_SIZE`), `LayoutNode`, `LayoutTree`, `resolve_space_value`, `Avail`, `compute_layout`, `compute_layout_with`, `literal_attribute`, intrinsic sizing and component layout builders, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::layout`, and core layout and `plotDefaults` baseline tests. Its six child modules under `crates/brightfield-spec/src/layout/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `axis.rs` | `FixedDomains`, `resolve_fixed_domains`, `DomainReading`, `DomainReadings`, `read_domains_in`, `resolve_domains`, `TickCounts`, `tick_count_target`, `resolve_tick_counts*`, `AxisFormat`, `TickFormats`, `TickFormatReading`, `read_tick_format`, `resolve_tick_formats*`, `GridLines`, `grid_switch`, `resolve_grid_lines*`, `AxisEnd`, `AxisEnds`, `axis_end_switch`, `resolve_axis_ends*`, `AxisReverse`, `axis_reverse_switch`, `resolve_axis_reverse*`, and `param_held_axis_warnings`. |
+| `colour.rs` | `DRAWN_COLOUR_SCHEMES`, `ColourSchemeReading`, `read_colour_scheme`, `resolve_colour_scheme_name`, `DRAWN_COLOUR_SCALES`, `ColourScaleReading`, `read_colour_scale`, `resolve_colour_scale_*`, `ColourStepsReading`, `read_colour_steps`, `resolve_colour_steps`, `colour_pivot`, `resolve_colour_pivot`, `colour_reverse_switch`, `resolve_colour_reverse`, `ColourDomain`, `colour_domain`, `resolve_colour_domain`, `colour_range`, `resolve_colour_range`, and `param_held_colour_warnings`. |
+| `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `plot_label`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
+| `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, and `below_legends*`. |
+| `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
+| `scale.rs` | `PlotAxis`, `ScaleType`, `PlotScales`, `StackOffset`, `STACK_OFFSET_KEY`, `resolve_plot_stack_offset`, `plot_scale_key`, `ScaleReading`, `PlotScaleReadings`, `read_plot_scales_in`, and `resolve_plot_scales*`. |
+
+`crates/brightfield-spec/src/parse.rs` holds `LIFT_SURFACE_FIELDS`, `Format`, `ParseOutput`, `parse_spec`, `parse_spec_path`, `refuse_unframed_plots`, `REGIONS_KEY`, `REGIONS_OFF`, `is_regions_off`, `written_value_text`, value-lifting and version/JSON conversion helpers, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::parse`, and entry-point and lifting tests. Its four child modules under `crates/brightfield-spec/src/parse/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `serialise.rs` | `MERIDIAN_COLOR_RANGE_HEX`, `serialise_spec`, `serialise_value`, and the `Serialize` implementations and wrappers for `Spec`, `Meta`, data sources, params, values, components, and mark data. |
+| `transforms.rs` | `AGGREGATE_CHANNEL_FIELDS`, positional bin-and-count histogram lifting (`BinnedHistogram`, `binned_histogram`), banded aggregates (`BandedAggregate`, `banded_aggregate`), ranked bar sorts (`MarkSort`, `mark_sort`), inline source column harvesting (`InlineColumns`, `inline_source_columns`), shadowed-colour detection (`ShadowedColour`, `shadowed_colour`), and mark option shape checks. |
+| `walk.rs` | `Walker` and its `Value` to typed-AST traversal methods, plot/mark/interactor/input warning emission, and plot-attribute key tables and deferral checks. |
+| `warnings.rs` | `ParseWarning`, `COLOURS_REPEAT_MARK`, and `Display` formatting for every parse warning. |
+
+## The protocol view's modules
+
+`crates/brightfield-shell/src/protocol.rs` holds the module's doc comment, child `mod` declarations and `pub use` re-exports keeping every public item at `crate::protocol::*`, `fixed_steps`, the `ProtocolModel` struct with its core construction, layout and accessors, the `ProtocolDoc` struct with its drawn-record types and rail-graph/thin-spine/canvas presentation methods, pane IDs and `protocol_registry`, `ui_font` and `mono_font`, `host_on_device`, and cross-module canvas-key and offline-pipeline tests. Its nine private child modules under `crates/brightfield-shell/src/protocol/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
+| `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
+| `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
+| `load.rs` | `ProtocolInputs`, offline/arc/contract loading (`load_protocol_offline`, `load_protocol_through_arc`, `load_protocol_through_arc_with_typed`, `load_protocol_str`, `load_manifest`, `load_contract_str`), run adoption, stale-edit marking, and stale-edit loading tests. |
+| `nav.rs` | Protocol key dispatch (`protocol_key_table`, verb constants, `PUT_COLUMN_VERBS`, `chord_letter`, `key_token`), keyboard navigation, drilling, folding (families, SQL CTEs, chain contraction), yanking, `ProtocolModel::perform`, and navigation/fold tests. |
+| `outline_pane.rs` | `OutlinePane`, `places_ui` and open-place types (`PlaceTab`, `PlaceDrawn`, `PlaceAsk`), `spine_list_ui`, `spine_thin_ui`, column verb chips, join curves, and `caption_font`. |
+| `queries.rs` | `readers_in`, graph/table/chart/column/step-removal/inspector-fact/breadcrumb queries on `ProtocolModel`, outline column chords, and the shelf column list (`show_column_list_card`). |
+| `run_state.rs` | `Problem`, `check_message`, `run_header`, `format_step_line`, `EditOverlay`, `run_state_recorded`, status/gloss wording, `human_bytes`, `ProtocolModel` run/log/problem/status methods, and run-state tests. |
+| `spine.rs` | `PreviewedColumn`, `NodeView`, `SpineMarker`, `SpineRole`, `ModelJoins`, `Spine`, `SpineRow` (with private `PlainSpineRow`), lane geometry, model-first join ordering, `ProtocolModel` spine/outline builders, and file-row label tests. |
+
+In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` groups the identity and display fields passed to `SpineRow::plain`, removing both `too_many_arguments` and `fn_params_excessive_bools` from its signature. In `crates/brightfield-shell/src/share_protocol.rs`, private `AttachTarget` groups the borrowed fields of a parsed `ATTACH` statement passed to `classify_attach`.
+
+## The shell's app, pipeline and shelf modules
+
+`crates/brightfield-shell/src/app.rs` holds the chart view's module doc comment, `mod` declarations and `pub use` re-exports, `ChartFault`, `Authored`, `ChartStash`, `ChartDoc`, `CanvasKey`, `ChartDoc` construction, lifecycle, layout, column facts, raster presentation, `ModuleHost`, and cross-module tests. Its seven child modules under `crates/brightfield-shell/src/app/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `controls.rs` | `CHART`, `CONTROLS`, `publish_item_ids`, `CHART_PANE`, `CONTROLS_SHARE`, `chart_registry`, `chart_registry_with`, `ControlsPane`, and `readable_clause`. |
+| `editor.rs` | `Making`, `EditorDrawn`, `PendingWork`, step SQL, editor buffer/save bridges, typed SQL steps, step removal toggles, grid view recording, and grid cursor state. |
+| `interact.rs` | `GRID_CONTRIBUTOR`, `conjunctive_selection_names`, live coordinator access, nearest/bin probing, crossfilter selection clauses, interaction dispatch, and interval drags. |
+| `navigation.rs` | Continuous pan/zoom navigation, axis lock, dense-region polling, and parameter value updates. |
+| `panes.rs` | `MIN_CHART_EXTENT`, `PaneViews`, `PaneSplit`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridLayout`, `GridScale`, `GridSort`, `SortField` re-exports). |
+| `save.rs` | `VERSION_REFUSED`, `NO_STORE`, `ChartSaveError`, `SaveText`, `SteppedBack`, `VersionShown`, `version_spec`, saving, canonical edit paths, and Versions panel cursor/step-back navigation. |
+| `shelf_edit.rs` | `NAMED_CHARTS_REFUSAL`, worker-backed shelf page loading (`ShelfWorker`, `ShelfLoad`), shelf previews, shelf undo (`ShelfUndo`), expression/SQL column scanners, and plot/axis shelf editing. |
+
+`crates/brightfield-shell/src/pipeline.rs` holds the pipeline module doc comment, `mod` declarations and `pub use` re-exports, `COMPOSITION_FILE_READS`, `GestureBinding`, `ParamControl`, `IntervalControl`, `Composed`, `RowCount`, `MarkFault`, one-shot composition entry points (`compose_spec`, `compose_spec_str`, `compose`, `compose_with`, and variants), `spec_data_files`, ghost/subset row-count helpers, control extractors, and cross-module tests. Its four child modules under `crates/brightfield-shell/src/pipeline/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `compose.rs` | Automatic/resolved sampling, unsampled facts, active-mark filtering, `compose_from_results`, `ComposeInputs`, `PlotAxisSettings`, repeated-colour and crossed-format checks, and `inert_axis_instructions`. |
+| `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
+| `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `wide_hero_placements`, `GridAttrTarget`, `ViewExtents`, `PlotPins`, `view_extent_of`, `WIDE_GRID_TILE_LIMIT`, live re-querying, overlay inking, and committed-selection painting. |
+| `reshape.rs` | Spec geometry helpers for tile heights, grid scale overrides, hero bound spacers, and column-stack path rewriting (`canonical_path_for_stacked`, `stacked_path_for_canonical`). |
+
+In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` groups the read-only composition inputs shared by one-shot `compose_with` and `LiveDashboard::present` into `compose_from_results` (keeping `&mut PlotPins` and `&mut Option<Vec<RightBand>>` as explicit mutable parameters), and private `PlotAxisSettings` groups the five resolved per-plot axis instruction values checked by `inert_axis_instructions`.
+
+`crates/brightfield-shell/src/shelf.rs` holds the shelf module doc comment, `mod` declarations and `pub use` re-exports, `Binding`, `ShelfChannels`, `BandDrawn`, `ShelfBand`, cell word painting, Shelf key-table helpers (`cell_key`, `enter_key`, `turn_list_key`, `undoes`, `UNDO`), and `paint_words_tests`. Its four child modules under `crates/brightfield-shell/src/shelf/` hold:
+
+| Module | Holds |
+| --- | --- |
+| `card.rs` | `CARD_WIDTH`, `floating_card_frame`, `CardDrawn`, and `ColumnList::show_card` (the floating card drawn when the navigator rail is shut). |
+| `list.rs` | `ListColumn`, `ColumnListRequest`, `ListReport`, `ListTab`, `RowField`, `End`, `EndFields`, `ColumnList`, and its state, filtering, field-editing, and keyboard-handling methods. |
+| `list_ui.rs` | Drawn list/tab/setting/scheme records, colour ramp strip layout and painting, hint constants, warning/past-ends painters, and `ColumnList`'s egui rendering (`show`, `show_marks`, `show_tabs`, `show_settings_or_set`, `show_foot`, `foot_sentence`). |
+| `settings.rs` | `Ends`, `Number`, `ColourScaleWrite`, `RangeFacts`, `SettingKind`, `SettingValue`, `RowEdit`, `RowStep`, `SettingRow`, `ColourScaleFacts`, `FormatFacts`, `ChannelSettings`, format presets and parsers, and axis/colour row builders. |
+
+## Other parameter structs
+
+- In `crates/brightfield-shell/src/capture.rs`, `WindowCapture` groups the boot payload, saved layout, theme mode, scale, logical size, destination path, and scripted events shared by `capture_png_at_with_layout`, `capture_png_prepared`, `capture_png_staged`, `capture_png_awaiting`, and private `capture_window`; private `CaptureHost` groups the borrowed egui/wgpu context, renderer, device, queue, screen size, and scale shared by `run_ui_frames` and `finish_capture`.
+- In `crates/brightfield-shell/src/column_list.rs`, `ColumnListView` groups the borrowed column profiles, tile index, sort, scale, brushing flag, and theme mode shared by `draw_column_list`, `draw_column_list_at`, and `draw_column_list_planned`.
+- In `crates/brightfield-shell/src/data_grid.rs`, `TableOptions` groups the column-width policy, header style, reader-dragged widths, and cell cursor passed to `show_table_sized`.
+- In `crates/brightfield-workbench/src/persist.rs`, `SavedLayout::remember` takes `Recent` directly in place of seven positional fields.
+- In `crates/brightfield-sql/src/lower.rs`, private `HexbinInputs` groups the borrowed table, axis columns, bin width, plot dimensions, aggregate, and filter passed to `build_hexbin_plan`.
+- In `crates/brightfield-bench/src/frames.rs`, `InteractionDrag` groups the drag gesture, brushed column, domain, selection, and contributor passed to `frames_interaction`.
+
 ## What is left to split
 
-Nine source files are over 5,000 lines:
-
-| File | Lines |
-| --- | --- |
-| `crates/brightfield-render/src/mark.rs` | 12,667 |
-| `crates/brightfield-shell/src/protocol.rs` | 11,160 |
-| `crates/brightfield-engine/src/lib.rs` | 11,140 |
-| `crates/brightfield-shell/src/app.rs` | 7,641 |
-| `crates/brightfield-render/src/scale.rs` | 6,834 |
-| `crates/brightfield-shell/src/shelf.rs` | 6,348 |
-| `crates/brightfield-spec/src/layout.rs` | 6,004 |
-| `crates/brightfield-shell/src/pipeline.rs` | 6,001 |
-| `crates/brightfield-spec/src/parse.rs` | 5,859 |
-
-Each splits along the concern its items already group by: `mark.rs` by kind of mark, `scale.rs` by kind of scale, the rest by stage or region.
-
-34 `#[allow(clippy::too_many_arguments)]` attributes remain under `crates/*/src`, none of them in the window's family:
-
-| File | Attributes |
-| --- | --- |
-| `crates/brightfield-render/src/scene.rs` | 7 |
-| `crates/brightfield-shell/src/capture.rs` | 7 |
-| `crates/brightfield-shell/src/pipeline.rs` | 5 |
-| `crates/brightfield-engine/src/preview.rs` | 3 |
-| `crates/brightfield-render/src/mark.rs` | 3 |
-| `crates/brightfield-shell/src/column_list.rs` | 3 |
-| `crates/brightfield-bench/src/frames.rs` | 1 |
-| `crates/brightfield-shell/src/data_grid.rs` | 1 |
-| `crates/brightfield-shell/src/protocol.rs` | 1 |
-| `crates/brightfield-shell/src/share_protocol.rs` | 1 |
-| `crates/brightfield-sql/src/lower.rs` | 1 |
-| `crates/brightfield-workbench/src/persist.rs` | 1 |
-
-The one in `protocol.rs` also allows `fn_params_excessive_bools`, which stays when `too_many_arguments` goes.
+No source file under `crates/*/src` is over 5,000 lines, and no `#[allow(clippy::too_many_arguments)]` attribute remains under `crates/*/src`.
 
 ## Not done in a split
 

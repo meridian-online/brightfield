@@ -43,7 +43,7 @@ fn is_parameter_variant(family: &Family, graph: &AssetGraph) -> bool {
 fn seam_signature(seam: &Seam) -> (u8, &str) {
     match &seam.kind {
         SeamKind::Op { name, .. } => (0, name.as_str()),
-        SeamKind::Sql { .. } => (1, ""),
+        SeamKind::Sql { .. } | SeamKind::Check { .. } => (1, ""),
         SeamKind::Command => (2, ""),
         SeamKind::Opaque => (3, ""),
     }

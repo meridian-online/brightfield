@@ -9,8 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_engine::{
-    preview_row_count_stoppable, FileReader, PreviewOp, PreviewStop, PREVIEW_DEADLINE,
-    PREVIEW_FILE_LIMIT_BYTES,
+    preview_row_count_stoppable, FileReader, PreviewBounds, PreviewOp, PreviewStop,
 };
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
@@ -78,6 +77,8 @@ fn typed(name: &str, statement: &str, reads: &[&str]) -> TypedStep {
         reads: reads.iter().map(|r| (*r).to_string()).collect(),
         rows: None,
         operation: None,
+        check: None,
+        patch: None,
     }
 }
 
@@ -85,14 +86,13 @@ fn typed(name: &str, statement: &str, reads: &[&str]) -> TypedStep {
 fn rows_of(chain: &[(String, PreviewOp)]) -> u64 {
     let data =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing.parquet");
+    let stop = PreviewStop::default();
     preview_row_count_stoppable(
         &data,
         FileReader::Parquet,
         "california_housing",
         chain,
-        PREVIEW_FILE_LIMIT_BYTES,
-        PREVIEW_DEADLINE,
-        &PreviewStop::default(),
+        PreviewBounds::new(&stop),
     )
     .expect("the chain previews")
 }

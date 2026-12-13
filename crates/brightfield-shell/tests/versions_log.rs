@@ -1,6 +1,6 @@
 //! An agent-written Protocol's panel versions, listed from its version log.
 //!
-//! The CO2 fixture's `arcform-log.txt` is committed with the folder, and the
+//! The CO2 fixture's `protocol-versions.jsonl` is committed with the folder, and the
 //! snapshots its lines name are not: they stayed in the store of the machine
 //! the agent ran on. A list read from a fresh store still shows the agent's
 //! version, made through arc's command line, and marks it as not on this

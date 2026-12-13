@@ -460,7 +460,7 @@ fn a_step_that_reads_a_local_file_previews_and_one_that_reads_a_url_says_run_rea
     assert!(joined.contains(&"extra_label".to_string()), "{joined:?}");
 
     let why =
-        "Brightfield previews a local CSV or Parquet file; Run reads https://example.com/x.csv.";
+        "Brightfield previews a local CSV, Parquet, or JSON file; Run reads https://example.com/x.csv.";
     for step in ["remote", "jr"] {
         match preview(step) {
             Err(brightfield_engine::PreviewRefusal::Engine(said)) => assert_eq!(said, why),
@@ -502,4 +502,89 @@ fn a_second_file_changed_on_disk_is_read_again() {
     std::fs::write(&extra, "house_age,label\n33,old\n37,older\n").expect("the rewrite");
     win.click_grid_under("extra");
     assert_eq!(rows(&win), Some(2));
+}
+
+#[test]
+fn patch_rows_generated_model_with_guards_parses_as_generated_step() {
+    use brightfield_shell::generated::parse_any_generated;
+
+    let model = "\
+-- generated: patch-rows on orders, edits
+-- operation: {\"arguments\":{\"action_column\":\"__arc_action\",\"columns\":[\"amount\"],\"keys\":[\"order_id\"]},\"on\":\"orders\",\"operation\":\"patch-rows\",\"reads\":{\"patch\":\"edits\"}}
+BEGIN TRANSACTION;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM edits WHERE __arc_action IS NOT NULL AND __arc_action NOT IN ('update', 'replace', 'delete', 'insert')) THEN error('patch-rows: unknown action value') END;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM edits WHERE __arc_action IS DISTINCT FROM 'insert' GROUP BY order_id HAVING count(*) > 1) THEN error('patch-rows: duplicate keys in patch table') END;
+CREATE OR REPLACE TABLE \"patched\" AS
+SELECT __arc_base.* FROM orders AS __arc_base;
+COMMIT;
+";
+    let step = parse_any_generated(
+        "patched",
+        "patch-rows",
+        &["orders".to_string(), "edits".to_string()],
+        model,
+    )
+    .expect("patch-rows model with guard queries parses");
+    assert_eq!(step.effect, StepEffect::Generated("patch-rows".to_string()));
+    assert_eq!(step.on, "orders");
+
+    // Multi-line guard queries inside BEGIN TRANSACTION; are also tolerated.
+    let multiline = model.replace(" THEN error(", "\n  THEN error(");
+    let step_multi = parse_any_generated(
+        "patched",
+        "patch-rows",
+        &["orders".to_string(), "edits".to_string()],
+        &multiline,
+    )
+    .expect("multiline guard parses");
+    assert_eq!(
+        step_multi.effect,
+        StepEffect::Generated("patch-rows".to_string())
+    );
+
+    // Tampering with the created table name is still refused.
+    let tampered = model.replace(
+        "CREATE OR REPLACE TABLE \"patched\" AS",
+        "CREATE OR REPLACE TABLE \"other\" AS",
+    );
+    let err = parse_any_generated(
+        "patched",
+        "patch-rows",
+        &["orders".to_string(), "edits".to_string()],
+        &tampered,
+    )
+    .expect_err("tampered patch-rows model must be refused");
+    assert!(err.contains("patched"), "{err}");
+}
+
+#[test]
+fn merge_tables_generated_model_with_inline_create_parses_as_generated_step() {
+    use brightfield_shell::generated::parse_any_generated;
+
+    let model = "\
+-- generated: merge-tables on orders, incoming
+-- operation: {\"arguments\":{\"keys\":[\"order_id\"],\"mode\":\"upsert\"},\"on\":\"orders\",\"operation\":\"merge-tables\",\"reads\":{\"other\":\"incoming\"}}
+BEGIN TRANSACTION;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM incoming WHERE order_id IS NOT NULL GROUP BY order_id HAVING count(*) > 1) THEN error('merge-tables: duplicate keys in other') END;
+CREATE OR REPLACE TABLE \"merged\" AS SELECT * FROM orders;
+MERGE INTO \"merged\" AS __arc_target
+USING (SELECT * FROM incoming WHERE order_id IS NOT NULL) AS __arc_source
+  ON __arc_target.order_id = __arc_source.order_id
+WHEN MATCHED THEN UPDATE BY NAME
+WHEN NOT MATCHED THEN INSERT BY NAME;
+COMMIT;
+";
+    let step = parse_any_generated(
+        "merged",
+        "merge-tables",
+        &["orders".to_string(), "incoming".to_string()],
+        model,
+    )
+    .expect("merge-tables model with inline CREATE parses");
+    assert_eq!(
+        step.effect,
+        StepEffect::Generated("merge-tables".to_string())
+    );
+    assert_eq!(step.on, "orders");
+    assert_eq!(step.reads, ["orders", "incoming"]);
 }
