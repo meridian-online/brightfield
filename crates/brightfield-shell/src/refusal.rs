@@ -229,22 +229,93 @@ pub fn refusal_in_run(finished: &crate::run::Finished) -> Option<Refusal> {
 const REFUSED_WORDS: [&str; 2] = ["Permission denied", "Operation not permitted"];
 
 /// **The path a child's error text says was refused**, if it says one was: DuckDB's
-/// `IO Error: Cannot open file "/a/b.csv": Operation not permitted`, or the OS's
-/// `/a/b.csv: Permission denied (os error 13)`. The first refusal in the text wins. `None` when
-/// the text names no refusal, or names one with no path in it.
+/// `IO Error: Cannot open file "/a/b.csv": Operation not permitted`, the OS's
+/// `/a/b.csv: Permission denied (os error 13)`, or arc's structured diagnostic where the `error:`
+/// line names the path and an indented `cause:` line carries the refusal. The first refusal in the
+/// text wins. `None` when the text names no refusal, or names one with no path in it.
 #[must_use]
 pub fn refusal_in_engine_text(text: &str) -> Option<PathBuf> {
-    text.lines().find_map(|line| {
-        let at = REFUSED_WORDS.iter().filter_map(|w| line.find(w)).min()?;
-        path_before(&line[..at])
-    })
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, &line) in lines.iter().enumerate() {
+        let Some(at) = REFUSED_WORDS.iter().filter_map(|w| line.find(w)).min() else {
+            continue;
+        };
+        if let Some(path) = path_before(&line[..at]) {
+            return Some(path);
+        }
+        if let Some(path) = path_in_diagnostic_block(&lines, i) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// The path the text before a refusal's words names: the last quoted absolute path, else the
-/// last absolute path that ends at a `: `.
+/// absolute path that ends at a `: `.
 fn path_before(head: &str) -> Option<PathBuf> {
+    if let Some(quoted) = quoted_absolute_path(head) {
+        return Some(quoted);
+    }
+    let trimmed = head.trim_end().strip_suffix(':')?;
+    unquoted_absolute_path(trimmed).map(PathBuf::from)
+}
+
+/// The path named by the `error:` or `warning:` diagnostic block that contains the indented
+/// `refusal_line` (such as `  cause: Permission denied (os error 13)`). Walks back over indented
+/// lines within the same diagnostic up to its non-indented header, stopping at blank lines or
+/// non-diagnostic lines so an unrelated path earlier in the log is never blamed.
+fn path_in_diagnostic_block(lines: &[&str], refusal_line: usize) -> Option<PathBuf> {
+    if !lines[refusal_line].starts_with("  ") {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for &prev in lines[..refusal_line].iter().rev() {
+        if prev.trim().is_empty() {
+            return None;
+        }
+        if prev.starts_with("  ") {
+            candidates.push(prev);
+            continue;
+        }
+        if !is_diagnostic_header(prev) {
+            return None;
+        }
+        candidates.push(prev);
+        return candidates.into_iter().find_map(path_in_diagnostic_line);
+    }
+    None
+}
+
+fn is_diagnostic_header(line: &str) -> bool {
+    line.starts_with("error:") || line.starts_with("Error:") || line.starts_with("warning:")
+}
+
+/// The absolute path named in an `error:`, `warning:`, or `cause:` line of a structured
+/// diagnostic: a quoted absolute path if present, else an unquoted absolute path running to `: `,
+/// to a known trailing clause, or to the end of the line.
+fn path_in_diagnostic_line(line: &str) -> Option<PathBuf> {
+    if let Some(quoted) = quoted_absolute_path(line) {
+        return Some(quoted);
+    }
+    let trimmed = line.trim_end();
+    let trimmed = trimmed
+        .strip_suffix(" in arc's data folder")
+        .unwrap_or(trimmed);
+    let trimmed = trimmed
+        .strip_suffix(" cannot be read")
+        .and_then(|head| head.rsplit_once(" (from ").map(|(before, _)| before))
+        .unwrap_or(trimmed);
+    let path = unquoted_absolute_path(trimmed)?;
+    let path = path
+        .split_once(": ")
+        .map_or(path, |(before, _)| before)
+        .trim_end();
+    is_absolute(path).then(|| PathBuf::from(path))
+}
+
+fn quoted_absolute_path(text: &str) -> Option<PathBuf> {
     for quote in ['"', '\''] {
-        let parts: Vec<&str> = head.split(quote).collect();
+        let parts: Vec<&str> = text.split(quote).collect();
         // Quoted runs are the odd-indexed parts of a split on the quote.
         if let Some(quoted) = parts
             .iter()
@@ -257,13 +328,20 @@ fn path_before(head: &str) -> Option<PathBuf> {
             return Some(PathBuf::from(*quoted));
         }
     }
-    let trimmed = head.trim_end().strip_suffix(':')?;
-    let start = trimmed
-        .match_indices(['/', '~'])
-        .map(|(i, _)| i)
-        .find(|&i| i == 0 || trimmed[..i].ends_with(' ') || trimmed[..i].ends_with(':'))?;
-    let path = trimmed[start..].trim();
-    is_absolute(path).then(|| PathBuf::from(path))
+    None
+}
+
+fn unquoted_absolute_path(text: &str) -> Option<&str> {
+    text.match_indices(['/', '~']).find_map(|(i, _)| {
+        let starts_token = i == 0
+            || text[..i].ends_with(' ')
+            || (text[..i].ends_with(':') && !text[i..].starts_with("//"));
+        if !starts_token {
+            return None;
+        }
+        let path = text[i..].trim();
+        is_absolute(path).then_some(path)
+    })
 }
 
 fn is_absolute(text: &str) -> bool {
@@ -299,6 +377,87 @@ mod tests {
             None
         );
         assert_eq!(refusal_in_engine_text("Permission denied"), None);
+    }
+
+    #[test]
+    fn structured_diagnostic_cause_names_the_header_path() {
+        let log = "\
+database: /tmp/db/unreadable_step.duckdb
+warning: could not read models/02_silver.sql: Permission denied (os error 13) — treating as opaque step
+error: failed to read /Users/x/Application Support/Brightfield/models/02_silver.sql
+  cause: Permission denied (os error 13)";
+        assert_eq!(
+            refusal_in_engine_text(log),
+            Some(PathBuf::from(
+                "/Users/x/Application Support/Brightfield/models/02_silver.sql"
+            ))
+        );
+    }
+
+    #[test]
+    fn structured_diagnostic_chained_causes_and_variants_name_the_path() {
+        let chained = "\
+error: step 'load_a' failed
+  cause: failed to read /Users/x/p/models/01_load.sql: could not open
+  cause: Permission denied (os error 13)";
+        assert_eq!(
+            refusal_in_engine_text(chained),
+            Some(PathBuf::from("/Users/x/p/models/01_load.sql"))
+        );
+
+        let db_write = "\
+error: database: could not write /Users/x/My Data/p.duckdb in arc's data folder
+  cause: Permission denied (os error 13)";
+        assert_eq!(
+            refusal_in_engine_text(db_write),
+            Some(PathBuf::from("/Users/x/My Data/p.duckdb"))
+        );
+
+        let quoted = "\
+error: declared output '/Users/x/My Data/out.parquet' cannot be recorded
+  cause: Operation not permitted (os error 1)";
+        assert_eq!(
+            refusal_in_engine_text(quoted),
+            Some(PathBuf::from("/Users/x/My Data/out.parquet"))
+        );
+
+        let history = "\
+error: the measure history /Users/x/My Data/h.jsonl (from ARC_HISTORY) cannot be read
+  cause: Permission denied (os error 13)";
+        assert_eq!(
+            refusal_in_engine_text(history),
+            Some(PathBuf::from("/Users/x/My Data/h.jsonl"))
+        );
+    }
+
+    #[test]
+    fn structured_diagnostic_does_not_blame_unrelated_lines_or_urls() {
+        assert_eq!(
+            refusal_in_engine_text("database: /tmp/a.duckdb\n  cause: Permission denied"),
+            None,
+            "a non-diagnostic header is never blamed"
+        );
+        assert_eq!(
+            refusal_in_engine_text(
+                "error: failed to read /tmp/a.sql\n  cause: No such file\n\nhint: check\n      Permission denied"
+            ),
+            None,
+            "a hint block after a blank line does not cross into an earlier error"
+        );
+        assert_eq!(
+            refusal_in_engine_text(
+                "error: registry: failed to fetch index from https://example.com/index.json\n  cause: Permission denied"
+            ),
+            None,
+            "a URL is not mistaken for a filesystem path"
+        );
+        assert_eq!(
+            refusal_in_engine_text(
+                "error: failed to read models/01.sql\n  cause: Permission denied (os error 13)"
+            ),
+            None,
+            "a relative path in an error header is not returned as an absolute path"
+        );
     }
 
     #[test]
