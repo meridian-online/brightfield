@@ -700,16 +700,37 @@ fn a_wide_table_queries_only_the_lines_on_screen() {
     );
 
     let target = live.line_of(&list_initial.tiles_drawn[1]);
+    live.app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session_mut()
+        .clear_executed_sql();
     let execs_before = live.duckdb_execute_count();
 
     live.brush(target.spark_rect, 0.25, 0.70);
 
     let execs_after = live.duckdb_execute_count();
     let delta = execs_after - execs_before;
+    let mark_queries = live
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .executed_sql()
+        .len();
     assert!(delta > 0, "brush should re-query visible sibling tiles");
     assert!(
-        delta <= list_initial.tiles_drawn.len(),
-        "brush executed {delta} queries when only {} tiles are on screen",
+        mark_queries <= list_initial.tiles_drawn.len(),
+        "brush executed {mark_queries} mark queries when only {} tiles are on screen",
+        list_initial.tiles_drawn.len()
+    );
+    // Releasing the brush with the pointer resting on the brushed sparkline
+    // also fires one uncached histogram-bin hover query at the release point.
+    assert!(
+        delta <= list_initial.tiles_drawn.len() + 1,
+        "brush executed {delta} total queries when only {} tiles are on screen",
         list_initial.tiles_drawn.len()
     );
 
@@ -721,14 +742,33 @@ fn a_wide_table_queries_only_the_lines_on_screen() {
         "scrolling down did not advance visible columns"
     );
     let scrolled_target = live.line_of(&scrolled_list.tiles_drawn[1]);
+    live.app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session_mut()
+        .clear_executed_sql();
     let execs_before_scrolled = live.duckdb_execute_count();
     live.brush(scrolled_target.spark_rect, 0.20, 0.65);
     let execs_after_scrolled = live.duckdb_execute_count();
     let scrolled_delta = execs_after_scrolled - execs_before_scrolled;
+    let scrolled_mark_queries = live
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .executed_sql()
+        .len();
     assert!(scrolled_delta > 0);
     assert!(
-        scrolled_delta <= scrolled_list.tiles_drawn.len(),
-        "scrolled brush executed {scrolled_delta} queries vs {} visible tiles",
+        scrolled_mark_queries <= scrolled_list.tiles_drawn.len(),
+        "scrolled brush executed {scrolled_mark_queries} mark queries vs {} visible tiles",
+        scrolled_list.tiles_drawn.len()
+    );
+    assert!(
+        scrolled_delta <= scrolled_list.tiles_drawn.len() + 1,
+        "scrolled brush executed {scrolled_delta} total queries vs {} visible tiles",
         scrolled_list.tiles_drawn.len()
     );
 }

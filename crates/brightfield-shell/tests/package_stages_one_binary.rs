@@ -14,11 +14,12 @@
 //! "$STAGE/LICENSE"` and `cp examples/*.yaml "$STAGE/examples/"` are two more
 //! `cp` lines into the same tree that are not binaries and must not trip this.
 //!
-//! A binary variable is one assigned a path under `target/.../release/`
-//! (`BIN="target/release/brightfield-shell"`, and its cross-compile sibling
-//! under `target/${TARGET}/release/`); this counts how many *of those* are
-//! ever copied straight into `$STAGE` (not into a subdirectory — `$STAGE/foo`,
-//! never `$STAGE/examples/foo`), and fails if that count is not exactly one.
+//! A binary variable is one assigned a path under Cargo's target release folder
+//! (`BIN="${TARGET_DIR}/release/brightfield-shell"` or `target/…/release/…`,
+//! and its cross-compile sibling under `${TARGET_DIR}/${TARGET}/release/`);
+//! this counts how many *of those* are ever copied straight into `$STAGE` (not
+//! into a subdirectory — `$STAGE/foo`, never `$STAGE/examples/foo`), and fails
+//! if that count is not exactly one.
 
 use std::path::PathBuf;
 
@@ -32,8 +33,9 @@ fn package_script() -> String {
 }
 
 /// The shell variable names `package.sh` assigns a built-binary path to:
-/// `NAME="target/…/release/…"`, on one line, `NAME` all-caps with underscores
-/// (matching the script's own naming convention for `BIN`/`TARGET`/etc).
+/// `NAME="…/release/…"` under `target/` or `${TARGET_DIR}/`, on one line,
+/// `NAME` all-caps with underscores (matching the script's own naming
+/// convention for `BIN`/`TARGET`/etc).
 fn binary_variables(script: &str) -> Vec<&str> {
     script
         .lines()
@@ -48,8 +50,10 @@ fn binary_variables(script: &str) -> Vec<&str> {
                 return None;
             }
             let rhs = rhs.trim();
-            (rhs.starts_with('"') && rhs.contains("target/") && rhs.contains("/release/"))
-                .then_some(name)
+            let under_target = rhs.contains("target/")
+                || rhs.contains("${TARGET_DIR}/")
+                || rhs.contains("$TARGET_DIR/");
+            (rhs.starts_with('"') && under_target && rhs.contains("/release/")).then_some(name)
         })
         .collect()
 }
@@ -88,9 +92,9 @@ fn exactly_one_binary_is_staged_into_the_release_root() {
     let vars = binary_variables(&script);
     assert!(
         !vars.is_empty(),
-        "found no `NAME=\"target/…/release/…\"` assignment in scripts/package.sh — \
-         this test no longer recognises the script's own convention for naming a \
-         built binary and needs updating, not the script"
+        "found no `NAME=\"${{TARGET_DIR}}/…/release/…\"` or `NAME=\"target/…/release/…\"` \
+         assignment in scripts/package.sh — this test no longer recognises the script's \
+         own convention for naming a built binary and needs updating, not the script"
     );
     let copies = binary_copies_into_stage_root(&script, &vars);
     assert_eq!(

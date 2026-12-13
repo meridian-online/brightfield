@@ -85,7 +85,7 @@ use crate::inspector::{
 };
 use crate::panel_tiles::PanelTiles;
 use crate::pipeline::Composed;
-use crate::protocol::{protocol_registry, NodeView, ProtocolDoc, ProtocolModel, SpineRole, STEPS};
+use crate::protocol::{protocol_registry, NodeView, ProtocolDoc, ProtocolModel, STEPS};
 use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 
 // ---------------------------------------------------------------------------
@@ -2851,14 +2851,11 @@ impl MeridianApp {
             controls.push(chrome::NamedControl::hovered(mark.rect, label));
         }
         for row in &self.protocol.doc.spine_drawn {
-            // A spine row is drawn by the step row, which senses a click on the
-            // whole row whether or not the row answers one, and on its fold
-            // control, which it names by the row's label: so each is named.
-            let step_row = matches!(
-                row.role,
-                SpineRole::Asset | SpineRole::Step | SpineRole::View | SpineRole::Model
-            );
-            if row.control || step_row {
+            // An interactive spine row senses a click on the whole row; an
+            // inert row (`!row.control`) is a readout and registers no click
+            // widget of its own, though its fold control and graph chip still
+            // do when present.
+            if row.control {
                 controls.push(chrome::NamedControl::labelled(row.rect, &row.label));
             }
             if let Some(fold) = row.fold_rect {
