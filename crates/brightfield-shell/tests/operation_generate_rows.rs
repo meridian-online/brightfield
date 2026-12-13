@@ -111,6 +111,13 @@ fn generate_rows_starts_from_palette_with_the_same_draft() {
 fn generate_rows_started_from_graph_switches_to_grid_and_stays_open() {
     use brightfield_shell::operation_ui::{self, Start};
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    // Keep one unsaved step so the Protocol has a second viewable node and
+    // unsaved work on the held table.
+    start_with_key(&mut win);
+    win.key(egui::Key::Enter);
+    assert_eq!(win.kept().len(), 1);
+    let kept_name = win.kept()[0].name.clone();
+
     let graph_chip = win
         .text_rects
         .iter()
@@ -122,6 +129,12 @@ fn generate_rows_started_from_graph_switches_to_grid_and_stays_open() {
     win.settle();
     assert!(win.app.graph_on_canvas(), "graph should hold canvas");
 
+    // Select the second node in the graph while the root table remains held,
+    // then start `generate-rows`: it should return to the held table's grid
+    // without triggering a close question or dropping the draft.
+    win.click_text(&kept_name);
+    win.settle();
+
     let spec = operation_ui::spec("generate-rows").expect("generate-rows is built");
     until_making(&mut win, |win| {
         win.app
@@ -132,6 +145,11 @@ fn generate_rows_started_from_graph_switches_to_grid_and_stays_open() {
     assert!(
         !win.app.graph_on_canvas(),
         "starting generate-rows switches out of graph view"
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "no close question modal should open when starting from graph"
     );
     assert!(
         win.making().is_some(),

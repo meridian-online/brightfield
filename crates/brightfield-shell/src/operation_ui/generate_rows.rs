@@ -585,6 +585,13 @@ fn draw_values(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> bool {
         }
     }
     if let Some(idx) = remove_col {
+        for r in 0..rows.len() {
+            for c in idx..columns.len() {
+                ui.data_mut(|d| {
+                    d.remove_temp::<String>(egui::Id::new(format!("generate-values-cell-{r}-{c}")));
+                });
+            }
+        }
         let removed = columns.remove(idx);
         for row in &mut rows {
             if row.remove(&removed.name).is_some() {
@@ -638,10 +645,15 @@ fn draw_values(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> bool {
                             );
                             let cell_id =
                                 egui::Id::new(format!("generate-values-cell-{row_idx}-{col_idx}"));
-                            let mut cell = ui.data(|d| {
-                                d.get_temp::<String>(cell_id)
-                                    .unwrap_or_else(|| scalar_to_text(row.get(&col.name)))
-                            });
+                            let mut cell = if ui.memory(|m| m.has_focus(cell_id)) {
+                                ui.data(|d| {
+                                    d.get_temp::<String>(cell_id)
+                                        .unwrap_or_else(|| scalar_to_text(row.get(&col.name)))
+                                })
+                            } else {
+                                ui.data_mut(|d| d.remove_temp::<String>(cell_id));
+                                scalar_to_text(row.get(&col.name))
+                            };
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut cell)
                                     .id(cell_id)

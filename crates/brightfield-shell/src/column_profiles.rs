@@ -132,11 +132,15 @@ fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::Syst
             return Some((meta.modified().ok(), meta.len()));
         }
     }
-    let recursive = raw.contains("**");
     let mut base = std::path::PathBuf::new();
-    for comp in pattern.components() {
+    let mut comps = pattern.components();
+    let mut remaining: usize = 0;
+    let mut hit_glob = false;
+    for comp in &mut comps {
         let s = comp.as_os_str().to_string_lossy();
         if s.contains(['*', '?', '[']) {
+            hit_glob = true;
+            remaining = 1 + comps.count();
             break;
         }
         base.push(comp);
@@ -144,12 +148,22 @@ fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::Syst
     if base.as_os_str().is_empty() {
         base.push(".");
     }
+    let max_depth = if raw.contains("**") {
+        usize::MAX
+    } else if hit_glob {
+        remaining.max(1)
+    } else {
+        1
+    };
     let base_meta = std::fs::metadata(&base).ok()?;
     let mut max_mtime = base_meta.modified().ok();
     let mut entries: Vec<(String, u64, u128)> = Vec::new();
-    let mut stack = vec![base];
+    let mut stack = vec![(base, 1usize)];
     const MAX_ENTRIES: usize = 4096;
-    while let Some(dir) = stack.pop() {
+    while let Some((dir, depth)) = stack.pop() {
+        if entries.len() >= MAX_ENTRIES {
+            break;
+        }
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -171,8 +185,8 @@ fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::Syst
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
             entries.push((path.to_string_lossy().into_owned(), meta.len(), nanos));
-            if recursive && meta.is_dir() {
-                stack.push(path);
+            if depth < max_depth && meta.is_dir() {
+                stack.push((path, depth + 1));
             }
         }
     }
@@ -676,6 +690,25 @@ mod tests {
         std::fs::write(dir.join("b.txt"), "hello").expect("add second file");
         let l2 = op_file_stamp(&list);
         assert_ne!(l1, l2, "adding a file invalidates list-files stamp");
+
+        // Multi-level non-`**` globs (e.g. `dir/*/*.txt`) descend to the
+        // glob's depth so editing a nested file invalidates the stamp.
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).expect("create subdir");
+        let nested = sub.join("nested.txt");
+        std::fs::write(&nested, "v1").expect("write nested file");
+        let multi = PreviewOp::ListFiles {
+            path: dir.join("*").join("*.txt"),
+            model: String::new(),
+        };
+        let m1 = op_file_stamp(&multi);
+        assert_eq!(m1, op_file_stamp(&multi), "unchanged nested glob hits");
+        std::fs::write(&nested, "v2-longer").expect("edit nested file");
+        let m2 = op_file_stamp(&multi);
+        assert_ne!(
+            m1, m2,
+            "editing a file matched by a multi-level glob invalidates stamp"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

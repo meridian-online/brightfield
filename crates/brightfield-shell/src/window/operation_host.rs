@@ -1158,16 +1158,20 @@ impl MeridianApp {
             move || wake.request_repaint(),
         ));
         if self.graph_on_canvas() {
+            // Prefer the already-held table so `follow_the_canvas` does not
+            // trigger a node switch or close question when another node is
+            // selected on the graph; fall back to focus or first viewable table
+            // for graph-only Protocols with no held table.
             let grid_node = self
-                .node_in_focus()
-                .and_then(|f| f.table().cloned())
+                .protocol
+                .doc
+                .model
+                .table()
+                .cloned()
                 .filter(|n| self.protocol.doc.model.is_viewable(n))
                 .or_else(|| {
-                    self.protocol
-                        .doc
-                        .model
-                        .table()
-                        .cloned()
+                    self.node_in_focus()
+                        .and_then(|f| f.table().cloned())
                         .filter(|n| self.protocol.doc.model.is_viewable(n))
                 })
                 .or_else(|| {

@@ -405,10 +405,15 @@ fn draw_fixed_width_fields(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>
                 });
                 ui.horizontal(|ui| {
                     let start_id = egui::Id::new(format!("read-delimited-field-start-{idx}"));
-                    let mut start_text = ui.data(|d| {
-                        d.get_temp::<String>(start_id)
-                            .unwrap_or_else(|| field.start.to_string())
-                    });
+                    let mut start_text = if ui.memory(|m| m.has_focus(start_id)) {
+                        ui.data(|d| {
+                            d.get_temp::<String>(start_id)
+                                .unwrap_or_else(|| field.start.to_string())
+                        })
+                    } else {
+                        ui.data_mut(|d| d.remove_temp::<String>(start_id));
+                        field.start.to_string()
+                    };
                     let start_resp = ui.add(
                         egui::TextEdit::singleline(&mut start_text)
                             .id(start_id)
@@ -429,10 +434,15 @@ fn draw_fixed_width_fields(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>
                     }
 
                     let width_id = egui::Id::new(format!("read-delimited-field-width-{idx}"));
-                    let mut width_text = ui.data(|d| {
-                        d.get_temp::<String>(width_id)
-                            .unwrap_or_else(|| field.width.to_string())
-                    });
+                    let mut width_text = if ui.memory(|m| m.has_focus(width_id)) {
+                        ui.data(|d| {
+                            d.get_temp::<String>(width_id)
+                                .unwrap_or_else(|| field.width.to_string())
+                        })
+                    } else {
+                        ui.data_mut(|d| d.remove_temp::<String>(width_id));
+                        field.width.to_string()
+                    };
                     let width_resp = ui.add(
                         egui::TextEdit::singleline(&mut width_text)
                             .id(width_id)
@@ -476,6 +486,12 @@ fn draw_fixed_width_fields(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>
             }
         });
     if let Some(idx) = remove_at {
+        for i in idx..fields.len() {
+            ui.data_mut(|d| {
+                d.remove_temp::<String>(egui::Id::new(format!("read-delimited-field-start-{i}")));
+                d.remove_temp::<String>(egui::Id::new(format!("read-delimited-field-width-{i}")));
+            });
+        }
         fields.remove(idx);
         changed = true;
     }
