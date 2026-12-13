@@ -118,6 +118,7 @@ const fn family_icon(family: &str) -> Option<Icon> {
         b"identity.government" => icons::ID,
         b"identity.commerce" => icons::BARCODE,
         b"identity.industry" => icons::BUILDING_FACTORY,
+        b"identity.occupation" => icons::BUILDING_FACTORY,
         b"identity.academic" => icons::SCHOOL,
         b"representation.numeric" => icons::HASH,
         b"representation.scientific" => icons::FLASK,
