@@ -476,7 +476,9 @@ impl MeridianApp {
             Some(label) => model
                 .generated()
                 .and_then(|g| {
-                    crate::generated::find_step_for_label(&g.steps, &label.to_lowercase())
+                    crate::generated::find_step_for_label(&g.steps, &label.to_lowercase(), |s| {
+                        model.is_typed(&s.name)
+                    })
                 })
                 .map_or_else(
                     || label.clone(),

@@ -606,7 +606,9 @@ impl MeridianApp {
             let model = &self.protocol.doc.model;
             let generated = model.generated()?;
             let label = model.label_of(node)?.to_lowercase();
-            let step = crate::generated::find_step_for_label(&generated.steps, &label)?;
+            let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+                model.is_typed(&s.name)
+            })?;
             match &step.effect {
                 // The model as arc wrote it is what the grid runs, kept or recorded, so the
                 // Editor shows that text and no file is read.

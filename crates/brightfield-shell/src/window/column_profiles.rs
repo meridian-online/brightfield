@@ -141,7 +141,7 @@ impl MeridianApp {
             self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
         };
-        let mut key = ColumnProfiles::key(&source.root_table, None, &source);
+        let mut key = ColumnProfiles::root_key(&source);
         key.chain.1.push((
             GRID_ROWS_TABLE.to_string(),
             brightfield_engine::PreviewOp::Where(condition.clone()),

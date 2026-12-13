@@ -425,6 +425,43 @@ impl TypedSource {
         )
     }
 
+    /// The steps that produce a specific displayed table or step `table`
+    /// without pulling later mutating DDL steps, for profiling the table or
+    /// step already shown on screen.
+    pub(crate) fn chain_for_display(&self, table: &str) -> Vec<(String, PreviewOp)> {
+        let chain = crate::generated::preview_chain_for_display(
+            self.protocol_dir(),
+            &self.root_table,
+            &self.steps,
+            table,
+        );
+        crate::generated::with_file_roots(
+            &self.root_table,
+            &self.steps,
+            chain,
+            &[table.to_string()],
+            &self.file_roots,
+        )
+    }
+
+    /// The steps ending at the exact step named `step_name`, for profiling a
+    /// displayed step already resolved by [`crate::generated::find_step_for_label`].
+    pub(crate) fn chain_for_exact_step(&self, step_name: &str) -> Vec<(String, PreviewOp)> {
+        let chain = crate::generated::preview_chain_for_exact_step(
+            self.protocol_dir(),
+            &self.root_table,
+            &self.steps,
+            step_name,
+        );
+        crate::generated::with_file_roots(
+            &self.root_table,
+            &self.steps,
+            chain,
+            &[step_name.to_string()],
+            &self.file_roots,
+        )
+    }
+
     /// The columns the casts keep each cast column's text under, which the applied grid hides.
     pub(crate) fn raw_columns(&self) -> std::collections::BTreeSet<String> {
         self.casts

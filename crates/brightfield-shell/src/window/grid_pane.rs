@@ -1269,7 +1269,9 @@ impl MeridianApp {
         // The graph spells a table as DuckDB resolves it, case folded, while
         // the step keeps the case it was named with.
         let label = model.label_of(node)?.to_lowercase();
-        let step = crate::generated::find_step_for_label(&generated.steps, &label)?;
+        let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+            model.is_typed(&s.name)
+        })?;
         let relation =
             crate::generated::step_produced_table(step).unwrap_or_else(|| step.name.clone());
         if !model.is_typed(&step.name) {

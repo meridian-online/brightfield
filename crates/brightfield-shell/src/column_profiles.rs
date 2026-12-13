@@ -346,9 +346,44 @@ impl ColumnProfiles {
     pub(crate) fn set_catalogue(&mut self, catalogue: Option<Arc<SchemaCatalogue>>) {
         self.catalogue = catalogue;
     }
-    /// What a profile of `table` of `source` is kept against.
+    /// What a profile of `table` of `source` is kept against, profiling the
+    /// specific displayed table or step without executing later mutating DDL
+    /// steps that modify it downstream.
     pub(crate) fn key(table: &str, content_hash: Option<&str>, source: &TypedSource) -> ProfileKey {
-        let chain = source.read_over(source.chain_reading(&[table.to_string()]));
+        Self::key_with_chain(table, content_hash, source, source.chain_for_display(table))
+    }
+
+    /// What a profile of the exact displayed step `step_name` (labelled
+    /// `table`) is kept against, matching the grid's resolved step even when an
+    /// unsaved replacing DDL step targets the same table name.
+    pub(crate) fn key_for_step(
+        step_name: &str,
+        table: &str,
+        content_hash: Option<&str>,
+        source: &TypedSource,
+    ) -> ProfileKey {
+        Self::key_with_chain(
+            table,
+            content_hash,
+            source,
+            source.chain_for_exact_step(step_name),
+        )
+    }
+
+    /// What a profile of the live unmutated root table of `source` is kept
+    /// against (used when applying a foot-row `where` condition over the root
+    /// grid, without executing any later `manage-ddl` steps).
+    pub(crate) fn root_key(source: &TypedSource) -> ProfileKey {
+        Self::key_with_chain(&source.root_table, None, source, Vec::new())
+    }
+
+    fn key_with_chain(
+        table: &str,
+        content_hash: Option<&str>,
+        source: &TypedSource,
+        steps: Vec<(String, PreviewOp)>,
+    ) -> ProfileKey {
+        let chain = source.read_over(steps);
         let files = std::iter::once(stamp_of(&source.data))
             .chain(chain.1.iter().filter_map(|(_, op)| op_file_stamp(op)))
             .collect();
@@ -868,6 +903,51 @@ mod tests {
             .expect_err("drop_table returns calm summary"),
             PreviewRefusal::Engine("DDL validated; Run drops the table.".to_string())
         );
+
+        // Profiling the live root table (`root_key` or `key("items")`) does not
+        // execute later mutating DDL steps (`alter_table` / `drop_table`), and
+        // profiling an earlier step `filtered` before a later `truncate_table`
+        // on `filtered` still profiles `filtered`'s pre-DDL rows.
+        let root_k = ColumnProfiles::root_key(&source);
+        assert!(root_k.chain.1.is_empty());
+        let (rows, cols) = preview_profile_stoppable(
+            &source.data,
+            source.reader,
+            &root_k.chain.0,
+            &root_k.chain.1,
+            &root_k.table,
+            bounds,
+        )
+        .expect("root_key profiles live unmutated root table");
+        assert_eq!(rows, 2);
+        let root_names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(root_names, ["a", "b"]);
+
+        let filtered = crate::generated::parse_generated(
+            "filtered",
+            "-- generated: filter-rows on items\n-- operation: {\"arguments\":{\"where\":\"a > 1\"},\"on\":\"items\",\"operation\":\"filter-rows\"}\nCREATE OR REPLACE TABLE \"filtered\" AS\nSELECT *\nFROM items\nWHERE a > 1;\n",
+        )
+        .expect("filtered parses");
+        let trunc = crate::generated::parse_generated(
+            "table_ddl_truncate_table",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"truncate_table\",\"target\":\"filtered\"}}\nTRUNCATE TABLE \"filtered\";\n",
+        )
+        .expect("truncate parses");
+        let source_with_trunc = TypedSource {
+            steps: vec![filtered, trunc],
+            ..source
+        };
+        let filtered_k = ColumnProfiles::key("filtered", None, &source_with_trunc);
+        let (rows, _) = preview_profile_stoppable(
+            &source_with_trunc.data,
+            source_with_trunc.reader,
+            &filtered_k.chain.0,
+            &filtered_k.chain.1,
+            &filtered_k.table,
+            bounds,
+        )
+        .expect("pre-DDL step profiles without running later truncate_table");
+        assert_eq!(rows, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

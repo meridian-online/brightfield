@@ -755,7 +755,9 @@ impl MeridianApp {
                             .model
                             .generated()
                             .and_then(|g| {
-                                crate::generated::find_step_for_label(&g.steps, &old_label)
+                                crate::generated::find_step_for_label(&g.steps, &old_label, |s| {
+                                    self.protocol.doc.model.is_typed(&s.name)
+                                })
                             })
                             .and_then(crate::generated::step_produced_table)
                             .and_then(|produced| {

@@ -699,6 +699,53 @@ pub fn preview_chain_reading_in(
     )
 }
 
+/// Build the preview chain ending at the displayed step identified by `label`
+/// (without pulling later mutating DDL steps that modify `label` downstream),
+/// used when profiling a specific table or step already on screen. Returns an
+/// empty chain for `root_table` itself.
+#[must_use]
+pub fn preview_chain_for_display(
+    dir: Option<&Path>,
+    root_table: &str,
+    steps: &[GeneratedStep],
+    label: &str,
+) -> Vec<(String, brightfield_engine::PreviewOp)> {
+    let lower = label.to_lowercase();
+    if root_table.to_lowercase() == lower {
+        return Vec::new();
+    }
+    let idx = steps
+        .iter()
+        .rposition(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower))
+        .or_else(|| {
+            steps.iter().rposition(|s| {
+                !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+            })
+        });
+    let Some(idx) = idx else {
+        return Vec::new();
+    };
+    chain_of(root_table, steps, with_what_they_read(steps, [idx]), dir)
+}
+
+/// Build the preview chain ending at the exact non-check step named `step_name`
+/// (used when the caller already resolved the exact step on screen).
+#[must_use]
+pub fn preview_chain_for_exact_step(
+    dir: Option<&Path>,
+    root_table: &str,
+    steps: &[GeneratedStep],
+    step_name: &str,
+) -> Vec<(String, brightfield_engine::PreviewOp)> {
+    let lower = step_name.to_lowercase();
+    let Some(idx) = steps.iter().rposition(|s| {
+        !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+    }) else {
+        return Vec::new();
+    };
+    chain_of(root_table, steps, with_what_they_read(steps, [idx]), dir)
+}
+
 /// The JSON `arguments` object on arc's optional `-- operation:` record line.
 pub(crate) fn operation_record_args(
     model: &str,
@@ -745,19 +792,23 @@ pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     }
 }
 
-/// Find the latest non-check step in `steps` matching a lowercased graph node
-/// `label`, checking the relation name [`step_produced_table`] returns first
-/// (matching [`preview_chain_reading`]'s `last_writer_before` priority when a
-/// later DDL step replaces a table) and then falling back to `step.name`
-/// (pre-save kept custom-target steps and non-producing DDL steps).
+/// Find the latest non-check step in `steps` owning a lowercased graph node
+/// `label`. Recorded steps (`!is_typed(s)`) are matched by
+/// [`step_produced_table`] first (so a later recorded DDL step that replaces a
+/// table wins, matching [`preview_chain_reading`]), then any non-check step is
+/// matched by `step.name` (pre-save kept steps whose spine node is named after
+/// `step.name`, and non-producing DDL steps).
 #[must_use]
 pub fn find_step_for_label<'a>(
     steps: &'a [GeneratedStep],
     label_lower: &str,
+    is_typed: impl Fn(&GeneratedStep) -> bool,
 ) -> Option<&'a GeneratedStep> {
     steps
         .iter()
-        .rfind(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower))
+        .rfind(|s| {
+            !is_typed(s) && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
+        })
         .or_else(|| {
             steps.iter().rfind(|s| {
                 !matches!(s.effect, StepEffect::Check { .. })
@@ -2712,8 +2763,41 @@ steps:
         assert_eq!(step_produced_table(&alter_step), None);
         assert_eq!(step_display_table(&alter_step).as_deref(), Some("orders"));
         assert_eq!(
-            find_step_for_label(&proto.steps, "orders_v2").map(|s| s.name.as_str()),
+            find_step_for_label(&proto.steps, "orders_v2", |_| false).map(|s| s.name.as_str()),
             Some("orders_ddl_rename")
+        );
+        // When a later `manage-ddl` step replaces an earlier step's table name,
+        // `find_step_for_label` returns the replacing DDL step once recorded
+        // (`!is_typed`), while pre-save (`is_typed == true`) does not shadow
+        // the earlier step's distinct spine node.
+        let replacing_view = parse_generated(
+            "table_ddl_create_view",
+            "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"create_view\",\"source\":\"orders_v2\",\"target\":\"orders_filtered\"}}\nCREATE OR REPLACE VIEW \"orders_filtered\" AS SELECT * FROM \"orders_v2\";\n",
+        )
+        .expect("replacing view parses");
+        let mut with_replacement = proto.steps.clone();
+        with_replacement.push(replacing_view);
+        assert_eq!(
+            find_step_for_label(&with_replacement, "orders_filtered", |_| false)
+                .map(|s| s.name.as_str()),
+            Some("table_ddl_create_view"),
+            "recorded replacing DDL step wins for its produced table label"
+        );
+        assert_eq!(
+            find_step_for_label(&with_replacement, "orders_filtered", |s| {
+                s.name == "table_ddl_create_view"
+            })
+            .map(|s| s.name.as_str()),
+            Some("orders_filtered"),
+            "unsaved typed replacing DDL step does not shadow the earlier step node"
+        );
+        assert_eq!(
+            find_step_for_label(&with_replacement, "table_ddl_create_view", |s| {
+                s.name == "table_ddl_create_view"
+            })
+            .map(|s| s.name.as_str()),
+            Some("table_ddl_create_view"),
+            "unsaved typed replacing DDL step still matches its own step name"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
