@@ -1153,19 +1153,20 @@ impl ProtocolModel {
             if row.kind == AssetKind::File {
                 asset_row.shown = file_row_shown(&row.label);
             }
-            asset_row.output = match typed {
-                Some(typed_rows) => typed_rows.map(rows_output),
-                None => self
-                    .assets
-                    .get(&row.id)
-                    .and_then(|meta| meta.row_count)
-                    .map(rows_output),
-            };
             if row.kind == AssetKind::Report {
                 asset_row.output = Some(kind_label(AssetKind::Report).to_string());
                 if let Some(issue) = node.and_then(|n| n.issue.as_ref()) {
                     asset_row.marks.push(issue.clone());
                 }
+            } else {
+                asset_row.output = match typed {
+                    Some(typed_rows) => typed_rows.map(rows_output),
+                    None => self
+                        .assets
+                        .get(&row.id)
+                        .and_then(|meta| meta.row_count)
+                        .map(rows_output),
+                };
             }
             if row.kind == AssetKind::Family {
                 asset_row.fold = Some(SpineFold {

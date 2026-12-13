@@ -21,24 +21,33 @@ pub fn report_node_id(proto: &str, stem: &str) -> AssetId {
 /// Discover the Protocol's bound report in `dir` and attach its node and
 /// upstream dependency edges to `graph`.
 ///
-/// When [`arc::spec::report_path`] returns `Ok(None)` (or fails to resolve a
-/// manifest report), `graph` is left untouched. When it returns `Ok(Some(rel))`,
-/// reads and parses the report via [`arc::spec::parse_report`], labels the node
-/// from the frontmatter `title` falling back to the filename stem, and adds
+/// When [`arc::spec::report_path`] returns `Ok(None)` (or no valid manifest
+/// loads), `graph` is left untouched. When `report_path` returns an error for a
+/// folder whose manifest loads via [`arc::spec::Manifest::load`] (for example,
+/// a missing or unreadable configured `report:` target), a degraded
+/// [`AssetKind::Report`] node is attached with `issue` populated. When a report
+/// file is read and parsed via [`arc::spec::parse_report`], the node takes the
+/// frontmatter `title` falling back to the filename stem, and receives
 /// deduplicated incoming edges from matching existing nodes returned by
-/// [`arc::spec::report_dependencies`]. If reading or parsing the report file
-/// fails, the Report node is still attached with the filename stem and an issue
-/// reason so the Protocol still opens.
+/// [`arc::spec::report_dependencies`] (degrading with `issue` populated if
+/// reading or parsing fails).
 pub fn attach_report_node(graph: &mut AssetGraph, dir: &Path, proto: &str) {
-    let Ok(Some(rel)) = arc::spec::report_path(dir) else {
-        return;
+    let rel = match arc::spec::report_path(dir) {
+        Ok(Some(rel)) => rel,
+        Ok(None) => return,
+        Err(err) => {
+            let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+                return;
+            };
+            let stem = manifest
+                .report
+                .as_deref()
+                .map_or("report", |p| report_stem(Path::new(p)));
+            insert_report_node(graph, proto, stem, stem.to_string(), Some(err.to_string()));
+            return;
+        }
     };
-    let stem = rel
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("report");
-    let id = report_node_id(proto, stem);
+    let stem = report_stem(&rel);
 
     let full_path = dir.join(&rel);
     let parsed = match std::fs::read_to_string(&full_path) {
@@ -61,14 +70,7 @@ pub fn attach_report_node(graph: &mut AssetGraph, dir: &Path, proto: &str) {
     };
     let issue = parsed.as_ref().err().cloned();
 
-    graph.nodes.entry(id.clone()).or_insert_with(|| AssetNode {
-        id: id.clone(),
-        kind: AssetKind::Report,
-        label,
-        step: None,
-        family_count: None,
-        issue,
-    });
+    let id = insert_report_node(graph, proto, stem, label, issue);
 
     let Ok(report) = parsed else {
         return;
@@ -116,14 +118,40 @@ pub fn attach_report_node(graph: &mut AssetGraph, dir: &Path, proto: &str) {
     }
 }
 
+fn report_stem(path: &Path) -> &str {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("report")
+}
+
+fn insert_report_node(
+    graph: &mut AssetGraph,
+    proto: &str,
+    stem: &str,
+    label: String,
+    issue: Option<String>,
+) -> AssetId {
+    let id = report_node_id(proto, stem);
+    graph.nodes.entry(id.clone()).or_insert_with(|| AssetNode {
+        id: id.clone(),
+        kind: AssetKind::Report,
+        label,
+        step: None,
+        family_count: None,
+        issue,
+    });
+    id
+}
+
 fn matching_tables(graph: &AssetGraph, proto: &str, table: &str) -> Vec<AssetId> {
-    let expected_asset = format!("asset.{proto}.{}", table.to_lowercase());
+    let expected_asset = format!("asset.{proto}.{table}");
     let mut out = Vec::new();
     for node in graph.nodes.values() {
-        if !node.kind.is_tabular() || node.id.contains("#cte:") {
+        if !node.kind.is_tabular() || node.id.starts_with("cte.") {
             continue;
         }
-        if node.id.to_lowercase() == expected_asset || node.label.eq_ignore_ascii_case(table) {
+        if node.id.eq_ignore_ascii_case(&expected_asset) || node.label.eq_ignore_ascii_case(table) {
             out.push(node.id.clone());
         }
     }
@@ -157,15 +185,9 @@ fn matching_charts(graph: &AssetGraph, proto: &str, chart_ref: &str) -> Vec<Asse
                 node.id.eq_ignore_ascii_case(&chart_id)
                     || (node.kind == AssetKind::Chart && node.label.eq_ignore_ascii_case(stem))
             }
-            Some("dashboards") => {
+            Some("dashboards") | Some("panels") => {
                 node.id.eq_ignore_ascii_case(&dash_id)
                     || (node.kind == AssetKind::Dashboard && node.label.eq_ignore_ascii_case(stem))
-            }
-            Some("panels") => {
-                node.id.eq_ignore_ascii_case(&chart_id)
-                    || node.id.eq_ignore_ascii_case(&dash_id)
-                    || (matches!(node.kind, AssetKind::Chart | AssetKind::Dashboard)
-                        && node.label.eq_ignore_ascii_case(stem))
             }
             _ => {
                 node.id.eq_ignore_ascii_case(&chart_id)
@@ -184,23 +206,16 @@ fn matching_charts(graph: &AssetGraph, proto: &str, chart_ref: &str) -> Vec<Asse
 }
 
 fn matching_step_nodes(graph: &AssetGraph, proto: &str, step: &str) -> Vec<AssetId> {
-    let asset_id = format!("asset.{proto}.{step}");
     let measure_id = format!("measure.{proto}.{step}");
     let check_id = format!("check.{proto}.{step}");
-    let stmt_id = format!("stmt.{proto}.{step}");
-    let file_id = format!("file.{proto}.{step}");
     let mut out = Vec::new();
     for node in graph.nodes.values() {
         if node.kind == AssetKind::Report {
             continue;
         }
         if node.step.as_deref() == Some(step)
-            || node.id.eq_ignore_ascii_case(&asset_id)
             || node.id.eq_ignore_ascii_case(&measure_id)
             || node.id.eq_ignore_ascii_case(&check_id)
-            || node.id.eq_ignore_ascii_case(&stmt_id)
-            || node.id.eq_ignore_ascii_case(&file_id)
-            || node.label.eq_ignore_ascii_case(step)
         {
             out.push(node.id.clone());
         }
@@ -471,6 +486,170 @@ All order totals remained positive throughout the period.
         assert!(
             broken.issue.is_some(),
             "parse error must populate node.issue for badge rendering"
+        );
+    }
+
+    #[test]
+    fn explicit_missing_report_attaches_degraded_report_node() {
+        let tmp = TempDir::new("missing");
+        let dir = tmp.path();
+        write_file(
+            &dir.join("arcform.yaml"),
+            "name: demo\nreport: reports/missing.md\nsteps: []\n",
+        );
+
+        let mut g = base_graph();
+        attach_report_node(&mut g, dir, PROTO);
+        let missing_id = report_node_id(PROTO, "missing");
+        let node = g
+            .nodes
+            .get(&missing_id)
+            .expect("explicit missing report still attaches degraded node");
+        assert_eq!(node.kind, AssetKind::Report);
+        assert_eq!(node.label, "missing");
+        assert!(
+            node.issue.is_some(),
+            "missing configured report must populate node.issue"
+        );
+
+        let before = g.clone();
+        attach_report_node(&mut g, dir, PROTO);
+        assert_eq!(g, before);
+    }
+
+    #[test]
+    fn cte_node_with_table_name_is_not_linked_to_report() {
+        let tmp = TempDir::new("cte");
+        let dir = tmp.path();
+        write_file(&dir.join("arcform.yaml"), "name: demo\nsteps: []\n");
+        write_file(
+            &dir.join("report.md"),
+            "Top order value: {{ tables.orders[0].total }}.\n",
+        );
+
+        let mut g = base_graph();
+        let cte_id = crate::cte::cte_id(PROTO, "summary", "orders");
+        g.nodes.insert(
+            cte_id.clone(),
+            AssetNode {
+                id: cte_id.clone(),
+                kind: AssetKind::Internal,
+                label: "orders".to_string(),
+                step: Some("summary".to_string()),
+                family_count: None,
+                issue: None,
+            },
+        );
+
+        attach_report_node(&mut g, dir, PROTO);
+        let report_id = report_node_id(PROTO, "report");
+        let incoming: BTreeSet<String> = g
+            .edges
+            .iter()
+            .filter(|e| e.to == report_id)
+            .map(|e| e.from.clone())
+            .collect();
+        assert_eq!(
+            incoming,
+            BTreeSet::from([format!("asset.{PROTO}.orders")]),
+            "CTE node sharing table name must not link to report"
+        );
+        assert!(!incoming.contains(&cte_id));
+    }
+
+    #[test]
+    fn unrelated_nodes_sharing_step_label_are_not_linked_by_measure_or_check() {
+        let tmp = TempDir::new("labels");
+        let dir = tmp.path();
+        write_file(&dir.join("arcform.yaml"), "name: demo\nsteps: []\n");
+        write_file(
+            &dir.join("report.md"),
+            "\
+KPI total: {{ measures.kpis.net_rev }}.
+
+<!-- guard: no_negative -->
+All values are positive.
+<!-- /guard -->
+",
+        );
+
+        let mut g = base_graph();
+        let chart_collision = chart_node_id(PROTO, "kpis");
+        g.nodes.insert(
+            chart_collision.clone(),
+            AssetNode {
+                id: chart_collision.clone(),
+                kind: AssetKind::Chart,
+                label: "kpis".to_string(),
+                step: None,
+                family_count: None,
+                issue: None,
+            },
+        );
+        let file_collision = format!("file.{PROTO}.kpis");
+        g.nodes.insert(
+            file_collision.clone(),
+            AssetNode {
+                id: file_collision,
+                kind: AssetKind::File,
+                label: "kpis".to_string(),
+                step: None,
+                family_count: None,
+                issue: None,
+            },
+        );
+        let table_collision = format!("asset.{PROTO}.no_negative");
+        g.nodes.insert(
+            table_collision,
+            AssetNode {
+                id: format!("asset.{PROTO}.no_negative"),
+                kind: AssetKind::Table,
+                label: "no_negative".to_string(),
+                step: Some("unrelated_step".to_string()),
+                family_count: None,
+                issue: None,
+            },
+        );
+
+        attach_report_node(&mut g, dir, PROTO);
+        let report_id = report_node_id(PROTO, "report");
+        let incoming: BTreeSet<String> = g
+            .edges
+            .iter()
+            .filter(|e| e.to == report_id)
+            .map(|e| e.from.clone())
+            .collect();
+        let expected: BTreeSet<String> = [
+            format!("stmt.{PROTO}.kpis#effect"),
+            format!("stmt.{PROTO}.no_negative#0"),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            incoming, expected,
+            "measure/check edges must not link unrelated nodes with matching labels"
+        );
+    }
+
+    #[test]
+    fn missing_panel_ref_does_not_link_same_named_chart() {
+        let tmp = TempDir::new("panel");
+        let dir = tmp.path();
+        write_file(&dir.join("arcform.yaml"), "name: demo\nsteps: []\n");
+        write_file(&dir.join("report.md"), "![Legacy](panels/rev_bar.yaml)\n");
+
+        let mut g = base_graph();
+        attach_report_node(&mut g, dir, PROTO);
+        let report_id = report_node_id(PROTO, "report");
+        let incoming: Vec<String> = g
+            .edges
+            .iter()
+            .filter(|e| e.to == report_id)
+            .map(|e| e.from.clone())
+            .collect();
+        assert!(
+            incoming.is_empty(),
+            "missing panels/rev_bar.yaml must not link charts/rev_bar.yaml, got {incoming:?}"
         );
     }
 }
