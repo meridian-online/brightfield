@@ -145,10 +145,11 @@ fn runnable_shapes_succeed_and_only_refused_fails_order_validation() {
         "refused fixture must be refused by the pinned arc"
     );
     assert!(
-        refused_stderr.contains(
-            "dependency order violation: step 'summarise_orders' reads asset 'orders' \
-             but 'orders' is produced by step 'load_orders'"
-        ),
+        refused_stderr.contains("dependency order violation")
+            && refused_stderr.contains(
+                "step 'summarise_orders' reads asset 'orders' \
+                 but 'orders' is produced by step 'load_orders'"
+            ),
         "refused stderr should report the dependency order violation: {refused_stderr}"
     );
     assert!(

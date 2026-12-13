@@ -287,9 +287,13 @@ steps:
 #[test]
 fn a_protocol_with_a_spaced_unicode_name_round_trips() {
     let root = scratch();
-    let name = "Ventes été 2026";
-    let src = root.join("work/unicode/source");
-    make_runnable_protocol(&src, name);
+    let folder_name = "Ventes été 2026";
+    // arc enforces `[a-z][a-z0-9_]*` on `arcform.yaml`'s `name:`, so Brightfield
+    // keeps the spaced Unicode display name on the folder and writes its
+    // normalised form in the manifest.
+    let manifest_name = "ventes__t__2026";
+    let src = root.join("work/unicode").join(folder_name);
+    make_runnable_protocol(&src, manifest_name);
     run_protocol(&src);
 
     let out = root.join("work/unicode/Ventes été 2026.zip");
@@ -299,13 +303,13 @@ fn a_protocol_with_a_spaced_unicode_name_round_trips() {
     let unpacked = protocol_archive::unpack(&out, &protocols).expect("opener unpacks Unicode zip");
     assert_eq!(
         unpacked.file_name().and_then(|n| n.to_str()),
-        Some(name),
+        Some(folder_name),
         "unpacked folder keeps the exact spaced Unicode name"
     );
 
     let viewport = brightfield_shell::panel_tiles::viewport(egui::vec2(480.0, 320.0));
     let panels = load_shipped(&unpacked, viewport).expect("Unicode Protocol draws before Trust");
-    assert_eq!(panels.name, name);
+    assert_eq!(panels.name, manifest_name);
     assert!(panels.tiles.iter().all(|t| t.outcome.is_ok()));
 }
 
