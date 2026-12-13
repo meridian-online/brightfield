@@ -20,7 +20,7 @@ brightfield path/to/protocol/arcform.yaml
 The same binary exports a Protocol with no window, for an agent or a script. Each command needs the Protocol to have run, prints the path it wrote, and exits non-zero naming the problem when it cannot:
 
 ```sh
-# The Protocol's report.md as a PDF, each panel the report lists drawn in place
+# The Protocol's bound report (report.md or manifest report:) as a PDF, with inline values, tables, charts and provenance
 brightfield export-pdf path/to/protocol
 
 # One panel as a PNG, drawn as the window draws it
@@ -30,7 +30,7 @@ brightfield export-png path/to/protocol <panel>
 brightfield export-data path/to/protocol <panel> --format parquet
 ```
 
-`brightfield --help` lists their options. `--out` names the file to write; for `export-data`, a path that is a folder, or ends in `/`, is a folder to write one file per table into. `export-png` and `export-pdf` print what a panel's load has to say (an option nothing draws, colours that repeat, a mark that drew nothing) on stderr, one line per note naming the panel file, and still write their file. None of them needs the network; the PDF and PNG exports draw on the machine's GPU.
+`brightfield --help` lists their options. `--out` names the file to write; for `export-data`, a path that is a folder, or ends in `/`, is a folder to write one file per table into. `export-png` and `export-pdf` print what a chart or panel's load has to say (an option nothing draws, colours that repeat, a mark that drew nothing) on stderr, one line per note naming the file, and still write their file; `export-pdf` also exits non-zero when a guarded `check:` premise fails or did not run unless `--allow-failed-guards` is passed. None of them needs the network; the PDF and PNG exports draw on the machine's GPU.
 
 To build from source instead, Brightfield needs a recent Rust toolchain (1.95+, matching the CI pin). From a clone of the repo, render the self-contained example spec:
 
@@ -130,11 +130,11 @@ Brightfield never holds that database open, since DuckDB refuses a writer while 
 
 Opened from the window (the front door, Recents, `⌘O`, Finder or a drop), a Protocol an agent wrote is one Brightfield did not make, so it opens restricted until the explorer trusts it or a folder above it, as [Open in Brightfield, and trust](#open-in-brightfield-and-trust) sets out. Named on the command line, as above, it opens unrestricted: that is the developer's and the agent's way in.
 
-The headless exports read the same snapshot. `export-png` draws one panel as the window draws it, legend included. `export-data` copies the tables the panel reads out of the snapshot as CSV or Parquet. `export-pdf` reads the Protocol's `report.md`, draws each panel its `## Charts` section lists, and hands the Markdown and the pictures to the `brightfield-report` crate. When a table a chart reads has changed since the run the report describes, judged by the content hashes arc records for each table, the PDF says so above the charts.
+The headless exports read the same snapshot. `export-png` draws one panel as the window draws it, legend included. `export-data` copies the tables the panel reads out of the snapshot as CSV or Parquet. `export-pdf` discovers the Protocol's bound report (`report:` in `arcform.yaml`, or `report.md` when omitted), resolves inline `{{ ... }}` value bindings, inline `{{ table(...) }}` tables, inline `charts/` / `dashboards/` / `panels/` embeds, and `<!-- guard: ... -->` premise checks via `arc::spec::resolve_report`, renders each referenced chart on the GPU, and hands the resolved segments, chart images and run provenance to `brightfield-report`. It exits non-zero when the latest run failed, when steps changed after the latest run, when a binding fails to resolve, or when any guarded premise check failed or did not run unless `--allow-failed-guards` is passed (which writes a PDF flagged with a page-1 warning notice and inline **Premise failed** callouts).
 
 In the window, `⌘⇧C` copies the chart under the pointer to the clipboard as a picture and `⌘⇧E` saves it as a PNG; both are in the Space palette as `copy-chart-picture` and `export-chart-picture`. With the pointer over no chart they take the one the keyboard's pan and zoom act on. The picture is drawn as `export-png` draws a panel, at twice the window's size, and cut to the chart and its legend, so the hover readout and the focus ring are not in it. The save dialog opens in the Protocol's `exports/` folder, where `export-png` writes, or beside a chart spec opened on its own. Both export PNG only: the window draws with Vello, which rasterises, so an SVG would need a second renderer.
 
-**`brightfield-report`** typesets that Markdown to PDF through Typst, offline, with the fonts bundled with the design system: A4 portrait, numbered pages, tables with numbers kept whole, and each listed chart drawn in its item's place under its title and never split across pages. It knows Markdown, Typst and PNG bytes and nothing of panels, databases or the GPU; the shell renders the charts and passes the pictures in.
+**`brightfield-report`** typesets that resolved bound report to PDF through Typst, offline, with the fonts bundled with the design system: A4 portrait (switching top-level wide tables of 10 columns or more to landscape), numbered pages, tables with numbers kept whole, failed-guard callout boxes, a fresh *How this was derived* and *Run* provenance appendix, and each embedded chart drawn in place and never split across pages. It knows resolved Markdown segments, Typst and PNG bytes and nothing of panels, databases or the GPU; the shell resolves the report, renders the charts and passes the inputs in.
 
 ### The front door's starts
 

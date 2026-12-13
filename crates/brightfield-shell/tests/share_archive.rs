@@ -273,6 +273,7 @@ steps:
         "quarterly/arcform-log.txt",
         "quarterly/data/measures.csv",
         &format!("quarterly/{RESULTS_DIR}/measures.parquet"),
+        &format!("quarterly/{RESULTS_DIR}/run-summary.json"),
     ]
     .into_iter()
     .map(ToString::to_string)
@@ -654,4 +655,251 @@ steps:
         "expected confined refusal naming the view: {err}"
     );
     assert!(!out.exists(), "refused archive writes nothing at out");
+}
+
+#[test]
+fn share_archive_packs_configured_report_report_tables_and_run_summary() {
+    let root = scratch();
+    let src = root.join("work/bound_report_archive/brief_proto");
+    write_file(&src.join("data/orders.csv"), measures_csv());
+    write_file(
+        &src.join("models/01_orders.sql"),
+        b"CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('data/orders.csv');\n",
+    );
+    // Table referenced ONLY by the report (not by any chart, dashboard, or panel).
+    write_file(
+        &src.join("models/02_report_summary.sql"),
+        b"CREATE OR REPLACE TABLE report_summary AS SELECT count(*)::BIGINT AS row_count, 'East' AS top_region FROM orders;\n",
+    );
+    // Table referenced by nothing at all — must NOT be exported to `.results/`.
+    write_file(
+        &src.join("models/03_unused.sql"),
+        b"CREATE OR REPLACE TABLE internal_scratch AS SELECT 1 AS n;\n",
+    );
+    write_file(
+        &src.join("measures/kpis.sql"),
+        b"SELECT sum(amount)::DOUBLE AS total_amount FROM orders;\n",
+    );
+    write_file(
+        &src.join("checks/positive_amounts.sql"),
+        b"SELECT region, amount FROM orders WHERE amount < 0;\n",
+    );
+    write_file(
+        &src.join("charts/orders_bar.yaml"),
+        b"\
+title: Orders by region
+plot:
+  - mark: barY
+    data: { from: orders }
+    x: region
+    y: amount
+",
+    );
+    write_file(
+        &src.join("dashboards/overview.yaml"),
+        b"\
+title: Overview Dashboard
+hconcat:
+  - chart: orders_bar
+",
+    );
+    write_file(
+        &src.join("reports/brief.md"),
+        b"\
+---
+title: Executive Brief
+---
+
+Total revenue: {{ measures.kpis.total_amount | .1f }} (top region: {{ tables.report_summary[0].top_region }}).
+
+{{ table(\"report_summary\") }}
+
+<!-- guard: positive_amounts -->
+All order amounts were non-negative.
+<!-- /guard -->
+
+![Orders chart](charts/orders_bar.yaml)
+
+![](dashboards/overview.yaml)
+",
+    );
+    write_file(
+        &src.join(MANIFEST_FILENAME),
+        b"\
+name: brief_proto
+engine: duckdb
+report: reports/brief.md
+steps:
+  - name: orders
+    sql: models/01_orders.sql
+  - name: report_summary
+    sql: models/02_report_summary.sql
+  - name: internal_scratch
+    sql: models/03_unused.sql
+  - name: kpis
+    measure: measures/kpis.sql
+  - name: positive_amounts
+    check: checks/positive_amounts.sql
+    severity: warn
+    risk: Negative order amount
+",
+    );
+    run_protocol(&src);
+
+    let out = root.join("work/bound_report_archive/out/brief_proto.zip");
+    write_archive(&src, &out).expect("write_archive succeeds for bound-report Protocol");
+
+    let (entries, any_symlink) = zip_entry_names(&out);
+    assert!(!any_symlink, "archive must hold no symlink entries");
+    for required in [
+        "brief_proto/arcform.yaml",
+        "brief_proto/reports/brief.md",
+        "brief_proto/charts/orders_bar.yaml",
+        "brief_proto/dashboards/overview.yaml",
+        "brief_proto/measures/kpis.sql",
+        "brief_proto/checks/positive_amounts.sql",
+        &format!("brief_proto/{RESULTS_DIR}/orders.parquet"),
+        &format!("brief_proto/{RESULTS_DIR}/report_summary.parquet"),
+        &format!("brief_proto/{RESULTS_DIR}/run-summary.json"),
+    ] {
+        assert!(
+            entries.contains(required),
+            "expected {required} in archive entries: {entries:?}"
+        );
+    }
+    assert!(
+        !entries.contains("brief_proto/report.md"),
+        "custom report: path must not fabricate report.md"
+    );
+    assert!(
+        !entries.contains(&format!(
+            "brief_proto/{RESULTS_DIR}/internal_scratch.parquet"
+        )),
+        "unreferenced table must not be exported into .results/: {entries:?}"
+    );
+
+    let file = std::fs::File::open(&out).expect("open zip");
+    let mut archive = zip::ZipArchive::new(file).expect("read zip");
+    let mut summary_json = String::new();
+    {
+        use std::io::Read as _;
+        archive
+            .by_name(&format!("brief_proto/{RESULTS_DIR}/run-summary.json"))
+            .expect("run-summary.json entry present")
+            .read_to_string(&mut summary_json)
+            .expect("read run-summary.json");
+    }
+
+    let summary: arc::spec::RunSummary =
+        serde_json::from_str(&summary_json).expect("run-summary.json parses as RunSummary");
+    assert_eq!(summary.outcome, "success");
+    assert!(summary.measures.contains_key("kpis.total_amount"));
+    assert!(summary.checks.contains_key("positive_amounts"));
+
+    let mut forbidden_fragments: Vec<String> = vec![
+        src.to_string_lossy().into_owned(),
+        root.to_string_lossy().into_owned(),
+        std::env::temp_dir().to_string_lossy().into_owned(),
+    ];
+    if let Ok(canon) = src.canonicalize() {
+        forbidden_fragments.push(canon.to_string_lossy().into_owned());
+    }
+    for var in [
+        "HOME",
+        "USERPROFILE",
+        "TMPDIR",
+        "ARCFORM_DB_DIR",
+        "ARCFORM_HISTORY_DIR",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            if !val.trim().is_empty() {
+                forbidden_fragments.push(val);
+            }
+        }
+    }
+    for frag in forbidden_fragments {
+        let trimmed = frag.trim_end_matches(['/', '\\']);
+        if trimmed.len() > 1 {
+            assert!(
+                !summary_json.contains(trimmed),
+                "run-summary.json must not contain host path {trimmed:?}:\n{summary_json}"
+            );
+        }
+    }
+
+    let share_plan = brightfield_shell::share_protocol::plan(&src).expect("plan succeeds");
+    assert!(
+        share_plan.results_bytes > 0,
+        "plan.results_bytes must reflect report tables and run summary"
+    );
+
+    // Unpacking and re-sharing before running locally preserves `.results/` tables,
+    // `.results/run-summary.json`, `reports/brief.md`, `charts/`, and `dashboards/`.
+    let unpacked = protocol_archive::unpack(&out, &root.join("work/bound_report_archive/unpacked"))
+        .expect("unpacks bound report zip");
+    let reshared = root.join("work/bound_report_archive/out/reshared.zip");
+    write_archive(&unpacked, &reshared).expect("re-share before run succeeds");
+    let (re_entries, re_symlink) = zip_entry_names(&reshared);
+    assert!(!re_symlink);
+    assert_eq!(re_entries, entries);
+
+    // A measure-only bound report (no charts, no panels, no table bindings) still receives
+    // `.results/run-summary.json` and prepares cleanly before Trust.
+    let measure_only = root.join("work/bound_report_archive/measure_only");
+    write_file(&measure_only.join("data/orders.csv"), measures_csv());
+    write_file(
+        &measure_only.join("models/01_orders.sql"),
+        b"CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('data/orders.csv');\n",
+    );
+    write_file(
+        &measure_only.join("measures/kpis.sql"),
+        b"SELECT sum(amount)::DOUBLE AS total_amount FROM orders;\n",
+    );
+    write_file(
+        &measure_only.join("reports/kpi.md"),
+        b"Total amount: {{ measures.kpis.total_amount | .2f }}.\n",
+    );
+    write_file(
+        &measure_only.join(MANIFEST_FILENAME),
+        b"\
+name: measure_only
+engine: duckdb
+report: reports/kpi.md
+steps:
+  - name: orders
+    sql: models/01_orders.sql
+  - name: kpis
+    measure: measures/kpis.sql
+",
+    );
+    run_protocol(&measure_only);
+    let measure_zip = root.join("work/bound_report_archive/out/measure_only.zip");
+    write_archive(&measure_only, &measure_zip).expect("measure-only archive succeeds");
+    let unpacked_measure = protocol_archive::unpack(
+        &measure_zip,
+        &root.join("work/bound_report_archive/unpacked_measure"),
+    )
+    .expect("measure-only archive unpacks");
+    let prepared_measure = brightfield_shell::export::prepare_report(&unpacked_measure, true)
+        .expect("confined measure-only report prepares cleanly with zero charts");
+    assert!(prepared_measure.input_owned.charts.is_empty());
+    assert!(prepared_measure.input_owned.provenance.is_some());
+
+    // Configured missing `report:` target is refused without writing an archive.
+    let missing_report = root.join("work/bound_report_archive/missing_report");
+    write_file(&missing_report.join("data/orders.csv"), measures_csv());
+    write_file(
+        &missing_report.join("models/01_orders.sql"),
+        b"CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('data/orders.csv');\n",
+    );
+    write_file(
+        &missing_report.join(MANIFEST_FILENAME),
+        b"name: missing_report\nengine: duckdb\nreport: reports/missing.md\nsteps:\n  - name: orders\n    sql: models/01_orders.sql\n",
+    );
+    let missing_zip = root.join("work/bound_report_archive/out/missing_report.zip");
+    assert!(
+        write_archive(&missing_report, &missing_zip).is_err(),
+        "missing configured report must refuse archive"
+    );
+    assert!(!missing_zip.exists());
 }

@@ -50,7 +50,12 @@ fn protocol_run_state_on_disk(dir: &Path) -> RunState {
         return RunState::NeverRun;
     };
     for step in &manifest.steps {
-        let Some(sql_path) = step.sql.as_deref() else {
+        let Some(sql_path) = step
+            .sql
+            .as_deref()
+            .or(step.check.as_deref())
+            .or(step.measure.as_deref())
+        else {
             continue;
         };
         let Ok(disk_text) = std::fs::read_to_string(dir.join(sql_path)) else {

@@ -13,6 +13,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use arc::spec::{
@@ -1337,6 +1338,20 @@ pub fn write_prepared_report_pdf(
     out: &Path,
     allow_failed_guards: bool,
 ) -> Result<(), Vec<String>> {
+    write_prepared_report_pdf_cancellable(report, out, allow_failed_guards, None)
+}
+
+/// [`write_prepared_report_pdf`], aborting without touching `out` if `cancelled`
+/// becomes `true` before or during Typst compilation.
+pub(crate) fn write_prepared_report_pdf_cancellable(
+    report: &mut PreparedReport,
+    out: &Path,
+    allow_failed_guards: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), Vec<String>> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(vec!["Export was cancelled.".to_string()]);
+    }
     if !allow_failed_guards && !report.failed_guards.is_empty() {
         return Err(failed_guard_errors(&report.failed_guards));
     }
@@ -1345,6 +1360,17 @@ pub fn write_prepared_report_pdf(
     }
     let pdf = compile_pdf(&report.input())
         .map_err(|e| e.lines().map(str::to_string).collect::<Vec<_>>())?;
+    write_compiled_pdf_if_not_cancelled(out, &pdf, cancelled)
+}
+
+fn write_compiled_pdf_if_not_cancelled(
+    out: &Path,
+    pdf: &[u8],
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), Vec<String>> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(vec!["Export was cancelled.".to_string()]);
+    }
     make_parent(out)?;
     std::fs::write(out, pdf).map_err(|e| write_problem(out, &e))?;
     Ok(())
@@ -1582,5 +1608,23 @@ mod tests {
             "{missing:?}"
         );
         assert!(missing[0].contains("no adapter"), "{missing:?}");
+    }
+
+    #[test]
+    fn write_compiled_pdf_if_not_cancelled_writes_nothing_when_cancelled() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let out = dir.path().join("nested/cancelled.pdf");
+        let cancelled = AtomicBool::new(true);
+        let err = write_compiled_pdf_if_not_cancelled(&out, b"%PDF-1.4\n", Some(&cancelled))
+            .expect_err("cancelled export must not write file");
+        assert_eq!(err, vec!["Export was cancelled.".to_string()]);
+        assert!(
+            !out.exists(),
+            "cancelled export must not write file to disk"
+        );
+        assert!(
+            !dir.path().join("nested").exists(),
+            "cancelled export must not create parent directory"
+        );
     }
 }

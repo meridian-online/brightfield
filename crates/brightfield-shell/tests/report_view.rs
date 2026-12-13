@@ -1199,3 +1199,221 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
         .expect("confined report.pdf must export without reading poisoned .duckdb");
     assert!(confined_pdf.starts_with(b"%PDF"));
 }
+
+#[test]
+fn opening_shared_zip_before_trust_previews_bound_report_without_duckdb() {
+    agent_protocol::arc_stores();
+    let tmp = tempfile::Builder::new()
+        .prefix("bf-share-preview-report-")
+        .tempdir()
+        .expect("tempdir");
+    let src = tmp.path().join("src/shared_brief");
+    std::fs::create_dir_all(src.join("data")).expect("data dir");
+    std::fs::create_dir_all(src.join("models")).expect("models dir");
+    std::fs::create_dir_all(src.join("measures")).expect("measures dir");
+    std::fs::create_dir_all(src.join("checks")).expect("checks dir");
+    std::fs::create_dir_all(src.join("charts")).expect("charts dir");
+    std::fs::create_dir_all(src.join("dashboards")).expect("dashboards dir");
+    std::fs::create_dir_all(src.join("reports")).expect("reports dir");
+
+    std::fs::write(
+        src.join("data/orders.csv"),
+        "region,amount\nNorth,120.5\nSouth,-10.0\n",
+    )
+    .expect("csv");
+    std::fs::write(
+        src.join("models/01_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('data/orders.csv');\n",
+    )
+    .expect("orders sql");
+    std::fs::write(
+        src.join("models/02_report_summary.sql"),
+        "CREATE OR REPLACE TABLE report_summary AS SELECT 'North' AS top_region, 2::BIGINT AS order_count FROM orders;\n",
+    )
+    .expect("summary sql");
+    std::fs::write(
+        src.join("measures/kpis.sql"),
+        "SELECT sum(amount)::DOUBLE AS total_amount FROM orders;\n",
+    )
+    .expect("measure sql");
+    std::fs::write(
+        src.join("checks/positive_amounts.sql"),
+        "SELECT region, amount FROM orders WHERE amount < 0;\n",
+    )
+    .expect("check sql");
+    std::fs::write(
+        src.join("charts/orders_bar.yaml"),
+        "\
+title: Orders by region
+plot:
+  - mark: barY
+    data: { from: orders }
+    x: region
+    y: amount
+",
+    )
+    .expect("chart");
+    std::fs::write(
+        src.join("dashboards/overview.yaml"),
+        "\
+title: Overview Dashboard
+hconcat:
+  - chart: orders_bar
+",
+    )
+    .expect("dashboard");
+    std::fs::write(
+        src.join("reports/brief.md"),
+        "\
+---
+title: Shared Sales Brief
+subtitle: Pre-Trust Check
+---
+
+Total across regions: {{ measures.kpis.total_amount | .1f }} with leader {{ tables.report_summary[0].top_region }}.
+
+{{ table(\"report_summary\") }}
+
+<!-- guard: positive_amounts -->
+All order amounts were positive.
+<!-- /guard -->
+
+![Orders chart](charts/orders_bar.yaml)
+
+![](dashboards/overview.yaml)
+",
+    )
+    .expect("report");
+    std::fs::write(
+        src.join("arcform.yaml"),
+        "\
+name: shared_brief
+engine: duckdb
+report: reports/brief.md
+steps:
+  - name: orders
+    sql: models/01_orders.sql
+  - name: report_summary
+    sql: models/02_report_summary.sql
+  - name: kpis
+    measure: measures/kpis.sql
+  - name: positive_amounts
+    check: checks/positive_amounts.sql
+    severity: warn
+    risk: Negative order total recorded
+",
+    )
+    .expect("manifest");
+
+    run_protocol(&src);
+
+    let zip_path = tmp.path().join("shared_brief.zip");
+    brightfield_shell::share_protocol::write_archive(&src, &zip_path)
+        .expect("write_archive succeeds");
+
+    let unpacked_root = tmp.path().join("unpacked_protocols");
+    let extracted = brightfield_shell::protocol_archive::unpack(&zip_path, &unpacked_root)
+        .expect("archive unpacks cleanly");
+
+    // Confirm no `.duckdb` file exists in the extracted Protocol or arc's DB store for it, and
+    // zero local runs exist before or after preview.
+    assert!(
+        arc::spec::protocol_db_path(&extracted).is_ok_and(|p| !p.exists()),
+        "extracted archive must have no .duckdb database"
+    );
+    let runs_dir = run::runs_dir(&extracted);
+    assert_eq!(
+        std::fs::read_dir(&runs_dir).map_or(0, Iterator::count),
+        0,
+        "extracted archive must have no local run records"
+    );
+
+    // 1. Confined `prepare_report` resolves values, inline charts, guard status, and provenance
+    //    without touching DuckDB or running SQL.
+    let mut prepared = brightfield_shell::export::prepare_report(&extracted, true)
+        .expect("confined prepare_report succeeds over shared archive");
+    assert_eq!(prepared.failed_guards.len(), 1);
+    assert_eq!(prepared.failed_guards[0].name, "positive_amounts");
+    assert_eq!(prepared.failed_guards[0].rows_returned, Some(1));
+    assert_eq!(prepared.input_owned.charts.len(), 2);
+    assert!(prepared
+        .input_owned
+        .charts
+        .iter()
+        .all(|c| !c.png.is_empty()));
+    assert!(prepared.input_owned.provenance.is_some());
+
+    let pdf_bytes = brightfield_report::compile_pdf(&prepared.input())
+        .expect("Typst compiles confined shared report");
+    let rendered = pdf_text(&pdf_bytes);
+    for expected in [
+        "Shared Sales Brief",
+        "Pre-Trust Check",
+        "Total across regions: 110.5 with leader North.",
+        "Premise failed",
+        "positive_amounts",
+        "Negative order total recorded",
+        "Orders chart",
+        "Overview Dashboard",
+        "How this was derived",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "expected {expected:?} in compiled confined PDF:\n{rendered}"
+        );
+    }
+
+    // Remove temporary `prepared` borrow before opening the same extracted folder in the window.
+    prepared.input_owned.charts.clear();
+
+    // 2. Open the extracted `.zip` folder untrusted in Brightfield and view `CanvasHolds::Report`.
+    let mut win = Window::empty();
+    win.app
+        .open_queue()
+        .push(OpenRequest::Path(extracted.join("arcform.yaml")));
+    win.wait_until(Duration::from_secs(15), |w| w.app.restricted().is_some());
+    win.settle();
+
+    win.select_report_in_spine("Shared Sales Brief");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Report {
+            node: report_node_id("shared_brief", "brief"),
+        }
+    );
+    win.wait_report_settled(Duration::from_secs(30));
+
+    let page_count = win.app.report_page_count();
+    assert!(
+        page_count >= 1,
+        "untrusted shared archive must render report preview pages"
+    );
+    assert!(
+        win.drew(&format!("Page 1 of {page_count}")),
+        "expected page counter in {:?}",
+        win.texts
+    );
+    assert!(
+        win.drew("positive_amounts"),
+        "expected failed guard name in preview banner: {:?}",
+        win.texts
+    );
+    assert!(
+        win.drew("Negative order total recorded"),
+        "expected failed guard risk line in preview banner: {:?}",
+        win.texts
+    );
+    assert!(
+        win.app.report_chart_cache_stats().1 >= 2,
+        "both inline chart and dashboard must capture from shipped .results/ Parquet"
+    );
+    assert_eq!(
+        std::fs::read_dir(&runs_dir).map_or(0, Iterator::count),
+        0,
+        "opening shared zip before Trust must execute zero SQL runs"
+    );
+    assert!(
+        arc::spec::protocol_db_path(&extracted).is_ok_and(|p| !p.exists()),
+        "opening shared zip before Trust must create no .duckdb database"
+    );
+}

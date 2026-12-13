@@ -759,7 +759,7 @@ pub(crate) fn without_top_level_title(source: &str) -> String {
     }
 }
 
-fn validate_report_chart_rel(rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn validate_report_chart_rel(rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty()
         || rel.contains('\\')
         || rel.contains('\0')
@@ -795,7 +795,7 @@ fn ensure_dashboard_charts_contained(
 ) -> Result<(), String> {
     let charts_dir = dir.join(CHARTS_DIR);
     for name in crate::dashboard_file::chart_names(raw_source) {
-        if name.is_empty() || name.contains(['/', '\\']) || name == ".." || name == "." {
+        if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
             continue;
         }
         let child = charts_dir.join(format!("{name}.yaml"));
@@ -2014,5 +2014,45 @@ mod tests {
         assert_eq!(stripped["xLabel"], Value::from("change"));
         assert!(stripped.get("plot").is_some());
         assert_eq!(without_top_level_title("plot: []\n"), "plot: []\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_report_charts_refuses_dot_chart_name_symlink_escaping_folder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let outside = root.path().join("outside.yaml");
+        std::fs::write(
+            &outside,
+            "data:\n  pts:\n    - { a: 1, b: 2 }\nplot:\n  - mark: dot\n    data: { from: pts }\n    x: a\n    y: b\n",
+        )
+        .expect("write outside chart");
+
+        let dir = root.path().join("proto");
+        std::fs::create_dir_all(dir.join("charts")).expect("charts dir");
+        std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards dir");
+        std::fs::create_dir_all(dir.join(".results")).expect(".results dir");
+        std::fs::write(
+            dir.join("dashboards/d.yaml"),
+            "hconcat:\n  - chart: \".\"\n",
+        )
+        .expect("write dashboard");
+        std::os::unix::fs::symlink(&outside, dir.join("charts/..yaml"))
+            .expect("symlink charts/..yaml");
+
+        let err = load_report_charts(
+            &dir,
+            &["dashboards/d.yaml".to_string()],
+            ReportChartSource::ParquetResults(&dir.join(".results")),
+            Rect::zero(),
+            Mode::Light,
+            false,
+        )
+        .err()
+        .expect("symlinked charts/..yaml pointing outside must be refused");
+        let joined = err.join("\n");
+        assert!(
+            joined.contains("resolves outside the Protocol folder"),
+            "expected outside-folder symlink refusal, got: {joined}"
+        );
     }
 }

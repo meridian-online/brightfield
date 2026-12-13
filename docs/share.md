@@ -111,9 +111,9 @@ Save opens the save panel in `exports/` with `<name>.zip`, writes the archive, a
 
 It is built from an allow-list, not from the whole folder minus exclusions, so nothing leaves that the dialog did not list. It holds:
 
-- the authored files: `arcform.yaml` and the SQL files it names, `models/`, `panels/`, `report.md`, each `packages/*/datapackage.json`, `.sources.json`, the model file and the provenance log;
+- the authored files: `arcform.yaml` and the SQL files it names (`sql:`, `check:`, and `measure:` steps and hooks), `models/`, `charts/`, `dashboards/`, `panels/`, the configured bound report (`arcform.yaml`'s `report:` path, or `report.md` when present), each `packages/*/datapackage.json`, `.sources.json`, the model file and the provenance log;
 - the small files that travel;
-- `.results/`: the tables the panels read, written as Parquet from the last run's database, so the charts draw on arrival before the receiver presses Trust. The dialog lists them with their size because they are rows of the analyst's data. `protocol_panels::load_shipped` reads `.results/` when the folder carries no database of its own.
+- `.results/`: the tables read by `panels/`, `charts/`, `dashboards/` (including charts embedded by dashboards), and the bound report (deduplicated from `arc::spec::report_dependencies`), written as Parquet from the last run's database, plus `.results/run-summary.json` written from `arc::spec::run_summary` when a run exists (carrying run metadata, step and asset summaries, measures, and check verdicts, with local host paths scrubbed). Together they allow charts, dashboards, and the bound report preview to render on arrival before the receiver presses Trust without opening a DuckDB database or executing Protocol SQL. The dialog lists their combined size because they hold rows and summaries of the analyst's data. `protocol_panels::load_shipped`, `protocol_panels::load_report_charts`, and `export::prepare_report` read `.results/` when the folder carries no database or runs in confined mode.
 
 It never holds:
 
@@ -126,7 +126,7 @@ Before the archive is moved to the chosen path, Share checks it with the opener'
 
 ### On arrival
 
-Nothing new is needed. The archive opens restricted, as every archive does: it shows its spine, steps, SQL and charts, and runs nothing until the receiver presses Trust. Run then reproduces the sender's results.
+Nothing new is needed. The archive opens restricted, as every archive does: it shows its spine, steps, SQL, charts, and bound report preview (reading `.results/*.parquet` and `.results/run-summary.json` with zero SQL execution), and runs nothing until the receiver presses Trust. Run then reproduces the sender's results.
 
 `early-access-collaborate` ("Hosted protocols") is always in the Protocol section and opens the early-access page with `want=collaborate`. It is the better way for two people to keep working on one Protocol, since a hand-over has no merge.
 
@@ -163,7 +163,8 @@ A new tag needs the page on meridian.online to take it first, so the sign-up is 
 | `--test shell share_rows::`, `--test shell export_cli::` | whole-output rows, the wait for a run, and a workbook whose dates are dates |
 | `--lib share_protocol` | each source's fate, the 10 MB edge, `..` and symlinks, dotenv files, blockers |
 | `--test shell share_bring_in::` | relative lineage after bringing in, name clashes, restoring from history |
-| `--test shell share_archive::` | charts drawing before Trust, the allow-list, a spaced non-ASCII name, the opener's limits |
+| `--test shell share_archive::` | charts and bound reports drawing before Trust, the allow-list, configured report paths, `.results/run-summary.json`, a spaced non-ASCII name, the opener's limits |
+| `--test gpu --test-threads 1 report_view::` | unpacking a shared `.zip` archive with no `.duckdb` and previewing its bound report before Trust with zero SQL execution |
 | `--test shell share_protocol_window::` | the dialog: Save's reasons, the callout, bringing in then saving, the managed-datasets link |
 
 These are `brightfield-shell` test targets, which the pull-request gate leaves to the nightly, so run the ones a change touches before pushing.

@@ -881,7 +881,12 @@ impl MeridianApp {
                         prepared: Box::new(prepared),
                     };
                 }
-                match crate::export::write_prepared_report_pdf(&mut prepared, &target_path, false) {
+                match crate::export::write_prepared_report_pdf_cancellable(
+                    &mut prepared,
+                    &target_path,
+                    false,
+                    Some(cancelled),
+                ) {
                     Ok(()) => ReportExportOutcome::Written { target_path },
                     Err(lines) => ReportExportOutcome::Error {
                         name: target_name,
@@ -931,10 +936,11 @@ impl MeridianApp {
                         lines: vec!["Export was cancelled.".to_string()],
                     };
                 }
-                match crate::export::write_prepared_report_pdf(
+                match crate::export::write_prepared_report_pdf_cancellable(
                     &mut prepared,
                     &target_path,
                     allow_failed_guards,
+                    Some(cancelled),
                 ) {
                     Ok(()) => ReportExportOutcome::Written { target_path },
                     Err(lines) => ReportExportOutcome::Error {
