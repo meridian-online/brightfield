@@ -424,12 +424,15 @@ impl MeridianApp {
                 }
                 Request::Verb(verb) if graph_on_canvas => {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
-                    taken = self
+                    let performed = self
                         .protocol
                         .doc
                         .model
-                        .perform(verb.as_str(), canvas_node.as_ref())
-                        .is_some();
+                        .perform(verb.as_str(), canvas_node.as_ref());
+                    taken = performed.is_some();
+                    if performed == Some(true) {
+                        ctx.request_repaint();
+                    }
                 }
                 Request::Verb(verb) => {
                     taken = matches!(verb.as_str(), CLEAR_SELECTION | "save-spec")
