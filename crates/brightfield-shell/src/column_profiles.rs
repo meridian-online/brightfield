@@ -104,6 +104,94 @@ fn stamp_of(path: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u6
         .map(|meta| (meta.modified().ok(), meta.len()))
 }
 
+/// File metadata stamp for cache keys of preview steps that read from disk.
+/// Returns `None` for steps that do not read external files, `Some(None)` when
+/// the backing path is missing, and `Some(Some((mtime, size_or_digest)))` when
+/// present.
+pub(crate) fn op_file_stamp(
+    op: &PreviewOp,
+) -> Option<Option<(Option<std::time::SystemTime>, u64)>> {
+    match op {
+        PreviewOp::ReadFile { path, .. } | PreviewOp::ReadDelimited { path, .. } => {
+            Some(stamp_of(path))
+        }
+        PreviewOp::ListFiles { path, .. } => Some(list_files_stamp(path)),
+        _ => None,
+    }
+}
+
+/// Metadata stamp for a `list-files` local path or glob, folding the base
+/// directory's metadata and its entries' names, sizes, and modification times
+/// so adding, removing, or editing a matched file invalidates preview caches.
+fn list_files_stamp(pattern: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+    let raw = pattern.to_string_lossy();
+    let has_glob = raw.contains(['*', '?', '[']);
+    if !has_glob {
+        let meta = std::fs::metadata(pattern).ok()?;
+        if !meta.is_dir() {
+            return Some((meta.modified().ok(), meta.len()));
+        }
+    }
+    let recursive = raw.contains("**");
+    let mut base = std::path::PathBuf::new();
+    for comp in pattern.components() {
+        let s = comp.as_os_str().to_string_lossy();
+        if s.contains(['*', '?', '[']) {
+            break;
+        }
+        base.push(comp);
+    }
+    if base.as_os_str().is_empty() {
+        base.push(".");
+    }
+    let base_meta = std::fs::metadata(&base).ok()?;
+    let mut max_mtime = base_meta.modified().ok();
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    let mut stack = vec![base];
+    const MAX_ENTRIES: usize = 4096;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            if entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            let path = item.path();
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
+            let mtime = meta.modified().ok();
+            if let Some(t) = mtime {
+                if max_mtime.is_none_or(|cur| t > cur) {
+                    max_mtime = Some(t);
+                }
+            }
+            let nanos = mtime
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            entries.push((path.to_string_lossy().into_owned(), meta.len(), nanos));
+            if recursive && meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (name, len, nanos) in entries {
+        mix(&mut hash, name.as_bytes());
+        mix(&mut hash, &len.to_le_bytes());
+        mix(&mut hash, &nanos.to_le_bytes());
+    }
+    Some((max_mtime, hash))
+}
+
 /// Why a worker found no columns: the sentence the inspector shows, and
 /// whether asking again could answer otherwise.
 struct Refused {
@@ -192,10 +280,7 @@ impl ColumnProfiles {
     pub(crate) fn key(table: &str, content_hash: Option<&str>, source: &TypedSource) -> ProfileKey {
         let chain = source.read_over(source.chain_reading(&[table.to_string()]));
         let files = std::iter::once(stamp_of(&source.data))
-            .chain(chain.1.iter().filter_map(|(_, op)| match op {
-                PreviewOp::ReadFile { path, .. } => Some(stamp_of(path)),
-                _ => None,
-            }))
+            .chain(chain.1.iter().filter_map(|(_, op)| op_file_stamp(op)))
             .collect();
         ProfileKey {
             table: table.to_string(),
@@ -556,5 +641,42 @@ mod tests {
             is_fresh_ask(profiles.viewing.as_ref(), &old, true),
             "leaving the table makes the next ask a fresh one"
         );
+    }
+
+    #[test]
+    fn op_file_stamp_tracks_read_delimited_and_list_files_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "bf-op-file-stamp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "k;v\n1;a\n").expect("write initial file");
+
+        let delim = PreviewOp::ReadDelimited {
+            path: file.clone(),
+            model: String::new(),
+        };
+        let s1 = op_file_stamp(&delim);
+        assert_eq!(s1, op_file_stamp(&delim), "unchanged file is a cache hit");
+        std::fs::write(&file, "k;v\n1;a\n2;bb\n").expect("update file");
+        let s2 = op_file_stamp(&delim);
+        assert_ne!(s1, s2, "modified read-delimited file invalidates stamp");
+
+        let list = PreviewOp::ListFiles {
+            path: dir.join("*.txt"),
+            model: String::new(),
+        };
+        let l1 = op_file_stamp(&list);
+        assert_eq!(l1, op_file_stamp(&list), "unchanged folder is a cache hit");
+        std::fs::write(dir.join("b.txt"), "hello").expect("add second file");
+        let l2 = op_file_stamp(&list);
+        assert_ne!(l1, l2, "adding a file invalidates list-files stamp");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

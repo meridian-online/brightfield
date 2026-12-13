@@ -659,4 +659,37 @@ mod tests {
         assert_eq!(draft.value("fields"), Some(""));
         assert_eq!(draft.value("path"), Some("sample.txt"));
     }
+
+    #[test]
+    fn request_preserves_whitespace_delimiters_and_omits_empty() {
+        let mut draft = Draft::empty("read-delimited");
+        draft.set("path", "sample.tsv".to_string());
+        draft.set("delimiter", "\t".to_string());
+        assert!(
+            draft
+                .request()
+                .args
+                .iter()
+                .any(|(k, v)| k == "delimiter" && v == "\t"),
+            "tab delimiter must stay in request args: {:?}",
+            draft.request().args
+        );
+
+        draft.set("delimiter", " ".to_string());
+        assert!(
+            draft
+                .request()
+                .args
+                .iter()
+                .any(|(k, v)| k == "delimiter" && v == " "),
+            "space delimiter must stay in request args: {:?}",
+            draft.request().args
+        );
+
+        draft.set("delimiter", String::new());
+        assert!(
+            !draft.request().args.iter().any(|(k, _)| k == "delimiter"),
+            "empty auto-detect delimiter is omitted"
+        );
+    }
 }

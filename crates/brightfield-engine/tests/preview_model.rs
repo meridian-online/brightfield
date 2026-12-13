@@ -331,6 +331,51 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         10,
     )
     .is_err());
+
+    // Unscoped CTE shadowing cannot bypass BASE_TABLE rejection (neither an
+    // inner EXISTS CTE nor a self-referencing non-recursive CTE).
+    let shadowed_cte = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT * FROM read_csv('{}') CROSS JOIN \"{}\" WHERE EXISTS (WITH \"{}\" AS (SELECT 1) SELECT 1);\n",
+            src.display(),
+            other_path.display(),
+            other_path.display(),
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &shadowed_cte, 10, bounds).is_err());
+    assert!(preview_first_page(
+        &src,
+        FileReader::Csv,
+        "t",
+        &[("m".to_owned(), shadowed_cte)],
+        10,
+    )
+    .is_err());
+
+    let self_ref_cte = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nWITH \"{}\" AS (SELECT * FROM \"{}\") SELECT * FROM read_csv('{}') CROSS JOIN \"{}\";\n",
+            other_path.display(),
+            other_path.display(),
+            src.display(),
+            other_path.display(),
+        ),
+    };
+    assert!(preview_local_model_stoppable("m", &self_ref_cte, 10, bounds).is_err());
+
+    // Valid lexically scoped chained CTEs (like fixed-width `read_text`) still preview.
+    let valid_cte = PreviewOp::ReadDelimited {
+        path: src.clone(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nWITH raw AS (SELECT content FROM read_text('{}')), lines AS (SELECT unnest(string_split(trim(content, E'\\n'), E'\\n')) AS line FROM raw) SELECT line FROM lines;\n",
+            src.display(),
+        ),
+    };
+    let cte_page = preview_local_model_stoppable("m", &valid_cte, 10, bounds)
+        .expect("valid lexically scoped CTE over read_text previews cleanly");
+    assert_eq!(cte_page.rows, 3);
 }
 
 #[test]

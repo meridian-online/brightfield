@@ -636,25 +636,29 @@ fn draw_values(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> bool {
                                     .font(font.clone())
                                     .color(muted),
                             );
-                            let mut cell = scalar_to_text(row.get(&col.name));
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut cell)
-                                        .id(egui::Id::new(format!(
-                                            "generate-values-cell-{row_idx}-{col_idx}"
-                                        )))
-                                        .font(font.clone())
-                                        .text_color(primary)
-                                        .hint_text("NULL")
-                                        .desired_width(f32::INFINITY),
-                                )
-                                .changed()
-                            {
+                            let cell_id =
+                                egui::Id::new(format!("generate-values-cell-{row_idx}-{col_idx}"));
+                            let mut cell = ui.data(|d| {
+                                d.get_temp::<String>(cell_id)
+                                    .unwrap_or_else(|| scalar_to_text(row.get(&col.name)))
+                            });
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut cell)
+                                    .id(cell_id)
+                                    .font(font.clone())
+                                    .text_color(primary)
+                                    .hint_text("NULL")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if resp.changed() {
+                                ui.data_mut(|d| d.insert_temp(cell_id, cell.clone()));
                                 row.insert(
                                     col.name.clone(),
                                     text_to_scalar(&cell, col.ty.as_deref()),
                                 );
                                 rows_changed = true;
+                            } else if !resp.has_focus() {
+                                ui.data_mut(|d| d.remove_temp::<String>(cell_id));
                             }
                         });
                     }
@@ -663,6 +667,13 @@ fn draw_values(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> bool {
             });
     }
     if let Some(idx) = remove_row {
+        for r in idx..rows.len() {
+            for c in 0..columns.len() {
+                ui.data_mut(|d| {
+                    d.remove_temp::<String>(egui::Id::new(format!("generate-values-cell-{r}-{c}")));
+                });
+            }
+        }
         rows.remove(idx);
         rows_changed = true;
     }

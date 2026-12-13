@@ -680,3 +680,69 @@ fn warm_read_ddl_rolls_back_mutations_so_the_base_table_stays_whole() {
     assert_eq!(follow_up.rows, 2);
     assert_eq!(follow_up.missing.len(), 3);
 }
+
+#[test]
+fn warm_preview_open_tracks_upstream_ddl_targets_and_chain_steps() {
+    let dir = TempDir::new("warm-ddl-upstream");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let stop = PreviewStop::default();
+
+    // Upstream `create_index` (`inspect: None`) keeps `previous` on `"t"` so
+    // downstream `chain_page` and `chain_row_count` read `"t"` cleanly.
+    let index_op = PreviewOp::Ddl {
+        model: "CREATE INDEX \"idx_t_a\" ON \"t\" (\"a\");\n".to_owned(),
+        inspect: None,
+        summary: "DDL validated; Run creates the index.".to_owned(),
+    };
+    let mut warm_idx = open(&data, &[("table_ddl_create_index".to_owned(), index_op)]);
+    let filt = [("filtered".to_owned(), PreviewOp::Where("a > 1".to_owned()))];
+    let page = warm_idx
+        .chain_page(&filt, 10, &stop)
+        .expect("chain_page after create_index reads root table");
+    assert_eq!(rows(&page), 1);
+    assert_eq!(
+        warm_idx
+            .chain_row_count(&filt, &stop)
+            .expect("chain_row_count after create_index"),
+        1
+    );
+
+    // Upstream `alter_table` whose step name differs from `"t"` points `top`
+    // at `"t"` so downstream relative steps read the altered table.
+    let alter_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" ADD COLUMN \"extra\" INTEGER;\n".to_owned(),
+        inspect: Some("t".to_owned()),
+        summary: "DDL validated; Run alters the table.".to_owned(),
+    };
+    let mut warm_alter = open(&data, &[("table_ddl_alter_table".to_owned(), alter_op)]);
+    let alter_page = warm_alter
+        .chain_page(&filt, 10, &stop)
+        .expect("chain_page after alter_table reads altered table");
+    assert_eq!(columns(&alter_page), ["a", "c", "extra"]);
+    assert_eq!(rows(&alter_page), 1);
+
+    // Upstream `create_table` with custom `target` and `rename_table` update
+    // `has_table` from DuckDB's live catalog (tracking created/renamed tables
+    // and dropping stale renamed-away names).
+    let create_op = PreviewOp::Ddl {
+        model: "CREATE TABLE \"custom_t\" (\"k\" INTEGER);\n".to_owned(),
+        inspect: Some("custom_t".to_owned()),
+        summary: "DDL validated; Run creates the relation.".to_owned(),
+    };
+    let rename_op = PreviewOp::Ddl {
+        model: "ALTER TABLE \"t\" RENAME TO \"t_renamed\";\n".to_owned(),
+        inspect: Some("t_renamed".to_owned()),
+        summary: "DDL validated; Run renames the table.".to_owned(),
+    };
+    let warm_created = open(
+        &data,
+        &[
+            ("step_create_custom".to_owned(), create_op),
+            ("step_rename_t".to_owned(), rename_op),
+        ],
+    );
+    assert!(warm_created.has_table("custom_t"));
+    assert!(warm_created.has_table("t_renamed"));
+    assert!(!warm_created.has_table("t"));
+    assert!(!warm_created.has_table("step_create_custom"));
+}

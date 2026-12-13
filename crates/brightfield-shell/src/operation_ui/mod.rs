@@ -253,7 +253,13 @@ impl Draft {
             args: self
                 .values
                 .iter()
-                .filter(|(_, value)| !value.trim().is_empty())
+                .filter(|(key, value)| {
+                    if *key == "delimiter" {
+                        !value.is_empty()
+                    } else {
+                        !value.trim().is_empty()
+                    }
+                })
                 .map(|(key, value)| ((*key).to_string(), value.clone()))
                 .collect(),
         }
@@ -266,7 +272,15 @@ impl Draft {
     /// draft that holds each of them.
     #[must_use]
     pub fn missing(&self, description: &OperationDescription) -> Option<String> {
-        let given = |key: &str| self.value(key).is_some_and(|v| !v.trim().is_empty());
+        let given = |key: &str| {
+            self.value(key).is_some_and(|v| {
+                if key == "delimiter" {
+                    !v.is_empty()
+                } else {
+                    !v.trim().is_empty()
+                }
+            })
+        };
         let needs = |what: &str| Some(format!("{} needs {what}", self.long_name));
         for role in &description.reads {
             if !role.required || role.kind != "table" {

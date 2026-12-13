@@ -919,6 +919,9 @@ impl WarmPreview {
         }
         let bytes = size_within(data, file_limit)?;
         let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
+        let mut previous = root_table.to_owned();
+        let mut made: std::collections::BTreeSet<String> =
+            std::iter::once(root_table.to_lowercase()).collect();
         {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, stop.clone());
             let refused = |e: duckdb::Error| {
@@ -929,33 +932,40 @@ impl WarmPreview {
             load_and_shut(
                 &conn, data, reader, root_table, upstream, file_limit, &refused,
             )?;
-            let mut previous = root_table.to_owned();
             for (name, op) in upstream {
                 make_step(&conn, &previous, name, op, &refused)?;
-                previous = match op {
+                match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
                         ..
-                    } => target.clone(),
-                    _ => name.clone(),
-                };
+                    } => {
+                        previous = target.clone();
+                        made.insert(target.to_lowercase());
+                    }
+                    PreviewOp::Ddl { inspect: None, .. } => {}
+                    _ => {
+                        previous = name.clone();
+                        made.insert(name.to_lowercase());
+                    }
+                }
             }
             if let Some(why) = watch.refusal(PREVIEW_DEADLINE) {
                 return Err(why);
             }
         }
-        let made = std::iter::once(root_table)
-            .chain(upstream.iter().map(|(name, _)| name.as_str()))
-            .map(str::to_lowercase)
-            .collect();
-        let top = upstream.last().map_or_else(
-            || (root_table.to_owned(), None),
-            |(name, op)| (name.clone(), Some(op.clone())),
-        );
+        if upstream
+            .iter()
+            .any(|(_, op)| matches!(op, PreviewOp::Ddl { .. }))
+        {
+            if let Ok(live) = live_relations(&conn) {
+                made = live;
+            }
+        }
+        let top = (previous, upstream.last().map(|(_, op)| op.clone()));
         Ok(Self {
             conn,
             root_table: root_table.to_owned(),
-            made,
+            made: made.into_iter().collect(),
             bytes,
             drafted: None,
             top,
@@ -1685,14 +1695,13 @@ fn validate_local_file_model(
     let tree = crate::sql_gate::serialized_sql(conn, &query)
         .map_err(|why| PreviewRefusal::Engine(format!("{step_name}: {why}")))?;
 
-    let mut ctes = std::collections::BTreeSet::new();
-    collect_ctes(&tree, &mut ctes);
+    let scoped_ctes = std::collections::BTreeSet::new();
     let mut table_funcs: Vec<(String, Option<String>)> = Vec::new();
     let mut unexpected_tables: Vec<String> = Vec::new();
     let mut forbidden_funcs: Vec<String> = Vec::new();
     inspect_local_ast(
         &tree,
-        &ctes,
+        &scoped_ctes,
         allowed_funcs,
         &mut table_funcs,
         &mut unexpected_tables,
@@ -1773,34 +1782,25 @@ fn ast_references_content(node: &serde_json::Value) -> bool {
     }
 }
 
-fn collect_ctes(node: &serde_json::Value, ctes: &mut std::collections::BTreeSet<String>) {
-    match node {
-        serde_json::Value::Object(map) => {
-            if let Some(cte_map) = map.get("cte_map").and_then(|v| v.get("map")) {
-                if let Some(entries) = cte_map.as_array() {
-                    for entry in entries {
-                        if let Some(key) = entry.get("key").and_then(serde_json::Value::as_str) {
-                            ctes.insert(key.to_ascii_lowercase());
-                        }
-                    }
-                }
-            }
-            for value in map.values() {
-                collect_ctes(value, ctes);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_ctes(item, ctes);
-            }
-        }
-        _ => {}
-    }
+/// Non-internal tables and views currently present in `conn`'s active schema,
+/// lowercased for case-insensitive lookup.
+fn live_relations(conn: &Connection) -> Result<std::collections::BTreeSet<String>, duckdb::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT table_name FROM duckdb_tables() \
+         WHERE NOT internal AND schema_name = current_schema() \
+         UNION \
+         SELECT view_name FROM duckdb_views() \
+         WHERE NOT internal AND schema_name = current_schema()",
+    )?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names.into_iter().map(|s| s.to_lowercase()).collect())
 }
 
 fn inspect_local_ast(
     node: &serde_json::Value,
-    ctes: &std::collections::BTreeSet<String>,
+    scoped_ctes: &std::collections::BTreeSet<String>,
     allowed_funcs: &[&str],
     table_funcs: &mut Vec<(String, Option<String>)>,
     unexpected_tables: &mut Vec<String>,
@@ -1811,7 +1811,15 @@ fn inspect_local_ast(
             let ty = map.get("type").and_then(serde_json::Value::as_str);
             if ty == Some("BASE_TABLE") {
                 if let Some(name) = map.get("table_name").and_then(serde_json::Value::as_str) {
-                    if !ctes.contains(&name.to_ascii_lowercase()) {
+                    let qualified = map
+                        .get("schema_name")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                        || map
+                            .get("catalog_name")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|s| !s.is_empty());
+                    if qualified || !scoped_ctes.contains(&name.to_ascii_lowercase()) {
                         unexpected_tables.push(name.to_string());
                     }
                 }
@@ -1847,7 +1855,7 @@ fn inspect_local_ast(
                     if let Some(args) = args_val {
                         inspect_local_ast(
                             args,
-                            ctes,
+                            scoped_ctes,
                             allowed_funcs,
                             table_funcs,
                             unexpected_tables,
@@ -1878,10 +1886,49 @@ fn inspect_local_ast(
                     }
                 }
             }
+            // Scope CTE bindings lexically: each CTE's body sees only outer and
+            // earlier sibling CTEs (never itself), and the node's remaining
+            // clauses see the CTEs defined on this node.
+            if let Some(entries) = map
+                .get("cte_map")
+                .and_then(|v| v.get("map"))
+                .and_then(serde_json::Value::as_array)
+            {
+                let mut local_ctes = scoped_ctes.clone();
+                for entry in entries {
+                    if let Some(cte_val) = entry.get("value") {
+                        inspect_local_ast(
+                            cte_val,
+                            &local_ctes,
+                            allowed_funcs,
+                            table_funcs,
+                            unexpected_tables,
+                            forbidden_funcs,
+                        );
+                    }
+                    if let Some(key) = entry.get("key").and_then(serde_json::Value::as_str) {
+                        local_ctes.insert(key.to_ascii_lowercase());
+                    }
+                }
+                for (k, value) in map {
+                    if k == "cte_map" {
+                        continue;
+                    }
+                    inspect_local_ast(
+                        value,
+                        &local_ctes,
+                        allowed_funcs,
+                        table_funcs,
+                        unexpected_tables,
+                        forbidden_funcs,
+                    );
+                }
+                return;
+            }
             for value in map.values() {
                 inspect_local_ast(
                     value,
-                    ctes,
+                    scoped_ctes,
                     allowed_funcs,
                     table_funcs,
                     unexpected_tables,
@@ -1893,7 +1940,7 @@ fn inspect_local_ast(
             for item in items {
                 inspect_local_ast(
                     item,
-                    ctes,
+                    scoped_ctes,
                     allowed_funcs,
                     table_funcs,
                     unexpected_tables,

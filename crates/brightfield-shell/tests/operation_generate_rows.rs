@@ -106,3 +106,37 @@ fn generate_rows_starts_from_palette_with_the_same_draft() {
     until_making(&mut win, |win| win.palette("generate-rows"));
     assert_eq!(win.making(), Some(from_key));
 }
+
+#[test]
+fn generate_rows_started_from_graph_switches_to_grid_and_stays_open() {
+    use brightfield_shell::operation_ui::{self, Start};
+    let mut win = OpWindow::on_copy_of(WITH_NULLS);
+    let graph_chip = win
+        .text_rects
+        .iter()
+        .find(|(drawn, _)| drawn == "graph")
+        .expect("graph chip drawn in spine")
+        .1
+        .center();
+    win.click(graph_chip);
+    win.settle();
+    assert!(win.app.graph_on_canvas(), "graph should hold canvas");
+
+    let spec = operation_ui::spec("generate-rows").expect("generate-rows is built");
+    until_making(&mut win, |win| {
+        win.app
+            .start_operation_spec(&win.ctx, spec, Start::Cell, None);
+        win.settle();
+    });
+    win.settle_reads();
+    assert!(
+        !win.app.graph_on_canvas(),
+        "starting generate-rows switches out of graph view"
+    );
+    assert!(
+        win.making().is_some(),
+        "generate-rows draft stays open on subsequent frames: {:?}",
+        win.said()
+    );
+    assert_eq!(win.grid_columns(), vec!["value"]);
+}

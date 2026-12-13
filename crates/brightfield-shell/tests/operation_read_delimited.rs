@@ -119,6 +119,41 @@ fn read_delimited_fixed_width_mode_previews_and_saves() {
 }
 
 #[test]
+fn read_delimited_tab_preset_previews_tab_file_with_commas_in_values() {
+    let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
+        std::fs::write(
+            dir.join("rows.txt"),
+            "name\tnote\nAlice\ta,b,c\nBob\td,e,f\n",
+        )
+        .expect("write tab-delimited fixture");
+    });
+    start_with_key(&mut win);
+    win.click_text("./data.csv");
+    win.type_text("rows.txt");
+    let tab_btn = win
+        .text_rects
+        .iter()
+        .rev()
+        .find(|(drawn, _)| drawn == "tab")
+        .expect("tab preset button drawn")
+        .1
+        .center();
+    win.click(tab_btn);
+    win.settle_reads();
+
+    assert_eq!(
+        win.making()
+            .and_then(|d| d.value("delimiter").map(str::to_owned)),
+        Some("\t".to_string()),
+        "tab preset sets delimiter to literal tab"
+    );
+    assert!(!win.grid_faded(), "{:?}", win.said());
+    assert_eq!(win.grid_columns(), vec!["name", "note"]);
+    assert_eq!(win.grid_cell(0, "name").as_deref(), Some("Alice"));
+    assert_eq!(win.grid_cell(0, "note").as_deref(), Some("a,b,c"));
+}
+
+#[test]
 fn read_delimited_starts_from_palette_with_the_same_draft() {
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
     start_with_key(&mut win);
