@@ -333,17 +333,45 @@ impl MeridianApp {
         self
     }
 
-    /// Put the default-app question up once the modal slot is free and no open is waiting, and
-    /// back up once another sheet that took its place before it was answered has closed.
+    /// Yield the first-launch default-app modal back to `Due` while a native folder-grant or
+    /// Protocols-folder sheet takes precedence, so the native sheet does not stack over the modal
+    /// (`default_app_modal_yields_when_a_folder_grant_sheet_opens_and_returns_after`).
+    pub(super) fn yield_default_app_for_folder_panel(&mut self) {
+        if matches!(self.overlay, Some(Overlay::DefaultApp)) {
+            self.overlay = None;
+        }
+        if self.default_app_question == DefaultAppQuestion::Shown {
+            self.default_app_question = DefaultAppQuestion::Due;
+        }
+    }
+
+    /// Whether another first-launch onboarding prompt (folder-grant sheet, default-app modal, or
+    /// macOS's default-app confirmation prompts) is pending or active, so the front-door usage
+    /// telemetry card waits until the explorer finishes with it.
+    pub(super) fn onboarding_prompt_blocks_telemetry_card(&self) -> bool {
+        self.folder_panel_active()
+            || self.first_launch_protocols_folder_due()
+            || self.default_app_question != DefaultAppQuestion::Settled
+            || self.default_app_asking.is_some()
+    }
+
+    /// Put the default-app question up once the modal slot is free, no folder-grant or
+    /// Protocols-folder sheet is pending or active, and no open is waiting, and back up once
+    /// another sheet that took its place before it was answered has closed.
     pub(super) fn raise_default_app_question(&mut self) {
         if self.default_app_question == DefaultAppQuestion::Shown
             && !matches!(self.overlay, Some(Overlay::DefaultApp))
         {
             self.default_app_question = DefaultAppQuestion::Due;
         }
+        if self.folder_panel_active() || self.first_launch_protocols_folder_due() {
+            self.yield_default_app_for_folder_panel();
+            return;
+        }
         if self.default_app_question == DefaultAppQuestion::Due
             && self.overlay.is_none()
             && self.pending_open.is_none()
+            && self.opening.is_none()
             && self.held_for_question.is_empty()
             && self.open_queue.has_launched()
         {
@@ -360,6 +388,7 @@ impl MeridianApp {
         if answer == crate::default_app::Answer::Accepted {
             self.ask_macos_for_default(ctx);
         }
+        ctx.request_repaint();
     }
 
     /// **Make Brightfield the default app for CSV, Parquet and DuckDB files**, as Preferences'
@@ -370,6 +399,7 @@ impl MeridianApp {
             self.settle_default_app_question(crate::default_app::Answer::Accepted);
         }
         self.ask_macos_for_default(ctx);
+        ctx.request_repaint();
     }
 
     /// How many times this window has asked macOS to make Brightfield the default app, counting

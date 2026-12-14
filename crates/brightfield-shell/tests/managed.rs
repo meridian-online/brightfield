@@ -17,6 +17,7 @@ mod support;
 mod beyond_edition;
 mod child_grants;
 mod edition;
+mod first_launch_onboarding;
 mod grant_on_open;
 mod grants;
 mod managed_duckdb_link;

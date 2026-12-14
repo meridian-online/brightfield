@@ -127,6 +127,11 @@ fn raised(message: &str, panel: crate::mac_open::Panel<'_>, wake: impl Fn() + 's
 /// they cancelled. A window is given one in a test.
 pub type ProtocolsAsker = dyn FnMut(&Path, &str) -> Option<PathBuf>;
 
+/// What stands in for the first launch's panel on macOS where its answer arrives on a later frame:
+/// called with the folder it opens on and the name it proposes, it returns where the answer will
+/// land. A window is given one in a test to keep the panel active across frames.
+pub type ProtocolsPanelAsker = dyn FnMut(&Path, &str) -> PanelAnswer;
+
 /// The sentence the first launch's panel shows.
 pub const WHY_PROTOCOLS: &str =
     "Choose where Brightfield keeps your Protocols. Save makes the folder there and grants it.";

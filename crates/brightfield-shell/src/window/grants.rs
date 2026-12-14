@@ -143,6 +143,41 @@ impl MeridianApp {
         self
     }
 
+    /// **Raise the first launch's Protocols-folder panel with `raise` in place of the Mac's
+    /// panel**: a test's stand-in, told the folder the panel would open on and the name it would
+    /// propose, which returns where the panel's answer will land. The window reads that answer on
+    /// a later frame, keeping the initial folder-grant sheet active across frames just as macOS
+    /// does.
+    #[must_use]
+    pub fn asking_protocols_folder_by_panel_with(
+        mut self,
+        raise: Box<crate::ask_grant::ProtocolsPanelAsker>,
+    ) -> Self {
+        self.protocols_panel_asker = Some(raise);
+        self
+    }
+
+    /// Whether a Protocols-folder sheet is currently queued or open.
+    #[must_use]
+    pub fn protocols_folder_panel_active(&self) -> bool {
+        self.protocols_folder_ask.is_some() || self.protocols_panel.is_some()
+    }
+
+    /// Whether any native folder-grant or Protocols-folder panel is queued or active.
+    pub(super) fn folder_panel_active(&self) -> bool {
+        self.protocols_folder_panel_active() || self.grant_ask.is_some()
+    }
+
+    /// Whether the managed edition's first-launch Protocols-folder panel is still waiting to be
+    /// queued by the front door on this launch.
+    pub(super) fn first_launch_protocols_folder_due(&self) -> bool {
+        !self.protocols_folder_asked
+            && self.front_door_is_live()
+            && crate::protocols_dir::granted_root().is_none()
+            && crate::protocols_dir::out_of_reach().is_none()
+            && self.can_ask_protocols_folder()
+    }
+
     /// Whether this window has someone to answer the panel the Protocols folder would be asked
     /// for with: a person, where dialogs are allowed, or a test's stand-in for that panel. A
     /// folder chosen before but out of reach is asked for with the grant panel, and a first
@@ -151,7 +186,7 @@ impl MeridianApp {
         let stand_in = if crate::protocols_dir::out_of_reach().is_some() {
             self.grant_asker.is_some() || self.grant_panel.is_some()
         } else {
-            self.protocols_asker.is_some()
+            self.protocols_asker.is_some() || self.protocols_panel_asker.is_some()
         };
         stand_in || self.dialogs_allowed
     }
@@ -168,6 +203,7 @@ impl MeridianApp {
         let Some(then) = self.protocols_folder_ask.take() else {
             return;
         };
+        self.yield_default_app_for_folder_panel();
         match self.protocols_panel.take() {
             Some(ProtocolsPanel::Again(dir, panel)) => {
                 self.ask_protocols_folder_again(ctx, &dir, then, Some(panel));
@@ -182,6 +218,7 @@ impl MeridianApp {
                     // The folder may have come within reach since the ask was queued, a drive
                     // plugged back in.
                     self.go_ahead_with_protocols_folder(ctx, then);
+                    ctx.request_repaint();
                 } else {
                     self.first_protocols_folder(ctx, then, None);
                 }
@@ -209,13 +246,16 @@ impl MeridianApp {
             Some(panel) => Asked::Later(panel),
             None => match self.protocols_asker.as_mut() {
                 Some(asker) => Asked::Now(asker(&on, proposed)),
-                None if self.dialogs_allowed => {
-                    let wake = ctx.clone();
-                    crate::ask_grant::begin_ask_for_protocols_folder(&on, proposed, move || {
-                        wake.request_repaint();
-                    })
-                }
-                None => Asked::Now(None),
+                None => match self.protocols_panel_asker.as_mut() {
+                    Some(raise) => Asked::Later(raise(&on, proposed)),
+                    None if self.dialogs_allowed => {
+                        let wake = ctx.clone();
+                        crate::ask_grant::begin_ask_for_protocols_folder(&on, proposed, move || {
+                            wake.request_repaint();
+                        })
+                    }
+                    None => Asked::Now(None),
+                },
             },
         };
         let named = match asked {
@@ -596,6 +636,7 @@ impl MeridianApp {
         let Some(mut ask) = self.grant_ask.take() else {
             return;
         };
+        self.yield_default_app_for_folder_panel();
         while ask.granted.len() < ask.folders.len() {
             let folder = ask.folders[ask.granted.len()].clone();
             let why = (ask.why)(&folder);

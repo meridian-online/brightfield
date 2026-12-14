@@ -923,6 +923,9 @@ pub struct MeridianApp {
     /// What answers the panel that asks where the Protocols folder is, in place of the panel: a
     /// test's stand-in. Without one the panel is raised, where dialogs are allowed.
     protocols_asker: Option<Box<crate::ask_grant::ProtocolsAsker>>,
+    /// What raises the first launch's Protocols-folder panel in place of the Mac's, whose answer
+    /// arrives on a later frame: a test's stand-in.
+    protocols_panel_asker: Option<Box<crate::ask_grant::ProtocolsPanelAsker>>,
     /// Whether the door has checked for the Protocols folder this launch: it checks, and asks,
     /// once.
     protocols_folder_asked: bool,
@@ -1698,6 +1701,7 @@ impl MeridianApp {
             grant_asker: None,
             grant_panel: None,
             protocols_asker: None,
+            protocols_panel_asker: None,
             protocols_folder_asked: false,
             protocols_folder_ask: None,
             protocols_panel: None,
