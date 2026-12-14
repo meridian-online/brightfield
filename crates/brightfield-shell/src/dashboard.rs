@@ -995,6 +995,75 @@ impl Dashboard {
         out
     }
 
+    /// A compact dashboard spec for the suggestion four-square's preview cell:
+    /// the hero beside at most `max_column_tiles` column tiles, with a compact
+    /// gutter and no rotated y-axis titles on the stacked tiles so the preview
+    /// draws legibly without squashing every column of a wide table into a
+    /// narrow strip.
+    ///
+    /// Tables with fewer than two tiles have no column stack to trim and return
+    /// [`Self::to_spec`] unchanged. Picking the four-square's dashboard cell
+    /// still loads the full [`Self::to_spec`].
+    #[must_use]
+    pub fn to_preview_spec(&self, max_column_tiles: usize) -> String {
+        let Some(hero) = self.hero_index() else {
+            return self.to_spec();
+        };
+        let hero_tile = &self.tiles[hero];
+        let column_tiles: Vec<&Tile> = self
+            .column_tiles()
+            .into_iter()
+            .take(max_column_tiles.max(1))
+            .collect();
+        let derived: Vec<String> = std::iter::once(hero_tile)
+            .chain(column_tiles.iter().copied())
+            .filter_map(|tile| {
+                tile.resampled
+                    .map(|step| resample::projection(&tile.column, tile.drawn_column(), step))
+            })
+            .collect();
+        let mut out = String::new();
+        let _ = writeln!(out, "meta:");
+        let _ = writeln!(out, "  title: {}", yaml_string(&file_label(&self.path)));
+        let _ = writeln!(out, "params:");
+        let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
+        out.push_str(&crate::flat_cast::source_spec_casting(
+            &self.path,
+            &self.casts,
+            &derived,
+        ));
+        if let Some(file) = &self.countries {
+            let _ = writeln!(out, "  {}:", crate::boundaries::COUNTRIES);
+            let _ = writeln!(
+                out,
+                "    file: '{}'",
+                file.to_string_lossy().replace('\'', "''")
+            );
+        }
+        let _ = writeln!(out, "hconcat:");
+        let hero_look = self.look_of(hero_tile);
+        out.push_str(&tile_yaml(
+            hero_tile,
+            &hero_look,
+            2,
+            PREVIEW_HERO_WIDTH,
+            PREVIEW_HERO_HEIGHT,
+        ));
+        let _ = writeln!(out, "  - hspace: {PREVIEW_HERO_GUTTER}");
+        let _ = writeln!(out, "  - vconcat:");
+        for tile in column_tiles {
+            let look = self.look_of(tile);
+            out.push_str(&preview_tile_yaml(
+                tile,
+                &look,
+                4,
+                PREVIEW_COLUMN_TILE_WIDTH,
+                PREVIEW_COLUMN_TILE_HEIGHT,
+            ));
+        }
+        out
+    }
+
     /// The SQL projections the data block declares beside the file's own
     /// columns: one bucket column per resampled tile, in tile order.
     ///
@@ -1628,6 +1697,46 @@ fn tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height: u32) -
         // parses and draws something else.
         None => String::new(),
     }
+}
+
+/// Hero width weight in [`Dashboard::to_preview_spec`].
+const PREVIEW_HERO_WIDTH: u32 = 300;
+/// Hero height weight in [`Dashboard::to_preview_spec`].
+const PREVIEW_HERO_HEIGHT: u32 = 380;
+/// Compact gutter between the hero and stacked tiles in [`Dashboard::to_preview_spec`].
+const PREVIEW_HERO_GUTTER: u32 = 16;
+/// Stacked tile width weight in [`Dashboard::to_preview_spec`].
+const PREVIEW_COLUMN_TILE_WIDTH: u32 = 220;
+/// Stacked tile height weight in [`Dashboard::to_preview_spec`].
+const PREVIEW_COLUMN_TILE_HEIGHT: u32 = 130;
+
+/// [`tile_yaml`] trimmed for a small preview column: suppresses rotated y-axis
+/// titles (`yLabel: null`) and bounds tick density so narrow preview tiles stay
+/// legible without vertical text collisions.
+fn preview_tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height: u32) -> String {
+    let pad = " ".repeat(indent + 2);
+    let mut out = tile_yaml(tile, look, indent, width, height);
+    match tile_form(tile.kind) {
+        Some(TileForm::Histogram | TileForm::TimeBars) => {
+            let _ = writeln!(out, "{pad}yLabel: null");
+            let _ = writeln!(out, "{pad}xTicks: 3");
+            let _ = writeln!(out, "{pad}yTicks: 3");
+        }
+        Some(TileForm::RankedBars) => {
+            let bare = yaml_string(tile.drawn_column());
+            let title = look.title_or(&bare);
+            let old = format!("{pad}yLabel: {title}\n");
+            let replacement = format!("{pad}yLabel: null\n{pad}xLabel: {title}\n{pad}xTicks: 3\n");
+            if out.contains(&old) {
+                out = out.replacen(&old, &replacement, 1);
+            } else {
+                let _ = writeln!(out, "{pad}yLabel: null");
+                let _ = writeln!(out, "{pad}xTicks: 3");
+            }
+        }
+        Some(TileForm::PointMap) | None => {}
+    }
+    out
 }
 
 /// What a generated tile writes of how its column's values are shown, from

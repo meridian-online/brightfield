@@ -478,3 +478,212 @@ fn a_landed_run_keeps_the_four_square_over_its_draft() {
         win.said()
     );
 }
+
+/// Build a 14,132-row, 16-column earthquakes-shaped CSV matching the scale
+/// where synchronous four-square composition froze the UI thread and squashed
+/// the dashboard preview cell.
+fn earthquakes_14k_csv() -> String {
+    use std::fmt::Write as _;
+    const ROWS: usize = 14_132;
+    let mut out = String::with_capacity(ROWS * 120);
+    out.push_str(
+        "time,latitude,longitude,depth,mag,magType,nst,gap,dmin,rms,net,\
+         horizontalError,depthError,magError,magNst,status\n",
+    );
+    let mag_types = ["ml", "mb", "md", "mw", "mwr"];
+    let nets = ["us", "ak", "nc", "ci", "hv", "pr"];
+    let statuses = ["reviewed", "automatic"];
+    for row in 0..ROWS {
+        let r = row as f64;
+        let day = (row % 28) + 1;
+        let month = ((row / 28) % 12) + 1;
+        let hour = row % 24;
+        let lat = -60.0 + (r * 3.17) % 130.0;
+        let lon = -180.0 + (r * 7.31) % 360.0;
+        let depth = (r * 1.93) % 660.0;
+        let mag = 1.5 + (r * 0.37) % 6.5;
+        let nst = 5 + (row % 120);
+        let gap = (r * 11.3) % 320.0;
+        let dmin = (r * 0.13) % 15.0;
+        let rms = 0.05 + (r * 0.07) % 1.4;
+        let herr = 0.2 + (r * 0.19) % 12.0;
+        let derr = 0.1 + (r * 0.23) % 18.0;
+        let merr = 0.01 + (r * 0.03) % 0.5;
+        let mnst = 2 + (row % 90);
+        let _ = writeln!(
+            out,
+            "2024-{month:02}-{day:02}T{hour:02}:15:00Z,{lat:.4},{lon:.4},{depth:.2},{mag:.2},\
+             {},{nst},{gap:.1},{dmin:.3},{rms:.2},{},{herr:.2},{derr:.2},{merr:.3},{mnst},{}",
+            mag_types[row % mag_types.len()],
+            nets[row % nets.len()],
+            statuses[row % statuses.len()],
+        );
+    }
+    out
+}
+
+/// Opening the suggestion four-square on 14,132 rows composes cell previews on
+/// its background worker without blocking the UI thread, renders a clean
+/// non-overlapping dashboard preview cell with no rotated y-axis titles on its
+/// stacked tiles, and still loads the full multi-column dashboard when picked.
+#[test]
+fn opening_the_four_square_on_14k_rows_composes_off_thread_and_lays_out_dashboard_cleanly() {
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("earthquakes-14k-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp folder");
+    let data = dir.join("earthquakes_2024.csv");
+    std::fs::write(&data, earthquakes_14k_csv()).expect("earthquakes fixture writes");
+
+    let boot = brightfield_shell::window::Boot::data_file(data.to_str().expect("utf-8 path"))
+        .expect("earthquakes opens");
+    let mut win = scenes::Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.open_draft(&ctx, &table),
+        "open_draft refused over 14k rows: {}",
+        win.said()
+    );
+
+    // First frame starts background composition rather than blocking inline.
+    let first_start = std::time::Instant::now();
+    win.run(vec![Vec::new()]);
+    let first_frame = first_start.elapsed();
+    assert!(
+        win.app.four_square_pending(),
+        "four-square should compose on its worker instead of blocking the first frame"
+    );
+
+    let began = std::time::Instant::now();
+    let mut frames = 0usize;
+    let mut longest = first_frame;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.four_square_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "four-square worker did not finish in 60s ({} ready)",
+            win.app.four_square_pictures_ready()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let frame_start = std::time::Instant::now();
+        win.run(vec![Vec::new()]);
+        longest = longest.max(frame_start.elapsed());
+        frames += 1;
+    }
+    let whole = first_frame + began.elapsed();
+
+    assert!(
+        frames > 0,
+        "frames should keep drawing while the four-square worker composes"
+    );
+    assert!(
+        longest < whole,
+        "longest UI frame ({longest:?}) should stay well below total compose time ({whole:?})"
+    );
+    assert_eq!(
+        win.app.four_square_pictures_ready(),
+        4,
+        "all four suggestion cells should compose cleanly"
+    );
+
+    // Inspect the composed dashboard preview cell (cell 3).
+    let preview = win
+        .app
+        .four_square_picture(3)
+        .expect("dashboard preview cell composed");
+    assert_eq!(
+        preview.plots.len(),
+        4,
+        "wide 16-column dashboard preview should cap at hero + 3 stacked tiles, got {}",
+        preview.plots.len()
+    );
+    for (i, plot) in preview.plots.iter().enumerate() {
+        assert!(
+            plot.rect.width >= 140.0 && plot.rect.height >= 100.0,
+            "dashboard preview plot {i} is squashed: {}x{}",
+            plot.rect.width,
+            plot.rect.height
+        );
+        let plot_w = plot.layout.plot_x_end() - plot.layout.plot_x_start();
+        let plot_h = plot.layout.plot_y_end() - plot.layout.plot_y_start();
+        assert!(
+            plot_w > 20.0 && plot_h > 20.0,
+            "dashboard preview plot {i} has collapsed inner area: {plot_w:.1}x{plot_h:.1}"
+        );
+        if i > 0 {
+            assert!(
+                plot.axes.y.as_ref().and_then(|y| y.title).is_none(),
+                "stacked dashboard preview tile {i} should not draw a rotated y-axis title"
+            );
+        }
+    }
+    for i in 0..preview.plots.len() {
+        for j in (i + 1)..preview.plots.len() {
+            let a = preview.plots[i].rect;
+            let b = preview.plots[j].rect;
+            let separated = a.x + a.width <= b.x + 0.5
+                || b.x + b.width <= a.x + 0.5
+                || a.y + a.height <= b.y + 0.5
+                || b.y + b.height <= a.y + 0.5;
+            assert!(
+                separated,
+                "dashboard preview plots {i} ({a:?}) and {j} ({b:?}) overlap"
+            );
+        }
+    }
+
+    let preview_plots = preview.plots.len();
+    // Picking the dashboard cell still loads the full multi-column dashboard.
+    assert!(win.app.pick_suggestion(&ctx, 3), "picking dashboard failed");
+    win.settle();
+    assert!(
+        win.app.chart_doc().composed.plots.len() > preview_plots,
+        "picked dashboard should load every plottable column, not just the preview cap ({} vs {preview_plots})",
+        win.app.chart_doc().composed.plots.len(),
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Picking a cell while the four-square worker is still composing cancels the
+/// preview batch cleanly and never leaves an EngineQuery activity stuck live.
+#[test]
+fn picking_a_cell_while_previews_compose_leaves_no_stuck_activity() {
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("earthquakes-cancel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp folder");
+    let data = dir.join("earthquakes_2024.csv");
+    std::fs::write(&data, earthquakes_14k_csv()).expect("earthquakes fixture writes");
+
+    let boot = brightfield_shell::window::Boot::data_file(data.to_str().expect("utf-8 path"))
+        .expect("earthquakes opens");
+    let mut win = scenes::Window::open(boot);
+    win.settle();
+
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table));
+    win.run(vec![Vec::new()]);
+    assert!(win.app.four_square_pending());
+
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
+    assert!(win.app.four_square_cells().is_none());
+    assert!(!win.app.four_square_pending());
+    assert!(
+        !win.app
+            .chart_doc()
+            .activity
+            .is_live(brightfield_workbench::activity::Activity::EngineQuery),
+        "EngineQuery activity stayed live after picking a four-square cell"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
