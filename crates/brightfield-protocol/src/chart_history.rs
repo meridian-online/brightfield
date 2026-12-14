@@ -731,7 +731,11 @@ impl HistoryStore {
     ///
     /// A file with no recorded snapshots and no matching log lines is a no-op.
     /// If moving the local snapshot directory fails, the version log is left
-    /// untouched so snapshots and log stay aligned.
+    /// untouched so snapshots and log stay aligned. Moving the snapshot
+    /// directory leaves the old path empty so a later file of the old name
+    /// starts fresh; a copy of the Protocol folder made before the rename whose
+    /// chart history has not yet been read therefore lists those entries as not
+    /// on this machine.
     ///
     /// # Errors
     ///

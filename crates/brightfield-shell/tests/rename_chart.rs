@@ -184,16 +184,16 @@ fn rename_chart_is_greyed_over_the_tables_own_dashboard() {
 /// A dashboard that cannot be written does not keep the window on the chart's
 /// old file: the window follows the renamed file and says which dashboard did
 /// not follow.
-/// Makes a file writable again when dropped, so a failed assertion leaves no
-/// read-only file behind.
+/// Restores a file's or folder's mode when dropped, so a failed assertion
+/// leaves no read-only entry behind.
 #[cfg(unix)]
-struct Restore(std::path::PathBuf);
+struct Restore(std::path::PathBuf, u32);
 
 #[cfg(unix)]
 impl Drop for Restore {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
     }
 }
 
@@ -205,7 +205,7 @@ fn a_dashboard_that_cannot_follow_leaves_the_window_on_the_renamed_file() {
     let dir = folder(&win);
     let d = dir.join("dashboards/d.yaml");
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o444)).expect("read-only");
-    let restore = Restore(d.clone());
+    let restore = Restore(d.clone(), 0o644);
     let ctx = win.ctx.clone();
     let toasts = win.app.toasts().len();
     let renamed = win.app.rename_chart(&ctx, "spread");
@@ -614,7 +614,7 @@ fn a_history_move_failure_still_renames_the_chart_and_warns() {
     // Make the store root read-only so moving the snapshot directory fails.
     std::fs::set_permissions(&store_root, std::fs::Permissions::from_mode(0o555))
         .expect("read-only store root");
-    let restore = Restore(store_root.clone());
+    let restore = Restore(store_root.clone(), 0o755);
     let ctx = win.ctx.clone();
     let toasts_before = win.app.toasts().len();
     let renamed = win.app.rename_chart(&ctx, "spread");
@@ -635,4 +635,68 @@ fn a_history_move_failure_still_renames_the_chart_and_warns() {
         "expected warning toast text about version history: {}",
         win.said()
     );
+    // Restoring 0o755 on the directory lets the temp store delete cleanly.
+    history_tmp
+        .close()
+        .expect("restored store directory deletes cleanly");
+}
+
+#[test]
+fn versions_panel_tracks_a_draft_instead_of_the_tables_own_dashboard() {
+    let mut win = scenes::two_tables("draftversions", &[]);
+    let dir = folder(&win);
+    let history_tmp = tempfile::tempdir().expect("history store dir");
+    let store = HistoryStore::At(history_tmp.path().join("store"));
+    win.app.set_history(Some(store.clone()));
+
+    // Give the table's own dashboard a recorded version so reverting the draft
+    // branch in `sync_versions` would visibly leak that dashboard's listing.
+    edit_title_and_save(&mut win, "Table dashboard saved");
+    show_versions(&mut win);
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, .. } => {
+            assert!(
+                head.starts_with("dashboards/"),
+                "expected table dashboard versions before opening draft: {head}"
+            );
+        }
+        other => panic!("expected table dashboard listing, got {other:?}"),
+    }
+
+    // Unpicked four-square draft has no target file, so Versions reports NoSource.
+    win.press("cmd-alt-n");
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().versions().listing(),
+        &Listing::NoSource,
+        "unpicked draft should not show the table dashboard's versions"
+    );
+
+    // Picking a suggestion gives the draft a target file with no versions yet.
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().versions().listing(),
+        &Listing::Empty,
+        "picked draft with no history should be Empty, not the table dashboard's versions"
+    );
+
+    // Recording an unsaved version under the draft's target file shows it in Versions.
+    let draft_name = win.app.draft().expect("a picked draft").name.clone();
+    let draft_file = dir.join("charts").join(format!("{draft_name}.yaml"));
+    brightfield_protocol::record_unsaved(&store, &draft_file, PLOT_OVER_PRICES, &[])
+        .expect("record unsaved draft version");
+    win.app.chart_doc_mut().versions_mut().invalidate();
+    win.settle();
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, rows } => {
+            assert!(
+                head.starts_with(&format!("charts/{draft_name}.yaml")),
+                "Versions panel lists the draft's target file: {head}"
+            );
+            assert_eq!(rows.len(), 1);
+        }
+        other => panic!("expected draft Versions listing, got {other:?}"),
+    }
 }
