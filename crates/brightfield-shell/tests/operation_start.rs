@@ -174,13 +174,11 @@ fn a_key_off_a_cell_says_why_instead_of_nothing() {
     assert_eq!(win.app.chart_doc().foot_asking(), None);
     assert_eq!(
         win.app.operation_said(),
-        Some("Filter rows needs the grid's cursor on a cell.")
+        Some("Filter rows needs a table's rows.")
     );
     // The sentence is on the status band, and goes at the next press.
     assert!(
-        win.texts
-            .iter()
-            .any(|t| t.contains("needs the grid's cursor")),
+        win.texts.iter().any(|t| t.contains("needs a table's rows")),
         "{:?}",
         win.texts
     );

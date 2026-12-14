@@ -520,6 +520,7 @@ impl MeridianApp {
                 step_offer: preview
                     .filter(|p| !p.is_typed())
                     .map(crate::data_grid::GridPreview::offer),
+                where_held: doc.grid_condition_held().map(str::to_owned),
                 columns,
             });
         let mut tables: Vec<(String, Option<Vec<String>>)> = Vec::new();
@@ -728,8 +729,16 @@ impl MeridianApp {
             // and opens on no other column when the grid does not show this one.
             if !on_step_preview {
                 if let Some(column) = &column {
-                    if self.charts.doc.grid_cursor.is_some()
-                        && !self.charts.doc.put_grid_cursor_on_column(column)
+                    let shown = self
+                        .charts
+                        .doc
+                        .grid_foot()
+                        .columns
+                        .iter()
+                        .any(|c| c == column);
+                    if !shown
+                        || (self.charts.doc.grid_cursor.is_some()
+                            && !self.charts.doc.put_grid_cursor_on_column(column))
                     {
                         let words = operation_ui::title(spec.long_name);
                         self.say_operation(ctx, operation_ui::header::not_shown(&words, column));
@@ -770,11 +779,16 @@ impl MeridianApp {
                 let row = self.charts.doc.grid_cursor.map(|at| at.row);
                 return self.start_run_for_foot_field(ctx, field, target_column, row);
             }
-            let asked = match field {
-                FootField::Where => self.charts.doc.ask_where_at_cursor(),
-                FootField::OrderBy => self.charts.doc.ask_order_at_cursor(),
-            };
+            let asked = self.charts.doc.ask_foot_field(field, column.as_deref());
             if asked {
+                if self.split_open
+                    && matches!(
+                        self.canvas_holds,
+                        CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+                    )
+                {
+                    self.split_focus = crate::node_activity::NodeActivity::Grid;
+                }
                 self.open_rail_on_operation();
             }
             // A field that did not open says why on the foot row's own line.
@@ -2690,31 +2704,12 @@ impl MeridianApp {
                 .position(|c| c == target)
                 .or_else(|| cols.iter().position(|c| c.eq_ignore_ascii_case(target)))
         });
-        let asked = if let Some(col) = col_idx {
-            if total_rows > 0 {
-                let row = ask.row.unwrap_or(0).min(total_rows - 1);
-                self.charts.doc.grid_cursor = Some(crate::data_grid::GridCursor { row, col });
-                match ask.field {
-                    FootField::Where => self.charts.doc.ask_where_at_cursor(),
-                    FootField::OrderBy => self.charts.doc.ask_order_at_cursor(),
-                }
-            } else {
-                let initial = match (ask.field, ask.column.as_deref()) {
-                    (FootField::OrderBy, Some(col_name)) => {
-                        self.charts.doc.live_coordinator().map_or_else(
-                            || col_name.to_string(),
-                            |c| crate::grid_foot::column_sql(c.session(), col_name),
-                        )
-                    }
-                    _ => String::new(),
-                };
-                self.charts.doc.foot_offer(ask.field, initial);
-                self.charts.doc.foot_asking().is_some()
-            }
-        } else {
-            self.charts.doc.foot_offer(ask.field, String::new());
-            self.charts.doc.foot_asking().is_some()
-        };
+        if let (Some(col), true) = (col_idx, total_rows > 0) {
+            let row = ask.row.unwrap_or(0).min(total_rows - 1);
+            self.charts.doc.grid_cursor = Some(crate::data_grid::GridCursor { row, col });
+        }
+        let target_column = col_idx.and(ask.column.as_deref());
+        let asked = self.charts.doc.ask_foot_field(ask.field, target_column);
         if asked {
             self.open_rail_on_operation();
         }

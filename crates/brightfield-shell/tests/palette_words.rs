@@ -533,6 +533,7 @@ fn grid_situation(cursor_column: Option<CursorColumn>) -> Situation {
         Condition::ProtocolSource,
         Condition::LoadedTable,
         Condition::ViewRecorded,
+        Condition::WhereEditable,
     ];
     if let Some(column) = &cursor_column {
         selected.push(Selected::GridCell);

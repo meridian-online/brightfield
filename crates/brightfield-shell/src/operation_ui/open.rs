@@ -65,6 +65,9 @@ pub struct InFront {
     /// What a step's preview says to a key that asks to filter or sort it,
     /// for a table that is not loaded.
     pub step_offer: Option<String>,
+    /// The recorded filter step name while `where` is held read-only alongside
+    /// a pending `order by`.
+    pub where_held: Option<String>,
 }
 
 /// The needs `spec` declares in the key registry, on its verb's entry, in the
@@ -125,6 +128,8 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         front.is_some_and(|f| f.loaded || f.runnable_step),
         Condition::LoadedTable,
     );
+    let where_held = front.and_then(|f| f.where_held.as_deref());
+    when(where_held.is_none(), Condition::WhereEditable);
     when(others(cx).next().is_some(), Condition::AnotherTable);
     let mine: Vec<String> = front
         .map(|f| f.columns.iter().map(|c| c.to_lowercase()).collect())
@@ -144,6 +149,12 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         situation
             .instead
             .push((Need::Condition(Condition::LoadedTable), offer.to_string()));
+    }
+    if let Some(step) = where_held {
+        situation.instead.push((
+            Need::Condition(Condition::WhereEditable),
+            format!("where is already recorded as {step}; record or empty order by to change it"),
+        ));
     }
     if let (Some(front), Some(name)) = (front.filter(|f| f.rows), column) {
         if let Some(facts) = front.facts.iter().find(|c| c.column == name) {

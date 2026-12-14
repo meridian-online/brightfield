@@ -118,6 +118,7 @@ fn full_context() -> OperationContext {
             facts,
             cursor_column: Some("house_age".to_string()),
             step_offer: None,
+            where_held: None,
         }),
         tables: vec![
             ("housing".to_string(), Some(vec!["house_age".to_string()])),
