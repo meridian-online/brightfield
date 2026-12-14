@@ -1862,3 +1862,76 @@ fn the_retail_starts_two_columns_end_together() {
     assert_eq!(heights.len(), 2, "{heights:?}");
     assert_eq!(heights[0], heights[1], "the columns' heights: {heights:?}");
 }
+
+/// **Half-width gallery dashboards stay inside the chart pane beside the grid**:
+/// every shipped dashboard start opened beside its grid at half width composes
+/// to the chart pane's width rather than widening by a hidden tile column,
+/// keeps every plot and right-hand legend/colourbar inside the chart pane, and
+/// leaves every plot with a positive, uninverted data area.
+#[test]
+fn half_width_gallery_dashboards_fit_inside_chart_pane_without_right_clipping() {
+    let _config = datasets_into_scratch("half_width_gallery_fit");
+    for id in [
+        starts::PALMER_PENGUINS,
+        starts::EPOCH_AI_MODELS,
+        starts::ONLINE_RETAIL,
+        starts::NYC_YELLOW_TAXI,
+        starts::USGS_EARTHQUAKES,
+    ] {
+        let start = starts::find(id).unwrap_or_else(|| panic!("missing gallery start {id}"));
+        let boot = shipped_protocol::boot_start(start)
+            .unwrap_or_else(|e| panic!("{id} failed to boot offline: {e}"));
+        let win = Window::over(boot, runner());
+        let panes = win.app.canvas_panes();
+        let map_body = panes
+            .pane("map")
+            .unwrap_or_else(|| panic!("{id}: chart pane did not draw"))
+            .body;
+        assert!(
+            panes.pane("grid").is_some(),
+            "{id}: grid pane did not draw beside the dashboard"
+        );
+        let doc = win.app.chart_doc();
+        assert!(
+            doc.composed.width as f32 <= map_body.width() + 1.0,
+            "{id}: composed page width {} overflowed half-width chart pane {}",
+            doc.composed.width,
+            map_body.width()
+        );
+        let plot_rects = win.app.composed_plot_rects();
+        assert!(
+            plot_rects.len() >= 2,
+            "{id}: expected multi-plot gallery dashboard, got {} plot(s)",
+            plot_rects.len()
+        );
+        for (idx, rect) in plot_rects.iter().enumerate() {
+            assert!(
+                rect.right() <= map_body.right() + 1.0,
+                "{id}: plot {idx} right edge {:.1} clipped past chart pane right {:.1}",
+                rect.right(),
+                map_body.right()
+            );
+        }
+        let page = panes
+            .page
+            .unwrap_or_else(|| panic!("{id}: composed page rect missing"));
+        for (idx, plot) in doc.composed.plots.iter().enumerate() {
+            assert!(
+                plot.layout.plot_width() > 20.0 && plot.layout.plot_height() > 15.0,
+                "{id}: plot {idx} ({}) collapsed or inverted data area ({:.1} x {:.1})",
+                plot.path,
+                plot.layout.plot_width(),
+                plot.layout.plot_height()
+            );
+            if let Some(band) = plot.legend_right {
+                let band_right = page.left() + (band.x + band.width) as f32;
+                assert!(
+                    band_right <= map_body.right() + 1.0,
+                    "{id}: plot {idx} right legend/colourbar edge {:.1} clipped past chart pane right {:.1}",
+                    band_right,
+                    map_body.right()
+                );
+            }
+        }
+    }
+}

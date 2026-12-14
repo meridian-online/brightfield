@@ -568,15 +568,19 @@ fn draw_hero_pane_body(
     if charts.doc.sync_grid_scales(None) {
         ui.ctx().request_repaint();
     }
-    let tile_width =
-        f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
-    let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-    charts.doc.set_page_widths(map_body.width(), tile_width);
+    let laid = if charts.doc.stacked_tiles().is_some_and(|tiles| tiles > 0) {
+        let tile_width =
+            f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
+        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+        charts.doc.set_page_widths(map_body.width(), tile_width);
+        egui::Rect::from_min_size(
+            map_body.min,
+            egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
+        )
+    } else {
+        map_body
+    };
     charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
-    let laid = egui::Rect::from_min_size(
-        map_body.min,
-        egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
-    );
     // **A draft nothing was picked or put on draws the four-square** under its
     // shelf, in place of its empty plot. A column the shelf previews draws the
     // chart instead, so the preview is seen.

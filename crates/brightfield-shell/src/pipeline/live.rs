@@ -632,18 +632,34 @@ impl LiveDashboard {
         let Some(Component::HConcat(row)) = self.spec.root.as_mut() else {
             return false;
         };
-        let mut news = false;
-        if let Some(Component::VConcat(column)) = row.items.first_mut() {
-            if let Some(Component::Plot(plot)) = column.items.first_mut() {
-                news |= set_declared_width(plot, hero);
-            }
+        let [Component::VConcat(left), Component::HSpace(_), Component::VConcat(right)] =
+            row.items.as_mut_slice()
+        else {
+            return false;
+        };
+        if !matches!(left.items.last(), Some(Component::VSpace(_))) {
+            return false;
         }
-        if let Some(Component::VConcat(column)) = row.items.last_mut() {
-            for item in &mut column.items {
-                if let Component::Plot(plot) = item {
-                    news |= set_declared_width(plot, tile);
-                }
+        let set_item_width = |item: &mut Component, width: f64| -> bool {
+            match item {
+                Component::Plot(plot) => set_declared_width(plot, width),
+                Component::VConcat(nested) => nested
+                    .items
+                    .first_mut()
+                    .and_then(|first| match first {
+                        Component::Plot(plot) => Some(set_declared_width(plot, width)),
+                        _ => None,
+                    })
+                    .unwrap_or(false),
+                _ => false,
             }
+        };
+        let mut news = false;
+        if let Some(first) = left.items.first_mut() {
+            news |= set_item_width(first, hero);
+        }
+        for item in &mut right.items {
+            news |= set_item_width(item, tile);
         }
         news
     }
@@ -1935,5 +1951,90 @@ fn bound_position(value: &ScalarValue) -> Option<f64> {
         ScalarValue::Int(i) => Some(*i as f64),
         ScalarValue::TimestampMicros(us) | ScalarValue::TimestampTzMicros(us) => Some(*us as f64),
         ScalarValue::Text(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_page_widths_leaves_authored_two_column_dashboards_unchanged() {
+        let authored = r#"
+data:
+  t:
+    - { x: 1, y: 2, g: a }
+    - { x: 2, y: 4, g: b }
+hconcat:
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: t }, x: x, y: y }
+        width: 680
+        height: 400
+  - vconcat:
+      - plot:
+          - { mark: barX, data: { from: t }, x: { count: }, y: g }
+        width: 380
+        height: 200
+      - plot:
+          - { mark: barX, data: { from: t }, x: { count: }, y: g }
+        width: 380
+        height: 200
+"#;
+        let spec =
+            brightfield_spec::parse::parse_spec(authored, brightfield_spec::parse::Format::Yaml)
+                .expect("authored spec parses")
+                .spec;
+        let mut live = LiveDashboard::load(spec, None).expect("authored spec loads");
+        assert!(
+            !live.set_page_widths(500.0, 220.0),
+            "authored two-column hconcat must not be rewritten as a generated hero-and-column page"
+        );
+        live.set_viewport(Rect::new(0.0, 0.0, 530.0, 400.0));
+        let composed = live.present().expect("authored spec composes");
+        assert_eq!(composed.plots.len(), 3);
+        let left_w = composed.plots[0].rect.width;
+        let right_w = composed.plots[1].rect.width;
+        // 680:380 share of 530 is 340:190; rewriting to 500:220 would give 368:162.
+        assert!(
+            (left_w - 340.0).abs() < 1.0 && (right_w - 190.0).abs() < 1.0,
+            "expected authored 680:380 split (340:190), got {left_w:.1}:{right_w:.1}"
+        );
+    }
+
+    #[test]
+    fn set_page_widths_updates_generated_hero_and_column_dashboards() {
+        let generated = r#"
+data:
+  t:
+    - { x: 1, y: 2, g: a }
+    - { x: 2, y: 4, g: b }
+hconcat:
+  - vconcat:
+      - plot:
+          - { mark: dot, data: { from: t }, x: x, y: y }
+        width: 620
+        height: 400
+      - vspace: 0
+  - hspace: 42
+  - vconcat:
+      - plot:
+          - { mark: barX, data: { from: t }, x: { count: }, y: g }
+        width: 380
+        height: 200
+"#;
+        let spec =
+            brightfield_spec::parse::parse_spec(generated, brightfield_spec::parse::Format::Yaml)
+                .expect("generated spec parses")
+                .spec;
+        let mut live = LiveDashboard::load(spec, None).expect("generated spec loads");
+        assert!(
+            live.set_page_widths(500.0, 380.0),
+            "generated hero-and-column dashboard should accept page widths"
+        );
+        assert!(
+            !live.set_page_widths(500.0, 380.0),
+            "repeating the same widths should report no change"
+        );
     }
 }
