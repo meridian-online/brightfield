@@ -607,3 +607,291 @@ fn clicking_a_saved_chart_over_an_unrun_table_after_unsaved_work_opens_it_when_p
         .as_ref()
         .is_some_and(|p| p.ends_with("charts/b.yaml")));
 }
+
+/// A runner wrapper that holds `arc run` until [`HeldRunner::release`] removes
+/// its hold file, so a plain node preview stays in flight across frames.
+struct HeldRunner {
+    hold: PathBuf,
+    runner: brightfield_shell::run::Runner,
+}
+
+impl HeldRunner {
+    fn new(name: &str) -> Self {
+        let dir = scenes::scratch()
+            .join("input")
+            .join(format!("preview-held-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the runner's folder");
+        let hold = dir.join("hold");
+        let script = dir.join("held-runner");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = run ]; then\n  i=0\n  while [ -f '{}' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\nfi\nexec '{}' \"$@\"\n",
+                hold.display(),
+                env!("CARGO_BIN_EXE_brightfield-shell"),
+            ),
+        )
+        .expect("the runner writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("the runner is executable");
+        }
+        Self {
+            hold,
+            runner: brightfield_shell::run::Runner::at(script),
+        }
+    }
+
+    fn hold(&self) {
+        std::fs::write(&self.hold, "").expect("the hold writes");
+    }
+
+    fn release(&self) {
+        let _ = std::fs::remove_file(&self.hold);
+    }
+}
+
+impl Drop for HeldRunner {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Like [`open`], but runs previews through `runner`.
+fn open_with_runner(
+    dir: &Path,
+    manifest: &str,
+    models: &[(&str, &str)],
+    runner: brightfield_shell::run::Runner,
+) -> scenes::Window {
+    let data = dir.join("prices.csv");
+    let mut boot = Boot::data_file(&data.to_string_lossy()).expect("the file opens");
+    let mut inputs = brightfield_shell::protocol::load_protocol_str(manifest, models)
+        .unwrap_or_else(|e| panic!("the manifest loads: {e}"));
+    let table = boot.protocol.table.clone().expect("the file holds a table");
+    assert_eq!(table, OPENED);
+    inputs.hold_table(table);
+    inputs.add_chart_files(&brightfield_shell::chart_files::chart_files_in(
+        dir,
+        Some("prices"),
+    ));
+    inputs.columns = std::mem::take(&mut boot.protocol.columns);
+    inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
+    inputs.source = boot.protocol.source.take();
+    boot.protocol = inputs;
+    scenes::Window::open_with_runner(boot, Some(runner))
+}
+
+fn says_waiting_for_run(win: &scenes::Window) -> bool {
+    win.app.notifications().iter().any(|n| {
+        n.title == brightfield_shell::window::WAITING_FOR_RUN_TITLE
+            && n.body.as_deref() == Some(brightfield_shell::window::WAITING_FOR_RUN_BODY)
+    })
+}
+
+fn sent_close(win: &scenes::Window) -> bool {
+    win.viewport_commands
+        .iter()
+        .any(|c| matches!(c, egui::ViewportCommand::Close))
+}
+
+#[test]
+fn quitting_during_a_plain_preview_run_waits_for_it_to_record_and_mark_preview() {
+    let held = HeldRunner::new("quit_plain");
+    let (manifest, models) = bands_manifest();
+    let dir = folder("quit_plain", &manifest, &models);
+    let mut win = open_with_runner(&dir, &manifest, &models, held.runner.clone());
+    assert!(records(&dir).is_empty(), "the fixture has a run already");
+
+    held.hold();
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(
+        win.app.node_preview_running(),
+        "clicking an unrun node did not start a preview"
+    );
+    assert!(
+        win.app.work_outstanding(),
+        "an in-flight node preview must count as outstanding work"
+    );
+
+    win.viewport_commands.clear();
+    win.press("cmd-q");
+    assert!(
+        !win.app.is_closing() && !sent_close(&win),
+        "the window closed while the preview run was still in flight"
+    );
+    assert!(
+        says_waiting_for_run(&win),
+        "a banner must say the window is waiting for the run: {}",
+        win.said()
+    );
+
+    held.release();
+    until(&mut win, "window close after preview lands", |win| {
+        win.app.is_closing()
+    });
+    assert!(
+        sent_close(&win),
+        "the window did not emit ViewportCommand::Close once the preview landed"
+    );
+    assert!(!win.app.node_preview_running());
+    assert!(!win.app.work_outstanding());
+    assert!(
+        !says_waiting_for_run(&win),
+        "the waiting banner stayed after the preview finished"
+    );
+    let ran = records(&dir);
+    assert_eq!(
+        ran.len(),
+        1,
+        "the preview run record was not written: {ran:?}"
+    );
+    let id = ran[0].file_stem().unwrap().to_string_lossy().into_owned();
+    assert!(
+        brightfield_shell::run::preview_ids(&dir).contains(&id),
+        "the preview run was not marked in {}",
+        brightfield_shell::run::PREVIEWS_FILE
+    );
+}
+
+#[test]
+fn quitting_during_a_sample_preview_run_waits_and_a_second_quit_closes_now() {
+    let stub = Stub::held(five_thousand_rows());
+    let (_dir, mut win) = open_fetching("quit_sample", &stub.url_of("sales.csv"), "sales.csv");
+
+    click_grid_under(&mut win, "sales");
+    win.settle();
+    assert!(win.app.node_preview_running());
+    assert!(win.app.work_outstanding());
+
+    win.viewport_commands.clear();
+    win.press("cmd-q");
+    assert!(
+        !win.app.is_closing() && !sent_close(&win),
+        "the window closed while the sample preview was still in flight"
+    );
+    assert!(
+        says_waiting_for_run(&win),
+        "a banner must say the window is waiting for the run: {}",
+        win.said()
+    );
+
+    // A second quit while waiting closes immediately without hanging on the
+    // held preview.
+    win.press("cmd-q");
+    assert!(
+        win.app.is_closing() && sent_close(&win),
+        "a second quit while waiting for a preview did not close immediately: {}",
+        win.said()
+    );
+    assert!(
+        win.app.node_preview_running(),
+        "the preview was still held when the second quit closed"
+    );
+
+    stub.release();
+    until(&mut win, "held sample preview to finish", |win| {
+        !win.app.node_preview_running()
+    });
+}
+
+#[test]
+fn closing_on_the_door_while_a_preview_run_is_in_flight_waits_for_it() {
+    let stub = Stub::held(five_thousand_rows());
+    let (_dir, mut win) = open_fetching("door_preview", &stub.url_of("sales.csv"), "sales.csv");
+
+    click_grid_under(&mut win, "sales");
+    win.settle();
+    assert!(win.app.node_preview_running());
+
+    // Closing the Protocol window takes it to the front door, leaving the
+    // preview running behind it.
+    let cmds = win.request_close();
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, egui::ViewportCommand::CancelClose)),
+        "closing over a Protocol goes to the front door first"
+    );
+    win.settle();
+    assert!(
+        win.app.front_door_is_live(),
+        "the window did not go to the front door: {}",
+        win.said()
+    );
+    assert!(
+        win.app.node_preview_running() && win.app.work_outstanding(),
+        "the preview did not remain outstanding behind the door"
+    );
+
+    // Closing on the front door waits for the in-flight preview run.
+    win.viewport_commands.clear();
+    let cmds = win.request_close();
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, egui::ViewportCommand::CancelClose)),
+        "closing on the front door did not wait for the in-flight preview"
+    );
+    win.settle();
+    assert!(!win.app.is_closing() && !sent_close(&win));
+    assert!(
+        says_waiting_for_run(&win),
+        "a banner must say the window is waiting for the run: {}",
+        win.said()
+    );
+
+    stub.release();
+    until(&mut win, "window close after door preview lands", |win| {
+        win.app.is_closing()
+    });
+    assert!(sent_close(&win));
+    assert!(!win.app.node_preview_running());
+    assert!(!win.app.work_outstanding());
+}
+
+#[test]
+fn a_deferred_run_does_not_start_when_the_window_is_waiting_to_close() {
+    let held = HeldRunner::new("quit_deferred");
+    let (manifest, models) = bands_manifest();
+    let dir = folder("quit_deferred", &manifest, &models);
+    let mut win = open_with_runner(&dir, &manifest, &models, held.runner.clone());
+
+    held.hold();
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(win.app.node_preview_running());
+
+    // Queue a Run behind the in-flight plain preview, then ask to quit.
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.run_protocol(&ctx),
+        "run_protocol should defer behind the in-flight preview"
+    );
+    assert!(
+        !win.app.run_outstanding(),
+        "the deferred run should not have started yet"
+    );
+
+    win.viewport_commands.clear();
+    win.press("cmd-q");
+    assert!(!win.app.is_closing() && says_waiting_for_run(&win));
+
+    // When the preview lands, the window closes instead of launching the
+    // deferred run.
+    held.release();
+    until(
+        &mut win,
+        "window close without starting deferred run",
+        |win| win.app.is_closing(),
+    );
+    assert!(sent_close(&win));
+    assert!(!win.app.run_outstanding());
+    assert!(!win.app.work_outstanding());
+    assert_eq!(
+        records(&dir).len(),
+        1,
+        "only the preview run should have executed, not the deferred run"
+    );
+}

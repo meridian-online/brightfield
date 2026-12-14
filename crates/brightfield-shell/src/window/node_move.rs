@@ -366,6 +366,11 @@ impl MeridianApp {
     /// does not hold it. Run at the head of each frame, before the latch is
     /// reconciled against the documents.
     pub(super) fn follow_the_canvas(&mut self, ctx: &egui::Context) {
+        // A window whose close has been decided moves to no new node and starts
+        // no follow-up preview on its final frame.
+        if self.closing {
+            return;
+        }
         // The tables of a Protocol Brightfield did not make have a grid to
         // open before the window holds one of them: its rows once trusted
         // and run, and otherwise why there are none.
@@ -385,7 +390,10 @@ impl MeridianApp {
                 if self.unreached.as_ref() != Some(&node)
                     && self.move_refused.as_ref() != Some(&node)
                 {
-                    if self.node_preview.has_ran_for(&node) && !self.editor_unsaved() {
+                    if self.node_preview.has_ran_for(&node)
+                        && !self.editor_unsaved()
+                        && !self.close_after_runs
+                    {
                         self.focus_now(ctx, &node, NodeActivity::Grid);
                     } else {
                         self.move_to_node(ctx, &node, NodeActivity::Grid);
@@ -398,7 +406,9 @@ impl MeridianApp {
                     && self.move_refused.as_ref() != Some(&chart)
                     && self.move_refused.as_ref() != Some(&table)
                 {
-                    let opened = if self.node_preview.has_ran_for(&table) && !self.editor_unsaved()
+                    let opened = if self.node_preview.has_ran_for(&table)
+                        && !self.editor_unsaved()
+                        && !self.close_after_runs
                     {
                         self.open_chart_now(ctx, &chart, &table)
                     } else {

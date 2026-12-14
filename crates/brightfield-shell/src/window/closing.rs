@@ -230,7 +230,11 @@ impl MeridianApp {
                     self.put_the_canvas_back(&node);
                     self.say_waiting_for_runs(ctx);
                 }
-                Leaving::OpenChart { .. } | Leaving::CloseDraft | Leaving::ClosePlace(_) => {
+                Leaving::OpenChart { chart, .. } => {
+                    self.put_the_canvas_back(&chart);
+                    self.say_waiting_for_runs(ctx);
+                }
+                Leaving::CloseDraft | Leaving::ClosePlace(_) => {
                     self.say_waiting_for_runs(ctx);
                 }
                 Leaving::Open(request) => {
@@ -901,6 +905,7 @@ impl MeridianApp {
                 )
             );
         }
+        self.node_preview.clear_landed();
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
