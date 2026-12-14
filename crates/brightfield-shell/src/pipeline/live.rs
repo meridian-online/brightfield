@@ -281,12 +281,12 @@ impl UnsampledDashboard {
         self.0.materialise_source(name, budget_bytes)
     }
 
-    /// Materialise every local `file:` data source whose size on disk is at or
+    /// Materialise local `file:` data sources whose size on disk is at or
     /// below [`crate::data_file::MATERIALISE_UNDER_BYTES`], leaving any larger
     /// or refused source as a view.
     ///
     /// Keeps multi-mark charts and four-square previews from re-parsing a local
-    /// CSV or Parquet file on every mark query, row count, and sample estimate.
+    /// CSV or Parquet file on each mark query, row count, and sample estimate.
     pub fn materialise_small_files(&mut self) {
         let base = self.0.base_dir.clone();
         let small: Vec<String> = self

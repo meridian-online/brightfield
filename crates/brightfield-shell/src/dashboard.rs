@@ -998,8 +998,8 @@ impl Dashboard {
     /// A compact dashboard spec for the suggestion four-square's preview cell:
     /// the hero beside at most `max_column_tiles` column tiles, with a compact
     /// gutter and no rotated y-axis titles on the stacked tiles so the preview
-    /// draws legibly without squashing every column of a wide table into a
-    /// narrow strip.
+    /// draws legibly without squashing a wide table's columns into a narrow
+    /// strip.
     ///
     /// Tables with fewer than two tiles have no column stack to trim and return
     /// [`Self::to_spec`] unchanged. Picking the four-square's dashboard cell
