@@ -153,11 +153,13 @@ pub fn type_label(profile: &ColumnProfile) -> &str {
 /// FineType checks a bounded sample of a labelled column's values against the
 /// type's own constraint ([`brightfield_engine::semantic::FinetypeBundle::CHECK_ROWS`]),
 /// so the count is that sample's failure rate carried over to the column's
-/// non-null values, and at least one when any checked value failed. A column
-/// with no accepted FineType type (unlabelled, unchecked, a label given rather
-/// than asked, or [`SemanticType::Unusable`] where Brightfield rejected the
-/// classifier's guess and fell back to the storage type) has none: populated
-/// storage-typed values are not scored invalid against a discarded label.
+/// non-null values, and at least one when any checked value failed. When a
+/// column carries no accepted FineType type (unlabelled, unchecked, a label
+/// given rather than asked, or [`SemanticType::Unusable`] where Brightfield
+/// rejected the classifier's guess and fell back to the storage type), this
+/// returns `0` (`the_valid_share_counts_values_that_fail_the_type_against_it`)
+/// so populated storage-typed values are not scored invalid against a discarded
+/// label.
 #[must_use]
 pub fn invalid_values(profile: &ColumnProfile) -> u64 {
     let (checked, failed) = match &profile.semantic {

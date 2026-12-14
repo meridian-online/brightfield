@@ -4607,8 +4607,8 @@ mod tests {
     }
 
     /// A categorical `barX` with `label: count` draws in-bar count glyphs in
-    /// full mode, and omits all text glyphs when rendered as a compact
-    /// sparkline so bars stay legible without smeared labels.
+    /// full mode, and omits text glyphs when rendered as a compact sparkline so
+    /// bars stay legible without smeared labels.
     #[test]
     fn sparkline_appearance_suppresses_in_bar_labels_on_categorical_bars() {
         use crate::channel::LabelForm;
