@@ -225,3 +225,170 @@ fn a_dashboard_that_cannot_follow_leaves_the_window_on_the_renamed_file() {
         "nothing said d.yaml did not follow"
     );
 }
+
+#[test]
+fn enter_submits_rename_chart_even_when_the_field_has_lost_focus() {
+    let mut win = chart_a_open("renameunfocused", &[]);
+    let dir = folder(&win);
+    win.press("shift-f2");
+    assert_eq!(win.app.open_overlay(), Some("rename-chart"));
+    win.chord(egui::Modifiers::COMMAND, egui::Key::A);
+    win.type_text("spread");
+
+    // Clicking the modal card outside the input takes focus off the TextEdit.
+    // The modal footer still advertises `Enter rename`, so Enter must submit.
+    let title_rect = win
+        .drawn
+        .iter()
+        .find_map(|(rect, text)| (text == "Rename chart").then_some(*rect))
+        .expect("Rename chart modal title drawn");
+    win.click(title_rect.center());
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("rename-chart"),
+        "clicking inside the card keeps the modal open"
+    );
+    assert!(
+        win.ctx.memory(|m| m.focused()).is_none(),
+        "clicking the card header took focus off the name field"
+    );
+
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert!(dir.join("charts/spread.yaml").is_file(), "{}", win.said());
+    assert!(!dir.join("charts/a.yaml").exists());
+}
+
+#[test]
+fn enter_submits_rename_chart_on_a_draft_and_releases_focus() {
+    let mut win = scenes::two_tables("renamedraftenter", &[]);
+    let dir = folder(&win);
+    win.press("cmd-alt-n");
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
+
+    // Open with Shift-F2 and submit with Enter without clicking Rename.
+    win.press("shift-f2");
+    assert_eq!(win.app.open_overlay(), Some("rename-chart"));
+    win.chord(egui::Modifiers::COMMAND, egui::Key::A);
+    win.type_text("draft_spread");
+    // Send Enter in a single frame and verify focus is surrendered immediately.
+    win.frame(egui::Modifiers::NONE, vec![scenes::press(egui::Key::Enter)]);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert_eq!(
+        win.ctx.memory(|m| m.focused()),
+        None,
+        "closing Rename chart by Enter surrenders field focus immediately"
+    );
+    assert_eq!(
+        win.app.draft().map(|d| d.name.as_str()),
+        Some("draft_spread")
+    );
+    assert!(!dir.join("charts").exists());
+}
+
+#[test]
+fn enter_submits_rename_chart_with_same_frame_text_and_after_a_refusal() {
+    let mut win = chart_a_open("renameimmediate", &[("charts/b.yaml", PLOT_OVER_PRICES)]);
+    let dir = folder(&win);
+
+    // Type a taken name and press Enter in the same frame: TextEdit still
+    // receives the text before Enter submits, and the refusal keeps the modal
+    // open with focus on the field.
+    win.press("shift-f2");
+    assert_eq!(win.app.open_overlay(), Some("rename-chart"));
+    win.chord(egui::Modifiers::COMMAND, egui::Key::A);
+    win.frame(
+        egui::Modifiers::NONE,
+        vec![
+            egui::Event::Text("b".to_owned()),
+            scenes::press(egui::Key::Enter),
+        ],
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("rename-chart"),
+        "a taken name keeps the modal open"
+    );
+
+    // On the very next frame after refusal (with no intermediate repaint),
+    // typing a replacement name and pressing Enter must still work.
+    win.frame(
+        egui::Modifiers::COMMAND,
+        vec![scenes::chord(egui::Modifiers::COMMAND, egui::Key::A)],
+    );
+    win.frame(
+        egui::Modifiers::NONE,
+        vec![
+            egui::Event::Text("spread".to_owned()),
+            scenes::press(egui::Key::Enter),
+        ],
+    );
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert!(dir.join("charts/spread.yaml").is_file(), "{}", win.said());
+    assert!(!dir.join("charts/a.yaml").exists());
+}
+
+#[test]
+fn enter_submits_rename_chart_after_tabbing_to_the_rename_button() {
+    let mut win = chart_a_open("renametab", &[]);
+    let dir = folder(&win);
+    win.press("shift-f2");
+    assert_eq!(win.app.open_overlay(), Some("rename-chart"));
+    win.chord(egui::Modifiers::COMMAND, egui::Key::A);
+    win.type_text("tabbed");
+    win.key(egui::Key::Tab);
+    win.frame(egui::Modifiers::NONE, vec![scenes::press(egui::Key::Enter)]);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert_eq!(
+        win.ctx.memory(|m| m.focused()),
+        None,
+        "closing Rename chart after Tab + Enter surrenders focus immediately"
+    );
+    assert!(dir.join("charts/tabbed.yaml").is_file(), "{}", win.said());
+    assert!(!dir.join("charts/a.yaml").exists());
+}
+
+#[test]
+fn enter_submits_without_waiting_a_frame_after_shift_f2_and_esc_still_cancels() {
+    let mut win = chart_a_open("renamefast", &[]);
+    let dir = folder(&win);
+
+    // Open with Shift-F2 (single frame, no settle) and cancel with Esc.
+    win.frame(
+        egui::Modifiers::SHIFT,
+        vec![scenes::chord(egui::Modifiers::SHIFT, egui::Key::F2)],
+    );
+    assert_eq!(win.app.open_overlay(), Some("rename-chart"));
+    win.frame(
+        egui::Modifiers::NONE,
+        vec![scenes::press(egui::Key::Escape)],
+    );
+    assert_eq!(win.app.open_overlay(), None, "Esc cancels Rename chart");
+    assert!(dir.join("charts/a.yaml").is_file());
+
+    // Open again with Shift-F2 (single frame, no settle), immediately replace
+    // the name and press Enter.
+    win.frame(
+        egui::Modifiers::SHIFT,
+        vec![scenes::chord(egui::Modifiers::SHIFT, egui::Key::F2)],
+    );
+    assert_eq!(win.app.open_overlay(), Some("rename-chart"));
+    win.frame(
+        egui::Modifiers::COMMAND,
+        vec![scenes::chord(egui::Modifiers::COMMAND, egui::Key::A)],
+    );
+    win.frame(
+        egui::Modifiers::NONE,
+        vec![
+            egui::Event::Text("fast".to_owned()),
+            scenes::press(egui::Key::Enter),
+        ],
+    );
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert!(dir.join("charts/fast.yaml").is_file(), "{}", win.said());
+    assert!(!dir.join("charts/a.yaml").exists());
+}
