@@ -1,4 +1,5 @@
-title: "Longer bills are shallower across all penguins (r = −0.24), but deeper within each species (r = 0.39 to 0.65): the overall trend is the species mix"
+meta:
+  title: "Longer bills are shallower across all penguins (r = −0.24), but deeper within each species (r = 0.39 to 0.65): the overall trend is the species mix"
 params:
   sel: { select: crossfilter }
 hconcat:

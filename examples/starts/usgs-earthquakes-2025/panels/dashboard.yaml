@@ -1,4 +1,5 @@
-title: "A fifth of 2025's M4.5+ earthquakes (1,794 of 8,502) struck off Kamchatka, 1,607 of them from the M8.8 of 29 July on"
+meta:
+  title: "A fifth of 2025's M4.5+ earthquakes (1,794 of 8,502) struck off Kamchatka, 1,607 of them from the M8.8 of 29 July on"
 params:
   sel: { select: crossfilter }
 hconcat:

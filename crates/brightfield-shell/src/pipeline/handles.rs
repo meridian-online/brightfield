@@ -165,6 +165,12 @@ pub struct PlotHandle {
     /// shell works an axis's layout out for itself. A plot that draws no axis
     /// carries none. Read by [`Self::axis_part_at`].
     pub axes: PlotAxes,
+    /// **The bounding box of this plot's heading** in plot-local scene
+    /// coordinates from `(0, 0)`, computed from the same layout pass that paints
+    /// the heading ([`brightfield_render::axis::plot_title_box`]). `None` when
+    /// the plot carries no plot title. Read by tile head chrome so controls
+    /// drop below a long or wrapped title instead of painting over it.
+    pub title_box: Option<kurbo::Rect>,
 }
 
 /// One of the three parts of an axis a pointer can land on.

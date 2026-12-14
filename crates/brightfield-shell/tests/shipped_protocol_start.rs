@@ -960,28 +960,28 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
 const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::PALMER_PENGUINS,
-        4,
-        "797676e2ac21cbc87c3dd29522211a7dd1628e4be86fb503afd5c6ae1026d5f1",
+        5,
+        "8bc159e49669807756ef60c39d55aa05fde53e8379d4f6f910e28ee460125e7c",
     ),
     (
         starts::USGS_EARTHQUAKES,
-        5,
-        "1488f1ac93665e43a08a2ca0cdcd76d64eb831c32e8d6567f00cd761d42ae50b",
+        6,
+        "37393bacc90d44e85f45e6aaafd0fc28cf116fc4f62f115fe125a2fb64131c1f",
     ),
     (
         starts::NYC_YELLOW_TAXI,
-        4,
-        "f538e91c361da0527d0fa6b797b2922c03b89ff074135afbf229adad703ff4ee",
+        5,
+        "c90e4253a8bd509bd454e9288020fbf5f3f6ffec7bf70f4739cdc5cd238e48a9",
     ),
     (
         starts::ONLINE_RETAIL,
-        5,
-        "243d8ee567dd982d9e405b0f4f94bb45ca8bd0e746ca3f925ff78d1a67917c5a",
+        6,
+        "5bdc0e8367ee8c9c3f6de7b1a30f4540bcb0da0fe25fb27c4c95f5ef6fa5299f",
     ),
     (
         starts::EPOCH_AI_MODELS,
-        5,
-        "c1babd293aa74d83c4b79fa86bd959e646d9abc9d0bc876e45c431a4c40d8987",
+        6,
+        "438ee28e53ea0fbccde164b123a410e62fdc6b40456a189aebdee4026f1bd03c",
     ),
 ];
 
@@ -1861,4 +1861,61 @@ fn the_retail_starts_two_columns_end_together() {
         .collect();
     assert_eq!(heights.len(), 2, "{heights:?}");
     assert_eq!(heights[0], heights[1], "the columns' heights: {heights:?}");
+}
+
+/// **Every shipped gallery dashboard draws its headline once**: its panel spec
+/// carries the document title under `meta.title` rather than as a concat-level
+/// `title:` above its hero plot, so the hero plot's wrapped heading is the one
+/// headline drawn on screen and no truncated single-line concat title appears
+/// above it.
+#[test]
+fn every_gallery_dashboard_draws_its_headline_once() {
+    let mut checked = 0;
+    for start in starts::STARTS {
+        let Some(protocol) = start.protocol.as_ref() else {
+            continue;
+        };
+        let (_, bytes) = protocol
+            .files
+            .iter()
+            .find(|(path, _)| *path == "panels/dashboard.yaml")
+            .unwrap_or_else(|| panic!("{}: missing panels/dashboard.yaml", start.id));
+        let source = std::str::from_utf8(bytes).expect("dashboard yaml is utf-8");
+        let parsed = brightfield_spec::parse_spec(source, brightfield_spec::Format::Yaml)
+            .unwrap_or_else(|e| panic!("{}: failed to parse panel: {e}", start.id));
+        let concat_titles = brightfield_spec::layout::placed_concat_titles(
+            &parsed.spec,
+            brightfield_spec::layout::Rect::new(0.0, 0.0, 0.0, 0.0),
+        );
+        assert!(
+            concat_titles.is_empty(),
+            "{}: gallery dashboard must not declare a concat title above its hero plot: {concat_titles:?}",
+            start.id
+        );
+        let meta_title = parsed
+            .spec
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.title.as_deref());
+        assert!(
+            meta_title.is_some_and(|t| !t.is_empty()),
+            "{}: gallery dashboard should preserve its document title under meta.title",
+            start.id
+        );
+        let plots = brightfield_spec::layout::collect_plot_nodes(&parsed.spec);
+        let hero_title = plots
+            .first()
+            .and_then(|(_, plot)| plot.attributes.get("title"))
+            .and_then(|v| match v {
+                brightfield_spec::ast::SpecValue::String(s) => Some(s.as_str()),
+                _ => None,
+            });
+        assert!(
+            hero_title.is_some_and(|t| !t.is_empty()),
+            "{}: hero plot should carry its wrapped headline",
+            start.id
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 5, "expected all five shipped gallery dashboards");
 }

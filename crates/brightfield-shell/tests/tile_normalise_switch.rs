@@ -739,3 +739,86 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
         "a press on the normalise control cleared the committed brush rectangle"
     );
 }
+
+/// **A long or wrapped plot title never collides with the normalise control**:
+/// when the title reaches into the head corner where `count · share` would
+/// otherwise sit, the control drops below the title's measured ink box while
+/// staying above the plot frame and clickable.
+#[test]
+fn a_long_titled_grouped_histogram_places_normalise_control_below_its_title() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("tile_normalise_switch")
+        .join("long_title");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let spec_path = dir.join("grouped_long_title.yaml");
+    let spec = "\
+data:
+  orders:
+    - { month: 0, customer: returning }
+    - { month: 0, customer: new }
+    - { month: 1, customer: returning }
+    - { month: 2, customer: returning }
+    - { month: 2, customer: new }
+    - { month: 3, customer: returning }
+plot:
+  - mark: rectY
+    data: { from: orders }
+    x: { bin: month, steps: 4 }
+    y: { count: }
+    fill: customer
+  - legend: color
+title: \"The regulars carry this shop: in every full month of 2011, returning customers placed 77% to 87% of orders, November's peak included. Data: Chen (2012), UCI Machine Learning Repository, CC BY 4.0\"
+width: 680
+height: 400
+";
+    std::fs::write(&spec_path, spec).expect("write grouped spec");
+    let boot = Boot::open(spec_path.to_str().expect("utf-8"), Flow::Vertical, None)
+        .expect("long-titled grouped spec opens");
+
+    let mut live = Live::open(boot);
+    live.settle();
+
+    let control = live.control();
+    let plot_box = live.app.composed_plot_rects()[control.plot];
+    let (plot_path, title_box, frame_top) = {
+        let plot_handle = &live.doc().composed.plots[control.plot];
+        (
+            plot_handle.path.clone(),
+            plot_handle
+                .title_box
+                .expect("a titled plot records its heading box"),
+            plot_box.top() + plot_handle.layout.plot_y_start() as f32,
+        )
+    };
+
+    assert!(
+        plot_box.contains_rect(control.rect),
+        "control {:?} must remain inside plot box {plot_box:?}",
+        control.rect
+    );
+    let title_bottom = plot_box.top() + title_box.y1 as f32;
+    assert!(
+        control.rect.top() > title_bottom,
+        "control top {} must sit strictly below the wrapped title bottom {title_bottom}",
+        control.rect.top()
+    );
+    assert!(
+        control.rect.bottom() <= frame_top,
+        "control bottom {} must stay above the plot frame top {frame_top}",
+        control.rect.bottom()
+    );
+
+    // Clicking the dropped control still toggles `stackOffset: normalize`.
+    live.switch_to(StackOffset::Normalize);
+    assert_eq!(
+        live.control().active,
+        StackOffset::Normalize,
+        "clicking the dropped normalise control switches to share"
+    );
+    assert_eq!(
+        live.attribute(&plot_path, STACK_OFFSET_KEY),
+        Some(brightfield_spec::ast::SpecValue::String(
+            "normalize".to_string()
+        ))
+    );
+}

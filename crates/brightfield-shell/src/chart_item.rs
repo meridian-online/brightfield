@@ -2430,6 +2430,35 @@ struct SwitchSubject<'a> {
     active: ScaleType,
 }
 
+/// Vertical top for a head-corner tile control (`scale` or `normalise`) whose
+/// left edge would sit at `left`.
+///
+/// Sits at `tile.top() + inset` when the plot has no title or the title ends
+/// clear of `left`, keeping short-titled and untitled tiles on one head row.
+/// When a long or wrapped plot title reaches into the control's horizontal
+/// span, drops below the title's measured ink box (`title_box.y1 + inset`) so
+/// the control sits in the clear top margin above the plot frame rather than
+/// painting over the heading.
+#[allow(clippy::cast_possible_truncation)]
+fn head_control_top(
+    tile: egui::Rect,
+    title_box: Option<kurbo::Rect>,
+    left: f32,
+    inset: f32,
+    gap: f32,
+) -> f32 {
+    let head = tile.top() + inset;
+    let Some(title) = title_box else {
+        return head;
+    };
+    let title_right = tile.left() + title.x1 as f32;
+    if left < title_right + gap * 2.0 {
+        tile.top() + title.y1 as f32 + inset
+    } else {
+        head
+    }
+}
+
 /// **Draw one histogram tile's scale switch and return what it drew**, plus
 /// the state the pointer picked on this frame.
 ///
@@ -2440,6 +2469,7 @@ struct SwitchSubject<'a> {
 fn draw_scale_switch(
     ui: &mut egui::Ui,
     tile: egui::Rect,
+    title_box: Option<kurbo::Rect>,
     clip: egui::Rect,
     subject: &SwitchSubject<'_>,
     mode: Mode,
@@ -2475,13 +2505,12 @@ fn draw_scale_switch(
     // list `every_histogram_tile_carries_a_scale_switch_inside_its_own_box`
     // compares is what reddens if a tile ever gets that small.
     let inset = spacing::SPACE_2;
-    if total + inset * 2.0 > tile.width() || height + inset * 2.0 > tile.height() {
+    let left = tile.right() - inset - total;
+    let top = head_control_top(tile, title_box, left, inset, gap);
+    if left < tile.left() + inset || top + height + inset > tile.bottom() {
         return None;
     }
-    let outer = egui::Rect::from_min_size(
-        egui::pos2(tile.right() - inset - total, tile.top() + inset),
-        egui::vec2(total, height),
-    );
+    let outer = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(total, height));
 
     // The words the control offers on hover, on every one of its states: the
     // name belongs to the switch rather than to the state under the pointer,
@@ -2585,9 +2614,10 @@ fn normalise_hover(group: &str) -> String {
 ///
 /// The chrome is the scale switch's — the same font, the same gap, the same
 /// separator, the same small-face height — because there is one kind of tile
-/// control and this is it wearing a different pair of words. `right` is the
-/// edge it ends at: the scale switch's left edge on a tile that carries one,
-/// and the tile's own trailing inset on a tile that does not.
+/// control and this is it wearing a different pair of words. `scale_rect` is
+/// the scale switch's rect on a tile that carries one; when both sit on the
+/// same row this control ends to its left, otherwise at the tile's own
+/// trailing inset.
 ///
 /// `None` when the tile has no room for it, which is the same refusal
 /// [`draw_scale_switch`] makes and for the same reason: a control drawn over
@@ -2595,8 +2625,9 @@ fn normalise_hover(group: &str) -> String {
 fn draw_normalise_switch(
     ui: &mut egui::Ui,
     tile: egui::Rect,
+    title_box: Option<kurbo::Rect>,
     clip: egui::Rect,
-    right: f32,
+    scale_rect: Option<egui::Rect>,
     subject: (usize, &str, StackOffset),
     mode: Mode,
 ) -> Option<(NormaliseSwitchDrawn, Option<StackOffset>)> {
@@ -2624,13 +2655,23 @@ fn draw_normalise_switch(
     let height = control::HEIGHT_XS;
 
     let inset = spacing::SPACE_2;
-    if right - total < tile.left() + inset || height + inset * 2.0 > tile.height() {
+    let head_top = tile.top() + inset;
+    let head_right = scale_rect.map_or(tile.right() - inset, |s| s.left() - gap * 2.0);
+    let top = head_control_top(tile, title_box, head_right - total, inset, gap);
+    let right = if top > head_top {
+        // Dropped below the title: align to the tile's trailing edge unless
+        // the scale switch also dropped onto this same row.
+        scale_rect
+            .filter(|s| (s.top() - top).abs() < 1.0)
+            .map_or(tile.right() - inset, |s| s.left() - gap * 2.0)
+    } else {
+        head_right
+    };
+    if right - total < tile.left() + inset || top + height + inset > tile.bottom() {
         return None;
     }
-    let outer = egui::Rect::from_min_size(
-        egui::pos2(right - total, tile.top() + inset),
-        egui::vec2(total, height),
-    );
+    let outer =
+        egui::Rect::from_min_size(egui::pos2(right - total, top), egui::vec2(total, height));
 
     let hover = normalise_hover(group);
     let mut states = Vec::with_capacity(labels.len());
@@ -2765,15 +2806,16 @@ fn draw_normalise_switches(
             continue;
         };
         let tile = doc.plot_window_rect_at(page, i, plot);
-        let right = switches
-            .iter()
-            .find(|s| s.plot == i)
-            .map_or(tile.right() - spacing::SPACE_2, |s| {
-                s.rect.left() - spacing::SPACE_2 * 2.0
-            });
-        let Some((record, picked)) =
-            draw_normalise_switch(ui, tile, clip, right, (i, group, plot.stack_offset), mode)
-        else {
+        let scale_rect = switches.iter().find(|s| s.plot == i).map(|s| s.rect);
+        let Some((record, picked)) = draw_normalise_switch(
+            ui,
+            tile,
+            plot.title_box,
+            clip,
+            scale_rect,
+            (i, group, plot.stack_offset),
+            mode,
+        ) else {
             continue;
         };
         if let Some(state) = picked {
@@ -3129,7 +3171,9 @@ fn draw_scale_switches(
             axis,
             active: composed_scale_type(plot, axis),
         };
-        let Some((record, picked)) = draw_scale_switch(ui, tile, clip, &subject, mode) else {
+        let Some((record, picked)) =
+            draw_scale_switch(ui, tile, plot.title_box, clip, &subject, mode)
+        else {
             continue;
         };
         if let Some(state) = picked {
@@ -3595,6 +3639,7 @@ mod tests {
             legend_below: None,
             legend_right: None,
             axes: brightfield_render::axis::PlotAxes::default(),
+            title_box: None,
         }
     }
 
