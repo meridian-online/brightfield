@@ -201,7 +201,7 @@ fn run_frame_with_system_theme(
 }
 
 /// When the host OS reports Dark Mode and Appearance is `System`, the window
-/// background, title band, ribbon, rails, data grid, and chart canvas all adopt
+/// background, title band, ribbon, rails, data grid, and chart canvas adopt
 /// dark surface and foreground tokens with legible contrast, even when the
 /// window was initially constructed with `Mode::Light`.
 #[test]

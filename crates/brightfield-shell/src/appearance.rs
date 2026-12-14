@@ -144,8 +144,8 @@ pub fn parse_apple_interface_style(value: Option<&str>) -> Mode {
 ///
 /// On macOS this reads `AppleInterfaceStyle` from `NSUserDefaults`, which
 /// tracks Light, Dark, and Auto appearance (including per-app overrides).
-/// Returns `None` on platforms that only report system theme once the window
-/// event loop starts.
+/// Returns `None` on platforms without a pre-window system appearance reader,
+/// where the window adopts the system theme once the event loop starts.
 #[must_use]
 pub fn system_mode() -> Option<Mode> {
     platform_system_mode()

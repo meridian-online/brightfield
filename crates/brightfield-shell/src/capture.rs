@@ -225,9 +225,10 @@ pub fn capture_png_awaiting(
     capture_window(capture, None, prepare, |_| {}, ready)
 }
 
-/// [`capture_png_prepared`] feeding an explicit OS `system_theme` into every
-/// frame's `RawInput`, so a test can verify [`crate::appearance::Appearance::System`]
-/// adopts dark or light appearance from the host OS end to end.
+/// [`capture_png_prepared`] feeding an explicit OS `system_theme` into the
+/// captured frames' `RawInput`, so a test can verify
+/// [`crate::appearance::Appearance::System`] adopts dark or light appearance
+/// from the host OS end to end.
 ///
 /// # Errors
 /// As [`capture_png`].
