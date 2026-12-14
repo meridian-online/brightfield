@@ -1,4 +1,5 @@
-title: "The regulars carry this shop: in every full month of 2011, returning customers placed 77% to 87% of orders, November's peak included"
+meta:
+  title: "The regulars carry this shop: in every full month of 2011, returning customers placed 77% to 87% of orders, November's peak included"
 params:
   sel: { select: crossfilter }
 hconcat:

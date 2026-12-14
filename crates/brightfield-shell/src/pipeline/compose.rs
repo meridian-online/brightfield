@@ -211,6 +211,7 @@ fn skipped_plot_handle(
         legend_below: None,
         legend_right: None,
         axes: PlotAxes::default(),
+        title_box: None,
         shapes: None,
     }
 }
@@ -1125,6 +1126,10 @@ pub(super) fn compose_from_results(
                 legend_below: None,
                 legend_right,
                 axes,
+                title_box: titles
+                    .plot
+                    .as_deref()
+                    .map(|title| brightfield_render::axis::plot_title_box(title, rect.width)),
             });
         }
         crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);

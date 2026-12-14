@@ -147,6 +147,28 @@ pub fn render_plot_title(scene: &mut Scene, layout: &ChartLayout, title: &str, i
     render_heading_at(scene, 0.0, 0.0, layout.width, title, ink);
 }
 
+/// The bounding box occupied by a plot's heading when set in a chart `width`
+/// wide, in plot-local coordinates from `(0, 0)`: `x1` is the widest line's
+/// measured pixel width and `y1` reaches the last line's descent
+/// (`baseline + size * DESCENT`).
+///
+/// Shares [`heading_lines`], `plot_title_baseline`, [`HEADING_LINE_HEIGHT`],
+/// and `DESCENT` with [`render_plot_title`], so chrome checking clearance
+/// against the heading measures the same geometry the renderer paints.
+#[must_use]
+pub fn plot_title_box(title: &str, width: f64) -> Rect {
+    let heading = heading_lines(title, width);
+    let line_width = heading
+        .lines
+        .iter()
+        .map(|line| measure_heading_width(line, heading.size))
+        .fold(0.0_f64, f64::max);
+    let last_baseline = plot_title_baseline()
+        + HEADING_LINE_HEIGHT * (heading.lines.len().saturating_sub(1) as f64);
+    let bottom = last_baseline + f64::from(heading.size) * DESCENT;
+    Rect::new(0.0, 0.0, line_width, bottom)
+}
+
 /// The distance between the baselines of a heading's two lines.
 pub const HEADING_LINE_HEIGHT: f64 = HEADING_SIZE as f64 * 1.25;
 
@@ -1556,6 +1578,19 @@ mod tests {
                 "{line}"
             );
         }
+
+        let short_box = plot_title_box("Fruit", 400.0);
+        let wrapped_box = plot_title_box(title, wide * 0.7);
+        assert!(
+            wrapped_box.y1 > short_box.y1 + HEADING_LINE_HEIGHT - 1.0,
+            "wrapped box ({wrapped_box:?}) should grow by one line height over single-line ({short_box:?})"
+        );
+        assert!(
+            wrapped_box.x1 > short_box.x1 && wrapped_box.x1 <= wide * 0.7,
+            "wrapped box width ({}) should fit within wrap width {}",
+            wrapped_box.x1,
+            wide * 0.7
+        );
 
         // Too narrow for two lines at the heading size: set smaller.
         let squeezed = heading_lines(title, wide * 0.3);
