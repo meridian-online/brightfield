@@ -559,8 +559,9 @@ impl ChartDoc {
 
     /// Whether the grid's cursor is on a cell: over a live table, a column the
     /// foot row knows; over a step's preview, a column of the preview's page.
-    /// It is what the filter and sort asks need before they open (or start a
-    /// run to load an unrun step's table).
+    /// Feeds [`brightfield_keys::Selected::GridCell`]; filter and sort now
+    /// require only the table's rows drawn and pre-fill from the cursor cell
+    /// when this predicate holds.
     #[must_use]
     pub fn grid_cursor_on_cell(&self) -> bool {
         let Some(at) = self.grid_cursor else {

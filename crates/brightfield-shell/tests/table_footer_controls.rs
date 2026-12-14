@@ -11,6 +11,7 @@ use brightfield_keys::Availability;
 use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::grid_foot::{FootDrawn, FootField};
+use brightfield_shell::operation_ui::{self, Start};
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::ribbon::RibbonPick;
 use brightfield_shell::startup::default_layout;
@@ -393,6 +394,18 @@ fn unavailable_footer_and_non_rows_layout_stay_non_interactive() {
         foot.order_interactive,
         "order by must remain interactive while where is held recorded"
     );
+    assert_eq!(
+        harness.state().availability_of("filter-rows-at-cursor"),
+        Some(Availability::Missing(
+            "where is already recorded as filtered_by_house_age; record or empty order by to change it".to_owned()
+        )),
+        "Filter rows must be greyed with the held-condition reason while where is held read-only"
+    );
+    assert_eq!(
+        harness.state().availability_of("sort-rows-at-cursor"),
+        Some(Availability::Available),
+        "Sort rows must remain available while where is held read-only"
+    );
     click_at(&mut harness, foot.where_word_rect.center());
     assert_eq!(
         harness.state().chart_doc().foot_asking(),
@@ -404,5 +417,58 @@ fn unavailable_footer_and_non_rows_layout_stay_non_interactive() {
         harness.state().chart_doc().foot_asking(),
         Some((FootField::OrderBy, "house_age desc")),
         "clicking order by must still open while where is held recorded"
+    );
+}
+
+/// **Starting Sort rows on a named column with no grid cursor** pre-fills
+/// `order by` with that column spelled as SQL and sets `asked_column()`, while
+/// starting on a column the grid does not show refuses cleanly and opens
+/// nothing.
+#[test]
+fn column_targeted_foot_operation_without_cursor_prefills_or_refuses_missing_column() {
+    let mut harness = open_housing();
+    assert!(harness.state().chart_doc().grid_cursor.is_none());
+
+    let sort_spec = operation_ui::by_verb("sort-rows-at-cursor").expect("sort-rows is built");
+    let ctx = harness.ctx.clone();
+    assert!(
+        harness.state_mut().start_operation_spec(
+            &ctx,
+            sort_spec,
+            Start::FootField(FootField::OrderBy),
+            Some("median_income"),
+        ),
+        "starting Sort rows on a shown column without a cursor should succeed"
+    );
+    settle(&mut harness);
+    assert_eq!(
+        harness.state().chart_doc().foot_asking(),
+        Some((FootField::OrderBy, "median_income"))
+    );
+    assert_eq!(
+        harness.state().chart_doc().grid_foot().asked_column(),
+        Some("median_income")
+    );
+    press_key(&mut harness, egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(harness.state().chart_doc().foot_asking(), None);
+
+    // Starting on a column absent from the grid refuses with the not-shown
+    // sentence even when `grid_cursor` is `None`.
+    assert!(harness.state().chart_doc().grid_cursor.is_none());
+    let started = harness.state_mut().start_operation_spec(
+        &ctx,
+        sort_spec,
+        Start::FootField(FootField::OrderBy),
+        Some("no_such_column"),
+    );
+    assert!(!started, "absent column must not start Sort rows");
+    assert_eq!(harness.state().chart_doc().foot_asking(), None);
+    let said = harness
+        .state()
+        .operation_said()
+        .expect("refusal sentence must be recorded");
+    assert!(
+        said.contains("no_such_column"),
+        "refusal sentence must name the missing column, got {said:?}"
     );
 }
