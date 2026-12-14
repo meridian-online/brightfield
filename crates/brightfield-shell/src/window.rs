@@ -299,7 +299,7 @@ struct ChartView {
     four_square: Option<crate::four_square::FourSquare>,
     /// Long-lived single-slot worker for four-square cell previews, outliving
     /// individual [`crate::four_square::FourSquare`] instances so picking or
-    /// dismissing a draft never blocks the UI thread on an in-progress cell.
+    /// dismissing a draft does not block the UI thread on an in-progress cell.
     four_square_worker: crate::four_square::FourSquareWorker,
     /// Whether this window currently holds an [`Activity::EngineQuery`] token
     /// on `doc.activity` for an in-flight four-square preview batch.
