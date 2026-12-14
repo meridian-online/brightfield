@@ -793,12 +793,12 @@ impl MeridianApp {
     /// is shut or too short to host the picker.**
     ///
     /// The list is the Outline's, and the Outline lives in the navigator rail:
-    /// with the rail shut (or too short beneath open places and a multi-step
-    /// spine to give the picker its minimum visible height) nothing draws it in
-    /// the rail, so the list is drawn as a card, [`crate::shelf::CARD_WIDTH`]
+    /// when the rail is shut (or too short beneath open places and a multi-step
+    /// spine to give the picker its minimum visible height), the Outline skips
+    /// drawing it and the list is drawn as a card, [`crate::shelf::CARD_WIDTH`]
     /// wide, from the open cell down over the plot
     /// ([`crate::protocol::ProtocolModel::show_column_list_card`]). When the
-    /// Outline draws the list in the rail this draws nothing, so the list is on
+    /// Outline draws the list in the rail this returns early, so the list is on
     /// screen once whichever way the rail is set.
     ///
     /// Drawn after the panes, over them, with the band's cells as this frame
