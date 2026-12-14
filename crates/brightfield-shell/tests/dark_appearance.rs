@@ -287,9 +287,9 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
         ("inspector rail", INSPECTOR_RAIL),
         ("canvas (chart + data grid)", CANVAS),
     ] {
-        let Some(rect) = app.region_rect(id) else {
-            continue;
-        };
+        let rect = app
+            .region_rect(id)
+            .unwrap_or_else(|| panic!("{name} region was not drawn"));
         let mean_lum = mean_luminance_in_rect(&image, rect);
         assert!(
             mean_lum < 0.15,
@@ -678,6 +678,81 @@ fn preferences_appearance_switches_mode_emits_viewport_theme_and_persists() {
         "System must follow live OS switch back to Dark"
     );
     assert_eq!(ctx.theme(), egui::Theme::Dark);
+}
+
+/// Returning from an explicit `Light` or `Dark` override back to `System`
+/// after the host OS appearance changed while overridden adopts the fresh OS
+/// reading immediately, even when `ctx.system_theme()` stays stale because
+/// `winit` emitted no `ThemeChanged` event.
+#[test]
+fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let os_is_dark = Arc::new(AtomicBool::new(true));
+    let reader_flag = Arc::clone(&os_is_dark);
+
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Dark)
+        .with_appearance(Appearance::System)
+        .with_initial_system_mode(Some(Mode::Dark))
+        .with_system_mode_reader(move || {
+            Some(if reader_flag.load(Ordering::SeqCst) {
+                Mode::Dark
+            } else {
+                Mode::Light
+            })
+        });
+    let ctx = egui::Context::default();
+    let screen = egui::vec2(1280.0, 800.0);
+
+    // 1. Start in System with OS Dark Mode.
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(app.mode(), Mode::Dark);
+
+    // 2. User overrides Appearance to Light in Preferences.
+    app.perform_preferences_action(
+        &ctx,
+        brightfield_shell::preferences::PreferencesAction::SetAppearance(Appearance::Light),
+    );
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(app.appearance(), Appearance::Light);
+    assert_eq!(app.mode(), Mode::Light);
+
+    // 3. OS switches to Light (for example Auto at sunrise), while
+    // `ctx.system_theme()` stays stale at `Some(Theme::Dark)` because the
+    // window carried a custom Light appearance.
+    os_is_dark.store(false, Ordering::SeqCst);
+
+    // 4. User returns to System: adopt Light from the fresh OS reader instead
+    // of snapping back to stale Dark.
+    app.perform_preferences_action(
+        &ctx,
+        brightfield_shell::preferences::PreferencesAction::SetAppearance(Appearance::System),
+    );
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(app.appearance(), Appearance::System);
+    assert_eq!(
+        app.mode(),
+        Mode::Light,
+        "returning to System must adopt the fresh OS appearance even when ctx.system_theme() is stale"
+    );
+    assert_eq!(ctx.theme(), egui::Theme::Light);
+
+    // 5. Once `ctx.system_theme()` moves off the stale value, live tracking
+    // resumes normally.
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Light));
+    assert_eq!(app.mode(), Mode::Light);
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(
+        app.mode(),
+        Mode::Dark,
+        "live ctx.system_theme() tracking must resume once it moves off the stale value"
+    );
 }
 
 /// macOS window-theme and bundle integration check:

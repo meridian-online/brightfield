@@ -102,12 +102,7 @@ impl MeridianApp {
     ) {
         match action {
             crate::preferences::PreferencesAction::SetAppearance(choice) => {
-                self.set_appearance(choice);
-                let viewport_theme = choice.viewport_theme();
-                if self.sent_viewport_theme != Some(viewport_theme) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(viewport_theme));
-                    self.sent_viewport_theme = Some(viewport_theme);
-                }
+                self.switch_appearance(ctx, choice);
                 if self.persist_appearance {
                     if let Err(why) = crate::appearance::save(choice) {
                         self.toasts.push(Toast::new(

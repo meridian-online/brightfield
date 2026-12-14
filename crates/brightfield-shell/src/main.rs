@@ -1670,6 +1670,7 @@ fn main() -> Result<(), String> {
                 )
                 .with_appearance(appearance)
                 .with_initial_system_mode(initial_system_mode)
+                .with_system_mode_reader(brightfield_shell::appearance::system_mode)
                 .persisting_appearance()
                 .on_menu_host(brightfield_shell::menu_bar::MenuHost::of_this_build())
                 .allowing_dialogs()
