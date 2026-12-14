@@ -41,7 +41,7 @@
 //! version and commit, and `--help` prints usage; both answer on stdout and
 //! exit 0 *before* any window, layout read or file boot happens.
 //!
-//! Usage: `brightfield-shell [FILE] [--theme light|dark] [--shot-out PATH]
+//! Usage: `brightfield-shell [FILE] [--theme system|light|dark] [--shot-out PATH]
 //!         [--shot-after N] [--force-sample N] [--flow vertical|horizontal]
 //!         [--help] [--version]`
 //!
@@ -56,8 +56,8 @@ use std::time::Duration;
 
 use brightfield_protocol::layout::Flow;
 use brightfield_render::vello_renderer::VelloRenderer;
+use brightfield_shell::appearance::Appearance;
 use brightfield_shell::canvas::EguiCanvasHost;
-use brightfield_shell::design::Mode;
 use brightfield_shell::startup;
 use brightfield_shell::window::{fit_window_to_display, DisplayFit, MeridianApp};
 use brightfield_workbench::persist::SAVE_DEBOUNCE_MS;
@@ -71,7 +71,9 @@ struct Args {
     /// the loader that owns it, and the picker's route would then be reaching
     /// through a different door from the command line's.
     spec: Option<String>,
-    mode: Mode,
+    /// Optional `--theme` override for this launch; `None` reads the persisted
+    /// Appearance preference (which defaults to [`Appearance::System`]).
+    appearance: Option<Appearance>,
     shot_out: PathBuf,
     flow: Flow,
     /// `Some(n)`: capture the window automatically after `n` frames, write it
@@ -141,7 +143,8 @@ Arguments:
                                   on the bundled gallery.
 
 Options:
-  --theme <light|dark>            Colour mode (default: light).
+  --theme <system|light|dark>     Appearance override for this launch
+                                  (default: saved preference, or system).
   --flow <vertical|horizontal>    Pane flow for the opening view
                                   (default: vertical).
   --shot-out <PATH>               Where F12 and --shot-after write the PNG
@@ -219,7 +222,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
         );
     }
     let mut spec: Option<String> = None;
-    let mut mode = Mode::Light;
+    let mut appearance: Option<Appearance> = None;
     let mut shot_out = PathBuf::from("render-proof/live-screenshot.png");
     let mut flow = Flow::Vertical;
     let mut shot_after: Option<u32> = None;
@@ -232,7 +235,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
             "--check-engine" => return Ok(Invocation::CheckEngine),
             "--theme" => {
                 if let Some(v) = it.next() {
-                    mode = if v == "dark" { Mode::Dark } else { Mode::Light };
+                    appearance = Appearance::parse(&v).or(Some(Appearance::Light));
                 }
             }
             "--shot-out" => {
@@ -277,7 +280,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Invocation, Strin
     }
     Ok(Invocation::Run(Args {
         spec,
-        mode,
+        appearance,
         shot_out,
         flow,
         shot_after,
@@ -553,6 +556,10 @@ impl BrightfieldApp {
 impl eframe::App for BrightfieldApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 
     /// Write the layout on the way out, debounce or not.
@@ -1601,7 +1608,11 @@ fn main() -> Result<(), String> {
         },
         ..Default::default()
     };
-    let mode = args.mode;
+    let appearance = args
+        .appearance
+        .unwrap_or_else(brightfield_shell::appearance::load);
+    let initial_system_mode = brightfield_shell::appearance::system_mode();
+    let initial_mode = appearance.resolve(initial_system_mode);
     let spec = args.spec.clone();
     let shot_out = args.shot_out.clone();
     let shot_after = args.shot_after;
@@ -1644,32 +1655,43 @@ fn main() -> Result<(), String> {
             brightfield_shell::protocol_archive::sweep_staging(
                 &brightfield_shell::protocols_dir::root(),
             );
+            brightfield_shell::apply_mode_without_unaligned_marker(&cc.egui_ctx, initial_mode);
             Ok(Box::new(BrightfieldApp {
                 // `allowing_dialogs` here and nowhere else: this is the one
                 // construction with an operating-system window behind it and a
                 // person in front of it, so it is the one that may raise a file
                 // dialog. The capture tiers build the same app without it.
-                app: MeridianApp::with_layout(boot, layout, chart_host, protocol_host, mode)
-                    .on_menu_host(brightfield_shell::menu_bar::MenuHost::of_this_build())
-                    .allowing_dialogs()
-                    // A saved Protocol's open reads its data and runs its chart's marks, which
-                    // the window does not wait for: it draws while a worker does both.
-                    .opening_protocols_on_a_worker()
-                    // A column changed on the shelf loads its page off the window's thread too.
-                    .loading_shelf_pages_on_a_worker()
-                    .opening_from(open_queue)
-                    .recording_older_protocols_once()
-                    // Asked once, and only where macOS can be asked: a build run from the repo
-                    // leaves the question for the app's first launch.
-                    .offering_default_app(brightfield_shell::default_app::available().is_ok())
-                    .with_telemetry(if shot_after.is_none() {
-                        brightfield_shell::telemetry::Telemetry::for_app_launch()
-                    } else {
-                        brightfield_shell::telemetry::Telemetry::inactive()
-                    })
-                    .restoring_at_launch(spec.as_deref())
-                    .running_with(brightfield_shell::run::Runner::this_binary())
-                    .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),
+                app: MeridianApp::with_layout(
+                    boot,
+                    layout,
+                    chart_host,
+                    protocol_host,
+                    initial_mode,
+                )
+                .with_appearance(appearance)
+                .with_initial_system_mode(initial_system_mode)
+                .with_system_mode_reader(brightfield_shell::appearance::system_mode)
+                .persisting_appearance()
+                .on_menu_host(brightfield_shell::menu_bar::MenuHost::of_this_build())
+                .allowing_dialogs()
+                // A saved Protocol's open reads its data and runs its chart's marks, which
+                // the window does not wait for: it draws while a worker does both.
+                .opening_protocols_on_a_worker()
+                // A column changed on the shelf loads its page off the window's thread too.
+                .loading_shelf_pages_on_a_worker()
+                .opening_from(open_queue)
+                .recording_older_protocols_once()
+                // Asked once, and only where macOS can be asked: a build run from the repo
+                // leaves the question for the app's first launch.
+                .offering_default_app(brightfield_shell::default_app::available().is_ok())
+                .with_telemetry(if shot_after.is_none() {
+                    brightfield_shell::telemetry::Telemetry::for_app_launch()
+                } else {
+                    brightfield_shell::telemetry::Telemetry::inactive()
+                })
+                .restoring_at_launch(spec.as_deref())
+                .running_with(brightfield_shell::run::Runner::this_binary())
+                .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),
                 shot: ShotLatch::new(shot_out, shot_after, saved),
                 layout_path: path,
                 fit,
@@ -1838,7 +1860,24 @@ mod tests {
     #[test]
     fn unknown_flags_are_still_ignored() {
         let a = run_args(&["--wobble", "--theme", "dark"]);
-        assert!(matches!(a.mode, Mode::Dark));
+        assert_eq!(a.appearance, Some(Appearance::Dark));
+    }
+
+    #[test]
+    fn theme_flag_defaults_to_none_and_accepts_system_light_dark() {
+        assert_eq!(run_args(&[]).appearance, None);
+        assert_eq!(
+            run_args(&["--theme", "system"]).appearance,
+            Some(Appearance::System)
+        );
+        assert_eq!(
+            run_args(&["--theme", "light"]).appearance,
+            Some(Appearance::Light)
+        );
+        assert_eq!(
+            run_args(&["--theme", "dark"]).appearance,
+            Some(Appearance::Dark)
+        );
     }
 
     #[test]
@@ -1982,7 +2021,7 @@ mod tests {
         let boot = brightfield_shell::window::Boot::data_file(data.to_str().expect("utf-8"))
             .expect("the housing file opens");
         let mut app = BrightfieldApp {
-            app: MeridianApp::headless(boot, Mode::Light),
+            app: MeridianApp::headless(boot, brightfield_shell::design::Mode::Light),
             shot: ShotLatch::new(
                 dir.join("shot.png"),
                 Some(0),

@@ -296,10 +296,7 @@ impl MeridianApp {
         if self.mark.is_none() {
             self.mark = crate::brand::load(&ctx);
         }
-        if !self.fonts_installed {
-            crate::apply_theme_without_unaligned_marker(&ctx, self.mode);
-            self.fonts_installed = true;
-        }
+        self.sync_theme(ui);
         let mode = self.mode;
 
         // The OS window's title, whenever it differs from the last one sent.

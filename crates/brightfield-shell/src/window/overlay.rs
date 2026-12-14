@@ -931,16 +931,17 @@ impl MeridianApp {
                 });
                 sheet.assets_total_bytes = self.assets_summary_total_bytes();
                 let chrome = ModalChrome::new().title("Preferences").esc_hint("close");
+                let inputs = crate::preferences::PreferencesInputs {
+                    sheet,
+                    appearance: self.appearance,
+                    folder: folder.as_deref(),
+                    overridden,
+                    default_app: default_app.as_ref(),
+                    trusted: &trusted_folders,
+                    telemetry: telemetry_pref,
+                };
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
-                    crate::preferences::body(
-                        ui,
-                        sheet,
-                        folder.as_deref(),
-                        overridden,
-                        default_app.as_ref(),
-                        &trusted_folders,
-                        telemetry_pref,
-                    )
+                    crate::preferences::body(ui, &inputs)
                 });
                 preferences_action = shown.inner;
                 // Closing the sheet with an offer waiting leaves the Protocols where they are:

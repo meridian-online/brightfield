@@ -174,7 +174,7 @@ pub fn capture_png_prepared(
     capture: WindowCapture<'_>,
     prepare: impl FnOnce(&mut MeridianApp),
 ) -> Result<(u32, u32), String> {
-    capture_png_staged(capture, prepare, |_| {})
+    capture_window(capture, None, prepare, |_| {}, |_| true)
 }
 
 /// [`capture_png_prepared`] with `after` handed the window once its script has
@@ -193,7 +193,7 @@ pub fn capture_png_staged(
     prepare: impl FnOnce(&mut MeridianApp),
     after: impl FnOnce(&mut MeridianApp),
 ) -> Result<(u32, u32), String> {
-    capture_window(capture, prepare, after, |_| true)
+    capture_window(capture, None, prepare, after, |_| true)
 }
 
 /// [`capture_png_staged`] with `ready` in place of `after`: it waits, after
@@ -222,7 +222,22 @@ pub fn capture_png_awaiting(
     prepare: impl FnOnce(&mut MeridianApp),
     ready: impl FnMut(&MeridianApp) -> bool,
 ) -> Result<(u32, u32), String> {
-    capture_window(capture, prepare, |_| {}, ready)
+    capture_window(capture, None, prepare, |_| {}, ready)
+}
+
+/// [`capture_png_prepared`] feeding an explicit OS `system_theme` into the
+/// captured frames' `RawInput`, so a test can verify
+/// [`crate::appearance::Appearance::System`] adopts dark or light appearance
+/// from the host OS end to end.
+///
+/// # Errors
+/// As [`capture_png`].
+pub fn capture_png_with_system_theme(
+    capture: WindowCapture<'_>,
+    system_theme: Option<egui::Theme>,
+    prepare: impl FnOnce(&mut MeridianApp),
+) -> Result<(u32, u32), String> {
+    capture_window(capture, system_theme, prepare, |_| {}, |_| true)
 }
 
 /// How long [`capture_png_awaiting`] waits on one frame's `ready`.
@@ -237,6 +252,7 @@ struct CaptureHost<'a> {
     queue: &'a wgpu::Queue,
     screen: egui::Vec2,
     scale: f32,
+    system_theme: Option<egui::Theme>,
 }
 
 /// The window's capture behind [`capture_png_staged`] and
@@ -247,6 +263,7 @@ struct CaptureHost<'a> {
 /// no part of the script.
 fn capture_window(
     capture: WindowCapture<'_>,
+    system_theme: Option<egui::Theme>,
     prepare: impl FnOnce(&mut MeridianApp),
     after: impl FnOnce(&mut MeridianApp),
     mut ready: impl FnMut(&MeridianApp) -> bool,
@@ -283,6 +300,7 @@ fn capture_window(
         queue: &queue,
         screen: egui::vec2(win_w, win_h),
         scale,
+        system_theme,
     };
 
     // The warm-up frame and the script's run first; `after` comes before the
@@ -312,7 +330,7 @@ fn capture_window(
             !unready && (app.chart_doc().regions_pending() || app.four_square_pending());
         held.set(unready || waiting_on_regions);
     });
-    finish_capture(&host, full, mode, target_format, out)
+    finish_capture(&host, full, app.mode(), target_format, out)
 }
 
 /// A headless `egui_wgpu` renderer with the shot's deterministic options
@@ -357,10 +375,16 @@ fn new_egui_renderer(device: &wgpu::Device, format: wgpu::TextureFormat) -> Shar
 /// means — the same field `egui-winit` fills from the window's scale factor —
 /// so the capture and the live window now reach `pixels_per_point` the same
 /// way.
-fn frame_input(screen: egui::Vec2, scale: f32, events: Vec<egui::Event>) -> egui::RawInput {
+fn frame_input(
+    screen: egui::Vec2,
+    scale: f32,
+    events: Vec<egui::Event>,
+    system_theme: Option<egui::Theme>,
+) -> egui::RawInput {
     let mut raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
         events,
+        system_theme,
         ..Default::default()
     };
     let id = raw.viewport_id;
@@ -441,12 +465,13 @@ fn run_ui_frames(
         queue,
         screen,
         scale,
+        system_theme,
     } = *host;
     // A frame drawn while `held` is set keeps the clock where the frame
     // before it left it, so how long a worker takes does not move an
     // animation or a caret's blink in the picture.
     let mut one = |events: Vec<egui::Event>, frozen: bool| {
-        let mut input = frame_input(screen, scale, events);
+        let mut input = frame_input(screen, scale, events, system_theme);
         if frozen {
             input.time = Some(ctx.input(|i| i.time));
         }
@@ -525,6 +550,7 @@ fn finish_capture(
         queue,
         screen,
         scale,
+        system_theme: _,
     } = *host;
     let clipped = ctx.tessellate(full.shapes, scale);
     let size_px = [
@@ -687,7 +713,9 @@ pub fn bench_frames(
         let started = std::time::Instant::now();
         on_frame(&mut app, i);
 
-        let out = ctx.run_ui(frame_input(screen, scale, Vec::new()), |ui| app.draw(ui));
+        let out = ctx.run_ui(frame_input(screen, scale, Vec::new(), None), |ui| {
+            app.draw(ui)
+        });
         {
             let mut r = egui_renderer.write();
             for (id, delta) in &out.textures_delta.set {
@@ -795,6 +823,7 @@ pub fn capture_component(
         queue: &queue,
         screen: egui::vec2(win_w, win_h),
         scale,
+        system_theme: None,
     };
 
     let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
@@ -882,6 +911,7 @@ pub fn render_export(composed: &Composed, scale: f32) -> Result<image::RgbaImage
         queue: &queue,
         screen: egui::vec2(win_w, win_h),
         scale,
+        system_theme: None,
     };
     let full = run_ui_frames(&host, Vec::new(), &std::cell::Cell::new(false), |ui| {
         crate::legend::draw_right(ui, egui::Pos2::ZERO, composed);
@@ -1117,13 +1147,21 @@ pub fn parse_script(path: &Path) -> Result<Vec<Vec<egui::Event>>, String> {
             }
         } else if let Some(k) = v.get("key").and_then(|k| k.as_str()) {
             if let Some(key) = egui::Key::from_name(k) {
-                // Optional `"shift": true` for chorded verbs (e.g. shift-S).
+                // Optional `"shift": true` / `"command": true` for chorded verbs
+                // (e.g. shift-S, Cmd+,).
                 let shift = v
                     .get("shift")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
+                let command = v
+                    .get("command")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
                 let modifiers = egui::Modifiers {
                     shift,
+                    command,
+                    mac_cmd: command && cfg!(target_os = "macos"),
+                    ctrl: command && !cfg!(target_os = "macos"),
                     ..Default::default()
                 };
                 for pressed in [true, false] {

@@ -87,7 +87,7 @@ The test count fell by nine: twelve snapshot tests left with their baselines and
 
 ## PNG baselines
 
-`tests/snapshots/` holds 194 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
+`tests/snapshots/` holds 195 PNG baselines, compared by `egui_kittest` under `kittest.toml`'s thresholds.
 
 A picture is the right way to hold a top-level surface in a theme, and a state whose point is the pixels: ink and colour, a mark's geometry, spacing, a crop. It is the wrong way to hold a fact the window can state, such as which controls are present, a row's words, or that a legend is absent. A test can assert those from the AccessKit tree, the drawn text, a rect or the app's own state, and such a test says what broke where a red picture only says that something moved.
 
@@ -239,6 +239,7 @@ Things the audit saw and left alone:
 | `shelf_settings_scale_time_light` | `outline_list.rs::a_scale_row_over_an_axis_of_dates_light_matches_its_baseline` | replace, kept: the date format sample it shows is asserted nowhere | The same scene as `shelf_settings_scale_band_*` with different words: `time`, the date-range reason, a date format sample, the foot naming time. |
 | `point_map_dark` | `point_map_baseline.rs::the_point_map_dashboard_dark_baseline` | keep | The same window in dark, backdrop in the dark land tone. |
 | `point_map_light` | `point_map_baseline.rs::the_point_map_dashboard_light_baseline` | keep | Whole window at 1594x948: hero point map with the countries backdrop filling the plot behind eight dots, and a three-column grid. |
+| `preferences_dark` | `dark_appearance.rs::system_dark_appearance_preferences_modal_baseline` | keep | Whole window started under `Appearance::System` with OS dark theme, showing dark chrome, hero map, data grid, and the Preferences modal with the Appearance segmented control (`System` selected). |
 | `shelf_band_marked_dark` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_band_marked_light` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_light_matches_its_baseline` | keep | The set-value dot after "x axis · log" and after "y axis": its size, antialiasing and place on the mono line. |
 | `shelf_band_preview_dark` | `shelf_band.rs::the_x_cell_open_and_previewing_a_column_dark_matches_its_baseline` | keep | The same in dark. |
