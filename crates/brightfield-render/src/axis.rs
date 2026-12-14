@@ -1382,17 +1382,22 @@ pub fn render_y_axis(
     title: Option<&str>,
     ink: ChartInk,
 ) -> AxisTargets {
-    render_y_axis_with_reserves(scene, layout, ticks, title, (0.0, 0.0), ink)
+    render_y_axis_with_reserves(scene, layout, ticks, title, (0.0, 0.0), false, ink)
 }
 
 /// [`render_y_axis`] with `(top_reserve, bottom_reserve)` pixels kept clear at
-/// the ends of the title column for out-of-range counts.
+/// the ends of the title column for out-of-range counts. When
+/// `ellipsize_labels` is true (category band axes), tick labels that would
+/// overflow the left margin or collide with the y-axis title are cut short with
+/// an ellipsis; continuous and formatted numeric/date axes pass `false` so
+/// values never lose magnitude or units.
 pub(crate) fn render_y_axis_with_reserves(
     scene: &mut Scene,
     layout: &ChartLayout,
     ticks: &[Tick],
     title: Option<&str>,
     title_reserves: (f64, f64),
+    ellipsize_labels: bool,
     ink: ChartInk,
 ) -> AxisTargets {
     let x = layout.plot_x_start();
@@ -1420,21 +1425,16 @@ pub(crate) fn render_y_axis_with_reserves(
         scene.stroke(&stroke, Affine::IDENTITY, ink.tick, None, &tick_line);
 
         // Label, right-aligned in the left margin and vertically centred on the tick.
-        // Never truncate numeric tick values with an ellipsis (dropping trailing
-        // digits hides magnitude); truncate only overflowing category labels so
-        // narrow horizontal bar charts keep their labels inside the left margin.
         let right = x - TICK_LENGTH - 3.0;
         let baseline = tick.position + f64::from(LABEL_SIZE) / 3.0;
-        let numeric = !tick.label.is_empty()
-            && tick.label.chars().all(|c| {
-                c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+' | '\u{2212}' | '%')
-            });
-        let Some((drawn_label, label_width)) = (if numeric {
-            Some((tick.label.clone(), measure_width(&tick.label, LABEL_SIZE)))
-        } else {
+        let Some((drawn_label, label_width)) = (if ellipsize_labels {
             ellipsize(&tick.label, (right - label_left_bound).max(0.0), |s| {
                 measure_width(s, LABEL_SIZE)
             })
+        } else if tick.label.is_empty() {
+            None
+        } else {
+            Some((tick.label.clone(), measure_width(&tick.label, LABEL_SIZE)))
         }) else {
             continue;
         };
@@ -3350,11 +3350,23 @@ mod tests {
             },
         ];
         let mut scene = Scene::new();
-        let axis = render_y_axis(
+        let category_scale = Scale::Band {
+            categories: vec![
+                "government or collective".to_string(),
+                "industry and academia".to_string(),
+            ],
+            range_start: 20.0,
+            range_end: 130.0,
+            padding: 0.1,
+        };
+        assert_eq!(axis_kind(&category_scale), Some(AxisKind::Category));
+        let axis = render_y_axis_with_reserves(
             &mut scene,
             &layout,
             &ticks,
             Some("organisation"),
+            (0.0, 0.0),
+            axis_kind(&category_scale) == Some(AxisKind::Category),
             ChartInk::LIGHT,
         );
         let labels = axis.labels.expect("truncated labels drew");
@@ -3370,7 +3382,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_y_axis_tick_labels_are_never_truncated() {
+    fn formatted_numeric_y_axis_tick_labels_are_never_truncated() {
         let margins = Margins {
             left: 60.0,
             right: 20.0,
@@ -3378,21 +3390,38 @@ mod tests {
             bottom: 30.0,
         };
         let layout = ChartLayout::with_margins(240.0, 160.0, margins);
-        let ticks = vec![Tick {
-            value: 140_000.0,
-            position: 40.0,
-            label: "140,000".to_string(),
-        }];
-        let mut scene = Scene::new();
-        let axis = render_y_axis(&mut scene, &layout, &ticks, Some("trips"), ChartInk::LIGHT);
-        let labels = axis.labels.expect("numeric tick drew");
-        let full = measure_width("140,000", LABEL_SIZE);
-        assert!(
-            (labels.width() - full).abs() < 1e-6,
-            "numeric label 140,000 was truncated (width {:.1} vs full {:.1})",
-            labels.width(),
-            full
-        );
+        let numeric_scale = Scale::Linear {
+            domain_min: 0.0,
+            domain_max: 140_000.0,
+            range_start: 130.0,
+            range_end: 20.0,
+        };
+        assert_ne!(axis_kind(&numeric_scale), Some(AxisKind::Category));
+        for sample in ["$140,000", "1.4M", "1e+24", "140,000"] {
+            let ticks = vec![Tick {
+                value: 140_000.0,
+                position: 40.0,
+                label: sample.to_string(),
+            }];
+            let mut scene = Scene::new();
+            let axis = render_y_axis_with_reserves(
+                &mut scene,
+                &layout,
+                &ticks,
+                Some("value"),
+                (0.0, 0.0),
+                axis_kind(&numeric_scale) == Some(AxisKind::Category),
+                ChartInk::LIGHT,
+            );
+            let labels = axis.labels.expect("formatted numeric tick drew");
+            let full = measure_width(sample, LABEL_SIZE);
+            assert!(
+                (labels.width() - full).abs() < 1e-6,
+                "formatted numeric label {sample:?} was truncated (width {:.1} vs full {:.1})",
+                labels.width(),
+                full
+            );
+        }
     }
 
     #[test]
