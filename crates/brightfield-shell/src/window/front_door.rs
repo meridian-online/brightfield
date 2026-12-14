@@ -1028,7 +1028,9 @@ impl MeridianApp {
                         }
 
                         self.door_telemetry_rects = None;
-                        if self.telemetry.shows_front_door_card() {
+                        if self.telemetry.shows_front_door_card()
+                            && !self.onboarding_prompt_blocks_telemetry_card()
+                        {
                             ui.add_space(spacing::SECTION_GAP);
                             let card = crate::telemetry::ui::front_door_card(ui, width);
                             self.door_telemetry_rects = Some((card.send_rect, card.dont_send_rect));

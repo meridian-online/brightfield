@@ -4,7 +4,7 @@ Brightfield runs locally on your Mac and starts with usage sending off in both t
 
 ## Consent and controls
 
-When you open Brightfield for the first time, a non-blocking card appears on the front door beneath the Start controls offering two equal-weight buttons: **Send usage** and **Don't send**, along with **See what's sent ›** (which opens this document). The card never blocks opening a file, taking a start, or opening a Protocol.
+When you open Brightfield for the first time, a non-blocking card appears on the front door beneath the Start controls offering two equal-weight buttons: **Send usage** and **Don't send**, along with **See what's sent ›** (which opens this document). It waits until any first-launch folder-grant sheet or default-app modal has finished so onboarding prompts never stack, and once shown it never blocks opening a file, taking a start, or opening a Protocol.
 
 - **Choosing Send usage** creates a random UUID v4 install ID stored in `<config_dir>/preferences.json` (`telemetry_consent: "enabled"`, `telemetry_install_id: "<uuid>"`), records a session sentinel, and starts the background sender after the first window frame renders.
 - **Choosing Don't send** persists `telemetry_consent: "disabled"`, hides the card permanently, and sends nothing.
