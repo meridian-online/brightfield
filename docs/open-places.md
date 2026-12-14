@@ -8,7 +8,7 @@ The navigator rail lists the places the reader has been, above the spine, the wa
 
 - `Place::Graph` is the asset graph. It names no one node, so its tab reads `Protocol · Graph`.
 - `Place::Grid(node)` is a table or view listed as rows, `<node> · Grid`.
-- `Place::Chart { node, table }` is a dashboard drawn as its chart, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work.
+- `Place::Chart { node, table }` is a chart or dashboard drawn over `table`, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work for that chart over that table (and no draft is open). Clicking, walking, or closing onto a chart place whose chart or table is not yet held opens it through `follow_the_canvas` -> `open_chart_node`, asking before replacing unsaved work.
 
 A bare chart opened with no Protocol behind it, and the Protocol's panel tiles, are no place, since neither is a node of the Protocol that a click could put back. `MeridianApp::places_shown` is the one test for these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
 

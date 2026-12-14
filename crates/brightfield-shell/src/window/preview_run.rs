@@ -336,7 +336,7 @@ impl MeridianApp {
         }
         let wanted = self
             .node_the_canvas_wants()
-            .is_some_and(|(node, _)| node == job.node);
+            .is_some_and(|target| target.table() == &job.node);
         match result {
             Ok(landed) if wanted => {
                 if let Some(urls) = job.sample {

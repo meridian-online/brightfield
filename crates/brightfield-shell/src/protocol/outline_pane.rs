@@ -179,9 +179,10 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut clicked: Option<AssetId> = None;
         let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
-        // The pages a click on a dashboard's own row puts on the canvas, each
-        // with the table it reads: the chart the document holds, and each
-        // table's generated dashboard, which moves the window back to it.
+        // The pages a click on a chart or dashboard's own row puts on the
+        // canvas, each with the table it reads: the chart the document holds,
+        // and every other chart or dashboard node of the graph that reads a
+        // table or view.
         let pages = doc.model.row_pages();
         let mut graph_picked = false;
         let mut fold_family: Option<AssetId> = None;
@@ -298,8 +299,8 @@ impl Item<ProtocolDoc> for OutlinePane {
                                 view: v,
                             });
                         }
-                        // The dashboard's row is an asset row, and what it
-                        // moves is the canvas, as the view row it replaced
+                        // A chart or dashboard's row is an asset row, and what
+                        // it moves is the canvas, as the view row it replaced
                         // did: the page is what a reader clicks it to see.
                         (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
                             if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {

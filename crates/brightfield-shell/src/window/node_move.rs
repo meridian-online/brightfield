@@ -104,6 +104,26 @@ pub(super) const MOVE_BANNER: &str = "move-to-node";
 /// the way back to it.
 const MOVE_CHART_BANNER: &str = "move-chart-unread";
 
+/// What the canvas was put on that the window does not hold yet.
+pub(super) enum CanvasTarget {
+    /// A table or view's grid: move the window to this node and show its grid.
+    Grid(AssetId),
+    /// A chart or dashboard of the graph over `table`: move to `table` when
+    /// needed, then open `chart`'s file or the opened table's own page.
+    Chart { chart: AssetId, table: AssetId },
+}
+
+impl CanvasTarget {
+    /// The table node this target needs held, which a preview run or refusal
+    /// is keyed on.
+    pub(super) const fn table(&self) -> &AssetId {
+        match self {
+            Self::Grid(node) => node,
+            Self::Chart { table, .. } => table,
+        }
+    }
+}
+
 /// Prepared boot state for reopening the opening file's page on return.
 struct ReopenedPage {
     boot: Boot,
@@ -296,14 +316,14 @@ impl MeridianApp {
         }
     }
 
-    /// The node the canvas was put on that the window does not hold, and the
-    /// activity it was put on in: a table's or view's grid, or a chart of the
-    /// graph over a table the window does not hold.
+    /// What the canvas was put on that the window does not hold yet: a table's
+    /// or view's grid, or a chart or dashboard of the graph that the chart
+    /// document does not hold (or whose table the window does not hold).
     ///
     /// A generated step's grid whose operation preview is drawn is not one,
     /// and keeps its preview, nor is a grid while an operation is made or the
     /// statement form stands: each draws rows of its own there.
-    pub(super) fn node_the_canvas_wants(&self) -> Option<(AssetId, NodeActivity)> {
+    pub(super) fn node_the_canvas_wants(&self) -> Option<CanvasTarget> {
         let model = &self.protocol.doc.model;
         if !self.can_move() {
             // A Protocol Brightfield did not make holds no table until the
@@ -313,7 +333,7 @@ impl MeridianApp {
                     node,
                     view: NodeView::Grid,
                 } if self.takes_run_tables() && model.is_viewable(node) => {
-                    Some((node.clone(), NodeActivity::Grid))
+                    Some(CanvasTarget::Grid(node.clone()))
                 }
                 _ => None,
             };
@@ -326,22 +346,24 @@ impl MeridianApp {
                 let previewed = self.preview_request().is_some()
                     || self.making_grid_step().is_some()
                     || matches!(self.overlay, Some(Overlay::Statement(_)));
-                (!previewed).then(|| (node.clone(), NodeActivity::Grid))
+                (!previewed).then(|| CanvasTarget::Grid(node.clone()))
             }
             CanvasHolds::Dashboard { node, table }
-                if model.held_chart() != Some(node)
-                    && model.table() != Some(table)
+                if (model.held_chart() != Some(node) || model.table() != Some(table))
                     && model.is_chart_node(node)
                     && model.is_viewable(table) =>
             {
-                Some((table.clone(), NodeActivity::Chart))
+                Some(CanvasTarget::Chart {
+                    chart: node.clone(),
+                    table: table.clone(),
+                })
             }
             _ => None,
         }
     }
 
-    /// **Move the window to the node the canvas was put on**, when it does
-    /// not hold it. Run at the head of each frame, before the latch is
+    /// **Move the window to the node or chart the canvas was put on**, when it
+    /// does not hold it. Run at the head of each frame, before the latch is
     /// reconciled against the documents.
     pub(super) fn follow_the_canvas(&mut self, ctx: &egui::Context) {
         // The tables of a Protocol Brightfield did not make have a grid to
@@ -355,7 +377,7 @@ impl MeridianApp {
             && model.manifest_dir().is_some();
         self.protocol.doc.model.set_offers_views(offers);
         match self.node_the_canvas_wants() {
-            Some((node, then)) => {
+            Some(CanvasTarget::Grid(node)) => {
                 self.node_preview.left_for(Some(&node));
                 // A node no run reached is previewed once, and a refused node
                 // is not asked for again, until the canvas leaves it or the
@@ -363,7 +385,22 @@ impl MeridianApp {
                 if self.unreached.as_ref() != Some(&node)
                     && self.move_refused.as_ref() != Some(&node)
                 {
-                    self.move_to_node(ctx, &node, then);
+                    self.move_to_node(ctx, &node, NodeActivity::Grid);
+                }
+            }
+            Some(CanvasTarget::Chart { chart, table }) => {
+                self.node_preview.left_for(Some(&table));
+                if self.unreached.as_ref() != Some(&table)
+                    && self.move_refused.as_ref() != Some(&chart)
+                    && self.move_refused.as_ref() != Some(&table)
+                    && !self.open_chart_node(ctx, &chart, &table)
+                    && self.node_preview.pane_of(&table).is_none()
+                {
+                    // The chart did not open (unsaved work asked the close
+                    // question, a run is awaited, or its file failed): put the
+                    // canvas back on what the window holds rather than letting
+                    // reconciliation jump to another view or retrying every frame.
+                    self.restore_settled_canvas();
                 }
             }
             None => {
@@ -423,6 +460,13 @@ impl MeridianApp {
     /// it.
     pub(super) fn put_the_canvas_back(&mut self, node: &AssetId) {
         self.move_refused = Some(node.clone());
+        self.restore_settled_canvas();
+    }
+
+    /// Put the canvas back on what the window holds: `settled_canvas` when the
+    /// window still holds it, and otherwise the held table's opening canvas or
+    /// the graph.
+    pub(super) fn restore_settled_canvas(&mut self) {
         self.canvas_holds = if self.canvas_is_held(&self.settled_canvas) {
             self.settled_canvas.clone()
         } else {
@@ -436,15 +480,25 @@ impl MeridianApp {
 
     /// Whether the window holds what `holds` names, so no move is asked for:
     /// the held table's grid, the chart it holds, or what names no node.
-    fn canvas_is_held(&self, holds: &CanvasHolds) -> bool {
+    pub(super) fn canvas_is_held(&self, holds: &CanvasHolds) -> bool {
         let model = &self.protocol.doc.model;
         match holds {
             CanvasHolds::View { node, .. } => model.table() == Some(node),
             CanvasHolds::Dashboard { node, table } => {
-                model.held_chart() == Some(node) && model.table() == Some(table)
+                self.charts.draft.is_none()
+                    && model.held_chart() == Some(node)
+                    && model.table() == Some(table)
             }
-            CanvasHolds::Draft { table } => model.table() == Some(table),
-            CanvasHolds::Graph | CanvasHolds::Chart | CanvasHolds::Report { .. } => true,
+            CanvasHolds::Draft { table } => {
+                model.table() == Some(table)
+                    && self
+                        .charts
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| &d.table == table)
+            }
+            CanvasHolds::Graph => self.graph_reached_from.is_some() || model.table().is_none(),
+            CanvasHolds::Chart | CanvasHolds::Report { .. } => true,
         }
     }
 

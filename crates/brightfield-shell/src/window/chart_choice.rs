@@ -251,7 +251,10 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         if model.held_chart() != Some(chart) {
             let label = model.label_of(chart).unwrap_or(chart).to_string();
-            let page = model.dashboard().filter(|_| !self.holds_a_moved_node());
+            let generated = brightfield_protocol::graph::generated_dashboard_id(table);
+            let page = model
+                .dashboard()
+                .filter(|id| !self.holds_a_moved_node() && **id == generated);
             let opened = if page == Some(chart) {
                 self.open_the_page_again()
                     .map(|()| self.wire_chart_columns())

@@ -665,7 +665,7 @@ impl MeridianApp {
             return;
         }
         match self.canvas_holds.clone() {
-            CanvasHolds::Dashboard { node, table: over } if over == table => {
+            CanvasHolds::Dashboard { node, table: over } => {
                 self.canvas_holds = CanvasHolds::Draft { table };
                 self.leave(
                     ctx,
