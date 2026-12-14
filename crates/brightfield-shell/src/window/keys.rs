@@ -918,7 +918,7 @@ impl MeridianApp {
     /// [`Self::start_operation_verb`], the filter's and the sort's with the
     /// rest. One that cannot start says what it needs on the status band: in
     /// the columns layout, where the foot row is not drawn, the filter's key
-    /// says it needs the cursor on a cell
+    /// says it needs a table's rows
     /// (`a_key_off_a_cell_says_why_instead_of_nothing`).
     pub(super) fn grid_cursor_keys(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         if graph_on_canvas

@@ -3622,6 +3622,9 @@ impl DataGridItem {
             foot.preview_foot_click = Some(field);
         }
         doc.grid_foot = foot;
+        if outcome.take_focus {
+            cx.take_focus();
+        }
         if outcome.repaint {
             cx.request_repaint();
         }
@@ -4186,6 +4189,9 @@ impl Item<ChartDoc> for DataGridItem {
         }
         let outcome = foot_band(ui, foot_rect, doc, &mut foot, counts, None, mode);
         doc.grid_foot = foot;
+        if outcome.take_focus {
+            cx.take_focus();
+        }
         if outcome.repaint {
             cx.request_repaint();
         }

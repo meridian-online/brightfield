@@ -728,8 +728,16 @@ impl MeridianApp {
             // and opens on no other column when the grid does not show this one.
             if !on_step_preview {
                 if let Some(column) = &column {
-                    if self.charts.doc.grid_cursor.is_some()
-                        && !self.charts.doc.put_grid_cursor_on_column(column)
+                    let shown = self
+                        .charts
+                        .doc
+                        .grid_foot()
+                        .columns
+                        .iter()
+                        .any(|c| c == column);
+                    if !shown
+                        || (self.charts.doc.grid_cursor.is_some()
+                            && !self.charts.doc.put_grid_cursor_on_column(column))
                     {
                         let words = operation_ui::title(spec.long_name);
                         self.say_operation(ctx, operation_ui::header::not_shown(&words, column));
@@ -770,11 +778,16 @@ impl MeridianApp {
                 let row = self.charts.doc.grid_cursor.map(|at| at.row);
                 return self.start_run_for_foot_field(ctx, field, target_column, row);
             }
-            let asked = match field {
-                FootField::Where => self.charts.doc.ask_where_at_cursor(),
-                FootField::OrderBy => self.charts.doc.ask_order_at_cursor(),
-            };
+            let asked = self.charts.doc.ask_foot_field(field, column.as_deref());
             if asked {
+                if self.split_open
+                    && matches!(
+                        self.canvas_holds,
+                        CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+                    )
+                {
+                    self.split_focus = crate::node_activity::NodeActivity::Grid;
+                }
                 self.open_rail_on_operation();
             }
             // A field that did not open says why on the foot row's own line.

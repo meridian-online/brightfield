@@ -1390,6 +1390,7 @@ impl MeridianApp {
                     || (self.split_open
                         && projections[projection].item == CHART
                         && (self.charts.doc.stacked_tiles().is_some() || standalone_split)));
+            let had_grid = self.charts.doc.grid_drawn().is_some();
             self.charts.doc.begin_grid_frame();
             // The panel file of the tile open as the chart document, when one
             // is: the canvas draws the way back to every tile above it.
@@ -2628,6 +2629,9 @@ impl MeridianApp {
                 crumb_back = true;
             }
             self.pane_header = header_drawn;
+            if self.charts.doc.grid_drawn().is_some() != had_grid {
+                ctx.request_repaint();
+            }
             if let Some(field) = self.charts.doc.grid_foot.preview_foot_click.take() {
                 self.handle_preview_foot_click(&ctx, field);
             }

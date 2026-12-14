@@ -339,10 +339,12 @@ const NEEDS_COLUMN_FOR_SHELF: &[Requirement] = &[
     THE_SHELF,
     Requirement::of(Need::Column(ColumnKind::Any)),
 ];
-// The foot row's fields ask at the cursor's cell, of a table whose rows are
-// held: a step's preview says how to load its table in its own words.
-const NEEDS_GRID_CELL: &[Requirement] = &[
-    Requirement::of(Need::Selected(Selected::GridCell)),
+// The foot row's fields act on a table's rows in the grid (pre-filling from
+// the cursor's cell when one is on a cell, or opening the foot field ready for
+// typing otherwise): a step's preview says how to load its table in its own
+// words.
+const NEEDS_GRID_FOOT: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::GridRows)),
     Requirement::of(Need::Condition(Condition::LoadedTable)),
 ];
 // Recording a check step needs a Protocol of the analyst's own and a table's
@@ -1652,7 +1654,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "filter-rows-at-cursor",
             label: "Filter rows",
-            needs: NEEDS_GRID_CELL,
+            needs: NEEDS_GRID_FOOT,
             tier: CommandTier::View,
             binding_specs: vec![grid("w")],
             scope_applicability: vec![View],
@@ -1665,7 +1667,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "sort-rows-at-cursor",
             label: "Sort rows",
-            needs: NEEDS_GRID_CELL,
+            needs: NEEDS_GRID_FOOT,
             tier: CommandTier::View,
             binding_specs: vec![grid("o")],
             scope_applicability: vec![View],

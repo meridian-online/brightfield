@@ -297,6 +297,7 @@ mod status_rail;
 mod step_values;
 mod step_values_read;
 mod stored_values;
+mod table_footer_controls;
 mod teaching;
 mod telemetry_delivery;
 mod telemetry_events;
