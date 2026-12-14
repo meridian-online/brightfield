@@ -231,8 +231,8 @@ fn the_point_map_dashboard_dark_baseline() {
 /// point map with a countries backdrop and regions enabled: adding a
 /// single-letter `dst = 'U'` category over Africa and a disjoint numeric
 /// `utc_offset` range over Eurasia must render byte-identically to the same
-/// map with only geographic place columns, while differing from `regions: off`
-/// so the assertion cannot pass vacuously if regions were not drawn.
+/// map without those columns, while differing from `regions: off` so the
+/// assertion cannot pass vacuously if regions were not drawn.
 #[test]
 fn brightfield_shot_point_map_regions_omit_unrelated_codes_and_numeric_ranges() {
     let _serial = one_at_a_time();

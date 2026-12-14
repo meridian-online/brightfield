@@ -89,8 +89,9 @@ const PLACE_COLUMN_NAMES: &[&str] = &[
     "location",
 ];
 
-/// FineType labels recognised as readable geographic place names (never code leaves such as
-/// `country_code`, `country_code_alpha3` or `state_code`).
+/// FineType labels recognised as readable geographic place names (excluding code leaves such as
+/// `country_code`, `country_code_alpha3` and `state_code`, checked by
+/// `geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges`).
 const PLACE_FINETYPE_LABELS: &[&str] = &[
     "geography.location.country",
     "geography.location.continent",
@@ -151,11 +152,11 @@ pub fn label_columns(columns: &[ColumnProfile], x: &str, y: &str) -> Vec<LabelCo
 /// axes are a geographic coordinate pair), naming avoids falling back to unrelated columns or raw
 /// numeric ranges:
 ///
-/// - if the table carries any eligible geographic place-name columns (such as `country`, `city`
-///   or `place`), only those columns are tried, so a multi-country cluster stays unnamed rather
-///   than falling through to `dst`, `utc_offset` or `magnitude_scale`;
-/// - otherwise, [`LabelRole::Number`] columns are skipped so raw numeric ranges are never drawn
-///   over continents.
+/// - if the table carries eligible geographic place-name columns (such as `country`, `city`
+///   or `place`), those columns are tried while non-place attributes such as `dst`, `utc_offset`
+///   and `magnitude_scale` are excluded (`geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges`);
+/// - otherwise, [`LabelRole::Number`] columns are skipped so raw numeric ranges are omitted on
+///   geographic point maps (`geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges`).
 #[must_use]
 pub fn label_columns_for(
     columns: &[ColumnProfile],

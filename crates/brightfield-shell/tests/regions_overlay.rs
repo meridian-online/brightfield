@@ -531,9 +531,9 @@ fn bundled_countries_parquet() -> PathBuf {
 }
 
 /// Write a four-continent global point CSV (North America = United States,
-/// South America = Brazil, multi-country Africa with `dst = 'U'` across every
-/// African row, and multi-country Eurasia with `utc_offset` in `1..=8` above
-/// every other continent). When `include_places` is false, `city` and `country`
+/// South America = Brazil, multi-country Africa with `dst = 'U'` across its
+/// rows, and multi-country Eurasia with `utc_offset` in `4..=10` above the
+/// other continents). When `include_places` is false, `city` and `country`
 /// are omitted so the test exercises the no-place-column geographic path too.
 fn write_global_airports_csv(name: &str, include_places: bool) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
