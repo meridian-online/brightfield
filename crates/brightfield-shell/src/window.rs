@@ -343,7 +343,11 @@ fn wire_columns(chart: &mut ChartDoc, model: &ProtocolModel, table: &TableHandle
             .flatten(),
     );
     chart.set_column_facts(model.columns());
-    chart.set_tile_columns(tiles);
+    if chart.drawn_over.is_some() {
+        chart.set_tile_columns(Vec::new());
+    } else {
+        chart.set_tile_columns(tiles);
+    }
     // The table the node in view makes, which the operation panel names: the
     // table's own label, not the name of the step that makes it.
     chart.set_operation_table(model.table_label().map(str::to_owned));
@@ -1328,12 +1332,14 @@ impl MeridianApp {
         let opened_id = boot.opened_id.clone();
         let open_panel = boot.open_panel;
         let open_later = boot.open_later;
+        let run_table_copy = boot.run_table_copy;
         let tiles = panel_tiles_of(boot.panels, boot.panels_problem);
         let mut doc = ChartDoc::new(boot.composed, chart_host);
         if let Some(live) = boot.live {
             doc.attach_live(live);
         }
         doc.spec_path = boot.spec_path;
+        doc.drawn_over = boot.drawn_over;
         doc.wire_watch();
         if let Some(authored) = boot.authored {
             doc.set_authored(authored);
@@ -1349,6 +1355,7 @@ impl MeridianApp {
             tiles,
             mode,
         );
+        app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
             app.open_panel_with_grid(index);
         }
@@ -1383,12 +1390,14 @@ impl MeridianApp {
         let opened_id = boot.opened_id.clone();
         let open_panel = boot.open_panel;
         let open_later = boot.open_later;
+        let run_table_copy = boot.run_table_copy;
         let tiles = panel_tiles_of(boot.panels, boot.panels_problem);
         let mut doc = ChartDoc::headless(boot.composed);
         if let Some(live) = boot.live {
             doc.attach_live(live);
         }
         doc.spec_path = boot.spec_path;
+        doc.drawn_over = boot.drawn_over;
         doc.wire_watch();
         if let Some(authored) = boot.authored {
             doc.set_authored(authored);
@@ -1404,6 +1413,7 @@ impl MeridianApp {
             tiles,
             mode,
         );
+        app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
             app.open_panel_with_grid(index);
         }
@@ -2036,6 +2046,15 @@ impl MeridianApp {
         if let CanvasHolds::View { node, .. } = &self.canvas_holds {
             let model = &self.protocol.doc.model;
             if model.table().is_none() && model.is_viewable(node) {
+                return;
+            }
+        }
+        // A saved chart or dashboard of a trusted hand-written Protocol clicked
+        // before any table is held stays on the latch until `follow_the_canvas`
+        // holds its table and opens its file on the next frame.
+        if let CanvasHolds::Dashboard { node, table } = &self.canvas_holds {
+            let model = &self.protocol.doc.model;
+            if self.takes_run_tables() && model.is_chart_node(node) && model.is_viewable(table) {
                 return;
             }
         }
@@ -3309,6 +3328,7 @@ use keys::{
     navigation_bindings, shelf_entry_key, OverlayKeys,
 };
 use model_pane::{draw_model_navigator_rail, draw_model_pane, ModelDoc};
+pub use node_move::RunTableCopy;
 pub use notices::{REFUSED_BANNER, REFUSED_TITLE};
 use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,

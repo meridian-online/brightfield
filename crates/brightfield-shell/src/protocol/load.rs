@@ -90,6 +90,11 @@ pub struct ProtocolInputs {
     pub tiles: Vec<ColumnFacts>,
     /// The asset the columns belong to. `None` whenever `columns` is empty.
     pub table: Option<AssetId>,
+    /// The chart or dashboard node already loaded into the chart document at
+    /// open, when one was opened directly (such as a file under `dashboards/`
+    /// or `charts/` on an agent-authored Protocol). `None` lets
+    /// [`super::ProtocolModel::new`] derive the default page for [`Self::table`].
+    pub held_chart: Option<AssetId>,
     /// The spec brightfield wrote for an opened data file, when this document
     /// came from one — what Save writes, and what says the Protocol is not
     /// saved yet. `None` for a Protocol that was read off disk.
@@ -166,6 +171,7 @@ impl ProtocolInputs {
             columns: Vec::new(),
             tiles: Vec::new(),
             table: None,
+            held_chart: None,
             source: None,
             generated: None,
             folder_refused: None,
@@ -806,6 +812,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         columns: Vec::new(),
         tiles: Vec::new(),
         table: None,
+        held_chart: None,
         source: None,
         generated: None,
         folder_refused: None,
@@ -923,6 +930,7 @@ fn inputs_from_graph(
         columns: Vec::new(),
         tiles: Vec::new(),
         table: None,
+        held_chart: None,
         source: None,
         generated: None,
         folder_refused: None,

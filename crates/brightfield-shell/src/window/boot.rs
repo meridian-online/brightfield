@@ -633,6 +633,16 @@ pub struct Boot {
     /// composed it — what the spec editor opens. `None` for the shipped
     /// starts (embedded fixtures, no file to edit) and for [`Boot::empty`].
     pub spec_path: Option<std::path::PathBuf>,
+    /// Table-row bindings for a saved chart or dashboard read from `charts/`
+    /// or `dashboards/`, when this boot auto-opened one on an agent-authored
+    /// Protocol. Carried into `ChartDoc::drawn_over` so external edits re-read
+    /// and Save writes back to the chart's own file.
+    pub drawn_over: Option<crate::dashboard_file::DrawnOver>,
+    /// Temporary folder holding Parquet copies of tables from a hand-written
+    /// Protocol's last run, when this boot auto-opened a chart or dashboard
+    /// over them. Carried into `MeridianApp::run_table_copy` so the copies
+    /// live for as long as the document holds them.
+    pub run_table_copy: Option<super::RunTableCopy>,
     /// How this document's picture was chosen, when one chart kind chose the
     /// whole of it — see [`crate::app::Authored`].
     ///
@@ -725,6 +735,8 @@ impl Boot {
             composed,
             live: None,
             spec_path: None,
+            drawn_over: None,
+            run_table_copy: None,
             authored: None,
             stacked_tiles: None,
             protocol: ProtocolInputs::empty(),
@@ -746,6 +758,8 @@ impl Boot {
             composed: Composed::empty(),
             live: None,
             spec_path: None,
+            drawn_over: None,
+            run_table_copy: None,
             authored: None,
             stacked_tiles: None,
             protocol: inputs,
@@ -792,6 +806,8 @@ impl Boot {
             composed: Composed::empty(),
             live: None,
             spec_path: None,
+            drawn_over: None,
+            run_table_copy: None,
             authored: None,
             stacked_tiles: None,
             protocol: ProtocolInputs::empty(),
@@ -1478,9 +1494,14 @@ impl Boot {
             for line in inputs.degrade_report() {
                 eprintln!("{spec}: {line}");
             }
+            let boot = if !crate::protocol::offline_optin() && focus.is_none() && sample.is_none() {
+                Self::open_agent_chart_or_graph(&dir, inputs, flow)
+            } else {
+                Self::protocol(inputs, flow, focus)
+            };
             return Ok(Self {
                 opened_id: Some(remembered_id(spec)),
-                ..Self::protocol(inputs, flow, focus)
+                ..boot
             });
         }
         // A chart spec named on the command line boots **live**: the session
@@ -1554,7 +1575,7 @@ impl Boot {
             // the envelope deliberately leaves to scroll.
             let (w, h) = ProtocolModel::boot_extent(&self.protocol, self.flow);
             protocol_window_size_for(w as f32, h as f32)
-        } else if self.stacked_tiles.is_some() {
+        } else if self.stacked_tiles.is_some() && self.drawn_over.is_none() {
             // A generated hero-and-column dashboard, which opens on the rows
             // layout — so the column beside the hero is out of sight and out
             // of the size. See `rows_layout_window_size`.
@@ -1562,6 +1583,164 @@ impl Boot {
         } else {
             chart_window_size(&self.composed)
         }
+    }
+
+    /// Auto-open the first dashboard under `dashboards/` (or, if none opens,
+    /// the first chart under `charts/`) of a hand-written / agent-authored
+    /// Protocol whose target table has rows in the last run.
+    ///
+    /// Falls back cleanly to [`Self::protocol`] on the Protocol Graph when no
+    /// charts exist, the Protocol has not run yet, or loading fails. Never runs
+    /// the Protocol and never writes into `dir`.
+    fn open_agent_chart_or_graph(
+        dir: &std::path::Path,
+        mut inputs: ProtocolInputs,
+        flow: Flow,
+    ) -> Self {
+        use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+        use brightfield_protocol::graph::AssetKind;
+
+        let graph = &inputs.graph_collapsed;
+        let candidates: Vec<(AssetId, AssetKind, String, AssetId, String)> =
+            [AssetKind::Dashboard, AssetKind::Chart]
+                .into_iter()
+                .flat_map(|wanted_kind| {
+                    graph.nodes.iter().filter_map(move |(id, node)| {
+                        if node.kind != wanted_kind {
+                            return None;
+                        }
+                        let table_id = crate::protocol::tables_read_by_in(graph, id)
+                            .into_iter()
+                            .next()?;
+                        let table_label = graph
+                            .nodes
+                            .get(table_id)
+                            .map(|n| n.label.clone())
+                            .unwrap_or_else(|| table_id.clone());
+                        Some((
+                            id.clone(),
+                            node.kind,
+                            node.label.clone(),
+                            table_id.clone(),
+                            table_label,
+                        ))
+                    })
+                })
+                .collect();
+        if candidates.is_empty() {
+            return Self::protocol(inputs, flow, None);
+        }
+
+        let known_tables: Vec<String> = graph
+            .nodes
+            .values()
+            .filter(|n| n.kind.is_tabular())
+            .map(|n| n.label.clone())
+            .collect();
+
+        for (chart_id, kind, chart_label, table_id, table_label) in candidates {
+            let folder = match kind {
+                AssetKind::Chart => CHARTS_DIR,
+                AssetKind::Dashboard => DASHBOARDS_DIR,
+                _ => continue,
+            };
+            let file = dir.join(folder).join(format!("{chart_label}.yaml"));
+            if !file.is_file() {
+                continue;
+            }
+            let file = std::path::absolute(&file).unwrap_or(file);
+            let Ok(copy) = super::RunTableCopy::new() else {
+                continue;
+            };
+            let rows_file = match crate::node_rows::rows_from_run(
+                dir,
+                std::slice::from_ref(&table_label),
+                copy.path(),
+                false,
+            ) {
+                Ok(crate::node_rows::NodeRows::Ready { tables, .. }) => {
+                    match tables.into_iter().next() {
+                        Some((_, path)) => path,
+                        None => continue,
+                    }
+                }
+                Ok(crate::node_rows::NodeRows::NotReached { .. }) | Err(_) => continue,
+            };
+            let Ok(mut opened) = crate::data_file::open(&rows_file.to_string_lossy()) else {
+                continue;
+            };
+            if !opened.protocol.name.eq_ignore_ascii_case(&table_label) {
+                continue;
+            }
+            opened.protocol.dir = dir.to_path_buf();
+            opened.protocol.through_arc = true;
+
+            let built = super::chart_choice::compose_chart_file(
+                dir,
+                file.clone(),
+                &table_label,
+                &rows_file,
+                &opened.protocol.profiles,
+                &known_tables,
+                |others| {
+                    if others.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    match crate::node_rows::rows_from_run(dir, others, copy.path(), false)? {
+                        crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
+                        crate::node_rows::NodeRows::NotReached { tables, reasons } => {
+                            Err(reasons.into_values().next().unwrap_or_else(|| {
+                                format!(
+                                    "no run of the Protocol has made {} yet: run it first",
+                                    tables.join(" or ")
+                                )
+                            }))
+                        }
+                    }
+                },
+            );
+            let built = match built {
+                Ok(built) => built,
+                Err(e) => {
+                    eprintln!("{}: {e}", file.display());
+                    continue;
+                }
+            };
+
+            let generated = arc::spec::Manifest::load(dir).ok().and_then(|manifest| {
+                crate::generated::generated_protocol_of_hand_written_table(
+                    &manifest,
+                    dir,
+                    &opened.protocol,
+                )
+            });
+            inputs.hold_node(table_id);
+            inputs.held_chart = Some(chart_id);
+            inputs.columns.clone_from(&opened.protocol.columns);
+            inputs.tiles.clone_from(&opened.protocol.tiles);
+            inputs.source = Some(opened.protocol);
+            inputs.generated = generated;
+
+            return Self {
+                composed: built.composed,
+                live: Some(built.live),
+                spec_path: Some(built.spec_path),
+                drawn_over: Some(built.drawn_over),
+                run_table_copy: Some(copy),
+                authored: None,
+                stacked_tiles: Some(0),
+                protocol: inputs,
+                fetched: None,
+                flow,
+                focus: None,
+                opened_id: None,
+                panels: None,
+                panels_problem: None,
+                open_panel: None,
+                open_later: None,
+            };
+        }
+        Self::protocol(inputs, flow, None)
     }
 
     /// The window title: the subject of whatever the canvas will hold.
@@ -1793,8 +1972,9 @@ impl MeridianApp {
         self.own_protocol = None;
         self.empty_protocol = None;
         self.browser_requested = false;
-        // The rows copied for a table of the document that is going.
-        self.run_table_copy = None;
+        // The rows copied for a table of the document that is going, replaced
+        // by any copies carried by the arriving boot.
+        self.run_table_copy = boot.run_table_copy;
         // The sources browser adds to the Protocol it was opened over, which is going: an add
         // that gave an empty Protocol its first source, or an open of another, closes it.
         if matches!(
@@ -1816,6 +1996,7 @@ impl MeridianApp {
         // dashboard composed from a spec someone wrote carries, so the pane
         // needs no arm of its own for a dashboard nobody wrote.
         self.charts.doc.spec_path = boot.spec_path;
+        self.charts.doc.drawn_over = boot.drawn_over;
         self.charts.doc.wire_watch();
         if let Some(authored) = boot.authored {
             self.charts.doc.set_authored(authored);

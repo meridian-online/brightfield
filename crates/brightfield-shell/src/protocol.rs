@@ -93,6 +93,7 @@ pub use outline_pane::{
     SHELF_LIST_MIN_HEIGHT, SPINE_GUTTER_MAX, SPINE_LANE,
 };
 pub use queries::readers_in;
+pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
 pub(crate) use run_state::human_bytes;
 pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
@@ -257,6 +258,9 @@ pub struct ProtocolModel {
     /// Whether the tables have a grid to open though none is held yet. See
     /// [`Self::set_offers_views`].
     offers_views: bool,
+    /// Whether the Protocol's saved charts and dashboards can open from its
+    /// last run though no table is held yet. See [`Self::set_offers_charts`].
+    offers_charts: bool,
     /// The generated steps in this Protocol, when the folder holds any. See
     /// [`ProtocolInputs::generated`].
     generated: Option<crate::generated::GeneratedProtocol>,
@@ -383,6 +387,7 @@ impl ProtocolModel {
             held_chart: None,
             source: inputs.source,
             offers_views: false,
+            offers_charts: false,
             generated: inputs.generated,
             edits: inputs.edits,
             reading: inputs.reading,
@@ -426,8 +431,10 @@ impl ProtocolModel {
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
         };
-        // A document opens with the chart document holding its table's page.
-        model.held_chart = model.dashboard().cloned();
+        // A document opens with the chart document holding `inputs.held_chart`
+        // when one was loaded explicitly, and otherwise its table's own page
+        // when the chart document holds that page.
+        model.held_chart = inputs.held_chart.or_else(|| model.default_held_chart());
         // Seed the nav's spatial geometry from the collapsed layout so the very
         // first keystroke moves along the drawn flow.
         model.sync_nav_geometry();
