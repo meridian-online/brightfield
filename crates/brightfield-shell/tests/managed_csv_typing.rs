@@ -191,7 +191,7 @@ fn draw_frame(
 
 /// Opening a multi-column CSV with coordinates, country names, and mixed numeric/sentinel values
 /// populates semantic column types in the Inspector (not raw storage types alone) and surfaces
-/// every failed-cast sentinel row in `airports__failed` and on the navigator spine.
+/// both failed-cast sentinel rows in `airports__failed` and on the navigator spine.
 #[test]
 fn opening_a_csv_populates_semantic_column_types_and_surfaces_failed_cast_rows() {
     let csv = write_airports_csv("typed");
