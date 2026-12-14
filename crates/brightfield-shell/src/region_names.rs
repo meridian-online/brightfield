@@ -58,6 +58,46 @@ pub const NUMBER_MIN_PRESENT: f64 = 0.5;
 /// unique says one thing per row, which is no name for a region of many.
 pub const IDENTIFIER_MIN_DISTINCT_SHARE: f64 = 0.95;
 
+/// The fewest alphabetic characters a category value must hold to name a region, matching the
+/// three-letter floor text terms enforce (`region_label_sql`). Single-letter and two-letter codes
+/// (such as `U` for an unknown DST code, `\N`, `NA` or `mb`) read as opaque placeholders rather
+/// than region names.
+pub const MIN_CATEGORY_LETTERS: usize = 3;
+
+/// Column names (case-insensitive) recognised as geographic place names when no FineType label
+/// is present or when FineType types a place column as plain text. Excludes code columns such as
+/// `country_code`, `iso2`, `iso3`, `iata` and `icao`.
+const PLACE_COLUMN_NAMES: &[&str] = &[
+    "country",
+    "country_name",
+    "nation",
+    "continent",
+    "region",
+    "subregion",
+    "state",
+    "state_name",
+    "province",
+    "county",
+    "district",
+    "city",
+    "city_name",
+    "town",
+    "locality",
+    "municipality",
+    "place",
+    "place_name",
+    "location",
+];
+
+/// FineType labels recognised as readable geographic place names (never code leaves such as
+/// `country_code`, `country_code_alpha3` or `state_code`).
+const PLACE_FINETYPE_LABELS: &[&str] = &[
+    "geography.location.country",
+    "geography.location.continent",
+    "geography.location.region",
+    "geography.location.city",
+];
+
 /// The thresholds the naming rules apply, so a test can change one and see the names move. The
 /// default is this module's constants.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +115,14 @@ impl Default for NamingRules {
             category_min_lift: CATEGORY_MIN_LIFT,
         }
     }
+}
+
+/// The columns a region may be named after, in table order, with the role each is asked in.
+///
+/// Shorthand for [`label_columns_for`] with `geo_backdrop = false`.
+#[must_use]
+pub fn label_columns(columns: &[ColumnProfile], x: &str, y: &str) -> Vec<LabelColumn> {
+    label_columns_for(columns, x, y, false)
 }
 
 /// The columns a region may be named after, in table order, with the role each is asked in.
@@ -98,19 +146,99 @@ impl Default for NamingRules {
 /// label that identifies a thing or holds a document ([`ColumnRole::Neither`], free text aside)
 /// take the column out (`identifiers_and_axis_columns_are_never_tried`). The axis columns `x`
 /// and `y` are never candidates.
+///
+/// When the plot is a geographic point map (it carries a `geo` backdrop (`geo_backdrop`) or its
+/// axes are a geographic coordinate pair), naming avoids falling back to unrelated columns or raw
+/// numeric ranges:
+///
+/// - if the table carries any eligible geographic place-name columns (such as `country`, `city`
+///   or `place`), only those columns are tried, so a multi-country cluster stays unnamed rather
+///   than falling through to `dst`, `utc_offset` or `magnitude_scale`;
+/// - otherwise, [`LabelRole::Number`] columns are skipped so raw numeric ranges are never drawn
+///   over continents.
 #[must_use]
-pub fn label_columns(columns: &[ColumnProfile], x: &str, y: &str) -> Vec<LabelColumn> {
-    columns
+pub fn label_columns_for(
+    columns: &[ColumnProfile],
+    x: &str,
+    y: &str,
+    geo_backdrop: bool,
+) -> Vec<LabelColumn> {
+    let candidates: Vec<(&ColumnProfile, LabelColumn)> = columns
         .iter()
         .filter(|c| c.name != x && c.name != y)
         .filter_map(|c| {
             let role = storage_role(c)?;
-            refined_by_label(c).then(|| LabelColumn {
-                name: c.name.clone(),
-                role,
+            refined_by_label(c).then(|| {
+                (
+                    c,
+                    LabelColumn {
+                        name: c.name.clone(),
+                        role,
+                    },
+                )
             })
         })
+        .collect();
+
+    let is_geo_map = geo_backdrop || is_coordinate_axes(columns, x, y);
+    if !is_geo_map {
+        return candidates.into_iter().map(|(_, col)| col).collect();
+    }
+
+    let place_columns: Vec<LabelColumn> = candidates
+        .iter()
+        .filter(|(profile, col)| {
+            matches!(col.role, LabelRole::Text | LabelRole::Category) && is_place_column(profile)
+        })
+        .map(|(_, col)| col.clone())
+        .collect();
+    if !place_columns.is_empty() {
+        return place_columns;
+    }
+
+    candidates
+        .into_iter()
+        .filter(|(_, col)| col.role != LabelRole::Number)
+        .map(|(_, col)| col)
         .collect()
+}
+
+/// Whether `x` and `y` form a geographic coordinate pair on `columns`, by FineType coordinate label
+/// or by standard longitude/latitude column name.
+fn is_coordinate_axes(columns: &[ColumnProfile], x: &str, y: &str) -> bool {
+    let is_axis = |name: &str, finetype: &str, names: &[&str]| {
+        columns
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(|c| role_of(&c.semantic))
+            .is_some_and(|(label, _)| label == finetype)
+            || names.iter().any(|n| name.eq_ignore_ascii_case(n))
+    };
+    let is_lon = |name: &str| {
+        is_axis(
+            name,
+            "geography.coordinate.longitude",
+            &["longitude", "lon", "lng"],
+        )
+    };
+    let is_lat = |name: &str| is_axis(name, "geography.coordinate.latitude", &["latitude", "lat"]);
+    (is_lon(x) && is_lat(y)) || (is_lat(x) && is_lon(y))
+}
+
+/// Whether `column` carries readable geographic place names (such as `country`, `city` or
+/// `place`), rather than codes or unrelated attributes.
+fn is_place_column(column: &ColumnProfile) -> bool {
+    if let Some((label, _)) = role_of(&column.semantic) {
+        if PLACE_FINETYPE_LABELS.contains(&label) {
+            return true;
+        }
+        if label.starts_with("geography.") {
+            return false;
+        }
+    }
+    PLACE_COLUMN_NAMES
+        .iter()
+        .any(|name| column.name.eq_ignore_ascii_case(name))
 }
 
 /// The role `column`'s storage type and distinct count give it, or `None` to skip it.
@@ -449,9 +577,9 @@ fn name_by_term(
     best.map(|(_, _, term)| term.to_owned())
 }
 
-/// The region's most common value (ties to the value that sorts first), when it is held by at
-/// least `category_min_share` of the region's rows and is at least `category_min_lift` times as
-/// common there as in the view.
+/// The region's most common value (ties to the value that sorts first), when it holds at least
+/// [`MIN_CATEGORY_LETTERS`] alphabetic characters, is held by at least `category_min_share` of
+/// the region's rows and is at least `category_min_lift` times as common there as in the view.
 fn name_by_value(
     rules: &NamingRules,
     summary: &Summary,
@@ -463,10 +591,19 @@ fn name_by_value(
         .get(&at.region)?
         .iter()
         .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0)))?;
+    if !readable_category_value(value) {
+        return None;
+    }
     let share = n / at.rows;
     let view_share = facts.in_view(value) / summary.view_rows();
     (share >= rules.category_min_share && share >= rules.category_min_lift * view_share)
         .then(|| value.clone())
+}
+
+/// Whether `value` is a readable category name rather than a short opaque code or sentinel such as
+/// `U`, `\N`, `NA` or `1`.
+fn readable_category_value(value: &str) -> bool {
+    value.chars().filter(|c| c.is_alphabetic()).count() >= MIN_CATEGORY_LETTERS
 }
 
 /// `<column> <lo>–<hi>`, the region's interquartile range, when at least
@@ -872,8 +1009,8 @@ mod tests {
             profile("event_id", "BIGINT", rows, rows),
             profile("time", "TIMESTAMP", rows, rows),
             profile("week", "DATE", rows, 52),
-            profile("longitude", "DOUBLE", rows, 8_000),
-            profile("latitude", "DOUBLE", rows, 8_000),
+            profile("x_axis", "DOUBLE", rows, 8_000),
+            profile("y_axis", "DOUBLE", rows, 8_000),
             profile("depth", "DOUBLE", rows, 8_400),
             profile("mag", "DOUBLE", rows, 40),
             profile("magType", "VARCHAR", rows, 9),
@@ -900,7 +1037,7 @@ mod tests {
             profile("payload", "STRUCT(a INTEGER)", rows, 10),
         ];
         assert_eq!(
-            label_columns(&columns, "longitude", "latitude"),
+            label_columns(&columns, "x_axis", "y_axis"),
             [
                 column("depth", LabelRole::Number),
                 column("mag", LabelRole::Number),
@@ -910,6 +1047,101 @@ mod tests {
                 column("summary", LabelRole::Category),
             ]
         );
+    }
+
+    #[test]
+    fn short_opaque_category_codes_never_name_a_region() {
+        for opaque in ["U", "\\N", "NA", "N/A", "mb", "1", "-8"] {
+            let table = species(&[opaque; 5], &["Europe"; 5], &["Europe"; 5]);
+            assert_eq!(
+                names(&table, &[column("c", LabelRole::Category)])[0],
+                None,
+                "opaque category code {opaque:?} must not name a region"
+            );
+        }
+    }
+
+    #[test]
+    fn geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges() {
+        let rows = 7_698;
+        let airport_columns = [
+            profile("id", "BIGINT", rows, rows),
+            profile("name", "VARCHAR", rows, rows - 10),
+            profile("city", "VARCHAR", rows, 7_056),
+            profile("country", "VARCHAR", rows, 240),
+            profile("iata", "VARCHAR", rows, 6_235),
+            profile("icao", "VARCHAR", rows, rows - 40),
+            profile("latitude", "DOUBLE", rows, 7_600),
+            profile("longitude", "DOUBLE", rows, 7_600),
+            profile("altitude", "BIGINT", rows, 2_400),
+            profile("utc_offset", "DOUBLE", rows, 41),
+            profile("dst", "VARCHAR", rows, 8),
+            profile("timezone", "VARCHAR", rows, 318),
+        ];
+        assert_eq!(
+            label_columns_for(&airport_columns, "longitude", "latitude", true),
+            [
+                column("city", LabelRole::Text),
+                column("country", LabelRole::Text),
+            ],
+            "a point map with place columns must not fall back to dst, utc_offset or other attributes"
+        );
+        // Same answer with FineType labels, and even without a geo backdrop when axes are lat/lon.
+        let typed_airports = [
+            labelled(
+                profile("id", "BIGINT", rows, rows),
+                "identity.code.numeric_code",
+            ),
+            labelled(
+                profile("city", "VARCHAR", rows, 7_056),
+                "geography.location.city",
+            ),
+            labelled(
+                profile("country", "VARCHAR", rows, 240),
+                "geography.location.country",
+            ),
+            labelled(
+                profile("country_code", "VARCHAR", rows, 240),
+                "geography.location.country_code",
+            ),
+            profile("latitude", "DOUBLE", rows, 7_600),
+            profile("longitude", "DOUBLE", rows, 7_600),
+            profile("utc_offset", "DOUBLE", rows, 41),
+            profile("dst", "VARCHAR", rows, 8),
+        ];
+        assert_eq!(
+            label_columns_for(&typed_airports, "longitude", "latitude", false),
+            [
+                column("city", LabelRole::Text),
+                column("country", LabelRole::Text),
+            ]
+        );
+
+        // A point map with no place column still skips numeric ranges (such as utc_offset 1-8)
+        // while keeping readable non-numeric columns (short codes like dst='U' are filtered at
+        // naming time).
+        let no_place = [
+            profile("longitude", "DOUBLE", rows, 7_600),
+            profile("latitude", "DOUBLE", rows, 7_600),
+            profile("utc_offset", "DOUBLE", rows, 41),
+            profile("dst", "VARCHAR", rows, 8),
+            profile("ocean_proximity", "VARCHAR", rows, 5),
+        ];
+        assert_eq!(
+            label_columns_for(&no_place, "longitude", "latitude", true),
+            [
+                column("dst", LabelRole::Category),
+                column("ocean_proximity", LabelRole::Category),
+            ]
+        );
+
+        // Even with non-standard axis names, a geo backdrop marks the plot as a geographic map.
+        let custom_axes = [
+            profile("x", "DOUBLE", rows, 7_600),
+            profile("y", "DOUBLE", rows, 7_600),
+            profile("utc_offset", "DOUBLE", rows, 41),
+        ];
+        assert_eq!(label_columns_for(&custom_axes, "x", "y", true), []);
     }
 
     #[test]

@@ -15,6 +15,7 @@
 //! --test gpu point_map_baseline::`.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::support::harness::capture_path as scratch;
@@ -224,4 +225,117 @@ fn the_point_map_dashboard_dark_baseline() {
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
     egui_kittest::image_snapshot(&image, "point_map_dark");
+}
+
+/// Regression check through the real `brightfield-shot` binary over a global
+/// point map with a countries backdrop and regions enabled: adding a
+/// single-letter `dst = 'U'` category over Africa and a disjoint numeric
+/// `utc_offset` range over Eurasia must render byte-identically to the same
+/// map with only geographic place columns, while differing from `regions: off`
+/// so the assertion cannot pass vacuously if regions were not drawn.
+#[test]
+fn brightfield_shot_point_map_regions_omit_unrelated_codes_and_numeric_ranges() {
+    let _serial = one_at_a_time();
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("point_map_regions_shot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create shot scratch dir");
+
+    let countries_parquet = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/boundaries/countries_110m.parquet")
+        .canonicalize()
+        .expect("bundled countries parquet exists");
+
+    let mut noisy_csv = String::from("id,country,latitude,longitude,utc_offset,dst\n");
+    let mut clean_csv = String::from("id,country,latitude,longitude\n");
+    let mut id = 1_u32;
+    let mut push_cluster =
+        |lon0: f64, lat0: f64, countries: &[&str], utc_range: (f64, f64), dst: &str| {
+            for i in 0..80_u32 {
+                let lon = lon0 + f64::from(i % 10) * 1.2;
+                let lat = lat0 + f64::from(i / 10) * 1.2;
+                let country = countries[(i as usize) % countries.len()];
+                let utc = utc_range.0 + (utc_range.1 - utc_range.0) * (f64::from(i % 8) / 7.0);
+                noisy_csv.push_str(&format!(
+                    "{id},{country},{lat:.2},{lon:.2},{utc:.1},{dst}\n"
+                ));
+                clean_csv.push_str(&format!("{id},{country},{lat:.2},{lon:.2}\n"));
+                id += 1;
+            }
+        };
+    push_cluster(-104.0, 34.0, &["United States"], (-8.0, -5.0), "A");
+    push_cluster(-56.0, -20.0, &["Brazil"], (-5.0, -3.0), "S");
+    push_cluster(
+        14.0,
+        -10.0,
+        &["Nigeria", "Kenya", "Egypt", "Morocco", "Ghana"],
+        (0.0, 2.0),
+        "U",
+    );
+    push_cluster(
+        68.0,
+        36.0,
+        &["France", "Germany", "India", "China", "Japan"],
+        (4.0, 10.0),
+        "E",
+    );
+
+    let noisy_csv_path = dir.join("noisy.csv");
+    let clean_csv_path = dir.join("clean.csv");
+    std::fs::write(&noisy_csv_path, noisy_csv).expect("write noisy csv");
+    std::fs::write(&clean_csv_path, clean_csv).expect("write clean csv");
+
+    let write_spec = |name: &str, csv_path: &Path, regions_off: bool| {
+        let extra = if regions_off { "regions: off\n" } else { "" };
+        let spec = format!(
+            "data:\n  countries:\n    query: \"SELECT iso_a3, iso_a2, name, continent, geom::VARCHAR AS geom FROM '{}'\"\n  points:\n    file: '{}'\nplot:\n  - mark: geo\n    data: {{ from: countries, filter: \"iso_a3 <> 'ATA'\" }}\n    fill: \"#7f7a7530\"\n    stroke: \"var(--plot-background)\"\n    strokeWidth: 0.5\n  - mark: dot\n    data: {{ from: points }}\n    x: longitude\n    y: latitude\n    fill: \"#1f77b4\"\nprojectionType: equirectangular\nxDomain: [-180, 180]\nyDomain: [-60, 85]\nwidth: 960\nheight: 540\n{extra}",
+            countries_parquet.display(),
+            csv_path.display(),
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, spec).expect("write spec");
+        path
+    };
+
+    let noisy_spec = write_spec("noisy.yaml", &noisy_csv_path, false);
+    let clean_spec = write_spec("clean.yaml", &clean_csv_path, false);
+    let off_spec = write_spec("off.yaml", &clean_csv_path, true);
+
+    let shot_bin = PathBuf::from(
+        std::env::var("CARGO_BIN_EXE_brightfield-shot").expect("cargo exposes brightfield-shot"),
+    );
+    let run_shot = |spec: &Path, out_name: &str| -> Vec<u8> {
+        let out = dir.join(out_name);
+        let output = Command::new(&shot_bin)
+            .args(["--spec"])
+            .arg(spec)
+            .args(["--scale", "1.0", "--theme", "light", "--out"])
+            .arg(&out)
+            .output()
+            .expect("brightfield-shot runs");
+        assert!(
+            output.status.success(),
+            "brightfield-shot failed on {}:\nstdout: {}\nstderr: {}",
+            spec.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let img = image::open(&out).expect("valid PNG written by brightfield-shot");
+        assert!(img.width() > 0 && img.height() > 0, "non-empty PNG");
+        img.to_rgba8().into_raw()
+    };
+
+    let noisy_px = run_shot(&noisy_spec, "noisy.png");
+    let clean_px = run_shot(&clean_spec, "clean.png");
+    let off_px = run_shot(&off_spec, "off.png");
+
+    assert_ne!(
+        noisy_px, off_px,
+        "regions must visibly render on the global point map so the check below is not vacuous"
+    );
+    assert_eq!(
+        noisy_px, clean_px,
+        "adding dst='U' and disjoint utc_offset values must not paint any leaked region labels onto the point map"
+    );
 }
