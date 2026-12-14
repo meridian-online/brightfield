@@ -973,7 +973,7 @@ hconcat:
 ",
     );
     write_file(&src.join("report.md"), b"![](dashboards/overview.yaml)\n");
-    // Sentinel `.results/orders.parquet` lets us assert `plan()` never reads `outside_chart`
+    // Sentinel `.results/orders.parquet` lets us assert `plan()` does not read `outside_chart`
     // to discover `orders` during `wanted_results_tables`.
     write_file(&src.join(RESULTS_DIR).join("orders.parquet"), b"PAR1");
     std::fs::create_dir_all(src.join("charts")).expect("create charts dir");

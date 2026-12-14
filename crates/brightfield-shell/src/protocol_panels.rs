@@ -787,8 +787,9 @@ pub(crate) fn validate_report_chart_rel(rel: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-/// Check that every `chart: <name>` named by a dashboard YAML resolves inside `canon_dir` and is
-/// a regular file before reading `charts/<name>.yaml`.
+/// Check that `chart: <name>` entries named by a dashboard YAML resolve inside `canon_dir` and
+/// are regular files before reading `charts/<name>.yaml`
+/// (`load_report_charts_refuses_dot_chart_name_symlink_escaping_folder`).
 pub(crate) fn ensure_dashboard_charts_contained(
     dir: &Path,
     canon_dir: &Path,
