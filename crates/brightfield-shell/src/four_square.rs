@@ -64,7 +64,7 @@ const CHART_CELLS: usize = 3;
 
 /// Maximum stacked column tiles shown beside the hero in the dashboard preview
 /// cell, keeping wide tables legible without squashing every column into slivers.
-const PREVIEW_COLUMN_TILES: usize = 3;
+pub const PREVIEW_COLUMN_TILES: usize = 3;
 
 /// Minimum logical size at which a multi-tile dashboard preview is composed
 /// before being fit-scaled into the four-square cell's body.
@@ -309,7 +309,7 @@ impl Drop for InFlight {
 /// leaving a draft cancels immediately without blocking the UI thread on an
 /// in-progress cell; the thread is joined only on window teardown.
 #[derive(Default)]
-pub(crate) struct FourSquareWorker {
+pub struct FourSquareWorker {
     next: Arc<Mutex<Option<ComposeJob>>>,
     busy: Arc<AtomicBool>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -764,7 +764,7 @@ pub fn cell_rects(area: egui::Rect) -> [egui::Rect; 4] {
 /// and rastered through `host` into a slot of its own. A window with no
 /// device behind it draws the frames and the words, and leaves the pictures
 /// out. A cell no kind could fill says why in place of a picture.
-pub(crate) fn draw(
+pub fn draw(
     ui: &mut egui::Ui,
     area: egui::Rect,
     cells: &mut FourSquare,

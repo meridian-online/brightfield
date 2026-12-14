@@ -116,13 +116,14 @@ impl MeridianApp {
             square.poll();
         }
         if self.four_square_pending() {
-            if !self.charts.four_square_activity_live {
-                self.charts
-                    .doc
-                    .activity
-                    .begin(brightfield_workbench::activity::Activity::EngineQuery);
-                self.charts.four_square_activity_live = true;
-            }
+            // `begin` is idempotent and keeps the original timestamp, so
+            // calling it each pending frame keeps the activity live even if
+            // another EngineQuery finishes mid-batch.
+            self.charts
+                .doc
+                .activity
+                .begin(brightfield_workbench::activity::Activity::EngineQuery);
+            self.charts.four_square_activity_live = true;
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         } else if self.charts.four_square_activity_live {
             self.charts.four_square_activity_live = false;

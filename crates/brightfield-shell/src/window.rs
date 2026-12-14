@@ -301,8 +301,9 @@ struct ChartView {
     /// individual [`crate::four_square::FourSquare`] instances so picking or
     /// dismissing a draft does not block the UI thread on an in-progress cell.
     four_square_worker: crate::four_square::FourSquareWorker,
-    /// Whether this window currently holds an [`Activity::EngineQuery`] token
-    /// on `doc.activity` for an in-flight four-square preview batch.
+    /// Whether this window currently holds a
+    /// [`brightfield_workbench::activity::Activity::EngineQuery`] token on
+    /// `doc.activity` for an in-flight four-square preview batch.
     four_square_activity_live: bool,
     /// The chart the document held before the draft took its place, put back
     /// when an untouched draft is left.

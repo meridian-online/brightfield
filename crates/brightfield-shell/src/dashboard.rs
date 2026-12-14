@@ -1717,9 +1717,13 @@ fn preview_tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height
     let pad = " ".repeat(indent + 2);
     let mut out = tile_yaml(tile, look, indent, width, height);
     match tile_form(tile.kind) {
-        Some(TileForm::Histogram | TileForm::TimeBars) => {
+        Some(TileForm::Histogram) => {
             let _ = writeln!(out, "{pad}yLabel: null");
             let _ = writeln!(out, "{pad}xTicks: 3");
+            let _ = writeln!(out, "{pad}yTicks: 3");
+        }
+        Some(TileForm::TimeBars) => {
+            let _ = writeln!(out, "{pad}yLabel: null");
             let _ = writeln!(out, "{pad}yTicks: 3");
         }
         Some(TileForm::RankedBars) => {
