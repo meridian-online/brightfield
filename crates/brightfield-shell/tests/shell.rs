@@ -257,6 +257,7 @@ mod share_door;
 mod share_menu;
 mod share_protocol_window;
 mod share_rows;
+mod shelf_colour_picker_under_spine;
 mod shelf_column_formats;
 mod shelf_column_route;
 mod shelf_edit_scheme;
