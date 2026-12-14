@@ -116,8 +116,9 @@ pub(crate) fn plot_title_baseline() -> f64 {
 /// size, in the semibold face, left-aligned at `x`.
 ///
 /// A heading wider than `width` wraps onto a second line at the same size
-/// ([`heading_lines`]), so headings side by side are the one size; only one
-/// that two lines cannot hold is set smaller.
+/// ([`heading_lines`]), so headings side by side are the one size; one that
+/// two lines cannot hold is set smaller down to the axis-title size, and any
+/// line that still exceeds `width` there is cut short with an ellipsis.
 pub fn render_heading_at(
     scene: &mut Scene,
     x: f64,
@@ -141,10 +142,33 @@ pub fn render_heading_at(
 /// to make room).
 ///
 /// A title wider than the chart wraps onto a second line at the same size
-/// ([`heading_lines`]), so headings side by side are the one size; only one
-/// that two lines cannot hold is set smaller.
+/// ([`heading_lines`]), so headings side by side are the one size; one that
+/// two lines cannot hold is set smaller down to the axis-title size, and any
+/// line that still exceeds the chart width there is cut short with an ellipsis.
 pub fn render_plot_title(scene: &mut Scene, layout: &ChartLayout, title: &str, ink: ChartInk) {
     render_heading_at(scene, 0.0, 0.0, layout.width, title, ink);
+}
+
+/// The bounding box occupied by a plot's heading when set in a chart `width`
+/// wide, in plot-local coordinates from `(0, 0)`: `x1` is the widest line's
+/// measured pixel width and `y1` reaches the last line's descent
+/// (`baseline + size * DESCENT`).
+///
+/// Shares [`heading_lines`], `plot_title_baseline`, [`HEADING_LINE_HEIGHT`],
+/// and `DESCENT` with [`render_plot_title`], so chrome checking clearance
+/// against the heading measures the same geometry the renderer paints.
+#[must_use]
+pub fn plot_title_box(title: &str, width: f64) -> Rect {
+    let heading = heading_lines(title, width);
+    let line_width = heading
+        .lines
+        .iter()
+        .map(|line| measure_heading_width(line, heading.size))
+        .fold(0.0_f64, f64::max);
+    let last_baseline = plot_title_baseline()
+        + HEADING_LINE_HEIGHT * (heading.lines.len().saturating_sub(1) as f64);
+    let bottom = last_baseline + f64::from(heading.size) * DESCENT;
+    Rect::new(0.0, 0.0, line_width, bottom)
 }
 
 /// The distance between the baselines of a heading's two lines.
@@ -174,7 +198,9 @@ pub fn heading_text_height(title: &str, width: f64) -> f64 {
 /// How the plot title `title` is set in a chart `width` wide: on one line at
 /// the heading size when it fits; else broken between words onto a second
 /// line at the same size; else, when two lines cannot hold it either, at the
-/// largest size at which two lines do, never below the axis title's size.
+/// largest size at which two lines do, never below the axis title's size. If
+/// two lines still exceed `width` at the axis-title size, each overflowing
+/// line is cut short with an ellipsis so it stays within `width`.
 #[must_use]
 pub fn heading_lines(title: &str, width: f64) -> HeadingLines {
     if measure_heading_width(title, HEADING_SIZE) <= width {
@@ -195,7 +221,14 @@ pub fn heading_lines(title: &str, width: f64) -> HeadingLines {
         if size <= TITLE_SIZE {
             let lines = lines
                 .into_iter()
-                .map(|line| truncate_heading_to_width(&line, width, size))
+                .map(|line| {
+                    if !width.is_finite() || width <= 0.0 {
+                        line
+                    } else {
+                        ellipsize(&line, width, |s| measure_heading_width(s, size))
+                            .map_or_else(String::new, |(text, _)| text)
+                    }
+                })
                 .collect();
             return HeadingLines { lines, size };
         }
@@ -203,24 +236,31 @@ pub fn heading_lines(title: &str, width: f64) -> HeadingLines {
     }
 }
 
-/// Truncate one heading line with an ellipsis so it stays within `width` at
-/// `size`, leaving lines that already fit untouched.
-fn truncate_heading_to_width(line: &str, width: f64, size: f32) -> String {
-    if !width.is_finite() || width <= 0.0 || measure_heading_width(line, size) <= width {
-        return line.to_string();
+/// Truncate `text` with a trailing ellipsis so `measure` is at most `avail`,
+/// returning `(text, measured_width)` or `None` when not even an ellipsis fits.
+/// Strings that already fit `avail` are returned unchanged.
+fn ellipsize(text: &str, avail: f64, measure: impl Fn(&str) -> f64) -> Option<(String, f64)> {
+    if text.is_empty() {
+        return None;
     }
-    if measure_heading_width("\u{2026}", size) > width {
-        return String::new();
+    let full = measure(text);
+    if full <= avail {
+        return Some((text.to_string(), full));
     }
-    let mut kept = line.to_string();
+    let ellipsis = measure("\u{2026}");
+    if ellipsis > avail {
+        return None;
+    }
+    let mut kept = text.to_string();
     while !kept.is_empty() {
         let candidate = format!("{}\u{2026}", kept.trim_end());
-        if measure_heading_width(&candidate, size) <= width {
-            return candidate;
+        let width = measure(&candidate);
+        if width <= avail {
+            return Some((candidate, width));
         }
         kept.pop();
     }
-    "\u{2026}".to_string()
+    Some(("\u{2026}".to_string(), ellipsis))
 }
 
 /// `title` broken between words into at most two lines at `size`: as many
@@ -1368,7 +1408,7 @@ pub(crate) fn render_y_axis_with_reserves(
 
     // Tick marks and labels.
     let label_left_bound = if title.is_some() {
-        Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT + 2.0
+        Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT
     } else {
         2.0
     };
@@ -1380,12 +1420,24 @@ pub(crate) fn render_y_axis_with_reserves(
         scene.stroke(&stroke, Affine::IDENTITY, ink.tick, None, &tick_line);
 
         // Label, right-aligned in the left margin and vertically centred on the tick.
+        // Never truncate numeric tick values with an ellipsis (dropping trailing
+        // digits hides magnitude); truncate only overflowing category labels so
+        // narrow horizontal bar charts keep their labels inside the left margin.
         let right = x - TICK_LENGTH - 3.0;
         let baseline = tick.position + f64::from(LABEL_SIZE) / 3.0;
-        let drawn_label = truncate_label_to_width(&tick.label, (right - label_left_bound).max(0.0));
-        if drawn_label.is_empty() {
+        let numeric = !tick.label.is_empty()
+            && tick.label.chars().all(|c| {
+                c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+' | '\u{2212}' | '%')
+            });
+        let Some((drawn_label, label_width)) = (if numeric {
+            Some((tick.label.clone(), measure_width(&tick.label, LABEL_SIZE)))
+        } else {
+            ellipsize(&tick.label, (right - label_left_bound).max(0.0), |s| {
+                measure_width(s, LABEL_SIZE)
+            })
+        }) else {
             continue;
-        }
+        };
         draw_text(
             scene,
             &drawn_label,
@@ -1398,7 +1450,7 @@ pub(crate) fn render_y_axis_with_reserves(
         cover(
             &mut labels,
             Rect::new(
-                right - measure_width(&drawn_label, LABEL_SIZE),
+                right - label_width,
                 baseline - f64::from(LABEL_SIZE),
                 right,
                 baseline + f64::from(LABEL_SIZE) * DESCENT,
@@ -1450,29 +1502,6 @@ pub(crate) fn render_y_axis_with_reserves(
     }
 }
 
-/// Truncate a y-axis tick label with an ellipsis when it would overflow the
-/// available left-margin span `avail`, leaving labels that fit untouched.
-fn truncate_label_to_width(label: &str, avail: f64) -> String {
-    if label.is_empty() {
-        return String::new();
-    }
-    if measure_width(label, LABEL_SIZE) <= avail {
-        return label.to_string();
-    }
-    if measure_width("\u{2026}", LABEL_SIZE) > avail {
-        return String::new();
-    }
-    let mut kept = label.to_string();
-    while !kept.is_empty() {
-        let candidate = format!("{}\u{2026}", kept.trim_end());
-        if measure_width(&candidate, LABEL_SIZE) <= avail {
-            return candidate;
-        }
-        kept.pop();
-    }
-    "\u{2026}".to_string()
-}
-
 /// Fit an axis title into `[plot_start + start_reserve, plot_end - end_reserve]`
 /// (or `[2.0, outer_extent - 2.0]` when both reserves are zero and the centred
 /// title would otherwise overflow the plot's outer bounds).
@@ -1522,20 +1551,8 @@ fn fit_axis_title(
         };
         return Some((title.to_string(), centre, full));
     }
-    if measure_width("\u{2026}", TITLE_SIZE) > avail {
-        return None;
-    }
-    let mut kept = title.to_string();
-    while !kept.is_empty() {
-        let candidate = format!("{}\u{2026}", kept.trim_end());
-        let width = measure_width(&candidate, TITLE_SIZE);
-        if width <= avail {
-            return Some((candidate, (lo + hi) / 2.0, width));
-        }
-        kept.pop();
-    }
-    let width = measure_width("\u{2026}", TITLE_SIZE);
-    (width <= avail).then(|| ("\u{2026}".to_string(), (lo + hi) / 2.0, width))
+    let (candidate, width) = ellipsize(title, avail, |s| measure_width(s, TITLE_SIZE))?;
+    Some((candidate, (lo + hi) / 2.0, width))
 }
 
 /// Draw a map's graticule labels where a cartesian plot's tick labels sit: the
@@ -1642,6 +1659,19 @@ mod tests {
                 "{line}"
             );
         }
+
+        let short_box = plot_title_box("Fruit", 400.0);
+        let wrapped_box = plot_title_box(title, wide * 0.7);
+        assert!(
+            wrapped_box.y1 > short_box.y1 + HEADING_LINE_HEIGHT - 1.0,
+            "wrapped box ({wrapped_box:?}) should grow by one line height over single-line ({short_box:?})"
+        );
+        assert!(
+            wrapped_box.x1 > short_box.x1 && wrapped_box.x1 <= wide * 0.7,
+            "wrapped box width ({}) should fit within wrap width {}",
+            wrapped_box.x1,
+            wide * 0.7
+        );
 
         // Too narrow for two lines at the heading size: set smaller.
         let squeezed = heading_lines(title, wide * 0.3);
@@ -3336,6 +3366,32 @@ mod tests {
         assert!(
             labels.x0 >= 0.0,
             "y-axis tick labels overflowed left of the plot: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn numeric_y_axis_tick_labels_are_never_truncated() {
+        let margins = Margins {
+            left: 60.0,
+            right: 20.0,
+            top: 20.0,
+            bottom: 30.0,
+        };
+        let layout = ChartLayout::with_margins(240.0, 160.0, margins);
+        let ticks = vec![Tick {
+            value: 140_000.0,
+            position: 40.0,
+            label: "140,000".to_string(),
+        }];
+        let mut scene = Scene::new();
+        let axis = render_y_axis(&mut scene, &layout, &ticks, Some("trips"), ChartInk::LIGHT);
+        let labels = axis.labels.expect("numeric tick drew");
+        let full = measure_width("140,000", LABEL_SIZE);
+        assert!(
+            (labels.width() - full).abs() < 1e-6,
+            "numeric label 140,000 was truncated (width {:.1} vs full {:.1})",
+            labels.width(),
+            full
         );
     }
 

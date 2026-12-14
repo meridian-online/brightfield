@@ -1,4 +1,5 @@
-title: "New York's yellow cabs keep two clocks: weekdays build to a 6 pm rush, weekends run late, with three times the weekday trips at 1 am"
+meta:
+  title: "New York's yellow cabs keep two clocks: weekdays build to a 6 pm rush, weekends run late, with three times the weekday trips at 1 am"
 params:
   sel: { select: crossfilter }
 hconcat:
