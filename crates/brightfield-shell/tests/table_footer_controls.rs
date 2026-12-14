@@ -422,8 +422,8 @@ fn unavailable_footer_and_non_rows_layout_stay_non_interactive() {
 
 /// **Starting Sort rows on a named column with no grid cursor** pre-fills
 /// `order by` with that column spelled as SQL and sets `asked_column()`, while
-/// starting on a column the grid does not show refuses cleanly and opens
-/// nothing.
+/// starting on an absent column refuses with the missing-column notice and
+/// leaves the foot row closed.
 #[test]
 fn column_targeted_foot_operation_without_cursor_prefills_or_refuses_missing_column() {
     let mut harness = open_housing();
