@@ -219,8 +219,8 @@ fn spawn(
             }
             let _wake = Wake(wake);
             // Declared after `_wake` so `tx` drops before `_wake` requests a
-            // repaint: the woken frame sees the sent answer or a disconnected
-            // channel, never an empty one.
+            // repaint, ensuring the woken frame sees the sent answer or a
+            // disconnected channel rather than an empty one.
             let tx = tx;
             let landed = if let Some(needs) = sample {
                 tempfile::Builder::new()
