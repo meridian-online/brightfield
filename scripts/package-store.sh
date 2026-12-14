@@ -121,6 +121,19 @@ case "$MANAGED" in /*) ;; *) MANAGED="${ROOT}/${MANAGED}" ;; esac
 [ -f "$MANAGED/licenses/GEOS/SOURCE.txt" ] \
   || fail "the managed DuckDB build in ${MANAGED} wrote no licence notices: build it again with cargo xtask ci --step duckdb-managed"
 
+# Refuse a stale managed DuckDB build whose compiled-in FineType disagrees with
+# packaging/finetype-pin.env: the engine queries finetype_version() and
+# finetype_profile(), so packaging an older library leaves every opened CSV at
+# its raw storage types.
+FINETYPE_TAG=$(scripts/finetype-pin.sh --tag)
+EXPECTED_FINETYPE="finetype ${FINETYPE_TAG#v}"
+PROBE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/bf-store-probe.XXXXXX")
+GOT_FINETYPE=$(HOME="$PROBE_HOME" DUCKDB_AGENT_MODE=0 "$MANAGED/bin/duckdb" \
+  -no-init -batch -noheader -list -c "SELECT finetype_version();" 2>&1 || true)
+rm -rf "$PROBE_HOME"
+[ "$GOT_FINETYPE" = "$EXPECTED_FINETYPE" ] \
+  || fail "the managed DuckDB build in ${MANAGED} reports '${GOT_FINETYPE}' for finetype_version(), not '${EXPECTED_FINETYPE}' (${FINETYPE_TAG} in packaging/finetype-pin.env): rebuild it with cargo xtask ci --step duckdb-managed"
+
 OUT="dist/store"
 WORK="${OUT}/work"
 APP="${OUT}/Brightfield.app"

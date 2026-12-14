@@ -259,6 +259,10 @@ say "building DuckDB ${DUCKDB_VERSION_PIN} with its extensions (${JOBS} jobs)"
   # the shell arc runs a Protocol's steps with as well as for the engine.
   # httpfs carries its own HTTP clients, so DuckDB's built-in one, which this
   # also leaves out, is not needed to read a URL.
+  # Rebuilding into an existing checkout after an extension bump or patch change
+  # leaves stale extension/external/* trees that DuckDB's sync script refuses
+  # unless FORCE_APPLY_PATCHES=1 re-applies the pinned patches cleanly.
+  export FORCE_APPLY_PATCHES=1
   export EXTRA_CMAKE_VARIABLES="-DENABLE_EXTENSION_LOAD=OFF -DBRIGHTFIELD_FINETYPE_STATICLIB=${FINETYPE_LIB} -DBRIGHTFIELD_FINETYPE_VERSION=${FINETYPE_TAG} -DBUILD_UNITTESTS=0 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DVCPKG_HOST_TRIPLET=arm64-osx-brightfield -DVCPKG_OVERLAY_TRIPLETS=${CONFIG_DIR}/triplets"
   make release >&2
 )

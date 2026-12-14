@@ -637,21 +637,27 @@ const SEALED_MARKER: &str = "BRIGHTFIELD_TYPE_SOURCE_SEALED";
 /// - `LC_ALL`, `LANG` — pinned to `C` so a locale cannot move a comparison.
 const SEALED_ENV: &[&str] = &["PATH", "HOME", "TMPDIR", "LC_ALL", "LANG", SEALED_MARKER];
 
-/// Variables the child writes into ITSELF after `execve`, which the clear
-/// cannot remove and the outer phase does not set.
+/// Variables the platform or child writes into the process after `execve`,
+/// which the clear cannot remove and the outer phase does not set.
 ///
-/// One entry, and it is here on a measurement rather than a hunch.
 /// `__CF_USER_TEXT_ENCODING` appears in this binary's sealed child because it
 /// links CoreFoundation, which records the account's text encoding in its own
 /// environment at initialisation. A bare Rust binary spawning a child with
 /// `env_clear` shows an environment of exactly what it set — including when the
 /// grandparent exported `__CF_USER_TEXT_ENCODING=HOSTILE`, which does not
-/// survive the clear. So on a child this binary re-exec'd, the clear removed
-/// whatever the caller exported and this value arrived afterwards — which is
-/// why the allowlist has to name it rather than exclude it.
+/// survive the clear. In the macOS managed edition running inside App Sandbox,
+/// the system also populates `APP_SANDBOX_CONTAINER_ID` and
+/// `CFFIXED_USER_HOME` after `execve`.
 ///
 /// Anything ELSE a future dependency injects will fail this check loudly rather
 /// than pass quietly, which is the direction to fail in.
+#[cfg(all(target_os = "macos", feature = "managed-edition"))]
+const SEALED_ENV_SELF_SET: &[&str] = &[
+    "__CF_USER_TEXT_ENCODING",
+    "APP_SANDBOX_CONTAINER_ID",
+    "CFFIXED_USER_HOME",
+];
+#[cfg(not(all(target_os = "macos", feature = "managed-edition")))]
 const SEALED_ENV_SELF_SET: &[&str] = &["__CF_USER_TEXT_ENCODING"];
 
 /// `--check-engine`: report whether the DuckDB CLI the Run control would hand
@@ -840,7 +846,15 @@ fn reexec_sealed() -> i32 {
         return 1;
     }
 
-    let status = std::process::Command::new(&exe)
+    // In a Mac App Store bundle, a sandboxed app cannot re-exec its own main
+    // executable (`Contents/MacOS/brightfield`) because only helpers carry
+    // `com.apple.security.inherit`; `Runner::for_executable` resolves
+    // `Contents/Helpers/brightfield-helper` when present (at the same bundle
+    // depth as `Contents/MacOS/`) and falls back to `exe` otherwise.
+    let runner = brightfield_shell::run::Runner::for_executable(exe);
+    let child_exe = runner.program();
+
+    let status = std::process::Command::new(child_exe)
         .arg("--check-type-source")
         // The child inherits the caller's working directory unless told
         // otherwise, and a relative path is an input like any other: FineType's
@@ -861,11 +875,20 @@ fn reexec_sealed() -> i32 {
     std::fs::remove_dir_all(&sealed_root).ok();
 
     match status {
-        Ok(s) => s.code().unwrap_or(1),
+        Ok(s) => match s.code() {
+            Some(code) => code,
+            None => {
+                eprintln!(
+                    "check-type-source: sealed child {} terminated without an exit code ({s})",
+                    child_exe.display()
+                );
+                1
+            }
+        },
         Err(e) => {
             eprintln!(
                 "check-type-source: cannot re-run {} sealed: {e}",
-                exe.display()
+                child_exe.display()
             );
             1
         }
@@ -1100,7 +1123,205 @@ fn opened_files_name_what_their_column_means() -> i32 {
     if code != 0 {
         return code;
     }
+    #[cfg(feature = "managed-edition")]
+    {
+        let code = opened_own_csv_names_types_and_surfaces_failed_casts();
+        if code != 0 {
+            return code;
+        }
+    }
     nothing_was_acquired_into_the_cold_home()
+}
+
+/// The third leg (managed Mac App Store edition): opening a multi-column CSV
+/// through `data_file::open_any` (the own-files Protocol path that the window
+/// uses), asserting that semantic column types populate in `ColumnFacts` and
+/// that failed-cast sentinel rows surface in `airports__failed`.
+///
+/// Gated to `managed-edition` because the full edition's `scripts/verify-airgapped.sh`
+/// runs `--check-type-source` under `scripts/airgap-jail.sh`, whose read-jail
+/// allowlist omits `/dev/null` needed by `Stdio::null()` when spawning `arc`.
+#[cfg(feature = "managed-edition")]
+fn opened_own_csv_names_types_and_surfaces_failed_casts() -> i32 {
+    use brightfield_shell::data_file::{self, Opened};
+    use brightfield_shell::run::{staged_engine_beside, Runner};
+
+    // 22 rows with coordinates, country names, city/IATA codes, and two `\N`
+    // sentinels in `utc_offset` (2/22 = 9.1%, within FineType's 10% usability
+    // floor so `utc_offset` is typed and cast, sending both sentinels to
+    // `airports__failed`).
+    const AIRPORTS_CSV: &str = "\
+id,name,city,country,iata,latitude,longitude,utc_offset,opened_date\n\
+1,Sydney Kingsford Smith,Sydney,Australia,SYD,-33.9461,151.1772,10,1920-01-09\n\
+2,London Heathrow,London,United Kingdom,LHR,51.4700,-0.4543,0,1946-05-31\n\
+3,John F Kennedy Intl,New York,United States,JFK,40.6413,-73.7781,-5,1948-07-01\n\
+4,Tokyo Haneda,Tokyo,Japan,HND,35.5494,139.7798,9,1931-08-25\n\
+5,Paris Charles de Gaulle,Paris,France,CDG,49.0097,2.5479,1,1974-03-08\n\
+6,Frankfurt Airport,Frankfurt,Germany,FRA,50.0379,8.5622,1,1936-07-08\n\
+7,Toronto Pearson,Toronto,Canada,YYZ,43.6777,-79.6248,-5,1939-08-29\n\
+8,Sao Paulo Guarulhos,Sao Paulo,Brazil,GRU,-23.4356,-46.4731,-3,1985-01-20\n\
+9,Singapore Changi,Singapore,Singapore,SIN,1.3644,103.9915,8,1981-07-01\n\
+10,Auckland Airport,Auckland,New Zealand,AKL,-37.0082,174.7850,12,1966-01-29\n\
+11,Amsterdam Schiphol,Amsterdam,Netherlands,AMS,52.3105,4.7683,1,1916-09-16\n\
+12,Madrid Barajas,Madrid,Spain,MAD,40.4719,-3.5626,1,1931-04-22\n\
+13,Rome Fiumicino,Rome,Italy,FCO,41.8003,12.2389,1,1961-01-15\n\
+14,Seoul Incheon,Seoul,South Korea,ICN,37.4602,126.4407,9,2001-03-29\n\
+15,Dubai Intl,Dubai,United Arab Emirates,DXB,25.2532,55.3657,4,1960-09-30\n\
+16,Zurich Airport,Zurich,Switzerland,ZRH,47.4647,8.5492,1,1948-06-14\n\
+17,Dublin Airport,Dublin,Ireland,DUB,53.4213,-6.2701,0,1940-01-19\n\
+18,Vienna Intl,Vienna,Austria,VIE,48.1103,16.5697,1,1954-01-01\n\
+19,Stockholm Arlanda,Stockholm,Sweden,ARN,59.6519,17.9186,1,1962-04-01\n\
+20,Helsinki Vantaa,Helsinki,Finland,HEL,60.3172,24.9633,2,1952-07-10\n\
+21,Remote Outpost,Ushuaia,Argentina,USH,-54.8433,-68.2958,\\N,1995-11-27\n\
+22,Polar Strip,Longyearbyen,Norway,LYR,78.2461,15.4656,\\N,1975-09-02\n";
+
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("check-type-source: cannot locate executable for own-files CSV check");
+        return 1;
+    };
+    if staged_engine_beside(&exe).is_none() {
+        eprintln!(
+            "check-type-source: no DuckDB helper staged beside {} in managed build",
+            exe.display()
+        );
+        return 1;
+    }
+    let Some(runner) = Runner::this_binary() else {
+        eprintln!("check-type-source: cannot locate runner for own-files CSV check");
+        return 1;
+    };
+
+    let work = std::env::temp_dir().join("check-type-source-own");
+    for sub in ["config", "protocols", "history", "db"] {
+        if let Err(e) = std::fs::create_dir_all(work.join(sub)) {
+            eprintln!("check-type-source: cannot make {sub} dir: {e}");
+            return 1;
+        }
+    }
+    std::env::set_var(
+        brightfield_shell::startup::CONFIG_DIR_VAR,
+        work.join("config"),
+    );
+    std::env::set_var(
+        brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+        work.join("protocols"),
+    );
+    std::env::set_var("ARCFORM_HISTORY_DIR", work.join("history"));
+    std::env::set_var("ARCFORM_DB_DIR", work.join("db"));
+
+    let csv = work.join("airports.csv");
+    if let Err(e) = std::fs::write(&csv, AIRPORTS_CSV) {
+        eprintln!("check-type-source: cannot write airports.csv: {e}");
+        return 1;
+    }
+
+    let (opened, protocol) = match data_file::open_any(&csv, &runner) {
+        Ok(Opened::OneTable(opened, protocol)) => (opened, protocol),
+        Ok(Opened::Model(_)) => {
+            eprintln!("check-type-source: opening airports.csv produced a multi-table Model");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("check-type-source: opening airports.csv via open_any failed: {e}");
+            return 1;
+        }
+    };
+
+    let required = [
+        "city",
+        "country",
+        "iata",
+        "latitude",
+        "longitude",
+        "utc_offset",
+    ];
+    let mut labelled = 0usize;
+    for name in required {
+        let Some(facts) = opened.protocol.columns.iter().find(|c| c.column == name) else {
+            eprintln!("check-type-source: opened airports.csv has no {name} column");
+            return 1;
+        };
+        let Some(label) = facts.label.as_deref() else {
+            eprintln!(
+                "check-type-source: opening airports.csv left {name} at raw storage type {} with no semantic label",
+                facts.storage
+            );
+            return 1;
+        };
+        if facts.leaf == facts.storage {
+            eprintln!(
+                "check-type-source: airports.csv column {name} ({label}) still displays raw storage type {}",
+                facts.storage
+            );
+            return 1;
+        }
+        labelled += 1;
+    }
+
+    let db = match arc::spec::protocol_db_path(&protocol.dir) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("check-type-source: cannot locate Protocol database: {e}");
+            return 1;
+        }
+    };
+    let conn = match duckdb::Connection::open_with_flags(
+        &db,
+        match duckdb::Config::default().access_mode(duckdb::AccessMode::ReadOnly) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("check-type-source: read-only DuckDB config failed: {e}");
+                return 1;
+            }
+        },
+    ) {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!(
+                "check-type-source: cannot open Protocol database {}: {e}",
+                db.display()
+            );
+            return 1;
+        }
+    };
+    let mut stmt = match conn.prepare(
+        "SELECT __source_row, \"column\", \"value\" FROM airports__failed ORDER BY __source_row",
+    ) {
+        Ok(stmt) => stmt,
+        Err(e) => {
+            eprintln!("check-type-source: airports__failed query failed: {e}");
+            return 1;
+        }
+    };
+    let failed: Vec<(i64, String, String)> =
+        match stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))) {
+            Ok(rows) => match rows.collect::<Result<Vec<_>, _>>() {
+                Ok(rows) => rows,
+                Err(e) => {
+                    eprintln!("check-type-source: reading airports__failed failed: {e}");
+                    return 1;
+                }
+            },
+            Err(e) => {
+                eprintln!("check-type-source: executing airports__failed query failed: {e}");
+                return 1;
+            }
+        };
+    let expected = vec![
+        (21_i64, "utc_offset".to_string(), "\\N".to_string()),
+        (22_i64, "utc_offset".to_string(), "\\N".to_string()),
+    ];
+    if failed != expected {
+        eprintln!("check-type-source: airports__failed held {failed:?}, expected {expected:?}");
+        return 1;
+    }
+
+    println!(
+        "check-type-source: opening airports.csv via open_any semantically typed {labelled}/{} columns and surfaced {} failed-cast rows in airports__failed",
+        required.len(),
+        failed.len()
+    );
+    0
 }
 
 /// One open through `data_file::open`, refused unless the file's identifying

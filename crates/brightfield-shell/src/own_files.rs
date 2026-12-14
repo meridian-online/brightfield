@@ -1083,6 +1083,16 @@ pub fn drop_unmade_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> 
 ///
 /// The reason when a table cannot be snapshotted or the engine cannot load the snapshots.
 pub fn profile(p: &mut OwnProtocol) -> Result<(), String> {
+    profile_with(p, &LoadOptions::packaged())
+}
+
+/// [`profile`], with explicit [`LoadOptions`] so a test can supply a type source without placing a
+/// bundle beside the test binary.
+///
+/// # Errors
+///
+/// As [`profile`].
+pub fn profile_with(p: &mut OwnProtocol, options: &LoadOptions) -> Result<(), String> {
     let snapshots = p.dir.join(PROFILE_DIR);
     std::fs::create_dir_all(&snapshots).map_err(|e| format!("{}: {e}", snapshots.display()))?;
     let db = arc::spec::protocol_db_path(&p.dir).map_err(|e| e.to_string())?;
@@ -1117,7 +1127,7 @@ pub fn profile(p: &mut OwnProtocol) -> Result<(), String> {
     let parsed = parse_spec(&spec, Format::Yaml).map_err(|e| format!("profile spec: {e}"))?;
     let analysis = analyse_spec(&parsed.spec).map_err(|e| format!("profile spec: {e}"))?;
     let load = Engine::new()
-        .load_spec_with(parsed.spec, analysis, None, &LoadOptions::packaged())
+        .load_spec_with(parsed.spec, analysis, None, options)
         .map_err(|e| format!("could not profile the raw tables: {e}"))?;
     p.profiles = load.session.profile_sources();
     Ok(())
