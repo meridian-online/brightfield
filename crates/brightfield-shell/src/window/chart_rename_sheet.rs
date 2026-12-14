@@ -183,6 +183,12 @@ impl MeridianApp {
         ctx: &egui::Context,
         sheet: &mut RenameChartSheet,
     ) -> bool {
+        // Enter submits, as Rename does; Esc and a click on the backdrop
+        // cancel. Consumed before the card draws so Enter honours the footer
+        // hint whether or not the text field currently holds focus, while
+        // TextEdit still processes any typing delivered in the same frame
+        // before `sheet.text` is read.
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let chrome = ModalChrome::new()
             .title("Rename chart")
             .enter_hint("rename")
@@ -190,19 +196,29 @@ impl MeridianApp {
         let shown = ModalLayer::show(ctx, "bf-overlay-rename-chart", &chrome, |ui| {
             rename_chart_body(ui, sheet)
         });
-        if shown.inner {
+        let (clicked, field_id) = shown.inner;
+        if enter || clicked {
             let to = sheet.text.clone();
             match self.rename_chart(ctx, &to) {
                 Ok(name) => {
+                    if let Some(focused) = ctx.memory(egui::Memory::focused) {
+                        ctx.memory_mut(|m| m.surrender_focus(focused));
+                    }
                     self.toasts
                         .push(Toast::new(Severity::Success, format!("Renamed to {name}")));
                     return true;
                 }
                 Err(why) => {
                     sheet.refused = Some(why);
-                    sheet.focus = true;
+                    ctx.memory_mut(|m| m.request_focus(field_id));
+                    ctx.request_repaint();
                     return false;
                 }
+            }
+        }
+        if shown.dismissed {
+            if let Some(focused) = ctx.memory(egui::Memory::focused) {
+                ctx.memory_mut(|m| m.surrender_focus(focused));
             }
         }
         shown.dismissed
@@ -210,8 +226,9 @@ impl MeridianApp {
 }
 
 /// The field's body: the name, why the last one was refused, and Rename.
-/// Answers whether the name was given, by Enter in the field or the button.
-fn rename_chart_body(ui: &mut egui::Ui, sheet: &mut RenameChartSheet) -> bool {
+/// Answers whether the Rename button was clicked, and the name field's widget
+/// id so the host can focus or surrender it.
+fn rename_chart_body(ui: &mut egui::Ui, sheet: &mut RenameChartSheet) -> (bool, egui::Id) {
     use meridian_egui::MeridianUi as _;
     let gap = ui.tokens().section_gap;
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
@@ -225,11 +242,10 @@ fn rename_chart_body(ui: &mut egui::Ui, sheet: &mut RenameChartSheet) -> bool {
         sheet.focus = false;
         field.request_focus();
     }
-    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if let Some(why) = &sheet.refused {
         ui.add_space(gap);
         ui.label(egui::RichText::new(why).color(chrome::colour(sem.text.secondary)));
     }
     ui.add_space(gap);
-    entered | ui.button("Rename").clicked()
+    (ui.button("Rename").clicked(), field.id)
 }
