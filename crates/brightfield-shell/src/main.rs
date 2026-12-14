@@ -1655,7 +1655,7 @@ fn main() -> Result<(), String> {
             brightfield_shell::protocol_archive::sweep_staging(
                 &brightfield_shell::protocols_dir::root(),
             );
-            brightfield_shell::apply_theme_without_unaligned_marker(&cc.egui_ctx, initial_mode);
+            brightfield_shell::apply_mode_without_unaligned_marker(&cc.egui_ctx, initial_mode);
             Ok(Box::new(BrightfieldApp {
                 // `allowing_dialogs` here and nowhere else: this is the one
                 // construction with an operating-system window behind it and a

@@ -2393,10 +2393,15 @@ impl MeridianApp {
                     .map(crate::appearance::mode_from_egui_theme)
                     == Some(fresh);
                 self.system_override_dirty = !ctx_matches;
+                self.last_ctx_system_theme = Some(ctx.system_theme());
             } else {
+                if let Some(theme) = ctx.system_theme() {
+                    self.observed_system_mode =
+                        Some(crate::appearance::mode_from_egui_theme(theme));
+                }
                 self.system_override_dirty = false;
+                self.last_ctx_system_theme = None;
             }
-            self.last_ctx_system_theme = Some(ctx.system_theme());
         }
         self.set_appearance(choice);
         let viewport_theme = choice.viewport_theme();

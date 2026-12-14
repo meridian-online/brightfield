@@ -787,6 +787,37 @@ fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
     assert_eq!(ctx.theme(), egui::Theme::Light);
 }
 
+/// Without a direct OS reader (Linux, Windows, or headless windows), starting
+/// in an explicit `Light` override while the OS reports Dark and then choosing
+/// `System` in Preferences adopts Dark from `ctx.system_theme()`.
+#[test]
+fn switching_from_initial_light_override_to_system_without_os_reader_adopts_ctx_theme() {
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+    let ctx = egui::Context::default();
+    let screen = egui::vec2(1280.0, 800.0);
+
+    // Launched in explicit Light override while host OS reports Dark.
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(app.appearance(), Appearance::Light);
+    assert_eq!(app.mode(), Mode::Light);
+
+    // Choose System in Preferences with no direct OS reader attached.
+    app.perform_preferences_action(
+        &ctx,
+        brightfield_shell::preferences::PreferencesAction::SetAppearance(Appearance::System),
+    );
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(app.appearance(), Appearance::System);
+    assert_eq!(
+        app.mode(),
+        Mode::Dark,
+        "choosing System without a direct OS reader must adopt ctx.system_theme()"
+    );
+    assert_eq!(ctx.theme(), egui::Theme::Dark);
+}
+
 /// macOS window-theme and bundle integration check:
 /// - `packaging/Info.plist` must not opt out of Dark Mode via
 ///   `NSRequiresAquaSystemAppearance = true`.
