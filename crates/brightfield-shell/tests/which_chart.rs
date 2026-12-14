@@ -486,3 +486,519 @@ fn chart_over_panel_tiles_is_greyed_and_its_key_says_why() {
     assert!(!win.answered.contains(&SHOW_CHART), "{:?}", win.answered);
     assert!(win.app.toasts().len() > toasts, "nothing said why");
 }
+
+fn click_spine_asset(win: &mut scenes::Window, label: &str) {
+    use brightfield_shell::protocol::SpineRole;
+    let rect = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "no spine asset row named {label:?}: {:?}",
+                win.app
+                    .spine_rows()
+                    .iter()
+                    .map(|r| (&r.label, r.role))
+                    .collect::<Vec<_>>()
+            )
+        })
+        .rect;
+    win.click(rect.center());
+}
+
+fn click_place_starting_with(win: &mut scenes::Window, prefix: &str) {
+    let rect = win
+        .app
+        .places_drawn()
+        .iter()
+        .find(|p| p.label.starts_with(prefix))
+        .unwrap_or_else(|| {
+            panic!(
+                "no open place starting with {prefix:?}: {:?}",
+                win.app.places_drawn()
+            )
+        })
+        .rect;
+    win.click(rect.left_center() + egui::vec2(24.0, 0.0));
+}
+
+#[test]
+fn clicking_a_saved_charts_spine_row_opens_it_over_the_held_table() {
+    use brightfield_shell::protocol::SpineRole;
+    let mut win = three_readers("spinerow");
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+    let dash_d = format!("dashboard.{proto}.d");
+
+    // Clicking the saved chart's spine row opens charts/a.yaml over prices.
+    click_spine_asset(&mut win, "a");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_a.clone(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/a.yaml")),
+        "expected charts/a.yaml, got {:?}",
+        win.app.chart_doc().spec_path
+    );
+    assert!(
+        win.app
+            .spine_rows()
+            .iter()
+            .find(|r| r.role == SpineRole::Asset && r.label == "a")
+            .is_some_and(|r| r.on_canvas.is_some()),
+        "the saved chart's spine row does not carry the on-canvas bar"
+    );
+
+    // Clicking a saved dashboard that arranges `a` (no direct table edge) opens
+    // dashboards/d.yaml over prices too.
+    click_spine_asset(&mut win, "d");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: dash_d.clone(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&dash_d));
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("dashboards/d.yaml")),
+        "expected dashboards/d.yaml, got {:?}",
+        win.app.chart_doc().spec_path
+    );
+
+    // Clicking the table's own dashboard row brings its page back.
+    click_spine_asset(&mut win, "dashboard");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+    assert!(
+        !win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("dashboards/d.yaml")),
+        "the chart document still holds dashboards/d.yaml"
+    );
+}
+
+#[test]
+fn clicking_an_open_place_and_walking_places_reopens_each_saved_chart() {
+    use brightfield_keys::places::{NEXT_PLACE, PREV_PLACE};
+    let mut win = three_readers("chartplaces");
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+
+    // Open `a` via its spine row so open places hold dashboard, grid and `a`.
+    click_spine_asset(&mut win, "a");
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert_eq!(win.app.open_places().places().len(), 3);
+
+    // Clicking the generated dashboard's open place reopens its page.
+    click_place_starting_with(&mut win, "dashboard");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+
+    // Clicking `a`'s open place reopens charts/a.yaml.
+    click_place_starting_with(&mut win, "a");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_a.clone(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/a.yaml")),
+        "expected charts/a.yaml, got {:?}",
+        win.app.chart_doc().spec_path
+    );
+
+    // Walking places with Next/Previous Place also switches the loaded chart.
+    win.press("cmd-shift-]");
+    assert_eq!(win.answered, [NEXT_PLACE]);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated(),
+            table: opened(),
+        }
+    );
+    win.press("cmd-shift-[");
+    assert_eq!(win.answered, [PREV_PLACE]);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert!(win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("charts/a.yaml")));
+}
+
+#[test]
+fn clicking_a_saved_chart_over_another_table_moves_to_that_table_and_opens_it() {
+    let mut win = scenes::two_tables(
+        "otherchart",
+        &[
+            ("charts/a.yaml", PLOT_OVER_PRICES),
+            ("charts/b.yaml", PLOT_OVER_BANDS),
+        ],
+    );
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+    let chart_b = format!("chart.{proto}.b");
+    let bands = format!("asset.{proto}.price_bands");
+
+    // Starting on `prices`'s generated dashboard, click `b` (over `price_bands`).
+    click_spine_asset(&mut win, "b");
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_b));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_b.clone(),
+            table: bands.clone(),
+        },
+        "{}",
+        win.said()
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/b.yaml")),
+        "expected charts/b.yaml, got {:?}",
+        win.app.chart_doc().spec_path
+    );
+
+    // From `price_bands`, clicking `a`'s spine row moves back to `prices` and
+    // opens `charts/a.yaml` rather than stopping on the generated dashboard.
+    click_spine_asset(&mut win, "a");
+    assert_eq!(win.app.protocol_model().table(), Some(&opened()));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_a,
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/a.yaml")),
+        "expected charts/a.yaml, got {:?}",
+        win.app.chart_doc().spec_path
+    );
+
+    // Clicking `b`'s open place moves back to `price_bands` and opens `b`.
+    click_place_starting_with(&mut win, "b");
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_b));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_b,
+            table: bands,
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("charts/b.yaml")));
+}
+
+#[test]
+fn clicking_a_saved_chart_with_unsaved_edits_asks_first_and_keep_editing_stays() {
+    let mut win = scenes::two_tables("unsavedclick", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+
+    click_spine_asset(&mut win, "a");
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
+    assert!(win.app.has_unsaved_work());
+
+    // Clicking the table's dashboard row over unsaved edits asks first and keeps
+    // `a` on the canvas behind the modal.
+    click_spine_asset(&mut win, "dashboard");
+    assert_eq!(win.app.open_overlay(), Some("close-question"));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_a.clone(),
+            table: opened(),
+        }
+    );
+
+    // Keep editing leaves `a` and its edits in place and does not re-ask.
+    key(&mut win, egui::Key::Escape);
+    win.settle();
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert!(win.app.has_unsaved_work());
+
+    // Clicking `dashboard`'s open place asks again; D closes without saving and
+    // opens the dashboard.
+    click_place_starting_with(&mut win, "dashboard");
+    assert_eq!(win.app.open_overlay(), Some("close-question"));
+    key(&mut win, egui::Key::D);
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated(),
+            table: opened(),
+        }
+    );
+}
+
+#[test]
+fn closing_an_unsaved_chart_place_onto_another_chart_asks_before_removing_it() {
+    let mut win = scenes::two_tables("unsavedclose", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+
+    click_spine_asset(&mut win, "a");
+    assert_eq!(win.app.open_places().places().len(), 2);
+    assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
+
+    // ⌘W asks first and keeps `a`'s place open until the question is answered.
+    win.press("cmd-w");
+    assert_eq!(win.app.open_overlay(), Some("close-question"));
+    assert_eq!(win.app.open_places().places().len(), 2);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+
+    // Keep editing leaves both places and the unsaved work intact.
+    key(&mut win, egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.open_places().places().len(), 2);
+    assert!(win.app.has_unsaved_work());
+
+    // Answering D closes `a`'s place and reopens the generated dashboard.
+    win.press("cmd-w");
+    assert_eq!(win.app.open_overlay(), Some("close-question"));
+    key(&mut win, egui::Key::D);
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.open_places().places().len(), 1);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated(),
+            table: opened(),
+        }
+    );
+}
+
+#[test]
+fn clicking_a_broken_saved_chart_says_why_once_and_stays_on_the_held_view() {
+    let broken = "plot:\n  - mark: nonexistentMark\n    data: { from: prices }\n    x: price\n";
+    let mut win = scenes::two_tables("brokenchart", &[("charts/broken.yaml", broken)]);
+    let before = win.app.canvas_holds().clone();
+    let toasts_before = win.app.toasts().len();
+
+    click_spine_asset(&mut win, "broken");
+    let toasts_after = win.app.toasts().len();
+    assert!(
+        toasts_after > toasts_before,
+        "clicking a broken chart pushed no error toast"
+    );
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, text)| text.contains("broken could not be drawn")),
+        "expected error toast text, drew: {:?}",
+        win.drawn.iter().map(|(_, t)| t).collect::<Vec<_>>()
+    );
+    assert_eq!(win.app.canvas_holds(), &before);
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+
+    // Subsequent frames do not retry the broken chart or spam error toasts.
+    win.settle();
+    win.settle();
+    assert_eq!(
+        win.app.toasts().len(),
+        toasts_after,
+        "broken chart retried on later frames"
+    );
+}
+
+#[test]
+fn clicking_a_saved_chart_over_another_table_from_an_edited_draft_asks_and_opens_it() {
+    let mut win = scenes::two_tables("drafttoother", &[("charts/b.yaml", PLOT_OVER_BANDS)]);
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_b = format!("chart.{proto}.b");
+    let bands = format!("asset.{proto}.price_bands");
+
+    // Start a draft over `prices` and pick a suggestion so the draft holds work.
+    win.press("cmd-alt-n");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Draft { table: opened() }
+    );
+    key(&mut win, egui::Key::Enter);
+    assert!(win.app.has_unsaved_work());
+
+    // Clicking `b` (over `price_bands`) asks the close question and, on D,
+    // moves to `price_bands` and opens `b` rather than stopping on its grid.
+    click_spine_asset(&mut win, "b");
+    assert_eq!(win.app.open_overlay(), Some("close-question"));
+    key(&mut win, egui::Key::D);
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_b));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_b,
+            table: bands,
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("charts/b.yaml")));
+}
+
+#[test]
+fn clicking_a_multi_table_dashboard_keeps_the_held_table_when_it_reads_it() {
+    let mut win = scenes::two_tables(
+        "multitable",
+        &[
+            ("charts/p.yaml", PLOT_OVER_PRICES),
+            ("charts/b.yaml", PLOT_OVER_BANDS),
+            (
+                "dashboards/both.yaml",
+                "hconcat:\n  - chart: p\n  - chart: b\n",
+            ),
+        ],
+    );
+    let proto = win.app.protocol_model().protocol.clone();
+    let both = format!("dashboard.{proto}.both");
+    let bands = format!("asset.{proto}.price_bands");
+
+    // Move to `price_bands` first via its saved chart `b`.
+    click_spine_asset(&mut win, "b");
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+
+    // Clicking `both` (which reads both `prices` and `price_bands`) opens it
+    // over the already-held `price_bands` without moving back to `prices`.
+    click_spine_asset(&mut win, "both");
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&both));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: both,
+            table: bands,
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("dashboards/both.yaml")));
+    assert_eq!(win.app.chart_doc().composed.plots.len(), 2);
+}
+
+#[test]
+fn clicking_a_saved_chart_row_without_a_source_selects_it_without_mismatching_canvas() {
+    use brightfield_protocol::chart_file::{ChartFile, ChartFileKind};
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("nosource-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n30,3\n").expect("the table");
+    let mut boot =
+        brightfield_shell::window::Boot::data_file(&dir.join("prices.csv").to_string_lossy())
+            .expect("the file opens");
+    boot.protocol.add_chart_files(&[ChartFile {
+        kind: ChartFileKind::Chart,
+        name: "a".to_string(),
+        reads: vec!["prices".to_string()],
+        names: Vec::new(),
+    }]);
+    // Without a source folder, the window cannot open saved chart files.
+    boot.protocol.source = None;
+    let mut win = scenes::Window::open(boot);
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+    let before_holds = win.app.canvas_holds().clone();
+    let before_held = win.app.protocol_model().held_chart().cloned();
+
+    assert!(
+        !win.app
+            .protocol_model()
+            .row_pages()
+            .iter()
+            .any(|(page, _)| page == &chart_a),
+        "unopenable saved chart must not be offered as a page row"
+    );
+
+    click_spine_asset(&mut win, "a");
+    assert_eq!(win.app.canvas_holds(), &before_holds);
+    assert_eq!(win.app.protocol_model().held_chart(), before_held.as_ref());
+    assert_eq!(win.app.protocol_model().selected(), Some(&chart_a));
+}

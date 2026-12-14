@@ -73,6 +73,9 @@ pub enum Leaving {
     },
     /// Closing the place of a draft that holds edits, which drops the draft.
     CloseDraft,
+    /// Closing a non-draft place over unsaved work when the successor place
+    /// would replace the held chart or table.
+    ClosePlace(crate::spine::Place),
     /// Taking a Protocol a worker finished opening over unsaved work made while it read: the
     /// document it read lands as it would have had no work been made, the open's own telemetry
     /// and extras with it.
@@ -227,7 +230,7 @@ impl MeridianApp {
                     self.put_the_canvas_back(&node);
                     self.say_waiting_for_runs(ctx);
                 }
-                Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                Leaving::OpenChart { .. } | Leaving::CloseDraft | Leaving::ClosePlace(_) => {
                     self.say_waiting_for_runs(ctx);
                 }
                 Leaving::Open(request) => {
@@ -301,7 +304,8 @@ impl MeridianApp {
                 Leaving::Focus { .. }
                 | Leaving::OpenChart { .. }
                 | Leaving::OpenReport { .. }
-                | Leaving::CloseDraft => crate::overlays::AskedBefore::MovingNode,
+                | Leaving::CloseDraft
+                | Leaving::ClosePlace(_) => crate::overlays::AskedBefore::MovingNode,
                 _ => crate::overlays::AskedBefore::Leaving,
             };
         }
@@ -410,6 +414,10 @@ impl MeridianApp {
             Leaving::CloseDraft => {
                 self.drop_the_draft();
                 self.close_the_draft_place(ctx);
+            }
+            Leaving::ClosePlace(place) => {
+                self.drop_the_draft();
+                self.close_place_after_leaving(ctx, &place);
             }
             Leaving::Landed => {
                 if let Some(LandedOpen {

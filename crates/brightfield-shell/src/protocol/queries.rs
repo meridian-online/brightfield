@@ -122,12 +122,14 @@ impl ProtocolModel {
         self.held_chart = chart;
     }
 
-    /// **The dashboards whose spine row puts a page on the canvas**, each with
-    /// the table it reads: the chart the document holds, over the held table,
-    /// then each table's generated dashboard. A generated dashboard's page is
-    /// the one its table opens on, so after the window has moved, the opened
-    /// table's dashboard row still leads back to it. A saved chart the
-    /// document does not hold is selected by its row instead.
+    /// **The charts and dashboards whose spine row puts a page on the canvas**,
+    /// each with the table it reads: the chart the document holds over the
+    /// held table, then, when the Protocol has a source folder whose saved
+    /// chart files can be opened, the collapsed graph's chart and dashboard
+    /// nodes that read a table or view (directly or through a chart they
+    /// arrange), paired with the held table when they read it and otherwise
+    /// the first table they read ([`Self::tables_read_by`]). Without a source
+    /// folder or held table, unheld chart rows select their node instead.
     #[must_use]
     pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
         let mut pages: Vec<(AssetId, AssetId)> = self
@@ -136,16 +138,23 @@ impl ProtocolModel {
             .zip(self.table.clone())
             .into_iter()
             .collect();
-        if self.table.is_none() {
+        let (Some(held_table), Some(_)) = (self.table.as_ref(), self.source.as_ref()) else {
             return pages;
-        }
-        for edge in &self.graph_collapsed.edges {
-            let generated = brightfield_protocol::graph::generated_dashboard_id(&edge.from);
-            if edge.to == generated
-                && self.is_chart_node(&edge.to)
-                && !pages.iter().any(|(page, _)| *page == edge.to)
+        };
+        for (id, node) in &self.graph_collapsed.nodes {
+            if !matches!(node.kind, AssetKind::Chart | AssetKind::Dashboard)
+                || pages.iter().any(|(page, _)| page == id)
             {
-                pages.push((edge.to.clone(), edge.from.clone()));
+                continue;
+            }
+            let tables = self.tables_read_by(id);
+            let table = if tables.contains(&held_table) {
+                Some(held_table)
+            } else {
+                tables.into_iter().next()
+            };
+            if let Some(table) = table {
+                pages.push((id.clone(), table.clone()));
             }
         }
         pages

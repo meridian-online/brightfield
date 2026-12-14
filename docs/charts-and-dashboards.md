@@ -47,7 +47,7 @@ The Chart activity works over any table or view node:
 The window holds one table and one chart document at a time.
 
 - When Chart or Grid is used over a node the window does not hold, that node becomes the held one. Its rows come from the Protocol's last run, and going back reloads the earlier node from its file. Hugh chose this over holding several nodes live: it is the smallest change to a window built around one table and one chart, and the other approach can be built on top of it later.
-- Every route goes through one door: the canvas latch at the grid branch starts `move_to_node`. Places, ⌘P, spine rows, the graph chip and the activity keys all pass through it. So does the leave question below.
+- Every route goes through one door: the canvas latch starts `follow_the_canvas`, which moves to another table via `move_to_node` for a grid, or opens any chart or dashboard via `open_chart_node` (moving to its table first when needed). Places, ⌘P, spine rows (including saved charts and dashboards), the graph chip and the activity keys all pass through it. So does the leave question below.
 
 ## The preview run and the sample
 
@@ -128,4 +128,3 @@ A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `
 - Moving an existing `panels/` folder.
 - A layer from another table on one chart.
 - The Panel.
-- A click on a saved chart's spine row or place does not open it yet. Chart, the Which chart sheet and New chart do.

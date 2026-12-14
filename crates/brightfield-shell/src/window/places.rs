@@ -478,6 +478,27 @@ impl MeridianApp {
                 return;
             }
             self.drop_the_draft();
+        } else if self.places.places().len() > 1
+            && self.places.current() == Some(index)
+            && self.has_unsaved_work()
+        {
+            let mut after = self.places.clone();
+            if let Some(closing) = after.close(index) {
+                let model = &self.protocol.doc.model;
+                let replaces = match after.current_place() {
+                    Some(crate::spine::Place::Chart { node, table }) => {
+                        model.held_chart() != Some(node)
+                            || model.table() != Some(table)
+                            || self.charts.draft.is_some()
+                    }
+                    Some(crate::spine::Place::Grid(table)) => model.table() != Some(table),
+                    _ => false,
+                };
+                if replaces {
+                    self.leave(ctx, Leaving::ClosePlace(closing));
+                    return;
+                }
+            }
         }
         if self.places.close(index).is_some() {
             self.show_current_place();
@@ -500,18 +521,45 @@ impl MeridianApp {
         let Some(at) = at else {
             return;
         };
+        self.close_place_at_after_leaving(ctx, at);
+    }
+
+    /// Close `closing` once the close question is answered and open the place
+    /// that becomes current after it.
+    pub(super) fn close_place_after_leaving(
+        &mut self,
+        ctx: &egui::Context,
+        closing: &crate::spine::Place,
+    ) {
+        if self.places.places().len() < 2 {
+            return;
+        }
+        let Some(at) = self.places.places().iter().position(|p| p == closing) else {
+            return;
+        };
+        self.close_place_at_after_leaving(ctx, at);
+    }
+
+    /// Close the place at `at` after the close question has settled unsaved
+    /// work, opening its successor chart when needed without retrying a failed
+    /// file on the next frame.
+    fn close_place_at_after_leaving(&mut self, ctx: &egui::Context, at: usize) {
         if self.places.close(at).is_none() {
             return;
         }
         if let Some(CanvasHolds::Dashboard { node, table }) =
             self.places.current_place().map(crate::spine::Place::holds)
         {
-            // A chart that will not open says why, and the place is shown
-            // as the latch can hold it rather than left on the gone draft.
             if self.protocol.doc.model.held_chart() != Some(&node)
-                && self.open_chart_now(ctx, &node, &table)
+                || self.protocol.doc.model.table() != Some(&table)
             {
-                return;
+                if self.open_chart_now(ctx, &node, &table) {
+                    return;
+                }
+                if self.node_preview.pane_of(&table).is_none() {
+                    self.restore_settled_canvas();
+                    return;
+                }
             }
         }
         self.show_current_place();
@@ -618,14 +666,18 @@ impl MeridianApp {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
             }
-            CanvasHolds::View { .. } => {
-                self.graph_reached_from = None;
-            }
-            CanvasHolds::Dashboard { .. }
+            CanvasHolds::View { .. }
+            | CanvasHolds::Dashboard { .. }
             | CanvasHolds::Draft { .. }
             | CanvasHolds::Report { .. }
             | CanvasHolds::Chart => {
-                self.graph_reached_from = None;
+                // Clear `graph_reached_from` when the canvas already holds the
+                // target; an unheld table or chart clears it once the move or
+                // chart open completes, so cancelling back to the graph still
+                // finds where the graph was reached from.
+                if self.canvas_is_held(&holds) {
+                    self.graph_reached_from = None;
+                }
             }
         }
         if matches!(holds, CanvasHolds::Report { .. }) && !self.deselect_panel_tile_cleanly() {
@@ -740,9 +792,15 @@ impl MeridianApp {
                 },
                 activity: place.activity(),
                 current: current == Some(i),
-                // The edits are the draft's while the document holds one.
+                // The edits are the draft's while the document holds one, and
+                // otherwise belong only to the held chart over the held table.
                 dirty: match place {
-                    crate::spine::Place::Chart { .. } => unsaved && draft.is_none(),
+                    crate::spine::Place::Chart { node, table } => {
+                        unsaved
+                            && draft.is_none()
+                            && model.held_chart() == Some(node)
+                            && model.table() == Some(table)
+                    }
                     crate::spine::Place::Draft { .. } => draft.is_some_and(|d| d.picked),
                     _ => false,
                 },

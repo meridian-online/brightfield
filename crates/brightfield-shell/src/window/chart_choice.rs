@@ -245,13 +245,24 @@ impl MeridianApp {
             }
             self.focus_now(ctx, table, NodeActivity::Chart);
             if self.protocol.doc.model.table() != Some(table) {
+                if self.node_preview.pane_of(table).is_some() {
+                    self.graph_reached_from = None;
+                    self.canvas_holds = CanvasHolds::Dashboard {
+                        node: chart.clone(),
+                        table: table.clone(),
+                    };
+                    ctx.request_repaint();
+                }
                 return false;
             }
         }
         let model = &self.protocol.doc.model;
         if model.held_chart() != Some(chart) {
             let label = model.label_of(chart).unwrap_or(chart).to_string();
-            let page = model.dashboard().filter(|_| !self.holds_a_moved_node());
+            let generated = brightfield_protocol::graph::generated_dashboard_id(table);
+            let page = model
+                .dashboard()
+                .filter(|id| !self.holds_a_moved_node() && **id == generated);
             let opened = if page == Some(chart) {
                 self.open_the_page_again()
                     .map(|()| self.wire_chart_columns())

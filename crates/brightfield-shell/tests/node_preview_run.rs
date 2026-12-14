@@ -536,3 +536,74 @@ fn a_database_outside_the_folder_is_not_written_by_a_sample() {
     );
     assert_eq!(stub.hits(), 0, "the source was fetched");
 }
+
+#[test]
+fn clicking_a_saved_chart_over_an_unrun_table_after_unsaved_work_opens_it_when_preview_lands() {
+    use brightfield_shell::window::CanvasHolds;
+    let (manifest, models) = bands_manifest();
+    let dir = folder("unsavedunrun", &manifest, &models);
+    std::fs::create_dir_all(dir.join("charts")).expect("a folder");
+    std::fs::write(
+        dir.join("charts/a.yaml"),
+        "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n",
+    )
+    .expect("saved chart a");
+    std::fs::write(
+        dir.join("charts/b.yaml"),
+        "plot:\n  - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: band\n",
+    )
+    .expect("saved chart b");
+    let mut win = open(&dir, &manifest, &models);
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+    let chart_b = format!("chart.{proto}.b");
+    let bands = format!("asset.{proto}.price_bands");
+
+    // Open saved chart `a` over `prices` and make an unsaved edit on it.
+    let rect_a = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "a")
+        .expect("saved chart a in spine")
+        .rect;
+    win.click(rect_a.center());
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart_a));
+    assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
+    assert!(win.app.has_unsaved_work());
+
+    // Click saved chart `b` over unrun `price_bands`: asks the close question.
+    let rect_b = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "b")
+        .expect("saved chart b in spine")
+        .rect;
+    win.click(rect_b.center());
+    assert_eq!(win.app.open_overlay(), Some("close-question"));
+
+    // Confirm Close without saving: preview runs and lands directly on `b`.
+    win.frame(egui::Modifiers::NONE, vec![scenes::press(egui::Key::D)]);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None);
+    until(&mut win, "saved chart b after preview", |win| {
+        win.app.protocol_model().held_chart() == Some(&chart_b)
+    });
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_b,
+            table: bands,
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("charts/b.yaml")));
+}
