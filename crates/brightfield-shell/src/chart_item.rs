@@ -2430,8 +2430,30 @@ struct SwitchSubject<'a> {
     active: ScaleType,
 }
 
+/// Tile geometry used to keep a head-corner control clear of both the plot's
+/// heading and its frame.
+#[derive(Clone, Copy)]
+struct HeadBounds {
+    tile: egui::Rect,
+    title_box: Option<kurbo::Rect>,
+    frame_top: f32,
+}
+
+impl HeadBounds {
+    #[allow(clippy::cast_possible_truncation)]
+    fn for_plot(tile: egui::Rect, plot: &PlotHandle) -> Self {
+        Self {
+            tile,
+            title_box: plot.title_box,
+            frame_top: tile.top() + plot.layout.plot_y_start() as f32,
+        }
+    }
+}
+
 /// Vertical top for a head-corner tile control (`scale` or `normalise`) whose
-/// left edge would sit at `left`.
+/// left edge would sit at `left` and height is `height`, or `None` when a long
+/// or wrapped plot title forces the control below the heading and the top
+/// margin above `frame_top` cannot hold it without overlapping the plot frame.
 ///
 /// Sits at `tile.top() + inset` when the plot has no title or the title ends
 /// clear of `left`, keeping short-titled and untitled tiles on one head row.
@@ -2441,21 +2463,22 @@ struct SwitchSubject<'a> {
 /// painting over the heading.
 #[allow(clippy::cast_possible_truncation)]
 fn head_control_top(
-    tile: egui::Rect,
-    title_box: Option<kurbo::Rect>,
+    bounds: HeadBounds,
     left: f32,
+    height: f32,
     inset: f32,
     gap: f32,
-) -> f32 {
-    let head = tile.top() + inset;
-    let Some(title) = title_box else {
-        return head;
+) -> Option<f32> {
+    let head = bounds.tile.top() + inset;
+    let Some(title) = bounds.title_box else {
+        return Some(head);
     };
-    let title_right = tile.left() + title.x1 as f32;
+    let title_right = bounds.tile.left() + title.x1 as f32;
     if left < title_right + gap * 2.0 {
-        tile.top() + title.y1 as f32 + inset
+        let dropped = bounds.tile.top() + title.y1 as f32 + inset;
+        (dropped + height <= bounds.frame_top).then_some(dropped)
     } else {
-        head
+        Some(head)
     }
 }
 
@@ -2468,12 +2491,12 @@ fn head_control_top(
 /// paints its control over the pane below nor answers a pointer there.
 fn draw_scale_switch(
     ui: &mut egui::Ui,
-    tile: egui::Rect,
-    title_box: Option<kurbo::Rect>,
+    bounds: HeadBounds,
     clip: egui::Rect,
     subject: &SwitchSubject<'_>,
     mode: Mode,
 ) -> Option<(ScaleSwitchDrawn, Option<ScaleType>)> {
+    let tile = bounds.tile;
     let SwitchSubject {
         plot,
         column,
@@ -2506,7 +2529,7 @@ fn draw_scale_switch(
     // compares is what reddens if a tile ever gets that small.
     let inset = spacing::SPACE_2;
     let left = tile.right() - inset - total;
-    let top = head_control_top(tile, title_box, left, inset, gap);
+    let top = head_control_top(bounds, left, height, inset, gap)?;
     if left < tile.left() + inset || top + height + inset > tile.bottom() {
         return None;
     }
@@ -2624,13 +2647,13 @@ fn normalise_hover(group: &str) -> String {
 /// the neighbouring tile is worse than no control.
 fn draw_normalise_switch(
     ui: &mut egui::Ui,
-    tile: egui::Rect,
-    title_box: Option<kurbo::Rect>,
+    bounds: HeadBounds,
     clip: egui::Rect,
     scale_rect: Option<egui::Rect>,
     subject: (usize, &str, StackOffset),
     mode: Mode,
 ) -> Option<(NormaliseSwitchDrawn, Option<StackOffset>)> {
+    let tile = bounds.tile;
     let (plot, group, active) = subject;
     let sem = semantic(mode.is_dark());
     let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
@@ -2657,7 +2680,7 @@ fn draw_normalise_switch(
     let inset = spacing::SPACE_2;
     let head_top = tile.top() + inset;
     let head_right = scale_rect.map_or(tile.right() - inset, |s| s.left() - gap * 2.0);
-    let top = head_control_top(tile, title_box, head_right - total, inset, gap);
+    let top = head_control_top(bounds, head_right - total, height, inset, gap)?;
     let right = if top > head_top {
         // Dropped below the title: align to the tile's trailing edge unless
         // the scale switch also dropped onto this same row.
@@ -2805,12 +2828,11 @@ fn draw_normalise_switches(
         let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
             continue;
         };
-        let tile = doc.plot_window_rect_at(page, i, plot);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
         let scale_rect = switches.iter().find(|s| s.plot == i).map(|s| s.rect);
         let Some((record, picked)) = draw_normalise_switch(
             ui,
-            tile,
-            plot.title_box,
+            bounds,
             clip,
             scale_rect,
             (i, group, plot.stack_offset),
@@ -3164,16 +3186,14 @@ fn draw_scale_switches(
         {
             continue;
         }
-        let tile = doc.plot_window_rect_at(page, i, plot);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
         let subject = SwitchSubject {
             plot: i,
             column: &facts.column,
             axis,
             active: composed_scale_type(plot, axis),
         };
-        let Some((record, picked)) =
-            draw_scale_switch(ui, tile, plot.title_box, clip, &subject, mode)
-        else {
+        let Some((record, picked)) = draw_scale_switch(ui, bounds, clip, &subject, mode) else {
             continue;
         };
         if let Some(state) = picked {

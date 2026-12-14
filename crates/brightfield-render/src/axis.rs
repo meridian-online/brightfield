@@ -152,8 +152,8 @@ pub fn render_plot_title(scene: &mut Scene, layout: &ChartLayout, title: &str, i
 /// measured pixel width and `y1` reaches the last line's descent
 /// (`baseline + size * DESCENT`).
 ///
-/// Shares [`heading_lines`], [`plot_title_baseline`], [`HEADING_LINE_HEIGHT`],
-/// and [`DESCENT`] with [`render_plot_title`], so chrome checking clearance
+/// Shares [`heading_lines`], `plot_title_baseline`, [`HEADING_LINE_HEIGHT`],
+/// and `DESCENT` with [`render_plot_title`], so chrome checking clearance
 /// against the heading measures the same geometry the renderer paints.
 #[must_use]
 pub fn plot_title_box(title: &str, width: f64) -> Rect {

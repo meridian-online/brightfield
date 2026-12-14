@@ -821,4 +821,19 @@ height: 400
             "normalize".to_string()
         ))
     );
+
+    // When a plot with a long title declares `marginTop: 0`, there is no clear
+    // margin between the heading and the plot frame, so the control is omitted
+    // rather than overlapping either the heading or the data area.
+    let tight_path = dir.join("grouped_long_title_tight_margin.yaml");
+    std::fs::write(&tight_path, format!("{spec}marginTop: 0\n")).expect("write tight-margin spec");
+    let tight_boot = Boot::open(tight_path.to_str().expect("utf-8"), Flow::Vertical, None)
+        .expect("tight-margin grouped spec opens");
+    let mut tight = Live::open(tight_boot);
+    tight.settle();
+    assert!(
+        tight.doc().normalise_switches.is_empty(),
+        "tight top margin should omit the dropped normalise control rather than overlap the frame: {:?}",
+        tight.doc().normalise_switches
+    );
 }
