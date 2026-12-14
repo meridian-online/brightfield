@@ -9,8 +9,13 @@
 use crate::support::scenes;
 
 use brightfield_keys::Availability;
+use brightfield_protocol::HistoryStore;
 use brightfield_shell::protocol::SpineRole;
+use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
+use brightfield_shell::versions::Listing;
 use brightfield_shell::window::CanvasHolds;
+use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::channel::ShelfChannel;
 
 const RENAME_CHART: &str = "rename-chart";
 
@@ -179,16 +184,16 @@ fn rename_chart_is_greyed_over_the_tables_own_dashboard() {
 /// A dashboard that cannot be written does not keep the window on the chart's
 /// old file: the window follows the renamed file and says which dashboard did
 /// not follow.
-/// Makes a file writable again when dropped, so a failed assertion leaves no
-/// read-only file behind.
+/// Restores a file's or folder's mode when dropped, so a failed assertion
+/// leaves no read-only entry behind.
 #[cfg(unix)]
-struct Restore(std::path::PathBuf);
+struct Restore(std::path::PathBuf, u32);
 
 #[cfg(unix)]
 impl Drop for Restore {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
     }
 }
 
@@ -200,7 +205,7 @@ fn a_dashboard_that_cannot_follow_leaves_the_window_on_the_renamed_file() {
     let dir = folder(&win);
     let d = dir.join("dashboards/d.yaml");
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o444)).expect("read-only");
-    let restore = Restore(d.clone());
+    let restore = Restore(d.clone(), 0o644);
     let ctx = win.ctx.clone();
     let toasts = win.app.toasts().len();
     let renamed = win.app.rename_chart(&ctx, "spread");
@@ -391,4 +396,307 @@ fn enter_submits_without_waiting_a_frame_after_shift_f2_and_esc_still_cancels() 
     assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(dir.join("charts/fast.yaml").is_file(), "{}", win.said());
     assert!(!dir.join("charts/a.yaml").exists());
+}
+
+/// Click the ledger strip's Versions tab (index 2) and settle so the Versions
+/// panel syncs and renders.
+fn show_versions(win: &mut scenes::Window) {
+    let tab = win
+        .app
+        .rail_name_rect(LEDGER_RAIL, 2)
+        .expect("the ledger strip drew its Versions name");
+    win.click(tab.center());
+    win.settle();
+}
+
+/// Edit the held chart's x-axis title and press Cmd+S to record a new version.
+fn edit_title_and_save(win: &mut scenes::Window, title: &str) {
+    let edit = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text(title.to_owned()),
+    };
+    assert!(
+        win.app.chart_doc_mut().set_axis_row(0, &edit),
+        "title edit holds"
+    );
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+}
+
+#[test]
+fn renaming_a_saved_chart_moves_its_version_history_and_versions_panel_shows_it() {
+    let mut win = chart_a_open("renamehist", &[]);
+    let dir = folder(&win);
+    let history_tmp = tempfile::tempdir().expect("history store dir");
+    let store = HistoryStore::At(history_tmp.path().join("store"));
+    win.app.set_history(Some(store.clone()));
+
+    edit_title_and_save(&mut win, "First price title");
+    edit_title_and_save(&mut win, "Second price title");
+
+    show_versions(&mut win);
+    let old_file = dir.join("charts/a.yaml");
+    let before = store.versions(&old_file).expect("versions before rename");
+    assert!(
+        before.versions.len() >= 2,
+        "expected recorded versions before rename: {:#?}",
+        before.versions
+    );
+    let before_ids: Vec<String> = before.versions.iter().map(|v| v.id.clone()).collect();
+    let before_texts: Vec<String> = before_ids
+        .iter()
+        .map(|id| store.read_version(&old_file, id).expect("read before"))
+        .collect();
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, rows } => {
+            assert!(
+                head.starts_with("charts/a.yaml"),
+                "Versions panel lists charts/a.yaml before rename: {head}"
+            );
+            let row_ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(row_ids, before_ids);
+        }
+        other => panic!("expected Versions listing before rename, got {other:?}"),
+    }
+
+    rename_by_key(&mut win, "spread");
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+
+    let new_file = dir.join("charts/spread.yaml");
+    assert!(new_file.is_file(), "{}", win.said());
+    assert!(!old_file.exists());
+
+    // Local snapshot store moved to the new path and cleared the old path.
+    let after = store.versions(&new_file).expect("versions after rename");
+    let after_ids: Vec<String> = after.versions.iter().map(|v| v.id.clone()).collect();
+    assert_eq!(after_ids, before_ids, "all versions followed the rename");
+    let after_texts: Vec<String> = after_ids
+        .iter()
+        .map(|id| store.read_version(&new_file, id).expect("read after"))
+        .collect();
+    assert_eq!(after_texts, before_texts, "snapshot bytes match");
+    assert!(
+        store
+            .versions(&old_file)
+            .expect("old path lists")
+            .versions
+            .is_empty(),
+        "old path keeps no history after rename"
+    );
+
+    // Protocol version log names the new path and no longer names the old path.
+    let log = arc::spec::read_versions(&dir).expect("version log reads");
+    assert!(
+        log.iter().any(|l| l.file == "charts/spread.yaml"),
+        "log names charts/spread.yaml: {log:#?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.file == "charts/a.yaml"),
+        "log no longer names charts/a.yaml: {log:#?}"
+    );
+
+    // The Versions panel updates to the new path and can step back to an older version.
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, rows } => {
+            assert!(
+                head.starts_with("charts/spread.yaml"),
+                "Versions panel lists charts/spread.yaml after rename: {head}"
+            );
+            let row_ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(row_ids, before_ids);
+        }
+        other => panic!("expected Versions listing after rename, got {other:?}"),
+    }
+    // Move cursor to the second (older) version and step back to it cleanly.
+    assert!(win.app.chart_doc_mut().move_version_cursor(true));
+    assert!(win.app.chart_doc_mut().move_version_cursor(true));
+    assert!(
+        win.app.chart_doc_mut().step_back_to_cursor(),
+        "stepping back to a pre-rename version works after rename"
+    );
+}
+
+#[test]
+fn renaming_a_saved_dashboard_moves_its_version_history() {
+    let mut win = scenes::two_tables(
+        "renamedashhist",
+        &[("dashboards/overview.yaml", PLOT_OVER_PRICES)],
+    );
+    let dir = folder(&win);
+    let history_tmp = tempfile::tempdir().expect("history store dir");
+    let store = HistoryStore::At(history_tmp.path().join("store"));
+    win.app.set_history(Some(store.clone()));
+
+    // Open dashboards/overview.yaml via the Which chart sheet.
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    let at = win
+        .app
+        .which_chart_choices()
+        .and_then(|rows| rows.iter().position(|r| r == "overview · dashboard"))
+        .expect("the sheet offers overview");
+    for _ in 0..at {
+        win.key(egui::Key::ArrowDown);
+    }
+    win.key(egui::Key::Enter);
+    win.settle();
+
+    edit_title_and_save(&mut win, "Dashboard title v1");
+    edit_title_and_save(&mut win, "Dashboard title v2");
+
+    let old_file = dir.join("dashboards/overview.yaml");
+    let before_ids: Vec<String> = store
+        .versions(&old_file)
+        .expect("before")
+        .versions
+        .into_iter()
+        .map(|v| v.id)
+        .collect();
+    assert!(before_ids.len() >= 2, "{before_ids:?}");
+
+    rename_by_key(&mut win, "summary");
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+
+    let new_file = dir.join("dashboards/summary.yaml");
+    assert!(new_file.is_file(), "{}", win.said());
+    let after_ids: Vec<String> = store
+        .versions(&new_file)
+        .expect("after")
+        .versions
+        .into_iter()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(after_ids, before_ids);
+    assert!(store
+        .versions(&old_file)
+        .expect("old empty")
+        .versions
+        .is_empty());
+
+    show_versions(&mut win);
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, rows } => {
+            assert!(
+                head.starts_with("dashboards/summary.yaml"),
+                "Versions panel lists dashboards/summary.yaml: {head}"
+            );
+            assert_eq!(rows.len(), before_ids.len());
+        }
+        other => panic!("expected Versions listing for renamed dashboard, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_history_move_failure_still_renames_the_chart_and_warns() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut win = chart_a_open("renamehistwarn", &[]);
+    let dir = folder(&win);
+    let history_tmp = tempfile::tempdir().expect("history store dir");
+    let store_root = history_tmp.path().join("store");
+    let store = HistoryStore::At(store_root.clone());
+    win.app.set_history(Some(store.clone()));
+
+    edit_title_and_save(&mut win, "Saved before read-only store");
+    assert!(
+        !store
+            .versions(&dir.join("charts/a.yaml"))
+            .expect("before")
+            .versions
+            .is_empty(),
+        "version recorded before locking store"
+    );
+
+    // Make the store root read-only so moving the snapshot directory fails.
+    std::fs::set_permissions(&store_root, std::fs::Permissions::from_mode(0o555))
+        .expect("read-only store root");
+    let restore = Restore(store_root.clone(), 0o755);
+    let ctx = win.ctx.clone();
+    let toasts_before = win.app.toasts().len();
+    let renamed = win.app.rename_chart(&ctx, "spread");
+    drop(restore);
+
+    assert_eq!(renamed.as_deref(), Ok("spread"));
+    win.settle();
+    assert!(dir.join("charts/spread.yaml").is_file());
+    assert!(
+        win.app.toasts().len() > toasts_before,
+        "expected a warning toast about version history: {}",
+        win.said()
+    );
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, t)| t.contains("version history could not be moved")),
+        "expected warning toast text about version history: {}",
+        win.said()
+    );
+    // Restoring 0o755 on the directory lets the temp store delete cleanly.
+    history_tmp
+        .close()
+        .expect("restored store directory deletes cleanly");
+}
+
+#[test]
+fn versions_panel_tracks_a_draft_instead_of_the_tables_own_dashboard() {
+    let mut win = scenes::two_tables("draftversions", &[]);
+    let dir = folder(&win);
+    let history_tmp = tempfile::tempdir().expect("history store dir");
+    let store = HistoryStore::At(history_tmp.path().join("store"));
+    win.app.set_history(Some(store.clone()));
+
+    // Give the table's own dashboard a recorded version so reverting the draft
+    // branch in `sync_versions` would visibly leak that dashboard's listing.
+    edit_title_and_save(&mut win, "Table dashboard saved");
+    show_versions(&mut win);
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, .. } => {
+            assert!(
+                head.starts_with("dashboards/"),
+                "expected table dashboard versions before opening draft: {head}"
+            );
+        }
+        other => panic!("expected table dashboard listing, got {other:?}"),
+    }
+
+    // Unpicked four-square draft has no target file, so Versions reports NoSource.
+    win.press("cmd-alt-n");
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().versions().listing(),
+        &Listing::NoSource,
+        "unpicked draft should not show the table dashboard's versions"
+    );
+
+    // Picking a suggestion gives the draft a target file with no versions yet.
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().versions().listing(),
+        &Listing::Empty,
+        "picked draft with no history should be Empty, not the table dashboard's versions"
+    );
+
+    // Recording an unsaved version under the draft's target file shows it in Versions.
+    let draft_name = win.app.draft().expect("a picked draft").name.clone();
+    let draft_file = dir.join("charts").join(format!("{draft_name}.yaml"));
+    brightfield_protocol::record_unsaved(&store, &draft_file, PLOT_OVER_PRICES, &[])
+        .expect("record unsaved draft version");
+    win.app.chart_doc_mut().versions_mut().invalidate();
+    win.settle();
+    match win.app.chart_doc().versions().listing() {
+        Listing::Listed { head, rows } => {
+            assert!(
+                head.starts_with(&format!("charts/{draft_name}.yaml")),
+                "Versions panel lists the draft's target file: {head}"
+            );
+            assert_eq!(rows.len(), 1);
+        }
+        other => panic!("expected draft Versions listing, got {other:?}"),
+    }
 }

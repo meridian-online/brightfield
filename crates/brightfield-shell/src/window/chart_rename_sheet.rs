@@ -92,7 +92,14 @@ impl MeridianApp {
                 name
             }
             Renamed::File(kind, from) => {
-                let renamed = crate::chart_rename::rename_chart(&dir, &labels, kind, &from, to)?;
+                let renamed = crate::chart_rename::rename_chart(
+                    &dir,
+                    &labels,
+                    kind,
+                    &from,
+                    to,
+                    self.history.as_ref(),
+                )?;
                 let name = renamed
                     .file
                     .file_stem()
@@ -100,8 +107,8 @@ impl MeridianApp {
                     .unwrap_or_default()
                     .to_string();
                 // The file has moved: the window follows it whatever a
-                // dashboard made of the rename, and then says what did not
-                // follow.
+                // dashboard or the history store made of the rename, and then
+                // says what did not follow.
                 self.follow_the_renamed_file(kind, &name, renamed.file);
                 if !renamed.unfollowed.is_empty() {
                     self.toasts.push(Toast::new(
@@ -109,6 +116,14 @@ impl MeridianApp {
                         format!(
                             "{name} was renamed, but not every dashboard follows: {}",
                             renamed.unfollowed.join(" ")
+                        ),
+                    ));
+                }
+                if let Some(why) = renamed.history_warning {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!(
+                            "{name} was renamed, but its version history could not be moved: {why}"
                         ),
                     ));
                 }
@@ -126,7 +141,14 @@ impl MeridianApp {
         let file = std::path::absolute(&file).unwrap_or(file);
         self.charts.doc.spec_path = Some(file);
         self.charts.doc.wire_watch();
+        self.charts.doc.versions_mut().invalidate();
+        // Renaming a chart re-reads the Protocol folder to update its node and
+        // spine row, without slamming open rails (such as Versions) shut.
+        let collapsed = self.collapsed.clone();
+        let inspector_open = self.inspector_open.clone();
         self.adopt_saved_protocol();
+        self.collapsed = collapsed;
+        self.inspector_open = inspector_open;
         let proto = self.protocol.doc.model.protocol.clone();
         let node = match kind {
             DraftKind::Chart => brightfield_protocol::chart_file::chart_node_id(&proto, name),

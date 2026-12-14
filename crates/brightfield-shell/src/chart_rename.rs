@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_model::panel_capture::{filename_slug, DASHBOARDS_DIR};
+use brightfield_protocol::HistoryStore;
 
 use crate::draft::DraftKind;
 
@@ -61,8 +62,9 @@ pub fn checked_name(
     Ok(name)
 }
 
-/// What a rename did: the file the chart is kept in now, and a sentence for
-/// each dashboard that still names it by its old name.
+/// What a rename did: the file the chart is kept in now, a sentence for
+/// each dashboard that still names it by its old name, and why its version
+/// history could not follow if moving the history failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Renamed {
     /// The chart's file under its new name.
@@ -71,6 +73,9 @@ pub struct Renamed {
     /// that could not be read or written, or that still names the old name
     /// in a form the rewrite does not reach.
     pub unfollowed: Vec<String>,
+    /// Why the chart's version history could not be moved to the new path, if
+    /// moving it failed. The chart itself is still renamed.
+    pub history_warning: Option<String>,
 }
 
 /// Whether a file of `folder` other than `from`'s holds the name `name`. A
@@ -96,13 +101,16 @@ fn taken(folder: &Path, from: &str, name: &str) -> bool {
 /// `dir` to `to`**, and answer what it did. `tables` are the labels of the
 /// Protocol's tabular nodes.
 ///
-/// The file is moved to the new name ([`checked_name`]). For a chart, each
-/// `chart: <from>` entry of the folder's `dashboards/*.yaml` is rewritten to
-/// the new name, a line at a time, so the rest of each dashboard's text is
-/// left as it was; a dashboard naming no such chart is not written. Each
-/// dashboard is then read again, and one that still names the old chart, or
-/// cannot be read or written, is named in [`Renamed::unfollowed`], and the
-/// chart is still renamed
+/// The file is moved to the new name ([`checked_name`]), and its version
+/// history (local snapshots in `history` when given, plus matching entries in
+/// the Protocol's version log) moves to the new path; if moving the history
+/// fails, the reason is returned in [`Renamed::history_warning`] and the chart
+/// is still renamed. For a chart, each `chart: <from>` entry of the folder's
+/// `dashboards/*.yaml` is rewritten to the new name, a line at a time, so the
+/// rest of each dashboard's text is left as it was; a dashboard naming no such
+/// chart is not written. Each dashboard is then read again, and one that still
+/// names the old chart, or cannot be read or written, is named in
+/// [`Renamed::unfollowed`], and the chart is still renamed
 /// (`an_entry_with_a_comment_follows_and_a_flow_entry_is_named`).
 ///
 /// # Errors
@@ -115,6 +123,7 @@ pub fn rename_chart(
     kind: DraftKind,
     from: &str,
     to: &str,
+    history: Option<&HistoryStore>,
 ) -> Result<Renamed, String> {
     let name = checked_name(dir, tables, kind, from, to)?;
     let folder = dir.join(kind.folder());
@@ -127,10 +136,14 @@ pub fn rename_chart(
         return Ok(Renamed {
             file: new,
             unfollowed: Vec::new(),
+            history_warning: None,
         });
     }
     std::fs::rename(&old, &new)
         .map_err(|e| format!("{} could not be renamed: {e}", old.display()))?;
+    let history_warning = brightfield_protocol::move_file_versions(history, &old, &new)
+        .err()
+        .map(|e| e.to_string());
     let unfollowed = if kind == DraftKind::Chart {
         rewrite_dashboards(&dir.join(DASHBOARDS_DIR), from, &name)
     } else {
@@ -139,6 +152,7 @@ pub fn rename_chart(
     Ok(Renamed {
         file: new,
         unfollowed,
+        history_warning,
     })
 }
 
@@ -273,6 +287,7 @@ mod tests {
             DraftKind::Chart,
             "a",
             "Price spread",
+            None,
         )
         .expect("the rename");
         assert!(renamed.unfollowed.is_empty(), "{:?}", renamed.unfollowed);
@@ -297,12 +312,12 @@ mod tests {
     #[test]
     fn a_name_taken_in_the_folder_is_refused_with_a_sentence() {
         let dir = folder();
-        let refused =
-            rename_chart(dir.path(), &[], DraftKind::Chart, "a", "b").expect_err("b is taken");
+        let refused = rename_chart(dir.path(), &[], DraftKind::Chart, "a", "b", None)
+            .expect_err("b is taken");
         assert!(refused.contains("already holds b.yaml"), "{refused}");
         assert!(dir.path().join("charts/a.yaml").is_file(), "a was moved");
-        let refused =
-            rename_chart(dir.path(), &[], DraftKind::Chart, "a", " ?! ").expect_err("nothing left");
+        let refused = rename_chart(dir.path(), &[], DraftKind::Chart, "a", " ?! ", None)
+            .expect_err("nothing left");
         assert!(refused.contains("no letter or digit"), "{refused}");
     }
 
@@ -319,6 +334,7 @@ mod tests {
             DraftKind::Dashboard,
             "page",
             "prices",
+            None,
         )
         .expect_err("a table's name");
         assert!(refused.contains("name of a table"), "{refused}");
@@ -343,7 +359,7 @@ mod tests {
         let listed = std::fs::read_dir(dir.path().join("charts"))
             .expect("the folder")
             .count();
-        let renamed = rename_chart(dir.path(), &[], DraftKind::Chart, "a", "A");
+        let renamed = rename_chart(dir.path(), &[], DraftKind::Chart, "a", "A", None);
         if listed == 3 {
             // a.yaml, A.yaml and b.yaml are three files: A is taken.
             let refused = renamed.expect_err("A.yaml is another chart");
@@ -388,7 +404,7 @@ mod tests {
         )
         .expect("flow");
         let renamed =
-            rename_chart(dir.path(), &[], DraftKind::Chart, "a", "c").expect("the rename");
+            rename_chart(dir.path(), &[], DraftKind::Chart, "a", "c", None).expect("the rename");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("dashboards/page.yaml")).expect("page"),
             "vconcat:\n  - chart: c  # the spread\n"
