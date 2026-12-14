@@ -72,6 +72,28 @@ impl MeridianApp {
             .and(self.charts.four_square.as_ref())
     }
 
+    /// Whether the suggestion four-square has cell previews composing on its
+    /// background worker.
+    #[must_use]
+    pub fn four_square_pending(&self) -> bool {
+        self.four_square_shown()
+            .is_some_and(crate::four_square::FourSquare::is_composing)
+    }
+
+    /// How many suggestion four-square cells have a composed picture ready.
+    /// A test hook.
+    #[must_use]
+    pub fn four_square_pictures_ready(&self) -> usize {
+        self.four_square_shown()
+            .map_or(0, crate::four_square::FourSquare::ready_pictures)
+    }
+
+    /// The composed picture of four-square cell `cell`, if ready. A test hook.
+    #[must_use]
+    pub fn four_square_picture(&self, cell: usize) -> Option<&crate::pipeline::Composed> {
+        self.four_square_shown()?.picture(cell)
+    }
+
     /// The file the held node's rows are read from, and their profiles: the
     /// copy a move made, or the data file the Protocol opened as.
     pub(super) fn held_rows(
@@ -462,6 +484,7 @@ impl MeridianApp {
             draft.picked = true;
         }
         self.charts.four_square = None;
+        self.charts.four_square_worker.withdraw();
         self.charts.doc.mark_draft_edited();
         if newly_made {
             self.record_telemetry_chart_made_current();
@@ -488,8 +511,10 @@ impl MeridianApp {
         profiles: &[brightfield_engine::ColumnProfile],
         protocol: Option<(&std::path::Path, &[String])>,
     ) -> Result<(), String> {
-        let mut live =
-            crate::pipeline::LiveDashboard::load_str(text, protocol.map(|(dir, _)| dir))?;
+        let mut loaded =
+            crate::pipeline::LiveDashboard::load_str_unsampled(text, protocol.map(|(dir, _)| dir))?;
+        loaded.materialise_small_files();
+        let mut live = loaded.sampled();
         let dashboard = crate::dashboard::Dashboard::of(file, profiles);
         live.set_region_columns(
             profiles
@@ -556,6 +581,7 @@ impl MeridianApp {
         }
         self.charts.draft = None;
         self.charts.four_square = None;
+        self.charts.four_square_worker.withdraw();
         if let Some(stash) = self.charts.draft_stash.take() {
             self.charts.doc.unstash(stash);
             self.wire_chart_columns();

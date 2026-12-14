@@ -129,6 +129,7 @@ impl MeridianApp {
         // place of is not put back.
         self.charts.draft = None;
         self.charts.four_square = None;
+        self.charts.four_square_worker.withdraw();
         self.charts.draft_stash = None;
         self.adopt_saved_protocol();
         let proto = self.protocol.doc.model.protocol.clone();

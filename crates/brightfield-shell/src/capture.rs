@@ -303,12 +303,13 @@ fn capture_window(
             drawn += 1;
         }
         app.draw(ui);
-        // A plot's regions arrive from a worker some frames after the
-        // plot is drawn, so the capture waits for them as it waits on
-        // `ready`: otherwise the picture would hold them or not by how
-        // fast the worker ran.
+        // A plot's regions and the suggestion four-square's cell previews
+        // arrive from workers some frames after they are first drawn, so the
+        // capture waits for both as it waits on `ready`: otherwise the picture
+        // would hold them or not by how fast the workers ran.
         let unready = !ready(&app);
-        waiting_on_regions = !unready && app.chart_doc().regions_pending();
+        waiting_on_regions =
+            !unready && (app.chart_doc().regions_pending() || app.four_square_pending());
         held.set(unready || waiting_on_regions);
     });
     finish_capture(&host, full, mode, target_format, out)

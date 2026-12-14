@@ -12,6 +12,8 @@
 //! each spec at the table instead.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use brightfield_engine::ColumnProfile;
@@ -40,7 +42,13 @@ pub enum Cell {
         spec: String,
     },
     /// The dashboard generated over the node.
-    Dashboard { spec: String },
+    Dashboard {
+        /// The full generated dashboard spec loaded when the cell is picked.
+        spec: String,
+        /// A compact preview spec (hero beside at most [`PREVIEW_COLUMN_TILES`]
+        /// column tiles) drawn inside the four-square cell.
+        preview: String,
+    },
     /// A world map of the node's column of countries. It draws no picture
     /// until it is picked: the map reads the countries and a join of the
     /// column to them, which picking writes into the Protocol
@@ -53,6 +61,15 @@ pub enum Cell {
 
 /// How many chart cells there are, before the dashboard.
 const CHART_CELLS: usize = 3;
+
+/// Maximum stacked column tiles shown beside the hero in the dashboard preview
+/// cell, keeping wide tables legible without squashing every column into slivers.
+pub const PREVIEW_COLUMN_TILES: usize = 3;
+
+/// Minimum logical size at which a multi-tile dashboard preview is composed
+/// before being fit-scaled into the four-square cell's body.
+const MIN_DASHBOARD_PREVIEW_WIDTH: f32 = 480.0;
+const MIN_DASHBOARD_PREVIEW_HEIGHT: f32 = 380.0;
 
 /// The fields a kind binds over these columns, or why it does not apply.
 ///
@@ -140,13 +157,21 @@ pub fn suggestions(
         cells.push(Cell::Reason { line });
     }
 
-    let dashboard = Dashboard::of(path, columns).to_spec();
-    cells.push(match rebind_source(&dashboard, table) {
-        Ok(spec) => Cell::Dashboard { spec },
-        Err(why) => Cell::Reason {
-            line: format!("A dashboard over every column: {why}"),
+    let dashboard = Dashboard::of(path, columns);
+    let full = dashboard.to_spec();
+    let preview = dashboard.to_preview_spec(PREVIEW_COLUMN_TILES);
+    cells.push(
+        match (rebind_source(&full, table), rebind_source(&preview, table)) {
+            (Ok(spec), Ok(preview)) => Cell::Dashboard { spec, preview },
+            (Ok(spec), Err(_)) => Cell::Dashboard {
+                preview: spec.clone(),
+                spec,
+            },
+            (Err(why), _) => Cell::Reason {
+                line: format!("A dashboard over every column: {why}"),
+            },
         },
-    });
+    );
 
     cells
         .try_into()
@@ -172,13 +197,30 @@ impl Cell {
         }
     }
 
-    /// The spec the cell draws, when it draws one.
+    /// The spec the cell loads when picked, when it carries one.
     #[must_use]
     pub fn spec(&self) -> Option<&str> {
         match self {
-            Self::Chart { spec, .. } | Self::Dashboard { spec } => Some(spec),
+            Self::Chart { spec, .. } | Self::Dashboard { spec, .. } => Some(spec),
             Self::Reason { .. } | Self::Choropleth { .. } => None,
         }
+    }
+
+    /// The spec the cell draws as its preview inside the four-square.
+    #[must_use]
+    pub fn preview_spec(&self) -> Option<&str> {
+        match self {
+            Self::Chart { spec, .. } => Some(spec),
+            Self::Dashboard { preview, .. } => Some(preview),
+            Self::Reason { .. } | Self::Choropleth { .. } => None,
+        }
+    }
+
+    /// Whether this cell's preview is a multi-tile dashboard laid out as a hero
+    /// beside a column stack (`hconcat:`), which needs a minimum composition box
+    /// before scaling into a small cell.
+    fn is_multi_tile_dashboard_preview(&self) -> bool {
+        matches!(self, Self::Dashboard { preview, .. } if preview.contains("\nhconcat:\n"))
     }
 
     /// What a cell that draws no picture says in its place: for the
@@ -220,21 +262,217 @@ struct Raster {
     texture: egui::TextureId,
 }
 
+/// One cell picture returned by [`FourSquareWorker`].
+struct CellPicture {
+    generation: u64,
+    index: usize,
+    picture: Picture,
+}
+
+/// One cell specification handed to [`FourSquareWorker`].
+struct CellJob {
+    index: usize,
+    source: String,
+    viewport: brightfield_spec::layout::Rect,
+}
+
+/// A batch of cell compositions requested for one four-square generation.
+struct ComposeJob {
+    generation: u64,
+    cells: Vec<CellJob>,
+    mode: Mode,
+    cancel: Arc<AtomicBool>,
+    send: mpsc::Sender<CellPicture>,
+    wake: egui::Context,
+}
+
+/// Active background composition awaiting cell pictures on the UI thread.
+struct InFlight {
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<CellPicture>,
+    remaining: usize,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+/// Single-slot latest-request-wins background worker for four-square previews.
+///
+/// Mirrors `ShelfWorker` and `ReportPreviewWorker`: at most one composition
+/// batch runs at a time, a newer request cancels the running batch between
+/// cells and replaces any queued request, and dropping joins the thread.
+/// Owned by the window rather than each [`FourSquare`] so picking a cell or
+/// leaving a draft cancels immediately without blocking the UI thread on an
+/// in-progress cell; the thread is joined only on window teardown.
+#[derive(Default)]
+pub struct FourSquareWorker {
+    next: Arc<Mutex<Option<ComposeJob>>>,
+    busy: Arc<AtomicBool>,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for FourSquareWorker {
+    fn drop(&mut self) {
+        self.withdraw();
+        let workers =
+            std::mem::take(&mut *self.workers.lock().unwrap_or_else(PoisonError::into_inner));
+        crate::data_grid::join_preview_workers(workers);
+    }
+}
+
+impl FourSquareWorker {
+    /// Cancel and drop any queued composition batch not yet taken by the
+    /// worker thread, without waiting for a cell already running.
+    pub(crate) fn withdraw(&self) {
+        if let Some(job) = self
+            .next
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            job.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn ask(&self, job: ComposeJob) -> std::io::Result<()> {
+        if let Some(old) = self
+            .next
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(job)
+        {
+            old.cancel.store(true, Ordering::Release);
+        }
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let next = Arc::clone(&self.next);
+        let busy = Arc::clone(&self.busy);
+        let spawned = std::thread::Builder::new()
+            .name("four-square-preview".to_string())
+            .spawn(move || Self::serve(&next, &busy));
+        match spawned {
+            Ok(worker) => {
+                let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+                workers.retain(|w| !w.is_finished());
+                workers.push(worker);
+                Ok(())
+            }
+            Err(e) => {
+                self.next
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                self.busy.store(false, Ordering::Release);
+                Err(e)
+            }
+        }
+    }
+
+    fn serve(next: &Mutex<Option<ComposeJob>>, busy: &AtomicBool) {
+        loop {
+            let taken = next.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(job) = taken {
+                let ComposeJob {
+                    generation,
+                    cells,
+                    mode,
+                    cancel,
+                    send,
+                    wake,
+                } = job;
+                for cell in cells {
+                    if cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let picture = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        compose_preview_cell(&cell.source, cell.viewport, mode)
+                    }))
+                    .unwrap_or_else(|_| Err("composing the suggestion preview failed".to_string()));
+                    if cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let sent = send
+                        .send(CellPicture {
+                            generation,
+                            index: cell.index,
+                            picture,
+                        })
+                        .is_ok();
+                    wake.request_repaint();
+                    if !sent {
+                        break;
+                    }
+                }
+                continue;
+            }
+            busy.store(false, Ordering::Release);
+            let waiting = next
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some();
+            if !waiting || busy.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        }
+    }
+}
+
+/// Compose one four-square cell spec into `viewport` in `mode`, materialising
+/// small local files once per cell so multi-mark previews do not re-parse disk
+/// files on every mark query.
+fn compose_preview_cell(
+    source: &str,
+    viewport: brightfield_spec::layout::Rect,
+    mode: Mode,
+) -> Picture {
+    let mut loaded = crate::pipeline::LiveDashboard::load_str_unsampled(source, None)?;
+    loaded.materialise_small_files();
+    let mut live = loaded.sampled();
+    live.set_viewport(viewport);
+    live.set_mode(mode);
+    live.present()
+}
+
+/// Composition viewport for cell `index` inside a cell body of `body` points.
+///
+/// A multi-tile dashboard preview composes at least
+/// [`MIN_DASHBOARD_PREVIEW_WIDTH`] × [`MIN_DASHBOARD_PREVIEW_HEIGHT`] while
+/// preserving `body`'s aspect ratio, then fit-scales into the cell on raster.
+fn cell_viewport(cell: &Cell, body: egui::Vec2) -> brightfield_spec::layout::Rect {
+    if !cell.is_multi_tile_dashboard_preview() || body.x < 1.0 || body.y < 1.0 {
+        return viewport(body);
+    }
+    let scale = (MIN_DASHBOARD_PREVIEW_WIDTH / body.x)
+        .max(MIN_DASHBOARD_PREVIEW_HEIGHT / body.y)
+        .max(1.0);
+    viewport(body * scale)
+}
+
 /// **The four-square as the window holds it**: the four cells over one node,
-/// the cell the arrow keys are on, and each cell's picture, composed at the
-/// size the cells were last drawn at and in that mode.
+/// the cell the arrow keys are on, and each cell's picture, composed off the
+/// UI thread at the size the cells were last drawn at and in that mode.
 pub struct FourSquare {
     node: String,
     cells: [Cell; 4],
-    /// Each cell's spec with the node's rows given it, so it draws on its own.
+    /// Each cell's full spec with the node's rows given it: what a pick loads.
     sources: [Option<String>; 4],
+    /// Each cell's preview spec with the node's rows given it: what the worker
+    /// composes for display.
+    preview_sources: [Option<String>; 4],
     cursor: usize,
     entered: bool,
     focused: bool,
     pictures: [Option<Picture>; 4],
+    picture_generations: [u64; 4],
     composed_at: Option<(egui::Vec2, Mode)>,
     pending: Option<(egui::Vec2, Instant)>,
     generation: u64,
+    in_flight: Option<InFlight>,
     rasters: [Option<Raster>; 4],
     drawn: [egui::Rect; 4],
 }
@@ -249,17 +487,25 @@ impl FourSquare {
                 .spec()
                 .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
         });
+        let preview_sources = std::array::from_fn(|i| {
+            cells[i]
+                .preview_spec()
+                .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
+        });
         Self {
             node: node.to_string(),
             cells,
             sources,
+            preview_sources,
             cursor: 0,
             entered: false,
             focused: false,
             pictures: Default::default(),
+            picture_generations: [0; 4],
             composed_at: None,
             pending: None,
             generation: 0,
+            in_flight: None,
             rasters: [None; 4],
             drawn: [egui::Rect::NOTHING; 4],
         }
@@ -330,13 +576,74 @@ impl FourSquare {
             .map(|(i, _)| cell_key(i))
     }
 
-    /// Compose each cell's picture into `body` in `mode`, when that is not
-    /// what they were composed at: at once for a change of mode or the first
-    /// frame's size, and once a new size has held for a moment, as the panel
-    /// tiles are.
-    fn compose_for(&mut self, body: egui::Vec2, mode: Mode, ctx: &egui::Context) {
+    /// Whether the worker is currently composing one or more cell previews.
+    #[must_use]
+    pub fn is_composing(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// How many cells have a composed picture ready (a test hook).
+    #[must_use]
+    pub fn ready_pictures(&self) -> usize {
+        self.pictures
+            .iter()
+            .filter(|picture| matches!(picture, Some(Ok(_))))
+            .count()
+    }
+
+    /// The composed picture for `cell`, if one has landed (a test hook).
+    #[must_use]
+    pub fn picture(&self, cell: usize) -> Option<&crate::pipeline::Composed> {
+        self.pictures.get(cell)?.as_ref()?.as_ref().ok()
+    }
+
+    /// Drain any cell pictures the background worker has finished since the
+    /// last frame. Returns whether any picture landed.
+    pub fn poll(&mut self) -> bool {
+        let Some(in_flight) = self.in_flight.as_mut() else {
+            return false;
+        };
+        let mut landed = false;
+        let mut disconnected = false;
+        loop {
+            match in_flight.rx.try_recv() {
+                Ok(msg) => {
+                    if msg.generation == in_flight.generation && msg.index < 4 {
+                        self.pictures[msg.index] = Some(msg.picture);
+                        self.picture_generations[msg.index] += 1;
+                        in_flight.remaining = in_flight.remaining.saturating_sub(1);
+                        landed = true;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected || in_flight.remaining == 0 {
+            self.in_flight = None;
+        }
+        landed
+    }
+
+    /// Compose each cell's picture into `body` in `mode` on the background
+    /// worker when that is not what they were last requested at: at once for
+    /// a change of mode or the first frame's size, and once a new size has
+    /// held for a moment, as the panel tiles are.
+    fn compose_for(
+        &mut self,
+        body: egui::Vec2,
+        mode: Mode,
+        ctx: &egui::Context,
+        worker: &FourSquareWorker,
+    ) {
+        if body.x < 1.0 || body.y < 1.0 {
+            return;
+        }
         let Some((at, was)) = self.composed_at else {
-            self.recompose(body, mode);
+            self.recompose(body, mode, ctx, worker);
             return;
         };
         if (at - body).abs().max_elem() <= 1.0 && was == mode {
@@ -344,13 +651,13 @@ impl FourSquare {
             return;
         }
         if was != mode {
-            self.recompose(body, mode);
+            self.recompose(body, mode, ctx, worker);
             return;
         }
         match self.pending {
             Some((size, since)) if (size - body).abs().max_elem() <= 1.0 => {
                 if since.elapsed() >= RESIZE_SETTLE {
-                    self.recompose(body, mode);
+                    self.recompose(body, mode, ctx, worker);
                 } else {
                     ctx.request_repaint_after(RESIZE_SETTLE);
                 }
@@ -362,15 +669,63 @@ impl FourSquare {
         }
     }
 
-    fn recompose(&mut self, body: egui::Vec2, mode: Mode) {
-        for (picture, source) in self.pictures.iter_mut().zip(&self.sources) {
-            *picture = source
-                .as_ref()
-                .map(|text| crate::pipeline::compose_spec_str_in(text, None, viewport(body), mode));
-        }
+    fn recompose(
+        &mut self,
+        body: egui::Vec2,
+        mode: Mode,
+        ctx: &egui::Context,
+        worker: &FourSquareWorker,
+    ) {
+        self.in_flight = None;
+        self.generation += 1;
+        let generation = self.generation;
         self.composed_at = Some((body, mode));
         self.pending = None;
-        self.generation += 1;
+
+        let jobs: Vec<CellJob> = self
+            .preview_sources
+            .iter()
+            .enumerate()
+            .filter_map(|(index, source)| {
+                let source = source.as_ref()?.clone();
+                let vp = cell_viewport(&self.cells[index], body);
+                Some(CellJob {
+                    index,
+                    source,
+                    viewport: vp,
+                })
+            })
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let remaining = jobs.len();
+        let (send, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = ComposeJob {
+            generation,
+            cells: jobs,
+            mode,
+            cancel: Arc::clone(&cancel),
+            send,
+            wake: ctx.clone(),
+        };
+        if let Err(err) = worker.ask(job) {
+            for (index, source) in self.preview_sources.iter().enumerate() {
+                if source.is_some() {
+                    self.pictures[index] =
+                        Some(Err(format!("could not start preview worker: {err}")));
+                    self.picture_generations[index] += 1;
+                }
+            }
+            return;
+        }
+        self.in_flight = Some(InFlight {
+            generation,
+            cancel,
+            rx,
+            remaining,
+        });
     }
 }
 
@@ -413,9 +768,11 @@ pub fn draw(
     ui: &mut egui::Ui,
     area: egui::Rect,
     cells: &mut FourSquare,
+    worker: &FourSquareWorker,
     host: Option<&mut EguiCanvasHost>,
     mode: Mode,
 ) -> Option<usize> {
+    cells.poll();
     let rects = cell_rects(area);
     cells.drawn = rects;
     let caption = caption_height(ui);
@@ -424,7 +781,11 @@ pub fn draw(
         body.min.y += caption;
         body
     };
-    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx());
+    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx(), worker);
+    if cells.is_composing() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
     let ppp = ui.ctx().pixels_per_point();
     let sem = semantic(mode.is_dark());
     let mut host = host;
@@ -459,21 +820,32 @@ pub fn draw(
             .galley(body.min, galley, chrome::colour(ink));
         let page_box = picture_body(rect);
         if let Some(Some(Ok(composed))) = cells.pictures.get(index) {
-            let size = egui::vec2(composed.width as f32, composed.height as f32);
+            let composed_size = egui::vec2(composed.width as f32, composed.height as f32);
+            let fit = if composed_size.x > page_box.width() || composed_size.y > page_box.height() {
+                (page_box.width().max(1.0) / composed_size.x.max(1.0))
+                    .min(page_box.height().max(1.0) / composed_size.y.max(1.0))
+                    .clamp(0.01, 1.0)
+            } else {
+                1.0
+            };
+            let size = composed_size * fit;
             let page = egui::Rect::from_min_size(page_box.min, size);
             if let Some(host) = host.as_deref_mut() {
                 let dev = PixelSize {
                     width: (size.x * ppp).round().max(1.0) as u32,
                     height: (size.y * ppp).round().max(1.0) as u32,
                 };
-                let generation = cells.generation;
+                let generation = cells.picture_generations[index];
                 let stale = cells.rasters[index].is_none_or(|r| {
                     r.dev != dev || r.dark != mode.is_dark() || r.generation != generation
                 });
                 if stale {
                     let base = Color::from_token(sem.surfaces.raised);
                     let mut scaled = vello::Scene::new();
-                    scaled.append(&composed.scene, Some(kurbo::Affine::scale(f64::from(ppp))));
+                    scaled.append(
+                        &composed.scene,
+                        Some(kurbo::Affine::scale(f64::from(fit * ppp))),
+                    );
                     let texture = host.present_keyed(cell_key(index), &scaled, dev, base);
                     cells.rasters[index] = Some(Raster {
                         dev,
@@ -491,10 +863,15 @@ pub fn draw(
                     );
                 }
             }
-            crate::legend::draw_right(&body_ui, page.min, composed);
-            crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
+            if (fit - 1.0).abs() <= f32::EPSILON {
+                crate::legend::draw_right(&body_ui, page.min, composed);
+                crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
+            }
         } else if let Some(why) = cell.note().or_else(|| match cells.pictures.get(index) {
             Some(Some(Err(why))) => Some(why.clone()),
+            _ if cells.preview_sources[index].is_some() && cells.is_composing() => {
+                Some("Drawing…".to_string())
+            }
             _ => None,
         }) {
             let mut job = egui::text::LayoutJob::single_section(
@@ -593,7 +970,7 @@ mod tests {
 
     fn spec_of(cell: &Cell) -> Option<&str> {
         match cell {
-            Cell::Chart { spec, .. } | Cell::Dashboard { spec } => Some(spec),
+            Cell::Chart { spec, .. } | Cell::Dashboard { spec, .. } => Some(spec),
             Cell::Reason { .. } | Cell::Choropleth { .. } => None,
         }
     }
@@ -647,7 +1024,7 @@ mod tests {
     #[test]
     fn the_fourth_cell_is_the_generated_dashboard_over_the_node_by_name() {
         let cells = suggestions(&mixed(), "Sales", path(), None);
-        let Cell::Dashboard { spec } = &cells[3] else {
+        let Cell::Dashboard { spec, .. } = &cells[3] else {
             panic!("cell 3 is the dashboard");
         };
         assert!(spec.contains("from: Sales"), "{spec}");
@@ -716,7 +1093,7 @@ mod tests {
             column("seen", "TIMESTAMP", 90),
         ];
         let cells = suggestions(&columns, "Events", path(), None);
-        let Cell::Dashboard { spec } = &cells[3] else {
+        let Cell::Dashboard { spec, .. } = &cells[3] else {
             panic!("cell 3 is the dashboard");
         };
         assert!(!spec.contains("file:"), "{spec}");
@@ -828,6 +1205,113 @@ mod tests {
         assert!(
             !cells.iter().any(|c| matches!(c, Cell::Choropleth { .. })),
             "{cells:?}"
+        );
+    }
+
+    /// A wide table's dashboard cell keeps every column in the picked spec,
+    /// while its preview spec caps the stacked column tiles and suppresses
+    /// rotated y-axis titles so narrow tiles never collide vertically.
+    #[test]
+    fn dashboard_preview_caps_wide_tables_and_suppresses_rotated_tile_y_labels() {
+        let columns = vec![
+            ranged("longitude", "-179.9", "179.9"),
+            ranged("latitude", "-60.0", "70.0"),
+            column("time", "TIMESTAMP", 120),
+            column("depth", "DOUBLE", 90),
+            column("mag", "DOUBLE", 50),
+            column("magType", "VARCHAR", 5),
+            column("nst", "BIGINT", 40),
+            column("gap", "DOUBLE", 60),
+            column("dmin", "DOUBLE", 70),
+            column("rms", "DOUBLE", 80),
+            column("net", "VARCHAR", 6),
+        ];
+        let cells = suggestions(&columns, "earthquakes", path(), None);
+        let Cell::Dashboard { spec, preview } = &cells[3] else {
+            panic!("cell 3 is the dashboard");
+        };
+
+        let full_parsed = brightfield_spec::parse_spec(spec, brightfield_spec::Format::Yaml)
+            .expect("full dashboard spec parses")
+            .spec;
+        let preview_parsed = brightfield_spec::parse_spec(preview, brightfield_spec::Format::Yaml)
+            .expect("preview dashboard spec parses")
+            .spec;
+
+        let full_plots = brightfield_spec::layout::collect_plot_nodes(&full_parsed);
+        let preview_plots = brightfield_spec::layout::collect_plot_nodes(&preview_parsed);
+
+        assert!(
+            full_plots.len() > PREVIEW_COLUMN_TILES + 1,
+            "fixture must have more plots than the preview cap: {}",
+            full_plots.len()
+        );
+        assert_eq!(
+            preview_plots.len(),
+            PREVIEW_COLUMN_TILES + 1,
+            "preview must hold the hero plus {PREVIEW_COLUMN_TILES} column tiles"
+        );
+        for (_, plot) in &preview_plots[1..] {
+            assert_eq!(
+                plot.attributes.get("yLabel"),
+                Some(&brightfield_spec::ast::SpecValue::Null),
+                "stacked preview tile should suppress rotated yLabel"
+            );
+        }
+        assert!(preview.contains("from: earthquakes"), "{preview}");
+        assert!(!preview.contains("from: opened"), "{preview}");
+
+        // A categorical column's ranked-bar preview suppresses yLabel without
+        // mislabelling the count x-axis with the category column's name.
+        let categorical = vec![
+            column("price", "DOUBLE", 90),
+            column("region", "VARCHAR", 4),
+        ];
+        let cat_cells = suggestions(&categorical, "Sales", path(), None);
+        let Cell::Dashboard {
+            preview: cat_preview,
+            ..
+        } = &cat_cells[3]
+        else {
+            panic!("cell 3 is the dashboard");
+        };
+        let cat_parsed = brightfield_spec::parse_spec(cat_preview, brightfield_spec::Format::Yaml)
+            .expect("categorical preview parses")
+            .spec;
+        let cat_plots = brightfield_spec::layout::collect_plot_nodes(&cat_parsed);
+        assert_eq!(cat_plots.len(), 2);
+        assert_eq!(
+            cat_plots[1].1.attributes.get("yLabel"),
+            Some(&brightfield_spec::ast::SpecValue::Null)
+        );
+        assert!(
+            cat_plots[1].1.attributes.get("xLabel").is_none(),
+            "ranked-bar preview must not label the count x-axis with the category name: {cat_preview}"
+        );
+    }
+
+    /// Multi-tile dashboard previews compose at least the minimum legible box
+    /// before scaling into a small cell, while single-plot chart cells compose
+    /// directly at the cell's body size.
+    #[test]
+    fn dashboard_preview_viewport_scales_up_small_cells_for_multi_tile_dashboards() {
+        let cells = suggestions(&mixed(), "Sales", path(), None);
+        let small = egui::vec2(235.0, 215.0);
+
+        let chart_vp = cell_viewport(&cells[0], small);
+        assert_eq!(chart_vp.width, 235.0);
+        assert_eq!(chart_vp.height, 215.0);
+
+        let dash_vp = cell_viewport(&cells[3], small);
+        assert!(
+            dash_vp.width >= f64::from(MIN_DASHBOARD_PREVIEW_WIDTH) - 1.0,
+            "dashboard preview width {} below floor {MIN_DASHBOARD_PREVIEW_WIDTH}",
+            dash_vp.width
+        );
+        assert!(
+            dash_vp.height >= f64::from(MIN_DASHBOARD_PREVIEW_HEIGHT) - 1.0,
+            "dashboard preview height {} below floor {MIN_DASHBOARD_PREVIEW_HEIGHT}",
+            dash_vp.height
         );
     }
 }

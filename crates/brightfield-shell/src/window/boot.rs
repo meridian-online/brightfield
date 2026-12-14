@@ -1676,24 +1676,6 @@ fn load_saved_chart(
         || chart.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
-    // Each small file the chart reads, by the name the chart gives it.
-    let small: Vec<String> = parsed
-        .spec
-        .data
-        .iter()
-        .filter_map(|(name, source)| match &source.kind {
-            brightfield_spec::ast::DataSourceKind::File(file) if !file.contains("://") => {
-                let file = std::path::Path::new(file);
-                let at = match &base {
-                    Some(base) if file.is_relative() => base.join(file),
-                    _ => file.to_path_buf(),
-                };
-                let bytes = std::fs::metadata(at).map_or(u64::MAX, |m| m.len());
-                (bytes <= crate::data_file::MATERIALISE_UNDER_BYTES).then(|| name.clone())
-            }
-            _ => None,
-        })
-        .collect();
     // A chart's marks each query its sources, and so does each frame's row count once it is
     // drawn. Over a view on the file each of those statements reads and parses the file
     // again, so a small file is read once into the session before the first mark runs, as the
@@ -1703,16 +1685,12 @@ fn load_saved_chart(
     // too, so the chart is loaded unsampled and its sample decided once the copies are made.
     let mut loaded =
         crate::pipeline::LiveDashboard::load_parsed_unsampled(parsed, Some(name), base.as_deref())?;
-    for source in &small {
-        if let Err(e) =
-            loaded.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
-        {
-            eprintln!(
-                "warning: {}: drawing from the file directly, because {source} could not be \
-                 read into memory: {e}",
-                chart.display()
-            );
-        }
+    for (source, e) in loaded.materialise_small_files() {
+        eprintln!(
+            "warning: {}: drawing from the file directly, because {source} could not be \
+             read into memory: {e}",
+            chart.display()
+        );
     }
     let mut live = loaded.sampled();
     live.set_names_charts(resolved.names_charts);

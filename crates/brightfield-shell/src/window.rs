@@ -297,6 +297,14 @@ struct ChartView {
     /// The suggestion four-square the chart pane draws over a draft nothing
     /// was picked or put on yet.
     four_square: Option<crate::four_square::FourSquare>,
+    /// Long-lived single-slot worker for four-square cell previews, outliving
+    /// individual [`crate::four_square::FourSquare`] instances so picking or
+    /// dismissing a draft does not block the UI thread on an in-progress cell.
+    four_square_worker: crate::four_square::FourSquareWorker,
+    /// Whether this window currently holds a
+    /// [`brightfield_workbench::activity::Activity::EngineQuery`] token on
+    /// `doc.activity` for an in-flight four-square preview batch.
+    four_square_activity_live: bool,
     /// The chart the document held before the draft took its place, put back
     /// when an untouched draft is left.
     draft_stash: Option<crate::app::ChartStash>,
@@ -1539,6 +1547,8 @@ impl MeridianApp {
                 shelf: ShelfHold::new(),
                 draft: None,
                 four_square: None,
+                four_square_worker: crate::four_square::FourSquareWorker::default(),
+                four_square_activity_live: false,
                 draft_stash: None,
                 cell_picked: None,
             },
@@ -1932,6 +1942,8 @@ impl MeridianApp {
         // A draft is the document's, and goes with the document it replaced.
         self.charts.draft = None;
         self.charts.four_square = None;
+        self.charts.four_square_worker.withdraw();
+        self.charts.four_square_activity_live = false;
         self.charts.draft_stash = None;
         self.charts.cell_picked = None;
         self.say_load_diagnostics();

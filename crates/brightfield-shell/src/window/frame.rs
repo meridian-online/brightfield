@@ -112,6 +112,28 @@ impl MeridianApp {
         if self.charts.doc.shelf_page_loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        if let Some(square) = self.charts.four_square.as_mut() {
+            square.poll();
+        }
+        if self.four_square_pending() {
+            // `begin` is idempotent and keeps the original timestamp, so
+            // calling it each pending frame keeps the activity live even if
+            // another EngineQuery finishes mid-batch.
+            self.charts
+                .doc
+                .activity
+                .begin(brightfield_workbench::activity::Activity::EngineQuery);
+            self.charts.four_square_activity_live = true;
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else if self.charts.four_square_activity_live {
+            self.charts.four_square_activity_live = false;
+            if !self.charts.doc.shelf_page_loading() {
+                self.charts
+                    .doc
+                    .activity
+                    .end(brightfield_workbench::activity::Activity::EngineQuery);
+            }
+        }
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
         if let Some((paths, how)) = self.pending_open.take() {

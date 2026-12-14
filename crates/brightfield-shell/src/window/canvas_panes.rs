@@ -583,8 +583,14 @@ fn draw_hero_pane_body(
     let previewing = charts.doc.shelf_preview().is_some();
     match charts.four_square.as_mut().filter(|_| !previewing) {
         Some(square) => {
-            charts.cell_picked =
-                crate::four_square::draw(ui, map_body, square, charts.doc.canvas_host(), mode);
+            charts.cell_picked = crate::four_square::draw(
+                ui,
+                map_body,
+                square,
+                &charts.four_square_worker,
+                charts.doc.canvas_host(),
+                mode,
+            );
         }
         None => draw_chart_body(
             ui,
