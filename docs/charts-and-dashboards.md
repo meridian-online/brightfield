@@ -102,13 +102,14 @@ Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, ste
 
 Rename chart (`rename-chart`, ⇧F2, File menu) renames a draft, or a saved chart or dashboard file other than the opened table's own. It needs `Condition::ChartToRename`: *Rename chart needs a new or saved chart on the canvas.*
 
-The plain Protocol rename path renames only the Protocol's folder, which is why this verb exists. A rename does three things:
+The plain Protocol rename path renames only the Protocol's folder, which is why this verb exists. A rename does four things:
 
 - It moves the file.
+- It moves the file's version history (its local snapshots in the history store and its matching entries in the Protocol's version log) to the new path, adopting any unadopted snapshots from an earlier Protocol folder move first.
 - It rewrites each `chart: <old>` entry in `dashboards/`, including one with a trailing comment.
-- It updates the held node.
+- It updates the held node and refreshes the Versions panel against the new path.
 
-A dashboard it cannot rewrite is named in a warning, and the window still follows the moved file. That covers a flow entry like `{chart: a}`, an unreadable file and a failed write. A rename that changes only letter case goes ahead on a case-insensitive disk, but never overwrites a separate file that differs only in case.
+A dashboard it cannot rewrite is named in a warning, and a version history move that fails warns in a toast while the window still follows the moved file. That covers a flow entry like `{chart: a}`, an unreadable file, a failed write, or a blocked history directory. A rename that changes only letter case goes ahead on a case-insensitive disk, moves the history to the new-case path, and never overwrites a separate file that differs only in case.
 
 egui's key match would let a Shift through, so F2's handler refuses a shifted press, which leaves ⇧F2 to Rename chart. Check this on a real keyboard as well.
 
