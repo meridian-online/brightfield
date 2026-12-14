@@ -421,6 +421,9 @@ impl MeridianApp {
         self.protocol.doc.spine_drawn.clear();
         self.protocol.doc.spine_curves.clear();
         self.protocol.doc.spine_body = None;
+        self.protocol.doc.shelf_list_viewport = None;
+        self.protocol.doc.shelf_list_needs_card = false;
+        self.charts.shelf.opened_this_frame = false;
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_rect = None;
@@ -2780,7 +2783,9 @@ impl MeridianApp {
         // click also asked to focus the inspector, and the cell needs the
         // chart's pane focused.
         if let Some(channel) = self.charts.inspector_sections.take_go_to() {
-            self.shelf_go_to(channel);
+            if self.shelf_go_to(channel) {
+                ctx.request_repaint();
+            }
         }
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.

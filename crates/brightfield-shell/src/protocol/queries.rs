@@ -886,9 +886,21 @@ impl ProtocolModel {
         cells: &[egui::Rect; 4],
         mode: Mode,
     ) -> Option<CardDrawn> {
+        self.show_column_list_card_with_dismiss(ctx, cells, mode, true)
+    }
+
+    /// [`Self::show_column_list_card`], passing `allow_outside_close` through
+    /// to [`ColumnList::show_card_with_dismiss`].
+    pub fn show_column_list_card_with_dismiss(
+        &mut self,
+        ctx: &egui::Context,
+        cells: &[egui::Rect; 4],
+        mode: Mode,
+        allow_outside_close: bool,
+    ) -> Option<CardDrawn> {
         let list = self.column_list.as_mut()?;
         let cell = cells[list.channel().index()];
-        let mut card = list.show_card(ctx, cell, mode);
+        let mut card = list.show_card_with_dismiss(ctx, cell, mode, allow_outside_close);
         if !card.list.reports.is_empty() {
             ctx.request_repaint();
         }

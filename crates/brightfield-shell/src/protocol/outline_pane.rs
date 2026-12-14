@@ -69,6 +69,8 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.spine_drawn.clear();
             doc.spine_curves.clear();
             doc.thin_marks.clear();
+            doc.shelf_list_viewport = None;
+            doc.shelf_list_needs_card = false;
             let overridden = doc.spine_override.clone();
             if let Some(o) = overridden {
                 let override_hash = hash_graph(&o.graph);
@@ -216,130 +218,163 @@ impl Item<ProtocolDoc> for OutlinePane {
                 cx.request_repaint();
             }
         }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(spacing::SPACE_1);
-                // The spine's caption shares its row with the graph chip at the
-                // trailing end; the outline's caption below has the row to
-                // itself.
-                let style = SpineListStyle {
-                    caption: &spine_caption,
-                    holds_graph,
-                    chip_live,
-                    shows: &|row| match &overridden {
-                        Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
-                        None => holds.shows(row),
-                    },
-                    senses_click: &|row| match &overridden {
-                        // While the spine picks, a table the operation can read is the
-                        // one kind of row that answers a click.
-                        _ if picking.is_some() => pick_table(row).is_some_and(|table| {
-                            picking
-                                .as_ref()
-                                .is_some_and(|pick| pick.candidate(&table).is_some())
-                        }),
-                        // The table already in the grid is not a control: a click on it would
-                        // reopen the rows it is showing.
-                        Some(o) => {
-                            row.role == SpineRole::Model
-                                || o.tables
-                                    .table(row)
-                                    .is_some_and(|table| table != o.selected_table)
-                        }
-                        None => default_senses_click(row),
-                    },
-                    muted: &|row| {
-                        picking.as_ref().is_some_and(|pick| {
-                            pick_table(row).is_none_or(|table| {
-                                pick.dimmed.iter().any(|d| d.eq_ignore_ascii_case(&table))
-                            })
-                        })
-                    },
-                    folds: overridden.is_none(),
-                };
-                let listed = spine_list_ui(ui, &spine, &style, cx.mode);
-                graph_picked = listed.graph_picked;
-                // A fold control folds the spine's own list, the one list that
-                // draws it. While the spine picks, a family's row is not a
-                // table, so it is drawn disabled and its control with it.
-                if style.folds {
-                    fold_family = listed
-                        .fold_clicked
-                        .and_then(|i| spine.rows.get(i))
-                        .and_then(|row| row.fold.as_ref())
-                        .map(|fold| fold.family.clone());
-                }
-                drawn = listed.rows;
-                curves = listed.curves;
-                if let Some(pick) = &picking {
-                    // A click puts the cursor on the table: Enter takes it.
-                    pick_clicked = listed
-                        .clicked
-                        .and_then(|i| spine.rows.get(i))
-                        .and_then(&pick_table)
-                        .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
-                } else if overridden.is_some() {
-                    if let (Some(row), Some(o)) =
-                        (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
-                    {
-                        ask = match row.role {
-                            SpineRole::Model => Some(SpineAsk::Model),
-                            _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
-                        };
+        let mut draw_spine = |ui: &mut egui::Ui, drawn: &mut Vec<SpineRowDrawn>| {
+            ui.add_space(spacing::SPACE_1);
+            // The spine's caption shares its row with the graph chip at the
+            // trailing end; the outline's caption below has the row to
+            // itself.
+            let style = SpineListStyle {
+                caption: &spine_caption,
+                holds_graph,
+                chip_live,
+                shows: &|row| match &overridden {
+                    Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
+                    None => holds.shows(row),
+                },
+                senses_click: &|row| match &overridden {
+                    // While the spine picks, a table the operation can read is the
+                    // one kind of row that answers a click.
+                    _ if picking.is_some() => pick_table(row).is_some_and(|table| {
+                        picking
+                            .as_ref()
+                            .is_some_and(|pick| pick.candidate(&table).is_some())
+                    }),
+                    // The table already in the grid is not a control: a click on it would
+                    // reopen the rows it is showing.
+                    Some(o) => {
+                        row.role == SpineRole::Model
+                            || o.tables
+                                .table(row)
+                                .is_some_and(|table| table != o.selected_table)
                     }
-                } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
-                    match (row.role, row.id.as_ref(), row.view) {
-                        // A view row addresses no node the nav can focus — it
-                        // names one way of looking at the node above it, and
-                        // what it moves is the canvas.
-                        (SpineRole::View, Some(id), Some(v)) => {
-                            pick = Some(crate::window::CanvasHolds::View {
-                                node: id.clone(),
-                                view: v,
+                    None => default_senses_click(row),
+                },
+                muted: &|row| {
+                    picking.as_ref().is_some_and(|pick| {
+                        pick_table(row).is_none_or(|table| {
+                            pick.dimmed.iter().any(|d| d.eq_ignore_ascii_case(&table))
+                        })
+                    })
+                },
+                folds: overridden.is_none(),
+            };
+            let listed = spine_list_ui(ui, &spine, &style, cx.mode);
+            graph_picked = listed.graph_picked;
+            // A fold control folds the spine's own list, the one list that
+            // draws it. While the spine picks, a family's row is not a
+            // table, so it is drawn disabled and its control with it.
+            if style.folds {
+                fold_family = listed
+                    .fold_clicked
+                    .and_then(|i| spine.rows.get(i))
+                    .and_then(|row| row.fold.as_ref())
+                    .map(|fold| fold.family.clone());
+            }
+            *drawn = listed.rows;
+            curves = listed.curves;
+            if let Some(pick) = &picking {
+                // A click puts the cursor on the table: Enter takes it.
+                pick_clicked = listed
+                    .clicked
+                    .and_then(|i| spine.rows.get(i))
+                    .and_then(&pick_table)
+                    .and_then(|table| pick.candidate(&table).map(|(name, _)| name.clone()));
+            } else if overridden.is_some() {
+                if let (Some(row), Some(o)) =
+                    (listed.clicked.and_then(|i| spine.rows.get(i)), &overridden)
+                {
+                    ask = match row.role {
+                        SpineRole::Model => Some(SpineAsk::Model),
+                        _ => o.tables.table(row).map(|t| SpineAsk::Table(t.to_string())),
+                    };
+                }
+            } else if let Some(row) = listed.clicked.and_then(|i| spine.rows.get(i)) {
+                match (row.role, row.id.as_ref(), row.view) {
+                    // A view row addresses no node the nav can focus — it
+                    // names one way of looking at the node above it, and
+                    // what it moves is the canvas.
+                    (SpineRole::View, Some(id), Some(v)) => {
+                        pick = Some(crate::window::CanvasHolds::View {
+                            node: id.clone(),
+                            view: v,
+                        });
+                    }
+                    // A chart or dashboard's row is an asset row, and what
+                    // it moves is the canvas, as the view row it replaced
+                    // did: the page is what a reader clicks it to see.
+                    (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
+                        if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                            pick = Some(crate::window::CanvasHolds::Dashboard {
+                                node: node.clone(),
+                                table: table.clone(),
                             });
                         }
-                        // A chart or dashboard's row is an asset row, and what
-                        // it moves is the canvas, as the view row it replaced
-                        // did: the page is what a reader clicks it to see.
-                        (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
-                            if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
-                                pick = Some(crate::window::CanvasHolds::Dashboard {
-                                    node: node.clone(),
-                                    table: table.clone(),
-                                });
-                            }
-                        }
-                        (SpineRole::Asset, Some(id), _) if doc.model.is_report_node(id) => {
-                            clicked = Some(id.clone());
-                            pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
-                        }
-                        (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
-                        _ => {}
                     }
-                }
-                ui.add_space(spacing::SPACE_4);
-                if let Some(list) = list.as_mut() {
-                    let shown = list.show(ui, cx.mode);
-                    drawn.extend(list_records(&shown));
-                    list_reports = shown.reports;
-                    return;
-                }
-                drawn.push(caption_row(ui, &outline_caption, cx.mode));
-                for row in &columns {
-                    let (record, response, chips) = outline_row(ui, row, verbs, cx.mode);
-                    drawn.push(record);
-                    if let Some(chip) = chips.iter().find(|c| c.clicked) {
-                        put = Some((chip.column.clone(), chip.verb));
-                    } else if response.clicked() {
-                        // A column row addresses no node, so it cannot go
-                        // through `select_id` — the nav would be asked to
-                        // focus an id absent from its graph.
-                        column = Some(row.label.clone());
+                    (SpineRole::Asset, Some(id), _) if doc.model.is_report_node(id) => {
+                        clicked = Some(id.clone());
+                        pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
                     }
-                    outline_chips.extend(chips);
+                    (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
+                    _ => {}
                 }
-            });
+            }
+        };
+        let avail = ui.available_height();
+        let picker_gap = spacing::SPACE_4;
+        let picker_fits_in_rail =
+            avail >= SHELF_LIST_FALLBACK_FLOOR + picker_gap + SPINE_MIN_HEIGHT_WITH_PICKER;
+        if let Some(active_list) = list.as_mut().filter(|_| picker_fits_in_rail) {
+            // Give the open shelf picker its own bounded scroll budget beneath a
+            // capped spine scroll area so a multi-step spine never pushes the
+            // picker off screen, while a short one-step spine shrinks to its own
+            // natural height and keeps the same layout.
+            let list_budget = (avail * 0.62)
+                .max(SHELF_LIST_MIN_HEIGHT)
+                .min(avail - picker_gap - SPINE_MIN_HEIGHT_WITH_PICKER);
+            let spine_cap = (avail - picker_gap - list_budget).max(SPINE_MIN_HEIGHT_WITH_PICKER);
+            egui::ScrollArea::vertical()
+                .id_salt("outline-spine-with-picker")
+                .max_height(spine_cap)
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    draw_spine(ui, &mut drawn);
+                });
+            ui.add_space(picker_gap);
+            let picker_viewport = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+            doc.shelf_list_viewport = Some(picker_viewport);
+            doc.shelf_list_needs_card = false;
+            let shown = egui::ScrollArea::vertical()
+                .id_salt("outline-shelf-list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| active_list.show(ui, cx.mode))
+                .inner;
+            drawn.extend(list_records(&shown));
+            list_reports = shown.reports;
+        } else {
+            doc.shelf_list_viewport = None;
+            doc.shelf_list_needs_card = list.is_some();
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    draw_spine(ui, &mut drawn);
+                    ui.add_space(spacing::SPACE_4);
+                    drawn.push(caption_row(ui, &outline_caption, cx.mode));
+                    for row in &columns {
+                        let (record, response, chips) = outline_row(ui, row, verbs, cx.mode);
+                        drawn.push(record);
+                        if let Some(chip) = chips.iter().find(|c| c.clicked) {
+                            put = Some((chip.column.clone(), chip.verb));
+                        } else if response.clicked() {
+                            // A column row addresses no node, so it cannot go
+                            // through `select_id` — the nav would be asked to
+                            // focus an id absent from its graph.
+                            column = Some(row.label.clone());
+                        }
+                        outline_chips.extend(chips);
+                    }
+                });
+        }
         doc.model.column_list = list;
         doc.outline_chips = outline_chips;
         if !list_reports.is_empty() {
@@ -454,6 +489,19 @@ pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Op
 /// The most of the spine pane's height the open places take before they
 /// scroll in their own area: a third, so the spine keeps the rest.
 pub const PLACES_MAX_SHARE: f32 = 1.0 / 3.0;
+
+/// Target minimum visible height reserved for the active shelf picker in the
+/// left rail so its heading, tab strip, query line, clickable rows, and key
+/// hints stay visible beneath a multi-step spine without scrolling.
+pub const SHELF_LIST_MIN_HEIGHT: f32 = 240.0;
+
+/// Hard visibility floor below which the left rail cannot host the active
+/// shelf picker alongside the spine, falling back to the floating shelf card.
+pub const SHELF_LIST_FALLBACK_FLOOR: f32 = 160.0;
+
+/// Minimum vertical height kept for the spine above an open shelf picker so
+/// the top rows stay visible and scrollable.
+const SPINE_MIN_HEIGHT_WITH_PICKER: f32 = 72.0;
 
 /// Where an open place was drawn, as a test reads it.
 #[derive(Clone, Debug, PartialEq)]

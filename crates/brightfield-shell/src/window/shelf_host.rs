@@ -79,6 +79,11 @@ pub(super) struct ShelfHold {
     /// frame's canvas begins: [`carve_shelf_band`] reads it, since the list is
     /// the model's and the carving is not handed the model.
     pub(super) list_state: Option<crate::app::ShelfListState>,
+    /// Whether the shelf list was opened on this frame from outside the card
+    /// (for instance, by clicking an Inspector Encoding row), so a floating
+    /// card drawn at the end of the same frame does not mistake that click for
+    /// an outside-click dismiss. Cleared at the head of every frame.
+    pub(super) opened_this_frame: bool,
 }
 
 impl ShelfHold {
@@ -142,7 +147,11 @@ pub(super) fn carve_shelf_band(
         Some((channel, column)) => band.set_preview(channel, column),
         None => band.clear_preview(),
     }
-    charts.shelf.drawn = Some(band.show(&mut child, mode));
+    let drawn = band.show(&mut child, mode);
+    if drawn.clicked.is_some() {
+        ui.ctx().request_repaint();
+    }
+    charts.shelf.drawn = Some(drawn);
     // The axes are targets for the rest of this frame; `draw` clears the flag at
     // the head of the next.
     charts.doc.axis_targets_live = true;
@@ -540,6 +549,7 @@ impl MeridianApp {
         band.activate(channel);
         self.ws_mut().set_focus(PaneKey::new(CHART));
         self.charts.shelf.holds = true;
+        self.charts.shelf.opened_this_frame = true;
         self.shelf_sync_list();
         true
     }
@@ -780,32 +790,38 @@ impl MeridianApp {
     }
 
     /// **Hang the shelf's list from its cell as a card, while the navigator rail
-    /// is shut.**
+    /// is shut or too short to host the picker.**
     ///
     /// The list is the Outline's, and the Outline lives in the navigator rail:
-    /// with the rail shut nothing draws it, and a cell opened onto it would open
-    /// onto nothing. So the list is drawn as a card, [`crate::shelf::CARD_WIDTH`]
+    /// when the rail is shut (or too short beneath open places and a multi-step
+    /// spine to give the picker its minimum visible height), the Outline skips
+    /// drawing it and the list is drawn as a card, [`crate::shelf::CARD_WIDTH`]
     /// wide, from the open cell down over the plot
-    /// ([`crate::protocol::ProtocolModel::show_column_list_card`]). With the rail open the
-    /// Outline draws the list and this draws nothing, so the list is on screen
-    /// once whichever way the rail is set.
+    /// ([`crate::protocol::ProtocolModel::show_column_list_card`]). When the
+    /// Outline draws the list in the rail this returns early, so the list is on
+    /// screen once whichever way the rail is set.
     ///
     /// Drawn after the panes, over them, with the band's cells as this frame
     /// drew them. What the card decides is acted on with the keys', on the
     /// next frame: [`Self::shelf_apply`].
     pub(super) fn shelf_card(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         self.charts.shelf.card = None;
-        if graph_on_canvas || self.spine_width == crate::spine::SpineWidth::List {
+        if graph_on_canvas
+            || (self.spine_width == crate::spine::SpineWidth::List
+                && !self.protocol.doc.shelf_list_needs_card)
+        {
             return;
         }
         let Some(band) = self.charts.shelf.drawn.as_ref() else {
             return;
         };
-        self.charts.shelf.card =
-            self.protocol
-                .doc
-                .model
-                .show_column_list_card(ctx, &band.cells, self.mode);
+        let allow_outside_close = !self.charts.shelf.opened_this_frame;
+        self.charts.shelf.card = self.protocol.doc.model.show_column_list_card_with_dismiss(
+            ctx,
+            &band.cells,
+            self.mode,
+            allow_outside_close,
+        );
     }
 
     /// The card the shelf's list was drawn as on the last frame, with the

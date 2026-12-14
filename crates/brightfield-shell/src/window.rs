@@ -2184,6 +2184,9 @@ impl MeridianApp {
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
         self.protocol.doc.invalidate_rail_graph();
+        self.protocol.doc.shelf_list_viewport = None;
+        self.protocol.doc.shelf_list_needs_card = false;
+        self.charts.shelf.opened_this_frame = false;
         self.teaching = None;
         // A document arriving holds the table it opened as. A preview under
         // way runs on, and lands on nothing.
@@ -2561,6 +2564,14 @@ impl MeridianApp {
     #[must_use]
     pub const fn spine_body(&self) -> Option<egui::Rect> {
         self.protocol.doc.spine_body
+    }
+
+    /// The visible clipped viewport rect the Outline rail gave the active shelf
+    /// picker on the last frame, or `None` when the rail did not draw a shelf
+    /// picker.
+    #[must_use]
+    pub const fn shelf_list_viewport(&self) -> Option<egui::Rect> {
+        self.protocol.doc.shelf_list_viewport
     }
 
     /// The rect the empty state of `pane` drew its resolving button at, in the
