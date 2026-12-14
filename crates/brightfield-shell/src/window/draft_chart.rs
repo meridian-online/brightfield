@@ -297,7 +297,7 @@ impl MeridianApp {
         // could fail it, and a take-back waiting for either would remove what
         // this pick finds already there.
         if self.work_outstanding() {
-            let why = if self.run_outstanding() {
+            let why = if self.run_outstanding() || self.node_preview_running() {
                 "A run is still going. Pick the map once it finishes."
             } else {
                 "A Protocol is still being opened. Pick the map once it is open."

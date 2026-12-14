@@ -59,6 +59,7 @@ Hugh asked for one exception, for a step that would fetch from the network: "fet
 - **A source that cannot be sampled.** A source in another format, a zip for example, is offered *Run in full*, with the sentence *<source> is not rows Brightfield can sample; a full run fetches it.*
 - **Other fetches.** When the Protocol has network steps the node does not need, the preview runs in a scratch copy with those steps removed, so they are not fetched either. A Protocol that fetches nothing is previewed in place.
 - **Writes stay in the scratch copy.** A sample whose `db:` or `out:` points outside the folder is refused. The copy leaves out `.git`, databases and fetched files, and does not follow symlinks.
+- **Closing waits for an in-flight preview.** Quitting, or closing the window on the front door while a node preview run is in flight (plain or sampled), waits for it to finish cleanly under the same waiting banner as a full run (`MeridianApp::work_outstanding`) so a plain preview writes and marks its run record and a sample cleans up its scratch copy. A second close or quit closes immediately, and no new preview or deferred run starts while the window is waiting to close.
 
 ## The suggestion four-square
 

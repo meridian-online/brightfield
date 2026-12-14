@@ -235,6 +235,40 @@ impl Window {
         }
     }
 
+    /// Run one frame carrying a root `ViewportEvent::Close` request, returning
+    /// the viewport commands emitted on that frame.
+    pub fn request_close(&mut self) -> Vec<egui::ViewportCommand> {
+        self.time += 1.0 / 60.0;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let (app, answered, applied) = (&mut self.app, &mut self.answered, &mut self.applied);
+        let out = self.ctx.run_ui(raw, |ui| {
+            app.draw(ui);
+            answered.extend_from_slice(app.keys_answered());
+            applied.extend_from_slice(app.verbs_applied());
+        });
+        self.drawn.clear();
+        for clipped in &out.shapes {
+            collect_placed_text(&clipped.shape, &mut self.drawn);
+        }
+        self.commands.extend(out.platform_output.commands);
+        let root_cmds = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|root| root.commands.clone())
+            .unwrap_or_default();
+        self.viewport_commands.extend(root_cmds.iter().cloned());
+        root_cmds
+    }
+
     /// Press a binding's keystrokes as a keyboard brings them, a frame a
     /// stroke, then settle. [`Window::answered`] holds what they performed.
     pub fn press(&mut self, keystrokes: &'static str) {

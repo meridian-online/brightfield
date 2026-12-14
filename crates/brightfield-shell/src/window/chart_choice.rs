@@ -202,7 +202,8 @@ impl MeridianApp {
         chart: &AssetId,
         table: &AssetId,
     ) -> bool {
-        if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
+        if self.closing || self.front_door_is_live() || self.model.is_some() || self.tiles.is_some()
+        {
             return false;
         }
         // A draft on the canvas is replaced by any chart opened, the one it
@@ -211,7 +212,7 @@ impl MeridianApp {
         let replaces = model.table() != Some(table)
             || model.held_chart() != Some(chart)
             || self.charts.draft.is_some();
-        if replaces && self.has_unsaved_work() {
+        if replaces && (self.has_unsaved_work() || self.close_after_runs) {
             self.leave(
                 ctx,
                 Leaving::OpenChart {

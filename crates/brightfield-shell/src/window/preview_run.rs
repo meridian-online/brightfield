@@ -182,6 +182,12 @@ impl NodePreview {
         self.run_after = Some((dir.to_path_buf(), run));
     }
 
+    /// Drop any landed sample copy immediately: called as the window closes so
+    /// its scratch folder and any external database arc made for it go at once.
+    pub(super) fn clear_landed(&mut self) {
+        self.landed = None;
+    }
+
     /// A document arrived: a Run asked for over the one before it is not this
     /// one's to start.
     pub(super) fn document_changed(&mut self) {
@@ -200,43 +206,64 @@ fn spawn(
 ) -> Receiver<Result<Landed, String>> {
     let (tx, outcome) = mpsc::channel();
     let wake = ctx.clone();
-    std::thread::spawn(move || {
-        let landed = if let Some(needs) = sample {
-            tempfile::Builder::new()
-                .prefix("brightfield-sample-")
-                .tempdir()
-                .map_err(|e| format!("could not make a folder to sample in: {e}"))
-                .and_then(|scratch| {
-                    let folder = sample_run(&dir, &runner, scratch.path(), &needs)?;
-                    Ok(Landed {
-                        folder,
-                        scratch: Some(scratch),
-                    })
-                })
-        } else {
-            // One writer of the folder's database at a time, as the preview an
-            // open runs takes it.
-            let _writing = crate::own_files::protocol_database_lock(&dir);
-            let finished = Run::begin(&runner, &dir, || {}).wait();
-            // Brightfield ran it to show a node, so it is marked as a preview:
-            // the door and the ledger do not read it as the analyst's run.
-            crate::run::mark_preview(&dir, &finished);
-            if finished.succeeded {
-                Ok(Landed {
-                    folder: dir.clone(),
-                    scratch: None,
-                })
-            } else {
-                Err(format!(
-                    "The preview run did not finish: {}",
-                    super::first_error_line(&finished.log)
-                ))
+    let spawned = std::thread::Builder::new()
+        .name("node-preview".to_string())
+        .spawn(move || {
+            // Wake the window however the worker exits, including on a panic,
+            // so a close waiting on this preview never hangs on an unpolled frame.
+            struct Wake(egui::Context);
+            impl Drop for Wake {
+                fn drop(&mut self) {
+                    self.0.request_repaint();
+                }
             }
-        };
-        // A failed send is a window that went to another document.
-        tx.send(landed).ok();
-        wake.request_repaint();
-    });
+            let _wake = Wake(wake);
+            // Declared after `_wake` so `tx` drops before `_wake` requests a
+            // repaint, ensuring the woken frame sees the sent answer or a
+            // disconnected channel rather than an empty one.
+            let tx = tx;
+            let landed = if let Some(needs) = sample {
+                tempfile::Builder::new()
+                    .prefix("brightfield-sample-")
+                    .tempdir()
+                    .map_err(|e| format!("could not make a folder to sample in: {e}"))
+                    .and_then(|scratch| {
+                        let folder = sample_run(&dir, &runner, scratch.path(), &needs)?;
+                        Ok(Landed {
+                            folder,
+                            scratch: Some(scratch),
+                        })
+                    })
+            } else {
+                // One writer of the folder's database at a time, as the preview an
+                // open runs takes it.
+                let _writing = crate::own_files::protocol_database_lock(&dir);
+                let finished = Run::begin(&runner, &dir, || {}).wait();
+                // Brightfield ran it to show a node, so it is marked as a preview:
+                // the door and the ledger do not read it as the analyst's run.
+                crate::run::mark_preview(&dir, &finished);
+                if finished.succeeded {
+                    Ok(Landed {
+                        folder: dir.clone(),
+                        scratch: None,
+                    })
+                } else {
+                    Err(format!(
+                        "The preview run did not finish: {}",
+                        super::first_error_line(&finished.log)
+                    ))
+                }
+            };
+            // A failed send is a window that closed or went to another document.
+            tx.send(landed).ok();
+        });
+    if let Err(e) = spawned {
+        // Send failure is impossible here: `err_outcome` is still held locally.
+        let (err_tx, err_outcome) = mpsc::channel();
+        let _ = err_tx.send(Err(format!("could not start the preview worker: {e}")));
+        ctx.request_repaint();
+        return err_outcome;
+    }
     outcome
 }
 
@@ -251,6 +278,10 @@ impl MeridianApp {
     /// `dir`: start its run, or wait for the one going, or say why the window
     /// does neither. Nothing starts for a node already latched.
     pub(super) fn preview_unreached(&mut self, ctx: &egui::Context, dir: &Path, node: &AssetId) {
+        // A window closing or waiting for runs to land starts no new preview.
+        if self.closing || self.close_after_runs {
+            return;
+        }
         let preview = &mut self.node_preview;
         // A preview ran for it and did not make it: its grid has no rows.
         if preview.ran_for.as_ref() == Some(node) {
@@ -361,20 +392,24 @@ impl MeridianApp {
             _ => self.unreached = None,
         }
         if let Some((dir, run)) = self.node_preview.run_after.take() {
-            let holds = self
-                .protocol
-                .doc
-                .model
-                .source()
-                .is_some_and(|source| source.dir == dir);
-            match run {
-                DeferredRun::Run if holds => {
-                    self.run_protocol(ctx);
+            // A window already closing or waiting to close does not start a
+            // brand-new deferred run once the preview lands.
+            if !self.closing && !self.close_after_runs {
+                let holds = self
+                    .protocol
+                    .doc
+                    .model
+                    .source()
+                    .is_some_and(|source| source.dir == dir);
+                match run {
+                    DeferredRun::Run if holds => {
+                        self.run_protocol(ctx);
+                    }
+                    DeferredRun::AsItStands if holds => {
+                        self.run_as_it_stands(ctx);
+                    }
+                    _ => {}
                 }
-                DeferredRun::AsItStands if holds => {
-                    self.run_as_it_stands(ctx);
-                }
-                _ => {}
             }
         }
         ctx.request_repaint();
