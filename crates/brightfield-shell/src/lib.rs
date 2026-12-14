@@ -110,6 +110,9 @@
 //!   read in.
 //! - [`starts`] — the starting points that ship inside the binary, which are
 //!   what a launch with nothing on the command line offers.
+//! - [`report_view`] — the read-only bound Report preview canvas, with a
+//!   single-slot background worker, chart PNG caching, failed-guard banner,
+//!   status panel for unrun/failed Protocols, and scrollable A4 pages.
 //! - [`watch`] — the document's file watcher: external spec/data changes
 //!   noticed by mtime poll and surfaced through `Subject::status`.
 
@@ -209,6 +212,7 @@ pub mod region_names;
 pub mod regions;
 pub mod remote;
 pub mod rename;
+pub mod report_view;
 pub mod representation;
 pub mod resample;
 pub mod ribbon;

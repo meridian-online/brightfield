@@ -531,6 +531,11 @@ pub enum CanvasHolds {
     /// already answered it — the same re-derivation this whole latch exists
     /// to avoid for `View`.
     Chart,
+    /// A bound Markdown report preview rendered on a background worker.
+    Report {
+        /// The report node in the Protocol's graph.
+        node: AssetId,
+    },
 }
 
 impl CanvasHolds {
@@ -554,7 +559,7 @@ impl CanvasHolds {
                     && row.view == Some(*view)
                     && row.id.as_ref() == Some(node)
             }
-            Self::Dashboard { node, .. } => {
+            Self::Dashboard { node, .. } | Self::Report { node } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
             // A draft is no node of the graph, so no row of the spine is its.
@@ -567,12 +572,17 @@ impl CanvasHolds {
     pub const fn view(&self) -> Option<NodeView> {
         match self {
             Self::View { view, .. } => Some(*view),
-            Self::Dashboard { .. } | Self::Draft { .. } | Self::Graph | Self::Chart => None,
+            Self::Dashboard { .. }
+            | Self::Draft { .. }
+            | Self::Graph
+            | Self::Chart
+            | Self::Report { .. } => None,
         }
     }
 
-    /// The tabular node whose rows the canvas draws, when one is on it: the
-    /// node a view is of, or the table a dashboard or a draft reads.
+    /// The Protocol node the canvas holds, when one is active: the node a
+    /// view is of, the table a dashboard or a draft reads, or the bound Report
+    /// node in the Protocol's graph.
     ///
     /// The fallback subject for a verb that needs one and finds no explicit
     /// selection — `y` is the first: a fresh data-file open selects no asset
@@ -584,16 +594,17 @@ impl CanvasHolds {
     /// keystroke with no row highlighted. `None` on `Graph` and `Chart`: the
     /// graph names no one node, and a bare chart has no Protocol asset
     /// behind it to name.
-    #[must_use]
     ///
     /// **The table, on a dashboard, and not the dashboard's own id**: the
     /// dashboard is drawn from that table's rows, and its address is the one a
     /// reader has a use for — the dashboard's is an id nothing can query.
+    #[must_use]
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
             Self::View { node, .. }
             | Self::Dashboard { table: node, .. }
-            | Self::Draft { table: node } => Some(node),
+            | Self::Draft { table: node }
+            | Self::Report { node } => Some(node),
             Self::Graph | Self::Chart => None,
         }
     }

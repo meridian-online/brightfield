@@ -998,7 +998,9 @@ fn the_protocol_rail_lists_the_steps_and_the_tables_they_make() {
             "raw_owid_co2",
             "clean_co2_per_capita",
             "co2_per_capita_change",
-            "china_overtakes_g7"
+            "china_overtakes_g7",
+            "co2_headline",
+            "every_g7_below_1990",
         ]
     );
     // Open the rail, which the tiles open shut, and read what it drew.

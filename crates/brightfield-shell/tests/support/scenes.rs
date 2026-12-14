@@ -477,7 +477,8 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::DraftOpens
             | Condition::NodeRun
             | Condition::CanvasSplits
-            | Condition::RowsFitASheet => true,
+            | Condition::RowsFitASheet
+            | Condition::ReportToExport => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {

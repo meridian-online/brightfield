@@ -135,7 +135,13 @@ impl Item<ProtocolDoc> for CanvasPane {
             });
         doc.canvas_chips = chips;
         match hit {
-            Some(CanvasHit::Node(id)) => doc.model.select_id(id),
+            Some(CanvasHit::Node(id)) => {
+                if doc.model.is_report_node(&id) {
+                    doc.canvas_pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                    cx.request_repaint();
+                }
+                doc.model.select_id(id);
+            }
             // The same channel a view row in the rail reports through, so the
             // window has one writer of what the canvas holds however the
             // gesture arrived.

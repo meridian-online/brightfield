@@ -113,6 +113,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::window::RUN_PROTOCOL,
     crate::window::SAVE_ROWS_EXCEL,
     crate::window::SAVE_ROWS_CSV,
+    crate::window::EXPORT_REPORT_PDF,
     crate::window::SHARE_PROTOCOL,
     crate::share_menu::SHARE,
     crate::check_form::ADD_CHECK_VERB,

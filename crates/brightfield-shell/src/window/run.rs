@@ -756,6 +756,8 @@ impl MeridianApp {
         self.door_runs.clear();
         // A run may have written or updated inputs that operator bounds count.
         self.bump_step_values_revision();
+        // A run may have updated tables, checks, measures, or run outcome backing a bound report.
+        self.report_view_revision = self.report_view_revision.wrapping_add(1);
         let dir = pending.run.dir().to_path_buf();
         self.record_telemetry_protocol_run(&dir, &finished);
         let protocol = pending.protocol;

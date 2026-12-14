@@ -1,37 +1,54 @@
 //! The headless exports: `export-pdf`, `export-png` and `export-data` run the
 //! shipped binary with no window over a Protocol that has run, and write its
-//! report with the charts in place, what one panel draws, or what it reads.
+//! bound report with charts, tables, guards, and provenance in place, what one
+//! panel draws, or what it reads.
 //!
-//! `export-pdf` and `export-png` read the Parquet snapshot
-//! [`crate::protocol_panels::load`] makes. `export-data` and [`export_table`]
-//! attach the Protocol's database read-only, copy the requested table out, and
-//! detach before returning so the handle is released after each export.
+//! `export-pdf` resolves the bound report with `arc::spec::resolve_report` and
+//! renders its referenced charts via [`crate::protocol_panels::load_report_charts`].
+//! `export-png` reads the Parquet snapshot [`crate::protocol_panels::load`] makes.
+//! `export-data` and [`export_table`] attach the Protocol's database read-only,
+//! copy the requested table out, and detach before returning so the handle is
+//! released after each export.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
-use arc::spec::MANIFEST_FILENAME;
-use brightfield_report::{compile_pdf, listed_charts, reported_run, ChartImage, ReportInput};
+use arc::spec::{
+    report_path, resolve_report, Error as ArcError, GuardStatus, Manifest, ResolvedBlock,
+    ResolvedChart, RunSummary, TableSource, DEFAULT_REPORT_FILENAME, MANIFEST_FILENAME,
+};
+use brightfield_model::panel_capture::CHARTS_DIR;
+use brightfield_report::{
+    compile_pdf, BoundTable, ChartImage, GuardNotice, Provenance, ProvenanceAsset, ProvenanceStep,
+    ReportInput, ReportSegment,
+};
 use brightfield_spec::layout::Rect;
+use sha2::{Digest, Sha256};
 
 use crate::capture::{headless_device, render_export, DEFAULT_SCALE};
 use crate::design::Mode;
 use crate::protocol_panels::{
-    load, panel_paths, parquet_name, protocol_tables, sql_string, PanelProblem, ProtocolPanels,
+    load, load_report_charts, panel_paths, parquet_name, protocol_tables, sql_string, OpenProblem,
+    PanelProblem, ProtocolPanels, ReportChartSource,
 };
 use crate::sql_ident::quote;
 
 /// One headless export, as the command line asked for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Export {
-    /// `export-pdf <dir> [--out PATH]`: the Protocol's `report.md`, with each
-    /// panel its Charts section lists drawn in its place.
+    /// `export-pdf <dir> [--out PATH] [--allow-failed-guards]`: the Protocol's
+    /// bound report (`report.md` or `arcform.yaml`'s `report:`), with inline
+    /// bindings, tables, charts, guard callouts, and provenance.
     Pdf {
         /// The Protocol folder, or its `arcform.yaml`.
         dir: PathBuf,
         /// Where to write; `<dir>/report.pdf` when none.
         out: Option<PathBuf>,
+        /// Export with a top notice and inline callouts even when a guard failed.
+        allow_failed_guards: bool,
     },
     /// `export-png <dir> <panel> [--out PATH] [--scale N]`.
     Png {
@@ -115,6 +132,7 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
     let mut args = args;
     let mut positional: Vec<String> = Vec::new();
     let mut out: Option<PathBuf> = None;
+    let mut allow_failed_guards = false;
     let mut scale = DEFAULT_SCALE;
     let mut format = DataFormat::Csv;
     while let Some(a) = args.next() {
@@ -123,6 +141,9 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
                 out = Some(PathBuf::from(
                     args.next().ok_or(format!("{name}: --out needs a path"))?,
                 ));
+            }
+            "--allow-failed-guards" if name == "export-pdf" => {
+                allow_failed_guards = true;
             }
             "--scale" if name == "export-png" => {
                 let v = args
@@ -153,7 +174,7 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
     }
     let want = if name == "export-pdf" { 1 } else { 2 };
     let usage = match name {
-        "export-pdf" => "export-pdf <protocol> [--out PATH]",
+        "export-pdf" => "export-pdf <protocol> [--out PATH] [--allow-failed-guards]",
         "export-png" => "export-png <protocol> <panel> [--out PATH] [--scale N]",
         _ => "export-data <protocol> <panel> [--format csv|parquet|xlsx] [--out PATH]",
     };
@@ -164,7 +185,11 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
     let dir = PathBuf::from(positional.next().expect("counted above"));
     let panel = positional.next().unwrap_or_default();
     Ok(match name {
-        "export-pdf" => Export::Pdf { dir, out },
+        "export-pdf" => Export::Pdf {
+            dir,
+            out,
+            allow_failed_guards,
+        },
         "export-png" => Export::Png {
             dir,
             panel,
@@ -191,7 +216,11 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
 /// is no GPU, or a file could not be written.
 pub fn run_export(export: &Export) -> Result<Vec<PathBuf>, Vec<String>> {
     match export {
-        Export::Pdf { dir, out } => export_pdf(dir, out.as_deref()),
+        Export::Pdf {
+            dir,
+            out,
+            allow_failed_guards,
+        } => export_pdf(dir, out.as_deref(), *allow_failed_guards),
         Export::Png {
             dir,
             panel,
@@ -598,29 +627,113 @@ fn names_a_directory(out: &Path) -> bool {
     out.is_dir() || text.ends_with('/') || text.ends_with(std::path::MAIN_SEPARATOR)
 }
 
-/// The name of the report arc writes in a Protocol's folder.
-const REPORT_FILE: &str = "report.md";
-
 /// The name of the read-me a Protocol's folder may hold.
 const README_FILE: &str = "README.md";
+
+/// Run summary filename written under `.results/` for confined/offline report preview.
+const RUN_SUMMARY_FILE: &str = "run-summary.json";
 
 /// Device pixels to a logical pixel for a chart in the PDF: a 760-pixel-wide
 /// panel set to the text width is then drawn at about 340 dots to the inch.
 const PDF_CHART_SCALE: f32 = 3.0;
 
-/// A report ready to set: its Markdown, each chart it lists drawn, the notice
-/// when tables changed since the run it describes, and its heading.
-pub struct PreparedReport {
-    /// The text of `report.md`.
-    pub markdown: String,
-    /// The pictures of the charts the report lists, in its order.
+/// Owned inputs passed to [`brightfield_report::ReportInput`] when rendering or
+/// previewing a bound report.
+#[derive(Clone, Debug)]
+pub struct OwnedReportInput {
+    /// Ordered resolved report segments.
+    pub segments: Vec<ReportSegment>,
+    /// Rendered pictures for each referenced chart.
     pub charts: Vec<ChartImage>,
-    /// The stale-table notice, as Markdown, when there is one.
-    pub notice: Option<String>,
-    /// The heading the report opens with: the Protocol's name.
-    pub title: String,
-    /// The line under it: when the run the report describes finished.
+    /// Optional top-of-page-1 notice banner.
+    pub banner: Option<String>,
+    /// Heading the report opens with, and the PDF's document title.
+    pub title: Option<String>,
+    /// Line set small under the opening heading.
     pub subtitle: Option<String>,
+    /// Optional run provenance appendix (`How this was derived` and `Run`).
+    pub provenance: Option<Provenance>,
+}
+
+/// A resolved bound report ready to compile to PDF or rasterise to preview pages.
+#[derive(Clone, Debug)]
+pub struct PreparedReport {
+    /// Owned report inputs borrowed by [`Self::input`].
+    pub input_owned: OwnedReportInput,
+    /// Failed or unrun narrative guard checks surfaced in the report.
+    pub failed_guards: Vec<GuardNotice>,
+    /// Resolved path to the report Markdown file on disk.
+    pub report_file: PathBuf,
+}
+
+/// Classified failure when preparing a Protocol's bound report for preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportLoadProblem {
+    /// The Protocol has not run yet, its latest run failed, or a manifest/SQL step changed after its latest run.
+    NeedsRun { heading: String, detail: String },
+    /// Parsing, binding resolution, missing-report, chart loading/rendering, GPU, or IO error.
+    Error(Vec<String>),
+}
+
+impl ReportLoadProblem {
+    /// Flatten this problem into plain lines for CLI/error display.
+    #[must_use]
+    pub fn into_errors(self) -> Vec<String> {
+        match self {
+            Self::NeedsRun { detail, .. } => vec![detail],
+            Self::Error(lines) => lines,
+        }
+    }
+}
+
+/// Cache key for rendered chart PNG bytes in [`ReportChartCache`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ReportChartCacheKey {
+    /// Canonical or workspace Protocol folder owning the chart.
+    pub dir: PathBuf,
+    /// Relative chart/dashboard/panel path referenced by the report.
+    pub path: String,
+    /// SHA-256 over the chart YAML and any resolved child charts under `charts/`.
+    pub chart_hash: [u8; 32],
+    /// Run identifier (or provenance run ID) the chart was rendered against.
+    pub run_id: String,
+    /// Whether the report was resolved in confined results mode.
+    pub confined: bool,
+}
+
+/// Reusable cache of rendered report chart PNGs across preview renders.
+#[derive(Clone, Debug, Default)]
+pub struct ReportChartCache {
+    epoch: u64,
+    entries: HashMap<ReportChartCacheKey, ChartImage>,
+    /// Number of cached chart reuses served without GPU re-capture.
+    pub hits: usize,
+    /// Number of chart captures executed on the GPU.
+    pub captures: usize,
+}
+
+impl ReportChartCache {
+    /// Clear all cached entries and counters, bumping the cache epoch so in-flight captures
+    /// started before the clear are not re-inserted afterwards.
+    pub fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.entries.clear();
+        self.hits = 0;
+        self.captures = 0;
+    }
+
+    fn record_captures(
+        &mut self,
+        snapshot_epoch: u64,
+        captured: Vec<(ReportChartCacheKey, ChartImage)>,
+    ) {
+        if self.epoch == snapshot_epoch {
+            self.captures += captured.len();
+            for (key, chart) in captured {
+                self.entries.insert(key, chart);
+            }
+        }
+    }
 }
 
 impl PreparedReport {
@@ -628,11 +741,12 @@ impl PreparedReport {
     #[must_use]
     pub fn input(&self) -> ReportInput<'_> {
         ReportInput {
-            markdown: &self.markdown,
-            charts: &self.charts,
-            notice: self.notice.as_deref(),
-            title: Some(&self.title),
-            subtitle: self.subtitle.as_deref(),
+            segments: &self.input_owned.segments,
+            charts: &self.input_owned.charts,
+            banner: self.input_owned.banner.as_deref(),
+            title: self.input_owned.title.as_deref(),
+            subtitle: self.input_owned.subtitle.as_deref(),
+            provenance: self.input_owned.provenance.as_ref(),
         }
     }
 }
@@ -640,7 +754,15 @@ impl PreparedReport {
 /// The name the report opens with: the first heading of the Protocol's
 /// `README.md` when it has one, else the name its manifest gives it.
 fn protocol_title(dir: &Path, name: &str) -> String {
-    let readme = std::fs::read_to_string(dir.join(README_FILE)).unwrap_or_default();
+    let readme_path = dir.join(README_FILE);
+    let readme = match (dir.canonicalize(), readme_path.canonicalize()) {
+        (Ok(canon_dir), Ok(canon_readme))
+            if canon_readme.starts_with(&canon_dir) && canon_readme.is_file() =>
+        {
+            std::fs::read_to_string(&canon_readme).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
     let mut fenced = false;
     for line in readme.lines() {
         let trimmed = line.trim_start();
@@ -695,221 +817,625 @@ fn run_date(finished: &str) -> Option<String> {
     }
 }
 
-/// Read the report of the Protocol at `dir` and draw each chart it lists.
-/// What a panel's load had to say is said on stderr and the panel still drawn;
-/// a panel whose colours repeat has that note set under its caption.
+fn read_confined_results(dir: &Path) -> Result<(PathBuf, RunSummary), ReportLoadProblem> {
+    let canon_dir = dir.canonicalize().map_err(|e| {
+        ReportLoadProblem::Error(vec![format!("could not read {}: {e}", dir.display())])
+    })?;
+    let results_raw = dir.join(crate::share_protocol::RESULTS_DIR);
+    let canon_results = results_raw
+        .canonicalize()
+        .map_err(|_| ReportLoadProblem::NeedsRun {
+            heading: "Protocol results are missing".to_string(),
+            detail: format!(
+                "the Protocol at {} has not run yet (no {} directory with shipped results)",
+                dir.display(),
+                crate::share_protocol::RESULTS_DIR
+            ),
+        })?;
+    if !canon_results.starts_with(&canon_dir) || !canon_results.is_dir() {
+        return Err(ReportLoadProblem::Error(vec![format!(
+            "{} resolves outside the Protocol folder",
+            results_raw.display()
+        )]));
+    }
+    let summary_raw = canon_results.join(RUN_SUMMARY_FILE);
+    let canon_summary = summary_raw
+        .canonicalize()
+        .map_err(|_| ReportLoadProblem::NeedsRun {
+            heading: "Protocol run summary is missing".to_string(),
+            detail: format!(
+                "the Protocol at {} has no {}/{} run summary",
+                dir.display(),
+                crate::share_protocol::RESULTS_DIR,
+                RUN_SUMMARY_FILE
+            ),
+        })?;
+    if !canon_summary.starts_with(&canon_dir) || !canon_summary.is_file() {
+        return Err(ReportLoadProblem::Error(vec![format!(
+            "{} resolves outside the Protocol folder",
+            summary_raw.display()
+        )]));
+    }
+    let text = std::fs::read_to_string(&canon_summary).map_err(|e| {
+        ReportLoadProblem::Error(vec![format!(
+            "could not read {}: {e}",
+            canon_summary.display()
+        )])
+    })?;
+    let summary: RunSummary = serde_json::from_str(&text).map_err(|e| {
+        ReportLoadProblem::Error(vec![format!(
+            "{} is unreadable: {e}",
+            canon_summary.display()
+        )])
+    })?;
+    Ok((canon_results, summary))
+}
+
+fn guard_risk(manifest: &Manifest, name: &str) -> String {
+    manifest
+        .steps
+        .iter()
+        .find(|step| step.name == name && step.check.is_some())
+        .and_then(|step| step.risk.as_deref())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn guard_notice_from_status(status: &GuardStatus, manifest: &Manifest) -> Option<GuardNotice> {
+    match status {
+        GuardStatus::Passed => None,
+        GuardStatus::Failed {
+            name,
+            risk,
+            rows_returned,
+        } => Some(GuardNotice {
+            name: name.clone(),
+            risk: risk.clone(),
+            rows_returned: Some(*rows_returned),
+            not_run: false,
+        }),
+        GuardStatus::NotRun { name } => Some(GuardNotice {
+            name: name.clone(),
+            risk: guard_risk(manifest, name),
+            rows_returned: None,
+            not_run: true,
+        }),
+    }
+}
+
+fn convert_block(block: &ResolvedBlock, manifest: &Manifest) -> ReportSegment {
+    match block {
+        ResolvedBlock::Markdown(md) => ReportSegment::Markdown(md.clone()),
+        ResolvedBlock::Table(table) => ReportSegment::Table(BoundTable {
+            name: table.name.clone(),
+            columns: table.columns.clone(),
+            numeric_columns: table.numeric_columns.clone(),
+            rows: table.rows.clone(),
+            total_rows: table.total_rows,
+            truncated: table.truncated,
+        }),
+        ResolvedBlock::Chart(chart) => ReportSegment::Chart {
+            path: chart.path.clone(),
+            caption: chart.caption.clone(),
+        },
+        ResolvedBlock::Guarded { statuses, children } => ReportSegment::Guarded {
+            failed: statuses
+                .iter()
+                .filter_map(|status| guard_notice_from_status(status, manifest))
+                .collect(),
+            children: children
+                .iter()
+                .map(|child| convert_block(child, manifest))
+                .collect(),
+        },
+    }
+}
+
+fn convert_provenance(summary: &RunSummary) -> Provenance {
+    Provenance {
+        run_id: summary.run_id.clone(),
+        finished: summary.finished_at.clone(),
+        outcome: summary.outcome.clone(),
+        steps: summary
+            .steps
+            .iter()
+            .map(|step| ProvenanceStep {
+                name: step.name.clone(),
+                description: step.description.clone(),
+                state: step.state.clone(),
+                made: step.made.clone(),
+            })
+            .collect(),
+        assets: summary
+            .assets
+            .iter()
+            .map(|asset| ProvenanceAsset {
+                id: if asset.kind.is_empty() {
+                    asset.name.clone()
+                } else {
+                    format!("{}:{}", asset.kind, asset.name)
+                },
+                hash: asset.content_hash.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn error_lines(err: &dyn std::fmt::Display) -> Vec<String> {
+    let lines: Vec<String> = err
+        .to_string()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    if lines.is_empty() {
+        vec![err.to_string()]
+    } else {
+        lines
+    }
+}
+
+/// Human-readable status for a failed or unrun guard (`1 row`, `N rows`, or `not run`).
+#[must_use]
+pub fn guard_status_text(guard: &GuardNotice) -> String {
+    if guard.not_run {
+        "not run".to_string()
+    } else if let Some(rows) = guard.rows_returned {
+        if rows == 1 {
+            "1 row".to_string()
+        } else {
+            format!("{rows} rows")
+        }
+    } else {
+        "failed".to_string()
+    }
+}
+
+fn guard_detail(guard: &GuardNotice) -> String {
+    guard_status_text(guard)
+}
+
+fn failed_guard_errors(guards: &[GuardNotice]) -> Vec<String> {
+    guards
+        .iter()
+        .map(|guard| {
+            let risk = guard.risk.trim();
+            if guard.not_run {
+                let risk_suffix = if risk.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {risk}")
+                };
+                format!(
+                    "premise check '{}' did not run{risk_suffix}; pass --allow-failed-guards to export anyway",
+                    guard.name
+                )
+            } else {
+                let detail = guard_detail(guard);
+                let risk_suffix = if risk.is_empty() {
+                    String::new()
+                } else {
+                    format!("; risk: {risk}")
+                };
+                format!(
+                    "premise check '{}' failed ({detail}{risk_suffix}); pass --allow-failed-guards to export anyway",
+                    guard.name
+                )
+            }
+        })
+        .collect()
+}
+
+fn failed_guards_banner(guards: &[GuardNotice]) -> String {
+    let heading = if guards.len() == 1 {
+        "Exported with 1 failed premise check (--allow-failed-guards):".to_string()
+    } else {
+        format!(
+            "Exported with {} failed premise checks (--allow-failed-guards):",
+            guards.len()
+        )
+    };
+    let mut lines = vec![heading];
+    for guard in guards {
+        let detail = guard_detail(guard);
+        let risk = guard.risk.trim();
+        if risk.is_empty() {
+            lines.push(format!("- {} ({detail})", guard.name));
+        } else {
+            lines.push(format!("- {} ({detail}): {risk}", guard.name));
+        }
+    }
+    lines.join("\n")
+}
+
+fn classify_arc_error(err: &ArcError) -> ReportLoadProblem {
+    match err {
+        ArcError::ReportRunNotGreen { outcome, .. } => ReportLoadProblem::NeedsRun {
+            heading: format!("Latest run did not succeed ({outcome})"),
+            detail: err.to_string(),
+        },
+        ArcError::ReportStale { .. } => ReportLoadProblem::NeedsRun {
+            heading: "Protocol changed after its last run".to_string(),
+            detail: err.to_string(),
+        },
+        ArcError::Io(io_err)
+            if io_err.kind() == std::io::ErrorKind::InvalidInput
+                && io_err.to_string().contains("has not run") =>
+        {
+            ReportLoadProblem::NeedsRun {
+                heading: "Protocol has not run yet".to_string(),
+                detail: err.to_string(),
+            }
+        }
+        _ => ReportLoadProblem::Error(error_lines(err)),
+    }
+}
+
+fn report_chart_content_hash(dir: &Path, rel_str: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(rel_str.as_bytes());
+    let full = dir.join(rel_str);
+    if let Ok(bytes) = std::fs::read(&full) {
+        hasher.update([0]);
+        hasher.update(&bytes);
+        if let Ok(raw) = std::str::from_utf8(&bytes) {
+            if let Ok(resolved) = crate::dashboard_file::resolve(raw, &dir.join(CHARTS_DIR)) {
+                hasher.update([1]);
+                hasher.update(resolved.text.as_bytes());
+            }
+        }
+    }
+    hasher.finalize().into()
+}
+
+/// Resolve the bound report of the Protocol at `dir` and draw each chart it
+/// embeds, returning a structured [`ReportLoadProblem`] so UI callers can distinguish
+/// unrun/failed/stale Protocols from syntax or binding errors.
 ///
 /// # Errors
 ///
-/// One line per problem: no `report.md`, the Protocol did not open (it has not
-/// run, say), a listed panel is missing, cannot draw or carries a `Check:`
-/// line, there is no GPU, or a chart could not be drawn.
-pub fn prepare_report(dir: &Path) -> Result<PreparedReport, Vec<String>> {
-    let dir = protocol_dir(dir);
-    let markdown = std::fs::read_to_string(dir.join(REPORT_FILE)).map_err(|_| {
-        vec![format!(
-            "no {REPORT_FILE} in {}; write one with arc report write",
-            dir.display()
-        )]
-    })?;
-    let panels = load(&dir, Rect::zero()).map_err(|p| vec![p.message()])?;
+/// [`ReportLoadProblem::NeedsRun`] when the Protocol has not run, its latest run
+/// failed or was partial, or a SQL step/manifest changed after its latest run;
+/// [`ReportLoadProblem::Error`] on missing/invalid report, unresolved bindings,
+/// chart errors, GPU unavailability, or IO failures.
+pub fn prepare_report_classified(
+    dir: &Path,
+    confined: bool,
+    chart_cache: Option<&Mutex<ReportChartCache>>,
+) -> Result<PreparedReport, ReportLoadProblem> {
+    prepare_report_inner(dir, confined, false, chart_cache)
+}
 
-    let listed = listed_charts(&markdown);
-    let mut problems = Vec::new();
-    let mut drawn = Vec::new();
-    for chart in &listed {
-        let file = Path::new(&chart.path);
-        for check in &chart.checks {
-            problems.push(format!(
-                "{}: {REPORT_FILE} says Check: {check}; fix the panel and write the report again",
-                file.display()
-            ));
+/// Resolve the bound report of the Protocol at `dir` and draw each chart it
+/// embeds.
+///
+/// When `confined` is `true` (or when no `.duckdb` exists and
+/// `.results/run-summary.json` is present), reads only from `.results/` Parquet
+/// snapshots and `.results/run-summary.json`, never opening the Protocol's
+/// `.duckdb` database. Otherwise reads the Protocol's latest green run and
+/// DuckDB database.
+///
+/// What a chart's load had to say is printed to stderr and the chart still
+/// drawn; a chart whose colours repeat has that note set under its caption.
+///
+/// # Errors
+///
+/// One line per problem: no configured report file, the Protocol has not run,
+/// the latest run did not succeed or a SQL step was edited after it ran,
+/// unresolved bindings, a missing/broken chart, or no GPU when charts exist.
+pub fn prepare_report(dir: &Path, confined: bool) -> Result<PreparedReport, Vec<String>> {
+    prepare_report_inner(dir, confined, false, None).map_err(ReportLoadProblem::into_errors)
+}
+
+fn prepare_report_inner(
+    dir: &Path,
+    confined: bool,
+    refuse_failed_guards: bool,
+    chart_cache: Option<&Mutex<ReportChartCache>>,
+) -> Result<PreparedReport, ReportLoadProblem> {
+    let dir = protocol_dir(dir);
+    let rel = match report_path(&dir) {
+        Ok(Some(rel)) => rel,
+        Ok(None) => {
+            return Err(ReportLoadProblem::Error(vec![format!(
+                "no {DEFAULT_REPORT_FILENAME} in {}; write one with arc report write",
+                dir.display()
+            )]));
         }
-        match panels.tiles.iter().position(|t| t.file == file) {
-            None => problems.push(format!(
-                "{}: {REPORT_FILE} lists this panel, and the Protocol has no such file",
-                file.display()
-            )),
-            Some(index) => match &panels.tiles[index].outcome {
-                Err(found) => problems.extend(lines(file, found)),
-                Ok(_) => drawn.push((index, chart)),
-            },
+        Err(e) => return Err(classify_arc_error(&e)),
+    };
+    let report_file = dir.join(&rel);
+    let manifest = Manifest::load(&dir).map_err(|e| classify_arc_error(&e))?;
+
+    enum SelectedSource {
+        Database(PathBuf),
+        ParquetResults(PathBuf, RunSummary),
+    }
+
+    let selected = if confined {
+        let (results_dir, summary) = read_confined_results(&dir)?;
+        SelectedSource::ParquetResults(results_dir, summary)
+    } else {
+        let db_path = arc::spec::protocol_db_path(&dir).map_err(|e| classify_arc_error(&e))?;
+        if db_path.is_file() {
+            SelectedSource::Database(db_path)
+        } else if dir
+            .join(crate::share_protocol::RESULTS_DIR)
+            .join(RUN_SUMMARY_FILE)
+            .is_file()
+        {
+            let (results_dir, summary) = read_confined_results(&dir)?;
+            SelectedSource::ParquetResults(results_dir, summary)
+        } else {
+            return Err(ReportLoadProblem::NeedsRun {
+                heading: "Protocol has not run yet".to_string(),
+                detail: OpenProblem::NotRun { dir }.message(),
+            });
         }
-    }
-    if !problems.is_empty() {
-        return Err(problems);
-    }
-    if !drawn.is_empty() {
-        require_gpu()?;
+    };
+
+    // Hold one contiguous read guard across `resolve_report` and `load_report_charts` whenever
+    // reading the Protocol's DuckDB database so `Run::begin` waits until DuckDB reads finish.
+    let db_read_guard = matches!(selected, SelectedSource::Database(_))
+        .then(|| crate::protocol_panels::DbReadGuard::enter(&dir));
+
+    let resolved = match &selected {
+        SelectedSource::Database(db) => {
+            let source = TableSource::Database(db.clone());
+            resolve_report(&dir, &source).map_err(|e| classify_arc_error(&e))?
+        }
+        SelectedSource::ParquetResults(results_dir, summary) => {
+            let source = TableSource::ParquetResults {
+                results_dir: results_dir.clone(),
+                summary: summary.clone(),
+            };
+            resolve_report(&dir, &source).map_err(|e| classify_arc_error(&e))?
+        }
+    };
+
+    let failed_guards: Vec<GuardNotice> = resolved
+        .failed_guards
+        .iter()
+        .filter_map(|status| guard_notice_from_status(status, &manifest))
+        .collect();
+    if refuse_failed_guards && !failed_guards.is_empty() {
+        return Err(ReportLoadProblem::Error(failed_guard_errors(
+            &failed_guards,
+        )));
     }
 
     let mut charts: Vec<ChartImage> = Vec::new();
-    for (index, chart) in drawn {
-        // A panel the report lists twice is drawn once; both items find it.
-        if charts.iter().any(|c| c.path == chart.path) {
-            continue;
+    if !resolved.charts.is_empty() {
+        let mut slots: Vec<Option<ChartImage>> = vec![None; resolved.charts.len()];
+        let keyed: Vec<(usize, &ResolvedChart, ReportChartCacheKey)> = resolved
+            .charts
+            .iter()
+            .enumerate()
+            .map(|(idx, meta)| {
+                let key = ReportChartCacheKey {
+                    dir: dir.clone(),
+                    path: meta.path.clone(),
+                    chart_hash: report_chart_content_hash(&dir, &meta.path),
+                    run_id: resolved.provenance.run_id.clone(),
+                    confined,
+                };
+                (idx, meta, key)
+            })
+            .collect();
+
+        // Snapshot hits under a brief lock; keep the mutex unlocked during DuckDB & GPU work.
+        let mut snapshot_epoch = 0;
+        let mut misses: Vec<(usize, &ResolvedChart, ReportChartCacheKey)> = Vec::new();
+        if let Some(cache_lock) = chart_cache {
+            let mut cache = cache_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            snapshot_epoch = cache.epoch;
+            for (idx, meta, key) in keyed {
+                if let Some(cached) = cache.entries.get(&key) {
+                    let mut reused = cached.clone();
+                    reused.title.clone_from(&meta.caption);
+                    slots[idx] = Some(reused);
+                    cache.hits += 1;
+                } else {
+                    misses.push((idx, meta, key));
+                }
+            }
+        } else {
+            misses = keyed;
         }
-        let tile = &panels.tiles[index];
-        // The chart is drawn from the panel as it is now, so its caption is
-        // the panel's title now, not the one the report copied when it was
-        // written; a panel with no title keeps the report's.
-        let title = tile
-            .title
-            .clone()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| chart.title.clone());
-        // The caption is text a reader can search and copy, so the picture is
-        // drawn without the heading the panel's `title:` would put in it: the
-        // title once, not twice. Only the listed panels are composed again.
-        let composed = panels
-            .compose_source_at(
-                index,
-                &without_title(&tile.source),
+
+        if !misses.is_empty() {
+            let chart_paths: Vec<String> = misses.iter().map(|(_, m, _)| m.path.clone()).collect();
+            let chart_source = match &selected {
+                SelectedSource::Database(db) => ReportChartSource::Database(db),
+                SelectedSource::ParquetResults(results_dir, _) => {
+                    ReportChartSource::ParquetResults(results_dir)
+                }
+            };
+            let tiles = load_report_charts(
+                &dir,
+                &chart_paths,
+                chart_source,
                 Rect::zero(),
                 Mode::Light,
+                true,
             )
-            .map_err(|p| lines(&tile.file, &[p]))?;
-        warn_diagnostics(&tile.file, &composed);
-        let note = composed.diagnostics.colours_repeat().map(|n| n.to_string());
-        let image = render_export(&composed, PDF_CHART_SCALE)
-            .map_err(|e| vec![format!("{}: {e}", tile.file.display())])?;
-        let mut png = Vec::new();
-        image
-            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-            .map_err(|e| {
-                vec![format!(
-                    "{}: the chart could not be encoded: {e}",
-                    tile.file.display()
-                )]
-            })?;
-        charts.push(ChartImage {
-            path: chart.path.clone(),
-            title,
-            png,
-            width_px: image.width(),
-            height_px: image.height(),
-            note,
-        });
+            .map_err(ReportLoadProblem::Error)?;
+            drop(db_read_guard);
+            require_gpu().map_err(ReportLoadProblem::Error)?;
+
+            let mut captured = Vec::with_capacity(misses.len());
+            for ((idx, meta, key), tile) in misses.into_iter().zip(tiles) {
+                let file = Path::new(&tile.path);
+                warn_diagnostics(file, &tile.composed);
+                let note = tile
+                    .composed
+                    .diagnostics
+                    .colours_repeat()
+                    .map(str::to_string);
+                let image = render_export(&tile.composed, PDF_CHART_SCALE)
+                    .map_err(|e| ReportLoadProblem::Error(vec![format!("{}: {e}", tile.path)]))?;
+                let mut png = Vec::new();
+                image
+                    .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                    .map_err(|e| {
+                        ReportLoadProblem::Error(vec![format!(
+                            "{}: the chart could not be encoded: {e}",
+                            tile.path
+                        )])
+                    })?;
+                let chart = ChartImage {
+                    path: tile.path,
+                    title: meta.caption.clone(),
+                    png,
+                    width_px: image.width(),
+                    height_px: image.height(),
+                    note,
+                };
+                slots[idx] = Some(chart.clone());
+                captured.push((key, chart));
+            }
+            if let Some(cache_lock) = chart_cache {
+                let mut cache = cache_lock.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.record_captures(snapshot_epoch, captured);
+            }
+        } else {
+            drop(db_read_guard);
+        }
+        charts = slots
+            .into_iter()
+            .map(|c| c.expect("every chart slot is filled"))
+            .collect();
+    } else {
+        drop(db_read_guard);
     }
 
-    let run = reported_run(&markdown);
-    let run_id = arc::spec::report_run(&dir).ok().flatten();
-    let notice = match stale_tables(&dir) {
-        Ok(stale) if stale.is_empty() => None,
-        Ok(stale) => {
-            let names: Vec<String> = stale.iter().map(|t| format!("`{t}`")).collect();
-            Some(format!(
-                "These charts read the Protocol's tables as they are now. {} changed since the run this report describes (`{}`).",
-                names.join(", "),
-                run_id.as_deref().unwrap_or_default()
-            ))
-        }
-        Err(e) => {
-            eprintln!("{REPORT_FILE}: {e}");
-            None
-        }
-    };
+    let title = resolved
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| protocol_title(&dir, &manifest.name));
+    let subtitle = resolved
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            resolved
+                .provenance
+                .finished_at
+                .as_deref()
+                .and_then(run_date)
+                .map(|date| format!("Run finished {date}"))
+        });
+    let provenance = resolved
+        .provenance_enabled
+        .then(|| convert_provenance(&resolved.provenance));
+    let segments = resolved
+        .blocks
+        .iter()
+        .map(|block| convert_block(block, &manifest))
+        .collect();
+
     Ok(PreparedReport {
-        markdown,
-        charts,
-        notice,
-        title: protocol_title(&dir, &panels.name),
-        subtitle: run
-            .finished
-            .as_deref()
-            .and_then(run_date)
-            .map(|date| format!("Run finished {date}")),
+        input_owned: OwnedReportInput {
+            segments,
+            charts,
+            banner: None,
+            title: Some(title),
+            subtitle,
+            provenance,
+        },
+        failed_guards,
+        report_file,
     })
 }
 
-/// The panel `source` with its top-level `title:` taken out; the text as it
-/// was when it is not a YAML mapping.
-fn without_title(source: &str) -> String {
-    let Ok(mut panel) = serde_yaml::from_str::<serde_yaml::Value>(source) else {
-        return source.to_string();
-    };
-    let removed = panel
-        .as_mapping_mut()
-        .is_some_and(|top| top.remove("title").is_some());
-    if removed {
-        serde_yaml::to_string(&panel).unwrap_or_else(|_| source.to_string())
-    } else {
-        source.to_string()
-    }
-}
-
-/// Whether `error` is arc's refusal of a run id its history does not hold:
-/// the wording `load_contract` in arc's `contract.rs` gives, at the arcform rev
-/// the workspace pins, as an `InvalidInput` I/O error.
-/// `a_report_from_another_machine_falls_back_on_its_own_hashes` in
-/// `tests/export_pdf.rs` holds the match against arc.
-fn is_no_such_run(error: &arc::spec::Error) -> bool {
-    matches!(error, arc::spec::Error::Io(e)
-        if e.kind() == std::io::ErrorKind::InvalidInput
-            && e.to_string().starts_with("there is no run "))
-}
-
-/// The tables the Protocol's panels read whose content hash in the newest run
-/// differs from the hash the run its report describes recorded, by the names
-/// the run gives them. Run ids differ after any run; only a changed hash
-/// counts.
+/// Compile an already-prepared bound report to PDF and write it to `out`.
 ///
-/// The report's run's hashes are arc's record of that run. When arc's history
-/// holds no such run, which is what a Protocol copied from another machine
-/// carries, they are the hashes the report's own Run section lists. A table
-/// either side did not measure is not counted.
+/// Refuses when any narrative guard check failed or did not run unless
+/// `allow_failed_guards` is `true`, in which case a top-of-page-1 warning banner
+/// and inline failed-guard callouts are included in the PDF.
 ///
 /// # Errors
 ///
-/// The Protocol has not run, its report names no run, or arc could not read
-/// the run it names for any reason but its not being there.
-pub fn stale_tables(dir: &Path) -> Result<Vec<String>, String> {
-    let dir = protocol_dir(dir);
-    let newest = arc::spec::run_tables(&dir, None).map_err(|e| e.to_string())?;
-    let report = std::fs::read_to_string(dir.join(REPORT_FILE)).map_err(|e| e.to_string())?;
-    let reported = reported_run(&report);
-    let run_id = arc::spec::report_run(&dir).map_err(|e| e.to_string())?;
-    let Some(run) = run_id else {
-        return Err(
-            "it names no run, so whether the tables changed since it was written is not known"
-                .to_string(),
-        );
-    };
-    let then = match arc::spec::run_tables(&dir, Some(&run)) {
-        Ok(tables) => tables.tables,
-        Err(e) if is_no_such_run(&e) => reported.tables,
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut read = BTreeSet::new();
-    for path in panel_paths(&dir) {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            read.extend(protocol_tables(&text).into_iter().map(|t| t.to_lowercase()));
-        }
-    }
-    let lower = |m: &std::collections::BTreeMap<String, Option<String>>| {
-        m.iter()
-            .filter_map(|(name, hash)| Some((name.to_lowercase(), (name.clone(), hash.clone()?))))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let (newest, then) = (lower(&newest.tables), lower(&then));
-    Ok(read
-        .iter()
-        .filter_map(|table| {
-            let (name, now) = newest.get(table)?;
-            let (_, before) = then.get(table)?;
-            (now != before).then(|| name.clone())
-        })
-        .collect())
+/// Guard refusal when `allow_failed_guards` is `false` and a guard failed,
+/// Typst compilation errors, or file write errors.
+pub fn write_prepared_report_pdf(
+    report: &mut PreparedReport,
+    out: &Path,
+    allow_failed_guards: bool,
+) -> Result<(), Vec<String>> {
+    write_prepared_report_pdf_cancellable(report, out, allow_failed_guards, None)
 }
 
-fn export_pdf(dir: &Path, out: Option<&Path>) -> Result<Vec<PathBuf>, Vec<String>> {
-    let dir = protocol_dir(dir);
-    let report = prepare_report(&dir)?;
+/// [`write_prepared_report_pdf`], aborting without touching `out` if `cancelled`
+/// becomes `true` before or during Typst compilation.
+pub(crate) fn write_prepared_report_pdf_cancellable(
+    report: &mut PreparedReport,
+    out: &Path,
+    allow_failed_guards: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), Vec<String>> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(vec!["Export was cancelled.".to_string()]);
+    }
+    if !allow_failed_guards && !report.failed_guards.is_empty() {
+        return Err(failed_guard_errors(&report.failed_guards));
+    }
+    if !report.failed_guards.is_empty() {
+        report.input_owned.banner = Some(failed_guards_banner(&report.failed_guards));
+    }
     let pdf = compile_pdf(&report.input())
         .map_err(|e| e.lines().map(str::to_string).collect::<Vec<_>>())?;
+    write_compiled_pdf_if_not_cancelled(out, &pdf, cancelled)
+}
+
+fn write_compiled_pdf_if_not_cancelled(
+    out: &Path,
+    pdf: &[u8],
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), Vec<String>> {
+    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(vec!["Export was cancelled.".to_string()]);
+    }
+    make_parent(out)?;
+    std::fs::write(out, pdf).map_err(|e| write_problem(out, &e))?;
+    Ok(())
+}
+
+/// Resolve the bound report of the Protocol at `dir` and write the PDF to `out`.
+///
+/// Refuses when any narrative guard check failed or did not run unless
+/// `allow_failed_guards` is `true`, in which case a top-of-page-1 warning banner
+/// and inline failed-guard callouts are included in the PDF.
+///
+/// # Errors
+///
+/// As [`prepare_report`], plus failed-guard refusal when `allow_failed_guards`
+/// is `false`, Typst compilation errors, or file write errors.
+pub fn export_pdf_to(
+    dir: &Path,
+    out: &Path,
+    allow_failed_guards: bool,
+    confined: bool,
+) -> Result<(), Vec<String>> {
+    let mut report = prepare_report_inner(dir, confined, !allow_failed_guards, None)
+        .map_err(ReportLoadProblem::into_errors)?;
+    write_prepared_report_pdf(&mut report, out, allow_failed_guards)
+}
+
+fn export_pdf(
+    dir: &Path,
+    out: Option<&Path>,
+    allow_failed_guards: bool,
+) -> Result<Vec<PathBuf>, Vec<String>> {
+    let dir = protocol_dir(dir);
     let path = out.map_or_else(|| dir.join("report.pdf"), Path::to_path_buf);
-    make_parent(&path)?;
-    std::fs::write(&path, pdf).map_err(|e| write_problem(&path, &e))?;
+    export_pdf_to(&dir, &path, allow_failed_guards, false)?;
     Ok(vec![path])
 }
 
@@ -918,15 +1444,149 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_panel_drawn_for_the_report_loses_only_its_title() {
-        let panel =
-            "title: Change in CO2\nplot:\n  - mark: barX\n    x: change_pct\nxLabel: change\n";
-        let stripped: serde_yaml::Value =
-            serde_yaml::from_str(&without_title(panel)).expect("still YAML");
-        assert!(stripped.get("title").is_none());
-        assert_eq!(stripped["xLabel"], serde_yaml::Value::from("change"));
-        assert!(stripped.get("plot").is_some());
-        assert_eq!(without_title("plot: []\n"), "plot: []\n");
+    fn parse_export_handles_allow_failed_guards_only_for_export_pdf() {
+        let parsed = parse_export(
+            "export-pdf",
+            ["proto", "--allow-failed-guards", "--out", "out.pdf"]
+                .into_iter()
+                .map(str::to_string),
+        )
+        .expect("parses export-pdf with --allow-failed-guards");
+        assert_eq!(
+            parsed,
+            Export::Pdf {
+                dir: PathBuf::from("proto"),
+                out: Some(PathBuf::from("out.pdf")),
+                allow_failed_guards: true,
+            }
+        );
+
+        let default_parsed = parse_export("export-pdf", ["proto"].into_iter().map(str::to_string))
+            .expect("parses export-pdf without flag");
+        assert_eq!(
+            default_parsed,
+            Export::Pdf {
+                dir: PathBuf::from("proto"),
+                out: None,
+                allow_failed_guards: false,
+            }
+        );
+
+        let err = parse_export(
+            "export-png",
+            ["proto", "panel", "--allow-failed-guards"]
+                .into_iter()
+                .map(str::to_string),
+        )
+        .expect_err("export-png must reject --allow-failed-guards");
+        assert!(
+            err.contains("unknown option --allow-failed-guards"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn failed_guard_errors_and_banner_name_check_rows_and_risk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(MANIFEST_FILENAME),
+            "\
+name: check_risk
+engine: duckdb
+steps:
+  - name: skipped_check
+    check: checks/skipped.sql
+    severity: warn
+    risk: Premise was not checked in latest run
+",
+        )
+        .expect("writes manifest");
+        let manifest = Manifest::load(dir.path()).expect("loads manifest");
+        let looked_up = guard_notice_from_status(
+            &GuardStatus::NotRun {
+                name: "skipped_check".to_string(),
+            },
+            &manifest,
+        )
+        .expect("NotRun yields GuardNotice");
+        assert!(looked_up.not_run);
+        assert_eq!(looked_up.risk, "Premise was not checked in latest run");
+        assert_eq!(looked_up.rows_returned, None);
+
+        let guards = vec![
+            GuardNotice {
+                name: "every_g7_below_1990".to_string(),
+                risk: "G7 premise broken".to_string(),
+                rows_returned: Some(1),
+                not_run: false,
+            },
+            GuardNotice {
+                name: "missing_check".to_string(),
+                risk: String::new(),
+                rows_returned: None,
+                not_run: true,
+            },
+            looked_up,
+        ];
+        let errors = failed_guard_errors(&guards);
+        assert_eq!(errors.len(), 3);
+        assert!(
+            errors[0].contains("every_g7_below_1990")
+                && errors[0].contains("1 row")
+                && errors[0].contains("risk: G7 premise broken"),
+            "{:?}",
+            errors[0]
+        );
+        assert_eq!(
+            errors[1],
+            "premise check 'missing_check' did not run; pass --allow-failed-guards to export anyway"
+        );
+        assert_eq!(
+            errors[2],
+            "premise check 'skipped_check' did not run: Premise was not checked in latest run; pass --allow-failed-guards to export anyway"
+        );
+
+        let banner = failed_guards_banner(&guards);
+        assert!(banner.contains("3 failed premise checks"), "{banner}");
+        assert!(
+            banner.contains("every_g7_below_1990 (1 row): G7 premise broken"),
+            "{banner}"
+        );
+        assert!(banner.contains("missing_check (not run)"), "{banner}");
+        assert!(
+            banner.contains("skipped_check (not run): Premise was not checked in latest run"),
+            "{banner}"
+        );
+    }
+
+    #[test]
+    fn chart_cache_ignores_stale_epoch_captures() {
+        let mut cache = ReportChartCache::default();
+        let snapshot_epoch = cache.epoch;
+        cache.clear();
+        let key = ReportChartCacheKey {
+            dir: PathBuf::from("proto"),
+            path: "charts/a.yaml".to_string(),
+            chart_hash: [7u8; 32],
+            run_id: "run-1".to_string(),
+            confined: false,
+        };
+        let chart = ChartImage {
+            path: "charts/a.yaml".to_string(),
+            title: "Chart A".to_string(),
+            png: vec![1, 2, 3],
+            width_px: 10,
+            height_px: 10,
+            note: None,
+        };
+        cache.record_captures(snapshot_epoch, vec![(key.clone(), chart.clone())]);
+        assert_eq!(cache.captures, 0);
+        assert!(cache.entries.is_empty());
+
+        let current_epoch = cache.epoch;
+        cache.record_captures(current_epoch, vec![(key, chart)]);
+        assert_eq!(cache.captures, 1);
+        assert_eq!(cache.entries.len(), 1);
     }
 
     #[test]
@@ -1043,5 +1703,23 @@ mod tests {
             "{missing:?}"
         );
         assert!(missing[0].contains("no adapter"), "{missing:?}");
+    }
+
+    #[test]
+    fn write_compiled_pdf_if_not_cancelled_writes_nothing_when_cancelled() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let out = dir.path().join("nested/cancelled.pdf");
+        let cancelled = AtomicBool::new(true);
+        let err = write_compiled_pdf_if_not_cancelled(&out, b"%PDF-1.4\n", Some(&cancelled))
+            .expect_err("cancelled export must not write file");
+        assert_eq!(err, vec!["Export was cancelled.".to_string()]);
+        assert!(
+            !out.exists(),
+            "cancelled export must not write file to disk"
+        );
+        assert!(
+            !dir.path().join("nested").exists(),
+            "cancelled export must not create parent directory"
+        );
     }
 }

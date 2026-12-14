@@ -152,6 +152,8 @@ pub enum Condition {
     /// The table or view in focus fits in one Excel worksheet alongside its
     /// header row (at most 1,048,575 data rows).
     RowsFitASheet,
+    /// The Protocol holds a bound report whose latest run succeeded and can export as PDF.
+    ReportToExport,
 }
 
 impl Need {
@@ -265,6 +267,7 @@ impl Need {
             Need::Condition(Condition::RowsFitASheet) => {
                 "This table has more rows than an Excel sheet holds; save it as CSV."
             }
+            Need::Condition(Condition::ReportToExport) => "This Protocol has no report file.",
         }
     }
 }

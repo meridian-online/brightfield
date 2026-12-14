@@ -1571,6 +1571,16 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          Its behaviour is rename_chart.rs's. It is shown through ModalLayer, so \
          its scrim and width are the layer's; what it has is no baseline of its own",
     ),
+    (
+        "bf-overlay-export-report-confirm",
+        "the failed-premise-check confirmation modal raised by `export-report-pdf` \
+         (unbound) over a Protocol whose bound report contains failing or unrun \
+         narrative guards. An OverlayCase presses a key over a booted fixture with \
+         no failing guarded report. Its behaviour is tested by \
+         report_view.rs::export_report_pdf_with_failed_guard_prompts_confirmation_before_writing. \
+         It is shown through ModalLayer on the default rung, so its scrim and width \
+         are the layer's; what it has is no baseline of its own",
+    ),
 ];
 
 /// [`OVERLAY_CASES`] plus [`UNCHECKED_MODALS`] account for the

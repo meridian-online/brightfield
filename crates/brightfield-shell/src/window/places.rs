@@ -613,6 +613,7 @@ impl MeridianApp {
                     CanvasHolds::View { .. }
                         | CanvasHolds::Dashboard { .. }
                         | CanvasHolds::Draft { .. }
+                        | CanvasHolds::Report { .. }
                 ) {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
@@ -620,9 +621,15 @@ impl MeridianApp {
             CanvasHolds::View { .. } => {
                 self.graph_reached_from = None;
             }
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } | CanvasHolds::Chart => {
+            CanvasHolds::Dashboard { .. }
+            | CanvasHolds::Draft { .. }
+            | CanvasHolds::Report { .. }
+            | CanvasHolds::Chart => {
                 self.graph_reached_from = None;
             }
+        }
+        if matches!(holds, CanvasHolds::Report { .. }) && !self.deselect_panel_tile_cleanly() {
+            return;
         }
         self.canvas_holds = holds;
     }
@@ -658,6 +665,7 @@ impl MeridianApp {
             crate::spine::Place::Chart { node, .. } => model.is_chart_node(node),
             // A draft's stays while the document holds it.
             crate::spine::Place::Draft { table } => draft.is_some_and(|d| &d.table == table),
+            crate::spine::Place::Report(node) => model.is_report_node(node),
         });
         if !self.places_shown() {
             return;
@@ -670,17 +678,18 @@ impl MeridianApp {
     /// **Whether the open places are drawn above the spine**, and so whether
     /// their keys are offered. Not on the front door, and not while the panel
     /// tiles hold the canvas, since a tile is no place. While the window holds
-    /// the model the list drawn is the model's own (`ModelDoc::places`).
+    /// a Report preview over a panel-tile Protocol, the Report tab shows above
+    /// the spine; while the window holds the model the list drawn is the
+    /// model's own (`ModelDoc::places`).
     pub(super) fn places_shown(&self) -> bool {
-        !self.front_door_is_live() && self.tiles.is_none()
+        !self.front_door_is_live()
+            && (self.tiles.is_none() || matches!(self.canvas_holds, CanvasHolds::Report { .. }))
     }
 
-    /// **Whether the window holds a table of the Protocol's own**: the places
-    /// are shown and the model does not hold the window. The model's places
-    /// are drawn too, but its grid holds another document's rows, which open
-    /// and start no chart of the Protocol's graph.
+    /// **Whether the window holds a table of the Protocol's own**: not on the
+    /// front door, not over panel tiles, and the model does not hold the window.
     pub(super) fn holds_protocol_tables(&self) -> bool {
-        self.places_shown() && self.model.is_none()
+        !self.front_door_is_live() && self.tiles.is_none() && self.model.is_none()
     }
 
     /// The open places as their tabs name them, top to bottom: the node's

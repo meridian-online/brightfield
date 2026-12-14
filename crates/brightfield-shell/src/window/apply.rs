@@ -14,10 +14,10 @@ use super::keys::{navigation_verb, registered_longname};
 use super::{
     chart_rename_sheet, console_tab_of, declared_sentence, place_move_verb, CanvasHolds, Leaving,
     MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE, CYCLE_SPINE_WIDTH,
-    EXPORT_CHART_PICTURE, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE,
-    NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT,
-    RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL,
-    SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+    EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER,
+    NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB,
+    QUICK_OPEN, QUIT, RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV,
+    SAVE_ROWS_EXCEL, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -379,6 +379,11 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == SHARE_PROTOCOL => {
                     self.open_share_dialog(ctx);
                 }
+                // Export bound report as PDF: checks run freshness, confirms when any
+                // narrative premise check failed or did not run, and saves the PDF.
+                Request::Verb(verb) if verb.as_str() == EXPORT_REPORT_PDF => {
+                    taken = self.export_report_pdf(ctx);
+                }
                 // The Share menu is the window's: it lists what the selected node
                 // and the Protocol hand over, anchored below the title band's
                 // Share button.
@@ -497,8 +502,20 @@ impl MeridianApp {
         // `reconcile_canvas_holds` is what refuses a view of a node the
         // documents no longer have — one rule for that, not two.
         if let Some(pick) = self.protocol.doc.take_canvas_pick() {
-            self.canvas_holds = pick;
-            ctx.request_repaint();
+            let allow = if matches!(pick, CanvasHolds::Report { .. }) {
+                if self.deselect_panel_tile_cleanly() {
+                    self.graph_reached_from = None;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if allow {
+                self.canvas_holds = pick;
+                ctx.request_repaint();
+            }
         }
         // …and a click on an open place, or on its close control: the rail
         // reports which, and the window moves the canvas.
@@ -540,7 +557,8 @@ impl MeridianApp {
             match &self.canvas_holds {
                 CanvasHolds::View { .. }
                 | CanvasHolds::Dashboard { .. }
-                | CanvasHolds::Draft { .. } => {
+                | CanvasHolds::Draft { .. }
+                | CanvasHolds::Report { .. } => {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }

@@ -601,7 +601,7 @@ impl MeridianApp {
         })
     }
 
-    fn reveal_asset_path(&self, path: &Path) {
+    pub(super) fn reveal_asset_path(&self, path: &Path) {
         if !self.dialogs_allowed || !path.exists() {
             return;
         }

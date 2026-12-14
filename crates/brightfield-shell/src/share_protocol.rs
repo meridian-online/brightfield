@@ -15,6 +15,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use arc::spec::{MANIFEST_FILENAME, VERSIONS_FILENAME};
+use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_protocol::HistoryStore;
 
 use crate::discovery::MODEL_FILE;
@@ -23,7 +24,9 @@ use crate::protocol_archive::{
     absolute_local, check_archive, compares, escapes, file_literals, Limits, FILE_FUNCTIONS,
     MAX_CHECKED_TEXT,
 };
-use crate::protocol_panels::{panel_paths, parquet_name, protocol_tables, snapshot_tables};
+use crate::protocol_panels::{
+    panel_paths, parquet_name, protocol_tables, snapshot_tables, validate_report_chart_rel,
+};
 use crate::rename::{
     format_json, rewrite_model_text, rewrite_package_json, rewrite_sources_json,
     rewrite_sql_literals,
@@ -50,8 +53,8 @@ const PANELS_DIR: &str = "panels";
 /// Folder holding a Protocol's Frictionless data package definitions.
 const PACKAGES_DIR: &str = "packages";
 
-/// The Protocol's rendered markdown report.
-const REPORT_FILE: &str = "report.md";
+/// The run summary written under `.results/` for pre-Trust bound report previews.
+const RUN_SUMMARY_FILE: &str = "run-summary.json";
 
 /// The legacy provenance log filename `arc` used before [`VERSIONS_FILENAME`].
 /// `arc` keeps its `OLD_VERSIONS_FILENAME` private, still reads it from folders
@@ -127,7 +130,8 @@ pub struct SharePlan {
     /// The size in bytes of the panels' tables written as Parquet from the last run's database.
     pub results_bytes: u64,
     /// Additional reasons the archive opener or Share refuses this Protocol (outside `step.sql`,
-    /// outside SQL output paths, outside globs, or missing local sources).
+    /// outside SQL output paths, outside globs, missing local sources, or invalid report/chart
+    /// paths).
     refused: Vec<String>,
     /// Lexical relative paths inside the Protocol folder paired with their resolved on-disk
     /// targets for travelling sources, so in-folder symlinks (and case-differing spellings) are
@@ -138,7 +142,8 @@ pub struct SharePlan {
 impl SharePlan {
     /// The first reason the Protocol cannot be shared, if any: a file over [`SEED_LIMIT`], a
     /// dotenv file outside the Protocol's folder, or another refused path (an outside `step.sql`,
-    /// an outside SQL output path, an outside glob, or a missing local source).
+    /// an outside SQL output path, an outside glob, a missing local source, or an invalid
+    /// report/chart path).
     #[must_use]
     pub fn blocker(&self) -> Option<String> {
         if let Some(entry) = self.sources.iter().find(|s| s.fate == Fate::TooLarge) {
@@ -458,10 +463,8 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(manifest.steps.len());
     let mut seen_sql = HashSet::new();
     for step in &manifest.steps {
-        let resolved_sql = step
-            .sql
-            .as_deref()
-            .and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
+        let resolved_sql =
+            step_sql_file(step).and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
         if let Some(sql_path) = &resolved_sql {
             if seen_sql.insert(sql_path.clone()) {
                 sql_texts.insert(sql_path.clone(), read_capped_text(sql_path)?);
@@ -496,7 +499,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     let mut processed_sql = HashSet::new();
     for (step, sql_path) in manifest.steps.iter().zip(step_sql_paths) {
         collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
-        if let Some(sql_rel) = &step.sql {
+        if let Some(sql_rel) = step_sql_file(step) {
             check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
         }
         if let Some(sql_path) = sql_path {
@@ -530,7 +533,11 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     collect_sources_json(&canonical_dir, &produced, &mut builder)?;
     collect_data_packages(&canonical_dir, &produced, &mut builder)?;
 
-    let results_bytes = measure_results_bytes(&canonical_dir);
+    if let Err(err) = arc::spec::report_path(&canonical_dir) {
+        builder.push_refused(err.to_string());
+    }
+
+    let results_bytes = measure_results_bytes(&canonical_dir, &mut builder);
 
     Ok(SharePlan {
         name: manifest.name,
@@ -684,11 +691,13 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 /// Refuses without writing a file at `out` when [`SharePlan::blocker`] is `Some` or
 /// [`SharePlan::to_bring_in`] is non-empty (`a_blocked_or_unbrought_protocol_writes_nothing`).
 /// The archive is built from an allow-list (`arcform.yaml`, manifest-named SQL files, `models/`,
-/// `panels/`, `report.md`, `packages/*/datapackage.json`, `.sources.json`, `model.ossie.yaml`,
-/// the provenance log, travelling sources, and `.results/`, excluding dotenv files and the
-/// working database; `an_archive_holds_only_what_the_allow_list_names`), wrapped in one
-/// top-level folder named after the Protocol, holding regular files only (no link entries), and
-/// verified with `protocol_archive::check_archive` before being moved to `out`.
+/// `charts/`, `dashboards/`, `panels/`, the configured report file from `report:` or `report.md`,
+/// `packages/*/datapackage.json`, `.sources.json`, `model.ossie.yaml`, the provenance log,
+/// travelling sources, and `.results/` including report-referenced Parquet snapshots and
+/// `run-summary.json`, excluding dotenv files and the working database;
+/// `an_archive_holds_only_what_the_allow_list_names`), wrapped in one top-level folder named after
+/// the Protocol, holding regular files only (no link entries), and verified with
+/// `protocol_archive::check_archive` before being moved to `out`.
 ///
 /// # Errors
 ///
@@ -956,7 +965,7 @@ fn collect_archive_entries(
         .chain(&manifest.hooks.on_failure)
         .chain(&manifest.hooks.on_exit);
     for step in all_steps {
-        let Some(sql_rel) = step.sql.as_deref() else {
+        let Some(sql_rel) = step_sql_file(step) else {
             continue;
         };
         if matches!(classify_uri(sql_rel), SourceKind::Remote(_)) {
@@ -973,18 +982,23 @@ fn collect_archive_entries(
         add_inside_file(canonical_dir, rel, &candidate, excluded, entries)?;
     }
 
-    // 3. `models/` and `panels/`
-    for folder in [MODELS_DIR, PANELS_DIR] {
+    // 3. `models/`, `charts/`, `dashboards/`, and `panels/`
+    for folder in [MODELS_DIR, CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR] {
         let dir_path = canonical_dir.join(folder);
         if std::fs::symlink_metadata(&dir_path).is_ok() {
             add_inside_dir(canonical_dir, &dir_path, true, excluded, entries)?;
         }
     }
 
-    // 4. `report.md`, `.sources.json`, `model.ossie.yaml`, and the provenance log
+    // 4. Configured bound report file (`report:` in `arcform.yaml`, or `report.md` when present).
+    if let Some(report_rel) = arc::spec::report_path(canonical_dir).map_err(|e| e.to_string())? {
+        let report_path = canonical_dir.join(&report_rel);
+        add_inside_file(canonical_dir, &report_rel, &report_path, excluded, entries)?;
+    }
+
+    // 5. `.sources.json`, `model.ossie.yaml`, and the provenance log
     // (both the current filename and the legacy name arc still reads).
     for file in [
-        REPORT_FILE,
         SOURCES_FILE,
         MODEL_FILE,
         VERSIONS_FILENAME,
@@ -1255,46 +1269,42 @@ fn collect_package_manifests(
     Ok(())
 }
 
-/// Snapshot the panels' tables from the last run's database into a scratch folder and add them
-/// under `.results/` in `entries`. When no database exists on disk yet, carries forward wanted
-/// Parquet tables already sitting in `canonical_dir/.results/`. Returns the scratch directory so
-/// its files stay alive until the archive is written.
+/// Snapshot the tables read by panels, charts, dashboards, and the bound report from the last
+/// run's database into a scratch folder and add them under `.results/` in `entries`, along with
+/// `.results/run-summary.json` when a run exists. When no database exists on disk yet, carries
+/// forward wanted Parquet tables and `run-summary.json` already sitting in
+/// `canonical_dir/.results/`. Returns the scratch directory so its files stay alive until the
+/// archive is written.
 fn collect_results_entries(
     canonical_dir: &Path,
     entries: &mut ArchiveEntries,
 ) -> Result<Option<tempfile::TempDir>, String> {
-    let paths = panel_paths(canonical_dir);
-    if paths.is_empty() {
-        return Ok(None);
+    let (wanted, chart_errors) = wanted_results_tables(canonical_dir);
+    if let Some(err) = chart_errors.into_iter().next() {
+        return Err(err);
     }
-    let mut wanted = BTreeSet::new();
-    for path in &paths {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            wanted.extend(protocol_tables(&text));
-        }
-    }
-    if wanted.is_empty() {
-        return Ok(None);
-    }
+    let local_summary = arc::spec::run_summary(canonical_dir).ok();
+    let db = arc::spec::protocol_db_path(canonical_dir)
+        .ok()
+        .filter(|p| p.is_file());
 
-    if let Ok(db) = arc::spec::protocol_db_path(canonical_dir) {
-        if db.is_file() {
-            let scratch = tempfile::Builder::new()
-                .prefix("brightfield-share-results-")
-                .tempdir()
-                .map_err(|e| format!("could not make a scratch folder for results: {e}"))?;
+    let mut scratch: Option<tempfile::TempDir> = None;
+
+    if !wanted.is_empty() {
+        if let Some(db) = db.as_deref() {
+            let scratch_dir = ensure_results_scratch(&mut scratch)?;
             // Confine DuckDB to the database file and scratch folder so a view in an untrusted
             // shipped database cannot read local files or the network while archiving
             // (`write_archive_confines_database_views_from_reading_outside_files`).
-            let skipped = snapshot_tables(&db, &wanted, scratch.path(), true)
+            let skipped = snapshot_tables(db, &wanted, scratch_dir, true)
                 .map_err(|problem| problem.message())?;
             if let Some((table, reason)) = skipped.into_iter().next() {
                 return Err(format!(
                     "Could not write shipped results for {table}: {reason}"
                 ));
             }
-            let mut files: Vec<PathBuf> = std::fs::read_dir(scratch.path())
-                .map_err(|e| format!("{}: {e}", scratch.path().display()))?
+            let mut files: Vec<PathBuf> = std::fs::read_dir(scratch_dir)
+                .map_err(|e| format!("{}: {e}", scratch_dir.display()))?
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
@@ -1309,16 +1319,48 @@ fn collect_results_entries(
                     entries.insert(Path::new(RESULTS_DIR).join(name), file)?;
                 }
             }
-            return Ok(Some(scratch));
+        } else {
+            carry_forward_results_parquet(canonical_dir, &wanted, entries)?;
         }
     }
 
+    if let Some(summary) = local_summary {
+        let scratch_dir = ensure_results_scratch(&mut scratch)?;
+        let summary_path = scratch_dir.join(RUN_SUMMARY_FILE);
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| format!("could not serialise run summary: {e}"))?;
+        std::fs::write(&summary_path, json)
+            .map_err(|e| format!("could not write {}: {e}", summary_path.display()))?;
+        entries.insert(Path::new(RESULTS_DIR).join(RUN_SUMMARY_FILE), summary_path)?;
+    } else {
+        carry_forward_run_summary(canonical_dir, entries)?;
+    }
+
+    Ok(scratch)
+}
+
+fn ensure_results_scratch(slot: &mut Option<tempfile::TempDir>) -> Result<&Path, String> {
+    if slot.is_none() {
+        let dir = tempfile::Builder::new()
+            .prefix("brightfield-share-results-")
+            .tempdir()
+            .map_err(|e| format!("could not make a scratch folder for results: {e}"))?;
+        *slot = Some(dir);
+    }
+    Ok(slot.as_ref().expect("populated above").path())
+}
+
+fn carry_forward_results_parquet(
+    canonical_dir: &Path,
+    wanted: &BTreeSet<String>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
     let existing_results = canonical_dir.join(RESULTS_DIR);
     if std::fs::symlink_metadata(&existing_results).is_ok() {
         if let Ok(canon_results) = existing_results.canonicalize() {
             if canon_results.starts_with(canonical_dir) && canon_results.is_dir() {
                 let mut seen = HashSet::new();
-                for table in &wanted {
+                for table in wanted {
                     let name = parquet_name(&table.to_lowercase());
                     if !seen.insert(name.clone()) {
                         continue;
@@ -1337,8 +1379,158 @@ fn collect_results_entries(
             }
         }
     }
+    Ok(())
+}
 
-    Ok(None)
+fn carry_forward_run_summary(
+    canonical_dir: &Path,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    let existing_results = canonical_dir.join(RESULTS_DIR);
+    if std::fs::symlink_metadata(&existing_results).is_err() {
+        return Ok(());
+    }
+    let Ok(canon_results) = existing_results.canonicalize() else {
+        return Ok(());
+    };
+    if !canon_results.starts_with(canonical_dir) || !canon_results.is_dir() {
+        return Ok(());
+    }
+    let src = canon_results.join(RUN_SUMMARY_FILE);
+    if std::fs::symlink_metadata(&src).is_ok() {
+        add_inside_file(
+            canonical_dir,
+            &Path::new(RESULTS_DIR).join(RUN_SUMMARY_FILE),
+            &src,
+            &HashSet::new(),
+            entries,
+        )?;
+    }
+    Ok(())
+}
+
+fn step_sql_file(step: &arc::spec::Step) -> Option<&str> {
+    step.sql
+        .as_deref()
+        .or(step.check.as_deref())
+        .or(step.measure.as_deref())
+}
+
+fn wanted_results_tables(canonical_dir: &Path) -> (BTreeSet<String>, Vec<String>) {
+    let mut raw = BTreeSet::new();
+    let mut refused = Vec::new();
+    let charts_dir = canonical_dir.join(CHARTS_DIR);
+
+    for path in panel_paths(canonical_dir) {
+        if let Ok(canon) = path.canonicalize() {
+            if canon.starts_with(canonical_dir) && canon.is_file() {
+                if let Ok(text) = std::fs::read_to_string(&canon) {
+                    raw.extend(protocol_tables(&text));
+                }
+            }
+        }
+    }
+
+    for (folder, resolve_dashboard) in [(CHARTS_DIR, false), (DASHBOARDS_DIR, true)] {
+        let dir_path = canonical_dir.join(folder);
+        let Ok(canon_folder) = dir_path.canonicalize() else {
+            continue;
+        };
+        if !canon_folder.starts_with(canonical_dir) || !canon_folder.is_dir() {
+            continue;
+        }
+        let mut yaml_files = Vec::new();
+        collect_files_by_predicate(canonical_dir, &canon_folder, &mut yaml_files, |p| {
+            p.extension().is_some_and(|e| e == "yaml")
+        });
+        yaml_files.sort();
+        for file in yaml_files {
+            if let Ok(canon) = file.canonicalize() {
+                if canon.starts_with(canonical_dir) && canon.is_file() {
+                    if let Ok(text) = std::fs::read_to_string(&canon) {
+                        let source = if resolve_dashboard {
+                            let rel_display = file.strip_prefix(&canon_folder).map_or_else(
+                                |_| {
+                                    format!(
+                                        "{folder}/{}",
+                                        file.file_name().unwrap_or_default().to_string_lossy()
+                                    )
+                                },
+                                |rel| format!("{folder}/{}", display_forward_slash(rel)),
+                            );
+                            if let Err(err) =
+                                crate::protocol_panels::ensure_dashboard_charts_contained(
+                                    canonical_dir,
+                                    canonical_dir,
+                                    &text,
+                                    &rel_display,
+                                )
+                            {
+                                refused.push(err);
+                                continue;
+                            }
+                            crate::dashboard_file::resolve(&text, &charts_dir)
+                                .map_or(text, |r| r.text)
+                        } else {
+                            text
+                        };
+                        raw.extend(protocol_tables(&source));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(Some(rel)) = arc::spec::report_path(canonical_dir) {
+        let full = canonical_dir.join(&rel);
+        if let Ok(canon) = full.canonicalize() {
+            if canon.starts_with(canonical_dir) && canon.is_file() {
+                if let Ok(markdown) = std::fs::read_to_string(&canon) {
+                    if let Ok(parsed) = arc::spec::parse_report(&markdown) {
+                        let deps = arc::spec::report_dependencies(&parsed);
+                        raw.extend(deps.tables);
+                        for chart_rel in deps.charts {
+                            let Ok(rel_path) = validate_report_chart_rel(&chart_rel) else {
+                                continue;
+                            };
+                            let Ok(canon_chart) = canonical_dir.join(rel_path).canonicalize()
+                            else {
+                                continue;
+                            };
+                            if !canon_chart.starts_with(canonical_dir) || !canon_chart.is_file() {
+                                continue;
+                            }
+                            if let Ok(text) = std::fs::read_to_string(&canon_chart) {
+                                if let Err(err) =
+                                    crate::protocol_panels::ensure_dashboard_charts_contained(
+                                        canonical_dir,
+                                        canonical_dir,
+                                        &text,
+                                        &chart_rel,
+                                    )
+                                {
+                                    refused.push(err);
+                                    continue;
+                                }
+                                let source = crate::dashboard_file::resolve(&text, &charts_dir)
+                                    .map_or(text, |r| r.text);
+                                raw.extend(protocol_tables(&source));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen_lower = HashSet::new();
+    let mut wanted = BTreeSet::new();
+    for table in raw {
+        if seen_lower.insert(table.to_lowercase()) {
+            wanted.insert(table);
+        }
+    }
+    (wanted, refused)
 }
 
 /// Claim a free filename inside `data_dir` for `source`, adding `-2`, `-3`, and so on before the
@@ -1480,7 +1672,7 @@ fn plan_bring_in_edits(
     let mut sql_paths: Vec<PathBuf> = Vec::new();
     let mut seen_sql: HashSet<PathBuf> = HashSet::new();
     for step in &manifest.steps {
-        if let Some(sql_rel) = step.sql.as_deref() {
+        if let Some(sql_rel) = step_sql_file(step) {
             if let Some(sql_path) = resolve_sql_file(canonical_dir, sql_rel) {
                 if sql_path.starts_with(canonical_dir) && seen_sql.insert(sql_path.clone()) {
                     sql_paths.push(sql_path);
@@ -2542,23 +2734,29 @@ fn format_local_label(
     }
 }
 
-/// Compute the byte size of the panels' tables written as Parquet from the last run's database,
-/// matching what the archive writer puts under `.results/`. Returns `0` when the Protocol has no
-/// panels, has not run, or its database cannot currently be read (for example while a run holds
-/// the database lock), so source and credential checks still succeed.
-fn measure_results_bytes(canonical_dir: &Path) -> u64 {
-    let paths = panel_paths(canonical_dir);
-    if paths.is_empty() {
-        return 0;
+/// Compute the byte size of the tables and run summary written under `.results/`. Returns `0`
+/// when the Protocol has no results, has not run, or its database cannot currently be read (for
+/// example while a run holds the database lock), so source and credential checks still succeed.
+fn measure_results_bytes(canonical_dir: &Path, builder: &mut PlanBuilder) -> u64 {
+    let (wanted, chart_errors) = wanted_results_tables(canonical_dir);
+    for err in chart_errors {
+        builder.push_refused(err);
     }
-    let mut wanted = BTreeSet::new();
-    for path in &paths {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            wanted.extend(protocol_tables(&text));
+    let local_summary = arc::spec::run_summary(canonical_dir).ok();
+    let summary_bytes = if let Some(summary) = local_summary.as_ref() {
+        serde_json::to_string_pretty(summary).map_or(0, |s| s.len() as u64)
+    } else {
+        let summary_path = canonical_dir.join(RESULTS_DIR).join(RUN_SUMMARY_FILE);
+        match summary_path.canonicalize() {
+            Ok(canon) if canon.starts_with(canonical_dir) && canon.is_file() => {
+                std::fs::metadata(canon).map_or(0, |m| m.len())
+            }
+            _ => 0,
         }
-    }
+    };
+
     if wanted.is_empty() {
-        return 0;
+        return summary_bytes;
     }
 
     let db = arc::spec::protocol_db_path(canonical_dir).ok();
@@ -2567,15 +2765,15 @@ fn measure_results_bytes(canonical_dir: &Path) -> u64 {
             .prefix("brightfield-share-results-")
             .tempdir()
         else {
-            return 0;
+            return summary_bytes;
         };
         // Confine DuckDB to the database file and scratch folder so a view in an untrusted
         // shipped database cannot touch outside files or the network during planning
         // (`write_archive_confines_database_views_from_reading_outside_files`).
         if snapshot_tables(&db, &wanted, scratch.path(), true).is_ok() {
-            return sum_parquet_files(scratch.path());
+            return sum_parquet_files(scratch.path()).saturating_add(summary_bytes);
         }
-        return 0;
+        return summary_bytes;
     }
 
     // If the Protocol has not been run locally yet but carries shipped `.results/` Parquet files,
@@ -2594,10 +2792,10 @@ fn measure_results_bytes(canonical_dir: &Path) -> u64 {
                 }
             }
         }
-        return total;
+        return total.saturating_add(summary_bytes);
     }
 
-    0
+    summary_bytes
 }
 
 /// Sum the byte lengths of all `.parquet` files directly inside `dir`.

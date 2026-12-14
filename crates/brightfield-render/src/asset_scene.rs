@@ -6,7 +6,8 @@
 //! but the input is an [`AssetGraph`] + [`Layout`] instead of data batches.
 //! Node treatments per kind: SOURCE pill, FILE document
 //! silhouette, TABLE card, INTERNAL muted card, DATASET double-ring, family
-//! tile with an `xN` count, opaque chip with an issue badge. Steps render as
+//! tile with an `xN` count, opaque chip with an issue badge, report card with
+//! a left binding bar. Steps render as
 //! seam chevrons on their edges; a validation gate is a shield glyph on the
 //! guarded edge, never a node. Edges route orthogonally along the layout's
 //! dummy-node lanes.
@@ -718,6 +719,35 @@ fn draw_node(
                     &rule,
                 );
             }
+        }
+        AssetKind::Report => {
+            // Bound document silhouette: rounded card with the stronger border
+            // and a vertical spine rule along the left margin.
+            let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                palette.node_fill,
+                None,
+                &card,
+            );
+            scene.stroke(
+                &Stroke::new(1.2),
+                Affine::IDENTITY,
+                palette.table_border,
+                None,
+                &card,
+            );
+            let mut spine = BezPath::new();
+            spine.move_to((x + 4.0, y + 5.0));
+            spine.line_to((x + 4.0, y + h - 5.0));
+            scene.stroke(
+                &Stroke::new(2.0),
+                Affine::IDENTITY,
+                palette.accent,
+                None,
+                &spine,
+            );
         }
     }
     // A real node that carries an issue (its lineage is incomplete, or its
@@ -1731,5 +1761,81 @@ steps:
                 }
             }
         }
+    }
+
+    #[test]
+    fn report_node_draws_distinct_silhouette_and_issue_badge() {
+        let single = |kind: AssetKind, issue: Option<&str>| {
+            let id = "node.demo.item".to_string();
+            let mut nodes = BTreeMap::new();
+            nodes.insert(
+                id.clone(),
+                AssetNode {
+                    id,
+                    kind,
+                    label: "brief".to_string(),
+                    step: None,
+                    family_count: None,
+                    issue: issue.map(str::to_string),
+                },
+            );
+            AssetGraph {
+                protocol: "demo".to_string(),
+                nodes,
+                seams: BTreeMap::new(),
+                edges: Vec::new(),
+            }
+        };
+        let render = |kind: AssetKind, issue: Option<&str>, dark: bool| {
+            let g = single(kind, issue);
+            let l = compute_layout(&g, &LayoutConfig::default());
+            let mut scene = Scene::new();
+            render_asset_graph_with_status(&mut scene, &l, &g, &BTreeMap::new(), None, dark);
+            scene
+        };
+
+        let report_light = render(AssetKind::Report, None, false);
+        let report_dark = render(AssetKind::Report, None, true);
+        assert_eq!(
+            report_light.encoding().path_data,
+            report_dark.encoding().path_data,
+            "mode changes colour rather than card silhouette"
+        );
+        assert_ne!(
+            report_light.encoding().draw_data,
+            report_dark.encoding().draw_data,
+            "Report node resolves colours through AssetInk per mode"
+        );
+
+        for peer in [
+            AssetKind::File,
+            AssetKind::Table,
+            AssetKind::Chart,
+            AssetKind::Dashboard,
+        ] {
+            let peer_scene = render(peer, None, false);
+            assert_ne!(
+                (
+                    &report_light.encoding().path_data,
+                    &report_light.encoding().draw_data
+                ),
+                (
+                    &peer_scene.encoding().path_data,
+                    &peer_scene.encoding().draw_data
+                ),
+                "Report silhouette must differ visually from {peer:?}"
+            );
+        }
+
+        let badged = render(AssetKind::Report, Some("parse error"), false);
+        assert!(
+            badged.encoding().path_data.len() > report_light.encoding().path_data.len(),
+            "degraded Report node draws its amber issue badge"
+        );
+        assert!(
+            badged.encoding().resources.glyph_runs.len()
+                > report_light.encoding().resources.glyph_runs.len(),
+            "degraded Report node draws the '!' glyph inside the badge"
+        );
     }
 }

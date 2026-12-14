@@ -652,7 +652,9 @@ impl MeridianApp {
                 *table == draft.table
             }
             CanvasHolds::Graph => true,
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => false,
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Report { .. } | CanvasHolds::Chart => {
+                false
+            }
         };
         if keeps {
             return;
@@ -672,6 +674,11 @@ impl MeridianApp {
                         table: over,
                     },
                 );
+                ctx.request_repaint();
+            }
+            CanvasHolds::Report { node } => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                self.leave(ctx, Leaving::OpenReport { node });
                 ctx.request_repaint();
             }
             CanvasHolds::Chart => {

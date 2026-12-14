@@ -12,7 +12,7 @@ use crate::editor::EDITOR;
 use crate::overlays::{CloseAnswer, CloseQuestion};
 
 use super::{
-    display_name, draft_chart, LandedOpen, MeridianApp, Move, OpenRead, Overlay,
+    display_name, draft_chart, CanvasHolds, LandedOpen, MeridianApp, Move, OpenRead, Overlay,
     NO_PROTOCOL_TO_KEEP_BESIDE,
 };
 
@@ -64,6 +64,12 @@ pub enum Leaving {
         chart: AssetId,
         /// The table it is opened over.
         table: AssetId,
+    },
+    /// Opening a bound Markdown report preview over an edited draft, dropping
+    /// the draft once the close question is answered.
+    OpenReport {
+        /// The report node in the Protocol's graph.
+        node: AssetId,
     },
     /// Closing the place of a draft that holds edits, which drops the draft.
     CloseDraft,
@@ -217,7 +223,7 @@ impl MeridianApp {
                 }
                 // The canvas goes back to what the window holds, so the move is
                 // not asked for again on every frame while the window waits.
-                Leaving::Focus { node, .. } => {
+                Leaving::Focus { node, .. } | Leaving::OpenReport { node } => {
                     self.put_the_canvas_back(&node);
                     self.say_waiting_for_runs(ctx);
                 }
@@ -292,9 +298,10 @@ impl MeridianApp {
                 Leaving::Make(_) => crate::overlays::AskedBefore::Making,
                 Leaving::MoveAll { .. } => crate::overlays::AskedBefore::MovingToNewFolder,
                 Leaving::Reload => crate::overlays::AskedBefore::Reloading,
-                Leaving::Focus { .. } | Leaving::OpenChart { .. } | Leaving::CloseDraft => {
-                    crate::overlays::AskedBefore::MovingNode
-                }
+                Leaving::Focus { .. }
+                | Leaving::OpenChart { .. }
+                | Leaving::OpenReport { .. }
+                | Leaving::CloseDraft => crate::overlays::AskedBefore::MovingNode,
                 _ => crate::overlays::AskedBefore::Leaving,
             };
         }
@@ -394,6 +401,11 @@ impl MeridianApp {
             Leaving::OpenChart { chart, table } => {
                 self.drop_the_draft();
                 self.open_chart_now(ctx, &chart, &table);
+            }
+            Leaving::OpenReport { node } => {
+                self.drop_the_draft();
+                self.graph_reached_from = None;
+                self.canvas_holds = CanvasHolds::Report { node };
             }
             Leaving::CloseDraft => {
                 self.drop_the_draft();
@@ -715,7 +727,9 @@ impl MeridianApp {
                     Some(Leaving::MoveAll { from, to }) => {
                         self.move_all_protocols(ctx, &from, &to, true);
                     }
-                    Some(Leaving::Focus { node, .. }) => self.put_the_canvas_back(&node),
+                    Some(Leaving::Focus { node, .. }) | Some(Leaving::OpenReport { node }) => {
+                        self.put_the_canvas_back(&node)
+                    }
                     Some(Leaving::OpenChart { chart, .. }) => self.put_the_canvas_back(&chart),
                     _ => {}
                 }

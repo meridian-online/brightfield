@@ -340,6 +340,7 @@ impl MeridianApp {
         }
         let written = match written {
             Ok(path) => {
+                self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.notifications.dismiss(banner);
                 let name = self.protocol.doc.model.protocol.clone();
                 self.toasts
@@ -730,6 +731,7 @@ impl MeridianApp {
                     });
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
+                self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.hold_moved_node(false);
                 if let Some((step_name, produced)) = &newest {
                     let target = produced

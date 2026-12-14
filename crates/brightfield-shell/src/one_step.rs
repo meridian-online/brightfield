@@ -492,6 +492,7 @@ impl OneStepProtocol {
             &self.dir,
             Some(&self.name),
         ));
+        inputs.attach_report_node(&self.dir);
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());

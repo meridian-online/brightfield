@@ -45,7 +45,7 @@
 //!         [--shot-after N] [--force-sample N] [--flow vertical|horizontal]
 //!         [--help] [--version]`
 //!
-//! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH]`,
+//! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]`,
 //! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]` and
 //! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]`.
 
@@ -127,7 +127,7 @@ const HELP: &str = "\
 brightfield — the Meridian live chart and Protocol window.
 
 Usage: brightfield [FILE] [OPTIONS]
-       brightfield export-pdf <PROTOCOL> [--out PATH]
+       brightfield export-pdf <PROTOCOL> [--out PATH] [--allow-failed-guards]
        brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]
        brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]
 
@@ -171,9 +171,12 @@ Options:
 Exports (no window; <PROTOCOL> is a Protocol folder or its arcform.yaml, and
 <PANEL> is x, x.yaml or panels/x.yaml; each written path is printed, and the
 Protocol must have run):
-  export-pdf                      The Protocol's report.md as a PDF, with each
-                                  panel its Charts section lists drawn in its
-                                  place (default: <PROTOCOL>/report.pdf).
+  export-pdf                      The Protocol's bound report (report.md or
+                                  manifest report:) as a PDF, with inline
+                                  bindings, tables, charts, guard callouts, and
+                                  provenance (default: <PROTOCOL>/report.pdf;
+                                  --allow-failed-guards exports despite failed
+                                  premise checks).
   export-png                      One panel as a PNG (default:
                                   <PROTOCOL>/exports/<panel>.png, at --scale 2).
   export-data                     The rows a panel reads from the database, one

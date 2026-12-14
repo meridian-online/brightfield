@@ -1109,6 +1109,9 @@ impl ProtocolModel {
                 // A host the run reads from: an external input, and the
                 // Protocol has it before the first step runs.
                 AssetKind::Source => true,
+                // A bound report exists whenever its Markdown file parsed
+                // cleanly; a parse/read issue renders it hollow with a flag.
+                AssetKind::Report => node.is_some_and(|n| n.issue.is_none()),
                 // Everything else exists when nothing in this Protocol
                 // produces it — an input off disk — or when a run recorded it
                 // materialised, or left it in place by skipping its step as
@@ -1150,14 +1153,21 @@ impl ProtocolModel {
             if row.kind == AssetKind::File {
                 asset_row.shown = file_row_shown(&row.label);
             }
-            asset_row.output = match typed {
-                Some(typed_rows) => typed_rows.map(rows_output),
-                None => self
-                    .assets
-                    .get(&row.id)
-                    .and_then(|meta| meta.row_count)
-                    .map(rows_output),
-            };
+            if row.kind == AssetKind::Report {
+                asset_row.output = Some(kind_label(AssetKind::Report).to_string());
+                if let Some(issue) = node.and_then(|n| n.issue.as_ref()) {
+                    asset_row.marks.push(issue.clone());
+                }
+            } else {
+                asset_row.output = match typed {
+                    Some(typed_rows) => typed_rows.map(rows_output),
+                    None => self
+                        .assets
+                        .get(&row.id)
+                        .and_then(|meta| meta.row_count)
+                        .map(rows_output),
+                };
+            }
             if row.kind == AssetKind::Family {
                 asset_row.fold = Some(SpineFold {
                     family: row.id.clone(),

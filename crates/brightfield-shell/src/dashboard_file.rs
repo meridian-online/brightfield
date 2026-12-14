@@ -197,7 +197,7 @@ fn join_into(into: &mut Mapping, from: Value) {
 /// The mapping in `<charts_dir>/<name>.yaml`, when the name is a file name and
 /// the file reads as one.
 fn read_chart(name: &str, charts_dir: &Path) -> Option<Mapping> {
-    if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
         return None;
     }
     let text = std::fs::read_to_string(charts_dir.join(format!("{name}.yaml"))).ok()?;
@@ -412,5 +412,12 @@ mod tests {
     fn a_chart_key_outside_the_layout_is_not_a_name() {
         assert!(chart_names("plot:\n  - mark: dot\n    chart: x\n").is_empty());
         assert!(chart_names("not: [yaml").is_empty());
+    }
+
+    #[test]
+    fn a_dot_chart_name_is_refused() {
+        let dir = charts(&[(".", CHART_A)]);
+        let resolved = resolve("hconcat:\n  - chart: \".\"\n", dir.path()).expect("resolves");
+        assert_eq!(resolved.missing, ["."]);
     }
 }

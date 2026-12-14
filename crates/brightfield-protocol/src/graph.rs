@@ -80,6 +80,9 @@ pub enum AssetKind {
     /// its marks draw — a node because the spec is a thing the Protocol has
     /// in its own right, and a dashboard can be made of it.
     Chart,
+    /// A bound Markdown report rendered from the Protocol's tables, charts,
+    /// measures, and checks — a node because the report carries lineage of its own.
+    Report,
 }
 
 impl AssetKind {

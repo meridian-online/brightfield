@@ -410,8 +410,21 @@ fn check_contents(
     for dotenv in &manifest.dotenv {
         refuse("dotenv file", dotenv)?;
     }
-    for step in &manifest.steps {
-        if let Some(sql) = &step.sql {
+    if let Some(report) = &manifest.report {
+        refuse("report", report)?;
+    }
+    for step in manifest
+        .steps
+        .iter()
+        .chain(&manifest.hooks.on_init)
+        .chain(&manifest.hooks.on_success)
+        .chain(&manifest.hooks.on_failure)
+        .chain(&manifest.hooks.on_exit)
+    {
+        for sql in [&step.sql, &step.check, &step.measure]
+            .into_iter()
+            .flatten()
+        {
             refuse(&format!("step {}", step.name), sql)?;
         }
     }

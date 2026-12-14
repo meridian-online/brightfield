@@ -194,6 +194,10 @@ pub const SAVE_ROWS_CSV: &str = "save-rows-csv";
 /// dispatch and the palette.
 pub const SHARE_PROTOCOL: &str = "share-protocol";
 
+/// The `export-report-pdf` verb's longname, spelled once for the window's
+/// dispatch, ribbon, Report header bar and palette.
+pub const EXPORT_REPORT_PDF: &str = "export-report-pdf";
+
 // ---------------------------------------------------------------------------
 // MeridianApp
 // ---------------------------------------------------------------------------
@@ -701,6 +705,17 @@ pub struct MeridianApp {
     /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
     /// clones once an answer has landed.
     step_values_mirrored: Option<(PathBuf, String, u64)>,
+    /// Read-only Report preview canvas state (rendered page textures, status, zoom).
+    report_view: crate::report_view::ReportViewState,
+    /// Single-slot background worker rendering Report preview pages with chart PNG caching.
+    report_worker: crate::report_view::ReportPreviewWorker,
+    /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
+    report_view_revision: u64,
+    /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
+    /// window revision, and cheap file-stat stamps so steady frames parse no YAML or JSON.
+    report_export_cache: std::sync::Mutex<Option<CachedReportExport>>,
+    /// Single-slot background worker preparing bound reports and compiling PDFs off the UI thread.
+    report_export: ReportExportWorker,
     /// How the Inspector rail stood before the key that asked the field at the
     /// grid's foot moved it to the operation panel, so Esc from the field puts
     /// it back. `None` when no key moved it, or the asking it moved the rail
@@ -1100,6 +1115,9 @@ pub struct MeridianApp {
     /// A Protocol archive the Share dialog asked to save, waiting for the save
     /// dialog after the frame on the same terms as [`Self::picture_to_save`].
     archive_to_save: Option<ArchiveToSave>,
+    /// A bound report PDF export waiting for the save dialog after the frame on
+    /// the same terms as [`Self::picture_to_save`].
+    report_pdf_to_save: Option<ReportPdfToSave>,
     /// Where the Share dialog's controls landed on the last frame it was open:
     /// a test hook, cleared when the dialog closes.
     share_dialog_drawn: Option<crate::share_dialog::ShareDialogDrawn>,
@@ -1250,6 +1268,7 @@ impl Drop for MeridianApp {
         if let Some(tiles) = &mut self.tiles {
             tiles.cancel_reload();
         }
+        self.report_export.cancel_all();
     }
 }
 
@@ -1600,6 +1619,11 @@ impl MeridianApp {
             step_values_revision: 0,
             step_values_manifest_mark: None,
             step_values_mirrored: None,
+            report_view: crate::report_view::ReportViewState::default(),
+            report_worker: crate::report_view::ReportPreviewWorker::default(),
+            report_view_revision: 0,
+            report_export_cache: std::sync::Mutex::new(None),
+            report_export: ReportExportWorker::default(),
             rail_before_ask: None,
             history: None,
             remote_files: None,
@@ -1816,6 +1840,7 @@ impl MeridianApp {
             picture_to_save: None,
             rows_to_save: None,
             archive_to_save: None,
+            report_pdf_to_save: None,
             share_dialog_drawn: None,
             palette_place: None,
             hovered_plot: None,
@@ -1978,6 +2003,11 @@ impl MeridianApp {
     /// itself. Opening a second file therefore comes back to the new table's
     /// dashboard from the graph exactly as it does from a grid.
     fn reconcile_canvas_holds(&mut self) {
+        if let CanvasHolds::Report { node } = &self.canvas_holds {
+            if self.protocol.doc.model.is_report_node(node) {
+                return;
+            }
+        }
         // A Protocol's panel tiles, or the panel opened from one, hold the
         // canvas: the graph lists in the rail and is nobody's canvas here.
         if self.tiles.is_some() {
@@ -2021,6 +2051,7 @@ impl MeridianApp {
                 model.held_chart() == Some(node)
                     || (model.is_chart_node(node) && previewing.pane_of(table).is_some())
             }
+            CanvasHolds::Report { node } => model.is_report_node(node),
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -2067,6 +2098,10 @@ impl MeridianApp {
     }
 
     fn documents_changed(&mut self) {
+        self.documents_changed_inner(true);
+    }
+
+    fn documents_changed_inner(&mut self, clear_report_cache: bool) {
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call
@@ -2105,6 +2140,14 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
         }
+        if clear_report_cache {
+            if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
+                self.overlay = None;
+            }
+            self.report_pdf_to_save = None;
+            self.report_export.cancel_all();
+        }
+        self.invalidate_report_export_cache();
         if let Some(typed) = &mut self.typed {
             typed.stop_all();
         }
@@ -2137,6 +2180,11 @@ impl MeridianApp {
         self.trust_folder_menu_anchor = None;
         self.pending_foot_ask = None;
         self.node_preview.document_changed();
+        self.report_view.reset(&self.report_worker);
+        if clear_report_cache {
+            self.report_worker.clear_cache();
+        }
+        self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
@@ -2549,7 +2597,7 @@ impl MeridianApp {
     fn documents_changed_within(&mut self) {
         let opening = self.opening.take();
         let landed = self.landed.take();
-        self.documents_changed();
+        self.documents_changed_inner(false);
         self.opening = opening;
         self.landed = landed;
     }
@@ -2946,8 +2994,57 @@ impl MeridianApp {
             }));
         }
         controls.extend(doc.controls.iter().cloned());
+        controls.extend(self.report_view.controls().iter().cloned());
         controls.extend(self.rail.controls.iter().cloned());
         controls
+    }
+
+    /// Number of rendered preview pages currently held for the active Report canvas.
+    #[must_use]
+    pub fn report_page_count(&self) -> usize {
+        self.report_view.page_count()
+    }
+
+    /// Pixel dimensions `[width, height]` of each rendered Report preview page texture.
+    #[must_use]
+    pub fn report_page_sizes(&self) -> Vec<[usize; 2]> {
+        self.report_view.page_sizes()
+    }
+
+    /// Whether the Report preview worker is currently rendering pages in the background.
+    #[must_use]
+    pub const fn report_preview_loading(&self) -> bool {
+        self.report_view.loading()
+    }
+
+    /// Whether a background bound-report PDF export or compile job is currently in flight.
+    #[must_use]
+    pub fn report_export_in_progress(&self) -> bool {
+        self.report_export.in_progress()
+    }
+
+    /// Generation counter incremented each time a Report preview render lands.
+    #[must_use]
+    pub const fn report_preview_generation(&self) -> u64 {
+        self.report_view.generation()
+    }
+
+    /// Deterministic hash over the currently held Report preview page RGBA bytes.
+    #[must_use]
+    pub fn report_page_pixel_hash(&self) -> u64 {
+        self.report_view.pixel_hash()
+    }
+
+    /// Display title resolved by the last landed Report preview, if ready.
+    #[must_use]
+    pub fn report_preview_title(&self) -> Option<String> {
+        self.report_view.title().map(str::to_string)
+    }
+
+    /// Cumulative `(cache_hits, gpu_captures)` of the Report chart PNG cache.
+    #[must_use]
+    pub fn report_chart_cache_stats(&self) -> (usize, usize) {
+        self.report_worker.cache_stats()
     }
 
     /// What **this window** calls itself — the noun a Protocols row draws, and
@@ -3124,7 +3221,7 @@ pub use boot::{
     names_a_data_file, protocol_window_size, protocol_window_size_for, rows_layout_window_size,
     window_size_on_display, Boot, CanvasHolds, DisplayFit,
 };
-use canvas_panes::canvas_condition_frame;
+pub(crate) use canvas_panes::canvas_condition_frame;
 pub(crate) use canvas_panes::hero_pane_title;
 #[cfg(test)]
 pub(crate) use canvas_panes::map_pane_title;
@@ -3139,7 +3236,10 @@ pub use closing::{
 };
 use columns_pane::PREVIEW_REQUIRES_DATA_FILE;
 pub use columns_pane::{SIDE_LIST_FROM, SIDE_LIST_WIDTH};
-use export::{PictureToSave, RowsToSave};
+use export::{
+    CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
+    ReportExportWorker, ReportPdfToSave, RowsToSave,
+};
 use front_door::{door_empty_navigator, door_row_dir, DOOR_COLUMN_WIDTH};
 pub use front_door::{
     DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, NAVIGATOR_DOOR_BODY,
@@ -3262,6 +3362,10 @@ mod tests {
                 Need::Selected(Selected::Protocol),
             ),
             (SHARE_PROTOCOL, Need::Selected(Selected::Protocol)),
+            (
+                EXPORT_REPORT_PDF,
+                Need::Condition(Condition::ReportToExport),
+            ),
             (crate::share_menu::SHARE, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),

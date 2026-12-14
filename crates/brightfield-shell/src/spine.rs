@@ -322,6 +322,8 @@ pub enum Place {
         /// The node whose table the draft reads.
         table: AssetId,
     },
+    /// A bound Markdown report preview.
+    Report(AssetId),
 }
 
 impl Place {
@@ -344,6 +346,7 @@ impl Place {
             CanvasHolds::Draft { table } => Some(Self::Draft {
                 table: table.clone(),
             }),
+            CanvasHolds::Report { node } => Some(Self::Report(node.clone())),
             CanvasHolds::Chart => None,
         }
     }
@@ -364,6 +367,7 @@ impl Place {
             Self::Draft { table } => CanvasHolds::Draft {
                 table: table.clone(),
             },
+            Self::Report(node) => CanvasHolds::Report { node: node.clone() },
         }
     }
 
@@ -373,7 +377,10 @@ impl Place {
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
             Self::Graph => None,
-            Self::Grid(node) | Self::Chart { node, .. } | Self::Draft { table: node } => Some(node),
+            Self::Grid(node)
+            | Self::Chart { node, .. }
+            | Self::Draft { table: node }
+            | Self::Report(node) => Some(node),
         }
     }
 
@@ -384,6 +391,7 @@ impl Place {
             Self::Graph => "Graph",
             Self::Grid(_) => "Grid",
             Self::Chart { .. } | Self::Draft { .. } => "Chart",
+            Self::Report(_) => "Report",
         }
     }
 }
@@ -777,6 +785,7 @@ mod tests {
                 node: "d".into(),
                 table: "t".into(),
             },
+            CanvasHolds::Report { node: "r".into() },
         ] {
             let place = Place::of(&holds).expect("a place");
             assert_eq!(place.holds(), holds);

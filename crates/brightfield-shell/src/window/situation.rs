@@ -159,7 +159,7 @@ impl MeridianApp {
         let a_chart = match &self.canvas_holds {
             CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => true,
             CanvasHolds::Draft { .. } => self.charts.draft.as_ref().is_some_and(|d| d.picked),
-            CanvasHolds::Graph | CanvasHolds::View { .. } => false,
+            CanvasHolds::Graph | CanvasHolds::View { .. } | CanvasHolds::Report { .. } => false,
         };
         hold(
             !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),
@@ -280,6 +280,17 @@ impl MeridianApp {
         when(node_run, Condition::NodeRun);
         when(fits_sheet, Condition::RowsFitASheet);
         let mut instead = Vec::new();
+        match self.report_export_readiness() {
+            crate::window::ReportExportReadiness::Ready { .. } => {
+                when(true, Condition::ReportToExport);
+            }
+            crate::window::ReportExportReadiness::Unavailable(sentence) => {
+                instead.push((
+                    brightfield_keys::Need::Condition(Condition::ReportToExport),
+                    sentence,
+                ));
+            }
+        }
         if let (Some(node), Some(rows)) = (
             focused_table,
             table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),
