@@ -961,3 +961,44 @@ fn clicking_a_multi_table_dashboard_keeps_the_held_table_when_it_reads_it() {
         .is_some_and(|p| p.ends_with("dashboards/both.yaml")));
     assert_eq!(win.app.chart_doc().composed.plots.len(), 2);
 }
+
+#[test]
+fn clicking_a_saved_chart_row_without_a_source_selects_it_without_mismatching_canvas() {
+    use brightfield_protocol::chart_file::{ChartFile, ChartFileKind};
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("nosource-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n30,3\n").expect("the table");
+    let mut boot =
+        brightfield_shell::window::Boot::data_file(&dir.join("prices.csv").to_string_lossy())
+            .expect("the file opens");
+    boot.protocol.add_chart_files(&[ChartFile {
+        kind: ChartFileKind::Chart,
+        name: "a".to_string(),
+        reads: vec!["prices".to_string()],
+        names: Vec::new(),
+    }]);
+    // Without a source folder, the window cannot open saved chart files.
+    boot.protocol.source = None;
+    let mut win = scenes::Window::open(boot);
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart_a = format!("chart.{proto}.a");
+    let before_holds = win.app.canvas_holds().clone();
+    let before_held = win.app.protocol_model().held_chart().cloned();
+
+    assert!(
+        !win.app
+            .protocol_model()
+            .row_pages()
+            .iter()
+            .any(|(page, _)| page == &chart_a),
+        "unopenable saved chart must not be offered as a page row"
+    );
+
+    click_spine_asset(&mut win, "a");
+    assert_eq!(win.app.canvas_holds(), &before_holds);
+    assert_eq!(win.app.protocol_model().held_chart(), before_held.as_ref());
+    assert_eq!(win.app.protocol_model().selected(), Some(&chart_a));
+}

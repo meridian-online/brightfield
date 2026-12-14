@@ -124,12 +124,12 @@ impl ProtocolModel {
 
     /// **The charts and dashboards whose spine row puts a page on the canvas**,
     /// each with the table it reads: the chart the document holds over the
-    /// held table, then the collapsed graph's chart and dashboard nodes that
-    /// read a table or view (directly or through a chart they arrange), paired
-    /// with the held table when they read it and otherwise the first table
-    /// they read ([`Self::tables_read_by`]). Empty while the Protocol holds no
-    /// table, where the graph holds the canvas and a click selects the node
-    /// instead.
+    /// held table, then, when the Protocol has a source folder whose saved
+    /// chart files can be opened, the collapsed graph's chart and dashboard
+    /// nodes that read a table or view (directly or through a chart they
+    /// arrange), paired with the held table when they read it and otherwise
+    /// the first table they read ([`Self::tables_read_by`]). Without a source
+    /// folder or held table, unheld chart rows select their node instead.
     #[must_use]
     pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
         let mut pages: Vec<(AssetId, AssetId)> = self
@@ -138,7 +138,7 @@ impl ProtocolModel {
             .zip(self.table.clone())
             .into_iter()
             .collect();
-        let Some(held_table) = self.table.as_ref() else {
+        let (Some(held_table), Some(_)) = (self.table.as_ref(), self.source.as_ref()) else {
             return pages;
         };
         for (id, node) in &self.graph_collapsed.nodes {

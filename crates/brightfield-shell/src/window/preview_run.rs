@@ -122,6 +122,13 @@ impl NodePreview {
             .map(|(_, pane)| pane)
     }
 
+    /// Whether a preview run has already finished for `node` while the canvas
+    /// stayed on it, meaning any close question for leaving the previous view
+    /// was already settled before the preview started.
+    pub(super) fn has_ran_for(&self, node: &AssetId) -> bool {
+        self.ran_for.as_ref() == Some(node)
+    }
+
     /// The sample that landed for `node`, taken to read its rows.
     pub(super) fn take_landed(&mut self, node: &AssetId) -> Option<(Landed, Vec<String>)> {
         match self.landed.take() {

@@ -245,6 +245,14 @@ impl MeridianApp {
             }
             self.focus_now(ctx, table, NodeActivity::Chart);
             if self.protocol.doc.model.table() != Some(table) {
+                if self.node_preview.pane_of(table).is_some() {
+                    self.graph_reached_from = None;
+                    self.canvas_holds = CanvasHolds::Dashboard {
+                        node: chart.clone(),
+                        table: table.clone(),
+                    };
+                    ctx.request_repaint();
+                }
                 return false;
             }
         }

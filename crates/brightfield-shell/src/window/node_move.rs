@@ -385,7 +385,11 @@ impl MeridianApp {
                 if self.unreached.as_ref() != Some(&node)
                     && self.move_refused.as_ref() != Some(&node)
                 {
-                    self.move_to_node(ctx, &node, NodeActivity::Grid);
+                    if self.node_preview.has_ran_for(&node) && !self.editor_unsaved() {
+                        self.focus_now(ctx, &node, NodeActivity::Grid);
+                    } else {
+                        self.move_to_node(ctx, &node, NodeActivity::Grid);
+                    }
                 }
             }
             Some(CanvasTarget::Chart { chart, table }) => {
@@ -393,14 +397,20 @@ impl MeridianApp {
                 if self.unreached.as_ref() != Some(&table)
                     && self.move_refused.as_ref() != Some(&chart)
                     && self.move_refused.as_ref() != Some(&table)
-                    && !self.open_chart_node(ctx, &chart, &table)
-                    && self.node_preview.pane_of(&table).is_none()
                 {
-                    // The chart did not open (unsaved work asked the close
-                    // question, a run is awaited, or its file failed): put the
-                    // canvas back on what the window holds rather than letting
-                    // reconciliation jump to another view or retrying every frame.
-                    self.restore_settled_canvas();
+                    let opened = if self.node_preview.has_ran_for(&table) && !self.editor_unsaved()
+                    {
+                        self.open_chart_now(ctx, &chart, &table)
+                    } else {
+                        self.open_chart_node(ctx, &chart, &table)
+                    };
+                    if !opened && self.node_preview.pane_of(&table).is_none() {
+                        // The chart did not open (unsaved work asked the close
+                        // question, a run is awaited, or its file failed): put the
+                        // canvas back on what the window holds rather than letting
+                        // reconciliation jump to another view or retrying every frame.
+                        self.restore_settled_canvas();
+                    }
                 }
             }
             None => {
