@@ -4,8 +4,8 @@
 //! reason on hover), valid share, median (top value for text), and range
 //! (distinct count for text). Clicking a line outside its live sparkline
 //! opens that column's full chart row directly beneath it. The `example`
-//! switch at the heading strip's trailing end puts one value from each column
-//! in place of its sparkline.
+//! switch sits directly above the sparkline column in the aligned heading
+//! strip and puts one value from each column in place of its sparkline.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +18,7 @@ use meridian_design::{control, radius, semantic, spacing, typography};
 
 use crate::column_header::{column_header_frame, GridDensity};
 use crate::column_rows::{
-    draw_chart_row_with, draw_heading_strip_recorded, draw_static_histogram_bars,
+    draw_chart_row_with, draw_static_histogram_bars, heading_hover, heading_label,
     row_height_for_width, row_slots, ChartRowContext, ChartRowDrawn, HeadingStripDrawn,
     HEADING_HEIGHT, SORT_FIELDS,
 };
@@ -37,7 +37,7 @@ const SPARK_HEIGHT: f32 = 22.0;
 pub const EXAMPLE_LABEL: &str = "example";
 
 /// The heading strip must be this wide before it gives room to the `example`
-/// switch, so the five sort fields keep their words.
+/// switch in the sparkline column header, keeping narrow strips uncluttered.
 const EXAMPLE_SWITCH_FROM: f32 = 260.0;
 
 fn examples_id() -> egui::Id {
@@ -162,25 +162,21 @@ pub struct LineSlots {
 pub fn line_slots(line_rect: egui::Rect) -> LineSlots {
     let inner = line_rect.shrink2(egui::vec2(spacing::SPACE_4, 0.0));
     let narrow = inner.width() < 420.0;
-    let gap = if narrow {
-        spacing::SPACE_1
-    } else {
-        spacing::SPACE_2
-    };
+    let gap = if narrow { 3.0_f32 } else { spacing::SPACE_2 };
     let avail = (inner.width() - 6.0 * gap).max(0.0);
 
-    let index_w = (if narrow { 22.0_f32 } else { 28.0_f32 }).min(avail * 0.08);
+    let index_w = (if narrow { 23.0_f32 } else { 28.0_f32 }).min(avail * 0.085);
     let glyph_w = (if narrow { 13.0_f32 } else { 15.0_f32 }).min(avail * 0.05);
-    let valid_w = (if narrow { 34.0_f32 } else { 44.0_f32 }).min(avail * 0.10);
+    let valid_w = (if narrow { 41.0_f32 } else { 48.0_f32 }).min(avail * 0.16);
     let spark_w = if narrow {
-        66.0
+        58.0
     } else {
         (avail * 0.19).clamp(80.0, 148.0)
     }
     .min((avail - index_w - glyph_w - valid_w).max(0.0));
 
     let remaining = (avail - index_w - glyph_w - valid_w - spark_w).max(0.0);
-    let name_w = (remaining * 0.36).max(36.0).min(remaining);
+    let name_w = (remaining * 0.35).max(36.0).min(remaining);
     let stat_rem = (remaining - name_w).max(0.0);
     let median_w = stat_rem * 0.40;
     let range_w = (stat_rem - median_w).max(0.0);
@@ -574,12 +570,15 @@ fn sense_line_edges(
     (hovered, clicked)
 }
 
-/// Split the heading strip at `rect` into the sort fields' room and the
-/// `example` switch's box at its trailing end, or give the fields all of it
-/// when the strip is too narrow to spare the switch room.
-fn split_example_switch(ui: &egui::Ui, rect: egui::Rect) -> (egui::Rect, Option<egui::Rect>) {
-    if rect.width() < EXAMPLE_SWITCH_FROM || rect.height() <= 0.0 {
-        return (rect, None);
+/// Compute the `example` switch rectangle centred inside `spark_slot` when the
+/// heading strip is wide enough to show it.
+fn example_switch_rect(
+    ui: &egui::Ui,
+    strip: egui::Rect,
+    spark_slot: egui::Rect,
+) -> Option<egui::Rect> {
+    if strip.width() < EXAMPLE_SWITCH_FROM || strip.height() <= 0.0 || spark_slot.width() <= 2.0 {
+        return None;
     }
     let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
     let label_w = ui
@@ -587,33 +586,26 @@ fn split_example_switch(ui: &egui::Ui, rect: egui::Rect) -> (egui::Rect, Option<
         .layout_no_wrap(EXAMPLE_LABEL.to_owned(), font, egui::Color32::PLACEHOLDER)
         .size()
         .x;
-    // The word, a pad each side inside its box, and the strip's own trailing
-    // inset, which the sort fields keep at their end too.
-    let box_w = label_w + 2.0 * spacing::SPACE_2;
-    let right = rect.right() - spacing::SPACE_2;
-    let switch = egui::Rect::from_min_max(
-        egui::pos2(right - box_w, rect.top() + 3.0),
-        egui::pos2(right, rect.bottom() - 3.0),
-    );
-    let fields = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(switch.left() - spacing::SPACE_1, rect.bottom()),
-    );
-    (fields, Some(switch))
+    let box_w = (label_w + 2.0 * spacing::SPACE_2).min(spark_slot.width());
+    let cx = spark_slot.center().x;
+    Some(egui::Rect::from_min_max(
+        egui::pos2(cx - box_w * 0.5, strip.top() + 3.0),
+        egui::pos2(cx + box_w * 0.5, strip.bottom() - 3.0),
+    ))
 }
 
 /// Paint the `example` switch in `switch`, filled while `on`, and return
-/// whether it was clicked.
+/// `(visible_hit_rect, clicked)`.
 fn draw_example_switch(
     ui: &mut egui::Ui,
     strip: egui::Rect,
     switch: egui::Rect,
     on: bool,
     mode: Mode,
-) -> bool {
-    let hit = switch.intersect(ui.clip_rect());
+) -> (Option<egui::Rect>, bool) {
+    let hit = switch.intersect(ui.clip_rect().intersect(strip));
     if hit.width() <= 0.0 || hit.height() <= 0.0 {
-        return false;
+        return (None, false);
     }
     let response = ui
         .interact(
@@ -631,17 +623,6 @@ fn draw_example_switch(
     }
     let sem = semantic(mode.is_dark());
     let painter = ui.painter().with_clip_rect(strip);
-    // The sort fields paint the strip's ground over their own room; the
-    // switch's end of the strip takes the same ground and rule.
-    let end = egui::Rect::from_min_max(
-        egui::pos2(switch.left() - spacing::SPACE_1, strip.top()),
-        strip.max,
-    );
-    painter.rect_filled(end, 0.0, chrome::colour(sem.rows.header_background));
-    painter.line_segment(
-        [end.left_bottom(), end.right_bottom()],
-        egui::Stroke::new(1.0, chrome::colour(sem.rows.row_border)),
-    );
     if on {
         painter.rect_filled(
             switch,
@@ -666,7 +647,135 @@ fn draw_example_switch(
     let galley = text_ink::fit(&painter, EXAMPLE_LABEL, font, switch.width(), ink);
     let pos = switch.center() - galley.size() * 0.5;
     painter.galley(pos, galley, ink);
-    response.clicked()
+    (Some(hit), response.clicked())
+}
+
+/// Draw the column list's sortable heading strip aligned to [`line_slots`],
+/// placing the `example` toggle switch directly over the sparkline column (or
+/// leaving that column as an empty spacer on narrow strips).
+fn draw_list_heading_strip(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    sort: GridSort,
+    examples: bool,
+    mode: Mode,
+) -> (
+    HeadingStripDrawn,
+    Option<SortField>,
+    Option<egui::Rect>,
+    bool,
+) {
+    let mut drawn = HeadingStripDrawn {
+        rect,
+        headings: Vec::new(),
+        sort,
+    };
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return (drawn, None, None, false);
+    }
+
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.header_background));
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.rows.row_border)),
+    );
+
+    let slots = line_slots(rect);
+    let index_slot = egui::Rect::from_min_max(
+        egui::pos2(slots.index.left(), rect.top()),
+        egui::pos2(slots.glyph.right(), rect.bottom()),
+    );
+    let heading_slots: [(SortField, egui::Rect, bool); 5] = [
+        (SortField::Index, index_slot, false),
+        (SortField::Name, slots.name, false),
+        (SortField::Valid, slots.valid, true),
+        (SortField::Median, slots.median, true),
+        (SortField::Range, slots.range, true),
+    ];
+
+    let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+    let arrow_gap = spacing::SPACE_1;
+    let arrow_w = painter
+        .layout_no_wrap(
+            "\u{2191}".to_owned(),
+            font.clone(),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+
+    let clip = ui.clip_rect().intersect(rect);
+    let mut clicked = None;
+    for (idx, (field, slot, right_align)) in heading_slots.into_iter().enumerate() {
+        debug_assert_eq!(field, SORT_FIELDS[idx]);
+        let hit = slot.intersect(clip);
+        if hit.width() <= 0.0 || hit.height() <= 0.0 {
+            continue;
+        }
+        let response = ui
+            .interact(
+                hit,
+                ui.id().with(("column-heading", idx, heading_label(field))),
+                egui::Sense::click(),
+            )
+            .on_hover_text(heading_hover(field));
+        if response.has_focus() {
+            meridian_egui::widgets::focus_ring_for(ui, &response);
+        }
+        if response.clicked() {
+            clicked = Some(field);
+        }
+
+        let is_active = sort.field == field;
+        let ink = if is_active {
+            chrome::colour(sem.text.primary)
+        } else if response.hovered() {
+            chrome::colour(sem.text.secondary)
+        } else {
+            chrome::colour(sem.text.muted)
+        };
+
+        let arrow_reserve = if is_active { arrow_w + arrow_gap } else { 0.0 };
+        let text_room = (slot.width() - arrow_reserve).max(0.0);
+        if text_room > 0.0 {
+            let galley =
+                text_ink::fit(&painter, heading_label(field), font.clone(), text_room, ink);
+            let label_w = galley.size().x;
+            let total_w = label_w + arrow_reserve;
+            let label_x = if right_align {
+                (slot.right() - total_w).max(slot.left())
+            } else {
+                slot.left()
+            };
+            let pos = egui::pos2(label_x, slot.center().y - galley.size().y / 2.0);
+            painter.galley(pos, galley, ink);
+
+            if is_active {
+                let arrow = if sort.descending {
+                    "\u{2193}"
+                } else {
+                    "\u{2191}"
+                };
+                let arrow_pos_x = label_x + label_w + arrow_gap;
+                if arrow_pos_x + arrow_w <= slot.right() + 0.5 {
+                    let agalley = painter.layout_no_wrap(arrow.to_owned(), font.clone(), ink);
+                    let apos = egui::pos2(arrow_pos_x, slot.center().y - agalley.size().y / 2.0);
+                    painter.galley(apos, agalley, ink);
+                }
+            }
+        }
+
+        drawn.headings.push((field, hit));
+    }
+
+    let (example_switch, toggled_examples) = example_switch_rect(ui, rect, slots.spark)
+        .map_or((None, false), |switch| {
+            draw_example_switch(ui, rect, switch, examples, mode)
+        });
+
+    (drawn, clicked, example_switch, toggled_examples)
 }
 
 /// Borrowed table profiles, tile metadata, and view settings shared by
@@ -718,14 +827,8 @@ pub(crate) fn draw_column_list_planned(
         mode,
     } = *view;
     let examples = plan.examples;
-    let (sort_rect, example_switch) = split_example_switch(ui, plan.heading_rect);
-    let (mut heading, clicked_sort) =
-        draw_heading_strip_recorded(ui, sort_rect, &SORT_FIELDS, sort, mode);
-    // The strip is the whole width the list draws in, the switch's end of it
-    // included.
-    heading.rect = plan.heading_rect;
-    let toggled_examples = example_switch
-        .is_some_and(|switch| draw_example_switch(ui, plan.heading_rect, switch, examples, mode));
+    let (heading, clicked_sort, example_switch, toggled_examples) =
+        draw_list_heading_strip(ui, plan.heading_rect, sort, examples, mode);
     if toggled_examples {
         set_showing_examples(ui.ctx(), !examples);
         ui.ctx().request_repaint();

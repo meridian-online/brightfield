@@ -1663,7 +1663,22 @@ fn draw_multi_mark_scene_with_appearance(
     let mut blank = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let before = scene.encoding().draw_tags.len();
-        render_entry(&mut scene, entry, scales);
+        // Compact sparklines draw bare marks with no axes or in-bar text
+        // labels, keeping ranked categorical mini-charts legible inside
+        // 22-point list cells.
+        let bare_cm;
+        let bare_entry;
+        let target = if !full && entry.channel_map.label().is_some() {
+            bare_cm = entry.channel_map.without_label();
+            bare_entry = ChartData {
+                channel_map: &bare_cm,
+                ..**entry
+            };
+            &bare_entry
+        } else {
+            entry
+        };
+        render_entry(&mut scene, target, scales);
         // A layer the plot's projection leaves undrawable is named by the
         // parser's `MarkCannotProject`, with the reason that is true; it is not
         // a layer that tried and drew nothing.
@@ -4589,5 +4604,97 @@ mod tests {
                 vec![(Channel::Fill, Unrestorable::SequentialAnchor)]
             );
         }
+    }
+
+    /// A categorical `barX` with `label: count` draws in-bar count glyphs in
+    /// full mode, and omits text glyphs when rendered as a compact sparkline so
+    /// bars stay legible without smeared labels.
+    #[test]
+    fn sparkline_appearance_suppresses_in_bar_labels_on_categorical_bars() {
+        use crate::channel::LabelForm;
+        use crate::mark::{BarAxis, BarRenderer};
+        use arrow::array::{Float64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("dst", DataType::Utf8, false),
+            Field::new("count", DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec!["E", "A", "U", "S", "O", "Z", "N"])),
+                Arc::new(Float64Array::from(vec![
+                    2500.0, 1800.0, 1400.0, 900.0, 600.0, 300.0, 198.0,
+                ])),
+            ],
+        )
+        .expect("categorical batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "count".to_string());
+        cm.insert(Channel::Y, "dst".to_string());
+        cm.set_label(LabelForm::Count);
+
+        let renderer = BarRenderer { axis: BarAxis::X };
+        let full_data = ChartData {
+            batch: &batch,
+            channel_map: &cm,
+            layout: ChartLayout::new(360.0, 220.0),
+            renderer: &renderer,
+            highlight: None,
+            view_extent: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let spark_data = ChartData {
+            layout: ChartLayout::with_margins(
+                96.0,
+                22.0,
+                crate::layout::Margins {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                },
+            ),
+            ..full_data
+        };
+
+        let titles = ResolvedTitles::default();
+        let domains = UnsampledDomains::default();
+        let pins = PinnedDomains::default();
+        let tick_formats = TickFormats::default();
+        let colour_override = ColourOverride::default();
+        let opts = PlotOptions {
+            draw_inline_legend: false,
+            titles: &titles,
+            domains: &domains,
+            pins: &pins,
+            tick_counts: TickCounts::default(),
+            tick_formats: &tick_formats,
+            grid: GridLines::default(),
+            axis_ends: AxisEnds::default(),
+            axis_reverse: AxisReverse::default(),
+            colour_override: &colour_override,
+            colour_reverse: false,
+            ink: ChartInk::LIGHT,
+        };
+        let full_plot = draw_plot_with_appearance(&[&full_data], &opts, PlotAppearance::Full);
+        assert!(
+            crate::mark::count_scene_glyphs(&full_plot.scene) > 0,
+            "full categorical bar chart must keep its count labels"
+        );
+
+        let spark_plot =
+            draw_plot_with_appearance(&[&spark_data], &opts, PlotAppearance::Sparkline);
+        assert!(
+            crate::mark::count_scene_paths(&spark_plot.scene) >= 7,
+            "sparkline must still draw every category bar"
+        );
+        assert_eq!(
+            crate::mark::count_scene_glyphs(&spark_plot.scene),
+            0,
+            "sparkline must draw zero text glyphs inside the compact bar box"
+        );
     }
 }

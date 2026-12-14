@@ -148,23 +148,24 @@ pub fn type_label(profile: &ColumnProfile) -> &str {
     }
 }
 
-/// How many of `profile`'s values fail its FineType type.
+/// How many of `profile`'s values fail its accepted FineType type.
 ///
 /// FineType checks a bounded sample of a labelled column's values against the
 /// type's own constraint ([`brightfield_engine::semantic::FinetypeBundle::CHECK_ROWS`]),
 /// so the count is that sample's failure rate carried over to the column's
-/// non-null values, and at least one when any checked value failed. A column whose values
-/// nothing checked (no FineType type, a type with no constraint, a label given
-/// rather than asked) has none: nothing says its values are wrong.
+/// non-null values, and at least one when any checked value failed. When a
+/// column carries no accepted FineType type (unlabelled, unchecked, a label
+/// given rather than asked, or [`SemanticType::Unusable`] where Brightfield
+/// rejected the classifier's guess and fell back to the storage type), this
+/// returns `0` (`the_valid_share_counts_values_that_fail_the_type_against_it`)
+/// so populated storage-typed values are not scored invalid against a discarded
+/// label.
 #[must_use]
 pub fn invalid_values(profile: &ColumnProfile) -> u64 {
     let (checked, failed) = match &profile.semantic {
         SemanticType::Labelled {
             check: ValueCheck::Checked { checked, failed },
             ..
-        }
-        | SemanticType::Unusable {
-            checked, failed, ..
         } => (*checked, *failed),
         _ => return 0,
     };
@@ -718,7 +719,9 @@ mod tests {
         assert_eq!(invalid_values(&p), 1);
         assert_eq!(valid_share_text(&p), "94.8%");
 
-        // A column whose values contradict its type is held to the same rate.
+        // A column whose guessed label was rejected as unusable falls back to
+        // its storage type, so its populated values are not scored invalid
+        // against the discarded guess.
         p.semantic = SemanticType::Unusable {
             label: "datetime.date.iso".to_owned(),
             confidence: 0.9,
@@ -726,8 +729,31 @@ mod tests {
             failed: 500,
             first_failure: None,
         };
-        assert_eq!(invalid_values(&p), 949);
-        assert_eq!(valid_share_text(&p), "0%");
+        assert_eq!(invalid_values(&p), 0);
+        assert_eq!(valid_share_text(&p), "94.9%");
+
+        let text_col = ColumnProfile {
+            name: "dst".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 353,
+            nulls: 0,
+            distinct: 8,
+            min: None,
+            max: None,
+            semantic: SemanticType::Unusable {
+                label: "geography.location.country_code".to_owned(),
+                confidence: 0.8,
+                checked: 353,
+                failed: 353,
+                first_failure: Some("not a country code".to_owned()),
+            },
+            moments: None,
+            temporal: None,
+            top: Some("U".to_owned()),
+            example: Some("U".to_owned()),
+        };
+        assert_eq!(invalid_values(&text_col), 0);
+        assert_eq!(valid_share_text(&text_col), "100%");
 
         // A label given rather than checked says nothing against the values.
         p.semantic = SemanticType::Labelled {
