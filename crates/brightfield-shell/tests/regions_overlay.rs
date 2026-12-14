@@ -13,10 +13,13 @@ use brightfield_engine::{ColumnProfile, SemanticType};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::ViewExtent;
 use brightfield_shell::app::ChartDoc;
+use brightfield_shell::data_file::OpenOptions;
 use brightfield_shell::design::Mode;
 use brightfield_shell::navigation::NavOutcome;
 use brightfield_shell::pipeline::LiveDashboard;
+use brightfield_shell::region_names::MIN_CATEGORY_LETTERS;
 use brightfield_shell::regions::{place_names, qualifying_layer, RegionsWorker};
+use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::{parse_spec, Format};
 
 fn start_dir() -> PathBuf {
@@ -515,5 +518,175 @@ fn a_zoom_moves_the_frame_of_a_plot_with_a_hexbin_layer() {
         "the y frame did not zoom: {:?} then {:?}",
         (y0, y1),
         (zy0, zy1)
+    );
+}
+
+/// Bundled Natural Earth 1:110m countries Parquet used for the point-map
+/// backdrop in global-coordinate regression tests.
+fn bundled_countries_parquet() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/boundaries/countries_110m.parquet")
+        .canonicalize()
+        .expect("bundled countries parquet exists")
+}
+
+/// Write a four-continent global point CSV (North America = United States,
+/// South America = Brazil, multi-country Africa with `dst = 'U'` across its
+/// rows, and multi-country Eurasia with `utc_offset` in `4..=10` above the
+/// other continents). When `include_places` is false, `city` and `country`
+/// are omitted so the test exercises the no-place-column geographic path too.
+fn write_global_airports_csv(name: &str, include_places: bool) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("regions_overlay_global")
+        .join(format!("{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp csv dir");
+    let path = dir.join(format!("{name}.csv"));
+
+    let mut csv = if include_places {
+        String::from("id,name,city,country,latitude,longitude,utc_offset,dst\n")
+    } else {
+        String::from("id,latitude,longitude,utc_offset,dst\n")
+    };
+    let mut id = 1_u32;
+    let mut push_cluster =
+        |lon0: f64, lat0: f64, countries: &[&str], utc_range: (f64, f64), dst: &str| {
+            for i in 0..80_u32 {
+                let dx = f64::from(i % 10) * 1.2;
+                let dy = f64::from(i / 10) * 1.2;
+                let lon = lon0 + dx;
+                let lat = lat0 + dy;
+                let frac = f64::from(i % 8) / 7.0;
+                let utc = utc_range.0 + (utc_range.1 - utc_range.0) * frac;
+                if include_places {
+                    let country = countries[(i as usize) % countries.len()];
+                    csv.push_str(&format!(
+                        "{id},Station {id},City {id},{country},{lat:.2},{lon:.2},{utc:.1},{dst}\n"
+                    ));
+                } else {
+                    csv.push_str(&format!("{id},{lat:.2},{lon:.2},{utc:.1},{dst}\n"));
+                }
+                id += 1;
+            }
+        };
+
+    // North America: 100% United States.
+    push_cluster(-104.0, 34.0, &["United States"], (-8.0, -5.0), "A");
+    // South America: 100% Brazil.
+    push_cluster(-56.0, -20.0, &["Brazil"], (-5.0, -3.0), "S");
+    // Africa: five countries (20% each -> none clears 50%), 100% dst = 'U'.
+    push_cluster(
+        14.0,
+        -10.0,
+        &["Nigeria", "Kenya", "Egypt", "Morocco", "Ghana"],
+        (0.0, 2.0),
+        "U",
+    );
+    // Eurasia: five countries (20% each -> none clears 50%), utc_offset strictly 4..10.
+    push_cluster(
+        68.0,
+        36.0,
+        &["France", "Germany", "India", "China", "Japan"],
+        (4.0, 10.0),
+        "E",
+    );
+
+    std::fs::write(&path, csv).expect("write global csv");
+    path
+}
+
+/// Boot an auto-generated point-map dashboard over `csv` inside an
+/// `egui_kittest::Harness` at 1440x900, settle the background region worker,
+/// and return `(region_count, placed_labels)`.
+fn settled_point_map_labels(csv: &std::path::Path) -> (usize, Vec<String>) {
+    let options = OpenOptions {
+        countries: Some(bundled_countries_parquet()),
+        ..OpenOptions::default()
+    };
+    let boot = Boot::data_file_with(csv.to_str().expect("utf-8 csv path"), &options)
+        .expect("open global csv");
+    let app = MeridianApp::headless(boot, Mode::Light);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(
+            |ui, app: &mut MeridianApp| {
+                app.draw(ui);
+            },
+            app,
+        );
+    harness.step();
+    harness.step();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while harness.state().chart_doc().regions_pending() {
+        assert!(Instant::now() < deadline, "the region run did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    harness.step();
+
+    let doc = harness.state().chart_doc();
+    let live = doc.live_dashboard().expect("a live document");
+    let plot = doc
+        .composed
+        .plots
+        .iter()
+        .find(|p| qualifying_layer(live.spec(), &p.path).is_some())
+        .expect("the auto-generated point map qualifies for regions");
+    let regions = live
+        .regions()
+        .drawn_on(plot)
+        .expect("regions landed on the point map");
+    let labels = place_names(plot, regions)
+        .into_iter()
+        .map(|placed| placed.text)
+        .collect();
+    (regions.regions.len(), labels)
+}
+
+#[test]
+fn a_global_point_map_names_readable_places_and_omits_opaque_codes_or_ranges() {
+    let csv = write_global_airports_csv("global_with_places", true);
+    let (region_count, labels) = settled_point_map_labels(&csv);
+
+    assert!(
+        region_count >= 4,
+        "expected four continental clusters on the global point map, found {region_count}"
+    );
+    assert!(
+        labels.iter().any(|l| l == "United States"),
+        "North America cluster should be named 'United States', got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l == "Brazil"),
+        "South America cluster should be named 'Brazil', got {labels:?}"
+    );
+    for label in &labels {
+        assert!(
+            matches!(label.as_str(), "United States" | "Brazil"),
+            "unexpected non-place or multi-country fallback label {label:?} in {labels:?}"
+        );
+        assert!(
+            label.chars().filter(|c| c.is_alphabetic()).count() >= MIN_CATEGORY_LETTERS,
+            "truncated or short opaque label {label:?} leaked onto the map"
+        );
+        assert!(
+            !label.contains("utc_offset"),
+            "raw numeric range label {label:?} leaked onto the map"
+        );
+    }
+}
+
+#[test]
+fn a_global_point_map_without_place_columns_never_renders_opaque_codes_or_numeric_ranges() {
+    let csv = write_global_airports_csv("global_without_places", false);
+    let (region_count, labels) = settled_point_map_labels(&csv);
+
+    assert!(
+        region_count >= 4,
+        "expected four continental clusters on the global point map, found {region_count}"
+    );
+    assert!(
+        labels.is_empty(),
+        "a global point map with only dst codes and utc_offset numbers must draw no labels, got {labels:?}"
     );
 }

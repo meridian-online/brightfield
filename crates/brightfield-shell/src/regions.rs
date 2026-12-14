@@ -64,7 +64,7 @@ use vello::Scene;
 
 use crate::pipeline::{Composed, PlotHandle};
 use crate::region_names::{
-    label_columns, name_regions_shown, LabelColumn, NamingRules, ShownColumn,
+    label_columns_for, name_regions_shown, LabelColumn, NamingRules, ShownColumn,
 };
 use crate::representation::Representation;
 
@@ -184,6 +184,22 @@ fn drawable_layer(spec: &Spec, plot_path: &str) -> Option<(usize, String, String
     })
 }
 
+/// Whether the plot at `plot_path` carries a `geo` layer (such as the bundled
+/// countries backdrop behind a point map).
+fn has_geo_backdrop(spec: &Spec, plot_path: &str) -> bool {
+    let marks = collect_marks(spec);
+    let Some(group) = collect_plot_groups(spec)
+        .into_iter()
+        .find(|g| g.plot_path == plot_path)
+    else {
+        return false;
+    };
+    group
+        .mark_indices
+        .into_iter()
+        .any(|i| marks.get(i).is_some_and(|m| m.kind == MarkKind::Geo))
+}
+
 fn regions_off(plot: &PlotNode) -> bool {
     plot.attributes
         .get(REGIONS_KEY)
@@ -280,6 +296,7 @@ struct JobKey {
     y: String,
     rows_sql: String,
     extent: GridExtent,
+    geo_backdrop: bool,
 }
 
 /// The key for `plot` as it is drawn now. Builds SQL text and runs nothing.
@@ -292,6 +309,7 @@ fn key_for(session: &Session, spec: &Spec, plot: &PlotHandle) -> Option<JobKey> 
         y,
         rows_sql: session.region_rows_sql(mark).ok()?,
         extent,
+        geo_backdrop: has_geo_backdrop(spec, &plot.path),
     })
 }
 
@@ -321,6 +339,9 @@ pub struct RegionJob {
     /// The thresholds a region's name must clear: the defaults, except where a
     /// test changes one to show the names follow the rule.
     pub naming: NamingRules,
+    /// Whether the plot carries a `geo` backdrop layer, such as the bundled
+    /// countries behind a point map.
+    pub geo_backdrop: bool,
     reader: RegionReader,
 }
 
@@ -352,6 +373,7 @@ impl RegionJob {
             titles: axis_titles(spec),
             bandwidth_scale: 1.0,
             naming: NamingRules::default(),
+            geo_backdrop: key.geo_backdrop,
             reader,
         })
     }
@@ -363,6 +385,7 @@ impl RegionJob {
             y: self.y.clone(),
             rows_sql: self.rows_sql.clone(),
             extent: self.extent.clone(),
+            geo_backdrop: self.geo_backdrop,
         }
     }
 
@@ -463,7 +486,10 @@ impl RegionJob {
             }
             None => profile_rows(read, &self.rows_sql)?,
         };
-        let columns = label_columns(&profiles, &self.x, &self.y);
+        let columns = label_columns_for(&profiles, &self.x, &self.y, self.geo_backdrop);
+        if columns.is_empty() {
+            return Some(vec![None; regions.len()]);
+        }
         let cells = cell_regions(regions);
         let Some(sql) = region_label_sql(
             &self.rows_sql,
