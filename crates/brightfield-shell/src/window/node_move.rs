@@ -73,11 +73,11 @@ pub(super) fn held_profiles<'a>(
 /// The folder the rows of a table of a Protocol Brightfield did not make are
 /// copied to while the window holds that table, removed with its copy when
 /// the window lets go of it.
-pub(super) struct RunTableCopy(std::path::PathBuf);
+pub struct RunTableCopy(std::path::PathBuf);
 
 impl RunTableCopy {
     /// A new, empty folder under the system's temporary folder.
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -88,6 +88,11 @@ impl RunTableCopy {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Self(dir))
+    }
+
+    /// The temporary directory holding the copied Parquet tables.
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.0
     }
 }
 
@@ -234,19 +239,15 @@ impl MeridianApp {
         }
         opened.protocol.dir.clone_from(&dir);
         opened.protocol.through_arc = true;
-        // The chart saved for this table, when the folder holds one. One that
-        // will not be read leaves the table on its generated dashboard, and a
-        // Save replaces it, keeping its text as a version.
-        let chart = opened.protocol.chart_file();
-        let unread = Boot::read_saved_chart_tried(&mut opened).err();
         // Laid out before the window takes it, so a Protocol arc now refuses,
         // or one that no longer makes this table, leaves the window as it is.
+        // Saved dashboards in a `through_arc` Protocol bind tables by name
+        // through `open_chart_file`, so `read_saved_chart_tried` is skipped here.
         let boot = Boot::of_opened_file(opened);
         if boot.protocol.table.as_ref() != Some(node) {
             return Err("the Protocol could not be laid out with this table held".to_string());
         }
         self.adopt_boot(boot);
-        self.finish_page_again_banners(unread, chart);
         self.run_table_copy = Some(copy);
         Ok(true)
     }
@@ -326,14 +327,24 @@ impl MeridianApp {
     pub(super) fn node_the_canvas_wants(&self) -> Option<CanvasTarget> {
         let model = &self.protocol.doc.model;
         if !self.can_move() {
-            // A Protocol Brightfield did not make holds no table until the
-            // grid of one is asked for.
+            // A Protocol Brightfield did not make holds no table until a grid
+            // or chart of one is asked for.
             return match &self.canvas_holds {
                 CanvasHolds::View {
                     node,
                     view: NodeView::Grid,
                 } if self.takes_run_tables() && model.is_viewable(node) => {
                     Some(CanvasTarget::Grid(node.clone()))
+                }
+                CanvasHolds::Dashboard { node, table }
+                    if self.takes_run_tables()
+                        && model.is_chart_node(node)
+                        && model.is_viewable(table) =>
+                {
+                    Some(CanvasTarget::Chart {
+                        chart: node.clone(),
+                        table: table.clone(),
+                    })
                 }
                 _ => None,
             };
@@ -380,7 +391,9 @@ impl MeridianApp {
             && model.source().is_none()
             && model.reading().is_some()
             && model.manifest_dir().is_some();
+        let takes_charts = self.takes_run_tables();
         self.protocol.doc.model.set_offers_views(offers);
+        self.protocol.doc.model.set_offers_charts(takes_charts);
         match self.node_the_canvas_wants() {
             Some(CanvasTarget::Grid(node)) => {
                 self.node_preview.left_for(Some(&node));
@@ -854,7 +867,7 @@ impl MeridianApp {
                     moved.opened_tiles,
                     None,
                 );
-                let page = model.dashboard().cloned();
+                let page = model.default_held_chart();
                 model.set_held_chart(page);
                 self.wire_chart_columns();
                 Ok(())
@@ -876,7 +889,11 @@ impl MeridianApp {
         opened.protocol.dir.clone_from(&source.dir);
         opened.protocol.through_arc = source.through_arc;
         let chart = opened.protocol.chart_file();
-        let unread = Boot::read_saved_chart_tried(&mut opened).err();
+        let unread = if source.through_arc {
+            None
+        } else {
+            Boot::read_saved_chart_tried(&mut opened).err()
+        };
         Ok(ReopenedPage {
             boot: Boot::of_opened_file(opened),
             unread,

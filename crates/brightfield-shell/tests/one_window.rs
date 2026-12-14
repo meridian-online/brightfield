@@ -154,6 +154,8 @@ fn both() -> Boot {
         composed: compose_spec(DASHBOARD).expect("compose the dashboard"),
         live: None,
         spec_path: Some(DASHBOARD.into()),
+        drawn_over: None,
+        run_table_copy: None,
         authored: None,
         stacked_tiles: None,
         fetched: None,

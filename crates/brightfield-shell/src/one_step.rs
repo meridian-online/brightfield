@@ -538,11 +538,12 @@ impl OneStepProtocol {
                 .steps;
             steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
         }
-        inputs.hold_table(format!(
-            "asset.{}.{}",
-            manifest.name,
-            self.name.to_lowercase()
-        ));
+        let table_id = format!("asset.{}.{}", manifest.name, self.name.to_lowercase());
+        if crate::protocol::has_chart_reading_in(&inputs.graph_collapsed, &table_id) {
+            inputs.hold_node(table_id);
+        } else {
+            inputs.hold_table(table_id);
+        }
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());

@@ -513,6 +513,7 @@ impl MeridianApp {
                 }
                 CanvasHolds::Dashboard { node, table } => {
                     self.can_move()
+                        || self.takes_run_tables()
                         || (self.protocol.doc.model.held_chart() == Some(node)
                             && self.protocol.doc.model.table() == Some(table))
                 }

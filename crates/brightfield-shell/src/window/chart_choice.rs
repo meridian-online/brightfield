@@ -44,6 +44,78 @@ pub(super) struct WhichChartSheet {
 /// chosen, or `None` for New chart.
 pub(super) type WhichChartAnswer = (AssetId, Option<AssetId>);
 
+/// The composed chart document built from a saved chart or dashboard YAML file
+/// under `charts/` or `dashboards/`, ready for [`MeridianApp::open_chart_file`]
+/// or [`super::Boot`] auto-open.
+pub(super) struct ComposedChartFile {
+    pub(super) composed: crate::pipeline::Composed,
+    pub(super) live: crate::pipeline::LiveDashboard,
+    pub(super) spec_path: std::path::PathBuf,
+    pub(super) drawn_over: crate::dashboard_file::DrawnOver,
+}
+
+/// Read, resolve, bind, and compose a saved chart or dashboard YAML at `file`
+/// over the held table (`held_label`, `rows`, `profiles`) and any other known
+/// Protocol tables (`other_rows`).
+pub(super) fn compose_chart_file(
+    dir: &std::path::Path,
+    file: std::path::PathBuf,
+    held_label: &str,
+    rows: &std::path::Path,
+    profiles: &[brightfield_engine::ColumnProfile],
+    known_tables: &[String],
+    fetch_others: impl FnOnce(&[String]) -> Result<Vec<(String, std::path::PathBuf)>, String>,
+) -> Result<ComposedChartFile, String> {
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
+    let charts_dir = dir.join(CHARTS_DIR);
+    let resolved = crate::dashboard_file::resolve(&text, &charts_dir)?;
+    let reads = crate::protocol_panels::protocol_tables(&resolved.text);
+    let (mine, mut others): (Vec<String>, Vec<String>) = reads
+        .into_iter()
+        .partition(|name| name.eq_ignore_ascii_case(held_label));
+    // A name a query reads that no table or view of the graph has is the
+    // query's own business, not a table to copy rows of.
+    others.retain(|name| {
+        known_tables
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+    });
+    let drawn = crate::dashboard_file::DrawnOver {
+        charts_dir,
+        rows: mine
+            .into_iter()
+            .map(|name| (name, rows.to_path_buf()))
+            .chain(fetch_others(&others)?)
+            .collect(),
+    };
+    let resolved = drawn.bind(&text)?;
+    let spec = resolved.text.clone();
+    let mut parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
+        .map_err(|e| format!("parse error: {e}"))?;
+    parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(dir))?;
+    live.set_names_charts(resolved.names_charts);
+    let dashboard = crate::dashboard::Dashboard::of(rows, profiles);
+    live.set_region_columns(
+        profiles
+            .iter()
+            .map(|profile| crate::regions::KnownColumn {
+                profile: profile.clone(),
+                representation: dashboard.representation(&profile.name),
+            })
+            .collect(),
+    );
+    let composed = live.present()?;
+    Ok(ComposedChartFile {
+        composed,
+        live,
+        spec_path: file,
+        drawn_over: drawn,
+    })
+}
+
 impl MeridianApp {
     /// Whether the rows of the node in focus can be read: it is the table
     /// the window holds, or the Protocol has a folder whose run holds them or
@@ -241,7 +313,7 @@ impl MeridianApp {
             return false;
         }
         if self.protocol.doc.model.table() != Some(table) {
-            if !self.can_move() {
+            if !self.can_move() && !self.takes_run_tables() {
                 return false;
             }
             self.focus_now(ctx, table, NodeActivity::Chart);
@@ -253,6 +325,19 @@ impl MeridianApp {
                         table: table.clone(),
                     };
                     ctx.request_repaint();
+                } else if self.unreached.as_ref() == Some(table) && self.rows_unread.is_none() {
+                    let table_label = self
+                        .protocol
+                        .doc
+                        .model
+                        .label_of(table)
+                        .unwrap_or(table)
+                        .to_string();
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        format!("No run has made {table_label} yet: run the Protocol first"),
+                    ));
+                    ctx.request_repaint();
                 }
                 return false;
             }
@@ -261,9 +346,13 @@ impl MeridianApp {
         if model.held_chart() != Some(chart) {
             let label = model.label_of(chart).unwrap_or(chart).to_string();
             let generated = brightfield_protocol::graph::generated_dashboard_id(table);
-            let page = model
-                .dashboard()
-                .filter(|id| !self.holds_a_moved_node() && **id == generated);
+            let through_arc = model.source().is_some_and(|s| s.through_arc);
+            let has_authored_file = self.chart_file_of(chart).is_some_and(|p| p.is_file());
+            let page = model.dashboard().filter(|id| {
+                !self.holds_a_moved_node()
+                    && **id == generated
+                    && !(through_arc && has_authored_file)
+            });
             let opened = if page == Some(chart) {
                 self.open_the_page_again()
                     .map(|()| self.wire_chart_columns())
@@ -366,7 +455,10 @@ impl MeridianApp {
             AssetKind::Dashboard => DASHBOARDS_DIR,
             _ => return None,
         };
-        let dir = &model.source()?.dir;
+        let dir = model
+            .source()
+            .map(|s| s.dir.as_path())
+            .or_else(|| model.manifest_dir())?;
         let label = model.label_of(chart)?;
         let file = dir.join(folder).join(format!("{label}.yaml"));
         Some(std::path::absolute(&file).unwrap_or(file))
@@ -386,59 +478,31 @@ impl MeridianApp {
         let dir = model
             .source()
             .map(|s| s.dir.clone())
+            .or_else(|| model.manifest_dir().map(std::path::Path::to_path_buf))
             .ok_or_else(|| "the Protocol has no folder".to_string())?;
         let held = model.label_of(table).unwrap_or(table).to_string();
-        let text = std::fs::read_to_string(&file)
-            .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
-        let charts_dir = dir.join(CHARTS_DIR);
-        let resolved = crate::dashboard_file::resolve(&text, &charts_dir)?;
         let (rows, profiles) = self
             .held_rows()
             .ok_or_else(|| format!("the rows of {held} are not held"))?;
-        let reads = crate::protocol_panels::protocol_tables(&resolved.text);
-        let (mine, mut others): (Vec<String>, Vec<String>) = reads
+        let known_tables: Vec<String> = model
+            .tables()
             .into_iter()
-            .partition(|name| name.eq_ignore_ascii_case(&held));
-        // A name a query reads that no table or view of the graph has is the
-        // query's own business, not a table to copy rows of.
-        let known = model.tables();
-        others.retain(|name| {
-            known
-                .iter()
-                .any(|(_, label, _)| label.eq_ignore_ascii_case(name))
-        });
-        let drawn = crate::dashboard_file::DrawnOver {
-            charts_dir,
-            rows: mine
-                .into_iter()
-                .map(|name| (name, rows.clone()))
-                .chain(self.rows_of_other_tables(&dir, &others)?)
-                .collect(),
-        };
-        let resolved = drawn.bind(&text)?;
-        let spec = resolved.text.clone();
-        let mut parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
-            .map_err(|e| format!("parse error: {e}"))?;
-        parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
-        let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(&dir))?;
-        live.set_names_charts(resolved.names_charts);
-        let dashboard = crate::dashboard::Dashboard::of(&rows, &profiles);
-        live.set_region_columns(
-            profiles
-                .iter()
-                .map(|profile| crate::regions::KnownColumn {
-                    profile: profile.clone(),
-                    representation: dashboard.representation(&profile.name),
-                })
-                .collect(),
-        );
-        let composed = live.present()?;
+            .map(|(_, label, _)| label)
+            .collect();
+        let built = compose_chart_file(
+            &dir,
+            file,
+            &held,
+            &rows,
+            &profiles,
+            &known_tables,
+            |others| self.rows_of_other_tables(&dir, others),
+        )?;
         self.park_moved_session();
-        self.open_chart(composed);
-        self.charts.doc.attach_live(live);
-        self.charts.doc.spec_path = Some(file);
-        self.charts.doc.drawn_over = Some(drawn);
+        self.open_chart(built.composed);
+        self.charts.doc.attach_live(built.live);
+        self.charts.doc.spec_path = Some(built.spec_path);
+        self.charts.doc.drawn_over = Some(built.drawn_over);
         self.charts.doc.wire_watch();
         // A saved chart draws in the chart pane with its table's rows beside
         // it, as a draft does; its plots are no tiles of the table's dashboard.
@@ -449,8 +513,9 @@ impl MeridianApp {
     }
 
     /// The rows of each of `tables` from the Protocol's last run, copied into
-    /// its `.grid/` folder: what a chart reads of the tables other than the
-    /// held one.
+    /// the temporary run-table folder (for a `through_arc` Protocol) or into
+    /// the Protocol's `.grid/` folder: what a chart reads of the tables other
+    /// than the held one.
     pub(super) fn rows_of_other_tables(
         &self,
         dir: &std::path::Path,
@@ -459,7 +524,10 @@ impl MeridianApp {
         if tables.is_empty() {
             return Ok(Vec::new());
         }
-        let into = dir.join(crate::model_inspector::GRID_DIR);
+        let into = match &self.run_table_copy {
+            Some(copy) => copy.path().to_path_buf(),
+            None => dir.join(crate::model_inspector::GRID_DIR),
+        };
         std::fs::create_dir_all(&into)
             .map_err(|e| format!("could not make {}: {e}", into.display()))?;
         // A copy an earlier read left would read as this run's.

@@ -51,6 +51,76 @@ pub fn readers_in(graph: &AssetGraph, step: &str) -> Vec<String> {
     readers.into_iter().cloned().collect()
 }
 
+/// The tables the chart or dashboard `chart` reads in `graph`: the tabular
+/// nodes an edge into it comes from, then those that feed the charts it
+/// arranges, without repeats. Empty for a node that is neither, or one no
+/// table feeds.
+#[must_use]
+pub(crate) fn tables_read_by_in<'g>(graph: &'g AssetGraph, chart: &AssetId) -> Vec<&'g AssetId> {
+    let is_chart = |id: &AssetId| {
+        graph
+            .nodes
+            .get(id)
+            .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+    };
+    if !is_chart(chart) {
+        return Vec::new();
+    }
+    fn tables_into<'g>(graph: &'g AssetGraph, target: &AssetId) -> Vec<&'g AssetId> {
+        graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.to == *target
+                    && graph
+                        .nodes
+                        .get(&edge.from)
+                        .is_some_and(|n| n.kind.is_tabular())
+            })
+            .map(|edge| &edge.from)
+            .collect()
+    }
+    let mut tables = tables_into(graph, chart);
+    let arranged: Vec<&AssetId> = graph
+        .edges
+        .iter()
+        .filter(|e| {
+            e.to == *chart
+                && graph
+                    .nodes
+                    .get(&e.from)
+                    .is_some_and(|n| n.kind == AssetKind::Chart)
+        })
+        .map(|e| &e.from)
+        .collect();
+    for feeder in arranged {
+        for table in tables_into(graph, feeder) {
+            if !tables.contains(&table) {
+                tables.push(table);
+            }
+        }
+    }
+    let mut seen = Vec::new();
+    tables.retain(|t| {
+        let fresh = !seen.contains(t);
+        seen.push(*t);
+        fresh
+    });
+    tables
+}
+
+/// Whether any chart or dashboard node in `graph` reads `table` directly.
+#[must_use]
+pub(crate) fn has_chart_reading_in(graph: &AssetGraph, table: &AssetId) -> bool {
+    graph.edges.iter().any(|edge| {
+        edge.from == *table
+            && graph
+                .nodes
+                .get(&edge.to)
+                .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+    })
+}
+
 impl ProtocolModel {
     /// **List the columns of the preview of `node` in the Outline in place of
     /// the held table's**, or the held table's again with `None`. The grid of
@@ -122,14 +192,39 @@ impl ProtocolModel {
         self.held_chart = chart;
     }
 
+    /// The chart node the chart document holds by default for [`Self::table`]:
+    /// [`Self::dashboard`] when the document holds no source (such as an
+    /// emitted run contract) or when that dashboard is the table's generated
+    /// page rather than an unread authored file in a `through_arc` Protocol.
+    #[must_use]
+    pub(crate) fn default_held_chart(&self) -> Option<AssetId> {
+        let dash = self.dashboard()?;
+        let table = self.table()?;
+        let Some(source) = self.source() else {
+            return Some(dash.clone());
+        };
+        let is_generated = *dash == brightfield_protocol::graph::generated_dashboard_id(table);
+        let has_authored_file = source.through_arc
+            && self.label_of(dash).is_some_and(|label| {
+                source
+                    .dir
+                    .join(brightfield_model::panel_capture::DASHBOARDS_DIR)
+                    .join(format!("{label}.yaml"))
+                    .is_file()
+            });
+        (is_generated && !has_authored_file).then(|| dash.clone())
+    }
+
     /// **The charts and dashboards whose spine row puts a page on the canvas**,
     /// each with the table it reads: the chart the document holds over the
     /// held table, then, when the Protocol has a source folder whose saved
-    /// chart files can be opened, the collapsed graph's chart and dashboard
-    /// nodes that read a table or view (directly or through a chart they
-    /// arrange), paired with the held table when they read it and otherwise
-    /// the first table they read ([`Self::tables_read_by`]). Without a source
-    /// folder or held table, unheld chart rows select their node instead.
+    /// chart files can be opened (or is a trusted hand-written Protocol whose
+    /// charts can open from its last run), the collapsed graph's chart and
+    /// dashboard nodes that read a table or view (directly or through a chart
+    /// they arrange), paired with the held table when they read it and
+    /// otherwise the first table they read ([`Self::tables_read_by`]). Without
+    /// a source folder or openable run tables, unheld chart rows select their
+    /// node instead.
     #[must_use]
     pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
         let mut pages: Vec<(AssetId, AssetId)> = self
@@ -138,9 +233,12 @@ impl ProtocolModel {
             .zip(self.table.clone())
             .into_iter()
             .collect();
-        let (Some(held_table), Some(_)) = (self.table.as_ref(), self.source.as_ref()) else {
+        let can_open_files = (self.table.is_some() && self.source.is_some())
+            || (self.offers_charts && self.manifest_dir.is_some());
+        if !can_open_files {
             return pages;
-        };
+        }
+        let held_table = self.table.as_ref();
         for (id, node) in &self.graph_collapsed.nodes {
             if !matches!(node.kind, AssetKind::Chart | AssetKind::Dashboard)
                 || pages.iter().any(|(page, _)| page == id)
@@ -148,11 +246,9 @@ impl ProtocolModel {
                 continue;
             }
             let tables = self.tables_read_by(id);
-            let table = if tables.contains(&held_table) {
-                Some(held_table)
-            } else {
-                tables.into_iter().next()
-            };
+            let table = held_table
+                .filter(|t| tables.contains(t))
+                .or_else(|| tables.into_iter().next());
             if let Some(table) = table {
                 pages.push((id.clone(), table.clone()));
             }
@@ -260,57 +356,7 @@ impl ProtocolModel {
     /// neither, or one no table feeds.
     #[must_use]
     pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
-        let graph = &self.graph_collapsed;
-        let is_chart = |id: &AssetId| {
-            graph
-                .nodes
-                .get(id)
-                .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
-        };
-        if !is_chart(chart) {
-            return Vec::new();
-        }
-        fn tables_into<'g>(graph: &'g AssetGraph, target: &AssetId) -> Vec<&'g AssetId> {
-            graph
-                .edges
-                .iter()
-                .filter(|edge| {
-                    edge.to == *target
-                        && graph
-                            .nodes
-                            .get(&edge.from)
-                            .is_some_and(|n| n.kind.is_tabular())
-                })
-                .map(|edge| &edge.from)
-                .collect()
-        }
-        let mut tables = tables_into(graph, chart);
-        let arranged: Vec<&AssetId> = graph
-            .edges
-            .iter()
-            .filter(|e| {
-                e.to == *chart
-                    && graph
-                        .nodes
-                        .get(&e.from)
-                        .is_some_and(|n| n.kind == AssetKind::Chart)
-            })
-            .map(|e| &e.from)
-            .collect();
-        for feeder in arranged {
-            for table in tables_into(graph, feeder) {
-                if !tables.contains(&table) {
-                    tables.push(table);
-                }
-            }
-        }
-        let mut seen = Vec::new();
-        tables.retain(|t| {
-            let fresh = !seen.contains(t);
-            seen.push(*t);
-            fresh
-        });
-        tables
+        tables_read_by_in(&self.graph_collapsed, chart)
     }
 
     /// The first of [`Self::tables_read_by`]: the table the chart `chart`
@@ -341,6 +387,13 @@ impl ProtocolModel {
     /// window says so each frame, since it knows what stands over the Protocol.
     pub fn set_offers_views(&mut self, offers: bool) {
         self.offers_views = offers;
+    }
+
+    /// Say whether saved chart and dashboard rows in the spine can open from
+    /// this Protocol's last run before any table is held: true for a trusted
+    /// hand-written Protocol with a manifest folder on disk.
+    pub fn set_offers_charts(&mut self, offers: bool) {
+        self.offers_charts = offers;
     }
 
     /// Every step name present in the Protocol's full graph.
