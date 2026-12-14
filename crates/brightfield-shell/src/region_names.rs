@@ -152,9 +152,10 @@ pub fn label_columns(columns: &[ColumnProfile], x: &str, y: &str) -> Vec<LabelCo
 /// axes are a geographic coordinate pair), naming avoids falling back to unrelated columns or raw
 /// numeric ranges:
 ///
-/// - if the table carries eligible geographic place-name columns (such as `country`, `city`
-///   or `place`), those columns are tried while non-place attributes such as `dst`, `utc_offset`
-///   and `magnitude_scale` are excluded (`geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges`);
+/// - if the table carries eligible varying geographic place-name columns (such as `country`,
+///   `city` or `place` with at least two distinct values), those columns are tried while
+///   non-place attributes such as `dst`, `utc_offset` and `magnitude_scale` are excluded
+///   (`geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges`);
 /// - otherwise, [`LabelRole::Number`] columns are skipped so raw numeric ranges are omitted on
 ///   geographic point maps (`geographic_point_maps_prefer_place_columns_and_skip_numeric_ranges`).
 #[must_use]
@@ -189,7 +190,9 @@ pub fn label_columns_for(
     let place_columns: Vec<LabelColumn> = candidates
         .iter()
         .filter(|(profile, col)| {
-            matches!(col.role, LabelRole::Text | LabelRole::Category) && is_place_column(profile)
+            matches!(col.role, LabelRole::Text | LabelRole::Category)
+                && profile.distinct >= 2
+                && is_place_column(profile)
         })
         .map(|(_, col)| col.clone())
         .collect();
@@ -1133,6 +1136,23 @@ mod tests {
             [
                 column("dst", LabelRole::Category),
                 column("ocean_proximity", LabelRole::Category),
+            ]
+        );
+
+        // A constant place column (distinct = 1) cannot distinguish regions, so it falls
+        // through to the no-place geographic path (keeping readable categories, skipping numbers).
+        let constant_country = [
+            profile("longitude", "DOUBLE", rows, 7_600),
+            profile("latitude", "DOUBLE", rows, 7_600),
+            profile("country", "VARCHAR", rows, 1),
+            profile("species", "VARCHAR", rows, 4),
+            profile("utc_offset", "DOUBLE", rows, 41),
+        ];
+        assert_eq!(
+            label_columns_for(&constant_country, "longitude", "latitude", true),
+            [
+                column("country", LabelRole::Category),
+                column("species", LabelRole::Category),
             ]
         );
 

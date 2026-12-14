@@ -296,6 +296,7 @@ struct JobKey {
     y: String,
     rows_sql: String,
     extent: GridExtent,
+    geo_backdrop: bool,
 }
 
 /// The key for `plot` as it is drawn now. Builds SQL text and runs nothing.
@@ -308,6 +309,7 @@ fn key_for(session: &Session, spec: &Spec, plot: &PlotHandle) -> Option<JobKey> 
         y,
         rows_sql: session.region_rows_sql(mark).ok()?,
         extent,
+        geo_backdrop: has_geo_backdrop(spec, &plot.path),
     })
 }
 
@@ -371,7 +373,7 @@ impl RegionJob {
             titles: axis_titles(spec),
             bandwidth_scale: 1.0,
             naming: NamingRules::default(),
-            geo_backdrop: has_geo_backdrop(spec, &plot.path),
+            geo_backdrop: key.geo_backdrop,
             reader,
         })
     }
@@ -383,6 +385,7 @@ impl RegionJob {
             y: self.y.clone(),
             rows_sql: self.rows_sql.clone(),
             extent: self.extent.clone(),
+            geo_backdrop: self.geo_backdrop,
         }
     }
 
