@@ -379,18 +379,14 @@ pub struct MeridianApp {
     /// Host OS appearance sampled at launch before a window existed, used while
     /// `appearance == System` until the window event loop reports `ctx.system_theme()`.
     initial_system_mode: Option<Mode>,
-    /// Last host OS appearance observed from `ctx.system_theme()` while
-    /// `appearance == System`.
+    /// Last host OS appearance observed while `appearance == System`.
     observed_system_mode: Option<Mode>,
     /// Optional reader that queries the OS's live appearance directly without
-    /// waiting on `winit` `ThemeChanged` events (used when returning to
-    /// `Appearance::System` after a `Light`/`Dark` override, in case the OS
-    /// theme changed while the window had a custom appearance).
+    /// relying on `winit` `ThemeChanged` events (used on macOS while
+    /// `appearance == System`, where `winit` omits `ThemeChanged` while a
+    /// custom window appearance is set or when clearing it leaves the
+    /// effective theme unchanged).
     system_mode_reader: Option<Box<dyn Fn() -> Option<Mode>>>,
-    /// Value `ctx.system_theme()` held when returning from `Light`/`Dark` to
-    /// `System` with a fresh `system_mode_reader` reading. Ignored until
-    /// `ctx.system_theme()` changes from this stale value.
-    stale_ctx_system_theme: Option<Option<egui::Theme>>,
     /// Last resolved mode applied to the egui context's styles.
     applied_mode: Option<Mode>,
     /// Last native window theme sent via `ViewportCommand::SetTheme`.
@@ -1589,7 +1585,6 @@ impl MeridianApp {
             initial_system_mode: None,
             observed_system_mode: None,
             system_mode_reader: None,
-            stale_ctx_system_theme: None,
             applied_mode: None,
             sent_viewport_theme: None,
             persist_appearance: false,
@@ -2338,10 +2333,9 @@ impl MeridianApp {
     }
 
     /// Supply a direct OS appearance reader (such as
-    /// [`crate::appearance::system_mode`]) queried when returning from an
-    /// explicit `Light`/`Dark` override to `Appearance::System`, where `winit`
-    /// may not emit `ThemeChanged` if the OS appearance already matches the
-    /// cleared override.
+    /// [`crate::appearance::system_mode`]) queried while `appearance == System`,
+    /// so macOS appearance transitions are picked up even when `winit` omitted
+    /// `ThemeChanged` across a `Light`/`Dark` override.
     #[must_use]
     pub fn with_system_mode_reader(mut self, reader: impl Fn() -> Option<Mode> + 'static) -> Self {
         self.system_mode_reader = Some(Box::new(reader));
@@ -2363,28 +2357,23 @@ impl MeridianApp {
     /// Change the window's appearance preference at runtime.
     pub fn set_appearance(&mut self, appearance: crate::appearance::Appearance) {
         self.appearance = appearance;
-        if appearance != crate::appearance::Appearance::System {
-            self.stale_ctx_system_theme = None;
-        }
         self.mode = self
             .appearance
             .resolve(self.observed_system_mode.or(self.initial_system_mode));
     }
 
     /// Change the window's appearance preference from an interactive control
-    /// with access to `ctx`, refreshing the live OS appearance when returning
-    /// from an explicit override to [`crate::appearance::Appearance::System`].
+    /// with access to `ctx`, refreshing the live OS appearance when switching
+    /// to [`crate::appearance::Appearance::System`] and updating the native
+    /// window theme via `ViewportCommand::SetTheme`.
     pub(super) fn switch_appearance(
         &mut self,
         ctx: &egui::Context,
         choice: crate::appearance::Appearance,
     ) {
-        let returning_to_system = self.appearance != crate::appearance::Appearance::System
-            && choice == crate::appearance::Appearance::System;
-        if returning_to_system {
+        if choice == crate::appearance::Appearance::System {
             if let Some(fresh) = self.system_mode_reader.as_ref().and_then(|read| read()) {
                 self.observed_system_mode = Some(fresh);
-                self.stale_ctx_system_theme = Some(ctx.system_theme());
             }
         }
         self.set_appearance(choice);
@@ -2396,24 +2385,14 @@ impl MeridianApp {
     }
 
     /// Synchronise `self.mode`, egui's styles, front-door thumbnails, and the
-    /// native window theme with `self.appearance` and `ctx.system_theme()`.
+    /// native window theme with `self.appearance` and the host OS appearance.
     pub(super) fn sync_theme(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.appearance == crate::appearance::Appearance::System {
-            let current = ctx.system_theme();
-            let use_ctx_theme = match self.stale_ctx_system_theme {
-                Some(stale) if current == stale => false,
-                Some(_) => {
-                    self.stale_ctx_system_theme = None;
-                    true
-                }
-                None => true,
-            };
-            if use_ctx_theme {
-                if let Some(theme) = current {
-                    self.observed_system_mode =
-                        Some(crate::appearance::mode_from_egui_theme(theme));
-                }
+            if let Some(fresh) = self.system_mode_reader.as_ref().and_then(|read| read()) {
+                self.observed_system_mode = Some(fresh);
+            } else if let Some(theme) = ctx.system_theme() {
+                self.observed_system_mode = Some(crate::appearance::mode_from_egui_theme(theme));
             }
         }
         let resolved = self

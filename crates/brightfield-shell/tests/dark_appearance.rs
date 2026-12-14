@@ -741,18 +741,18 @@ fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
     );
     assert_eq!(ctx.theme(), egui::Theme::Light);
 
-    // 5. Once `ctx.system_theme()` moves off the stale value, live tracking
-    // resumes normally.
-    let _ =
-        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Light));
-    assert_eq!(app.mode(), Mode::Light);
+    // 5. Later (for example at sunset), the OS switches back to Dark while
+    // `ctx.system_theme()` was still frozen at `Some(Theme::Dark)` with no
+    // intermediate Light frame. The window must immediately follow back to Dark.
+    os_is_dark.store(true, Ordering::SeqCst);
     let _ =
         run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
     assert_eq!(
         app.mode(),
         Mode::Dark,
-        "live ctx.system_theme() tracking must resume once it moves off the stale value"
+        "System must adopt the subsequent OS switch back to Dark without needing an intermediate ctx.system_theme() change"
     );
+    assert_eq!(ctx.theme(), egui::Theme::Dark);
 }
 
 /// macOS window-theme and bundle integration check:
