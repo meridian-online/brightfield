@@ -1569,7 +1569,8 @@ impl MeridianApp {
         }
     }
 
-    /// Decode the shipped thumbnails into textures, once.
+    /// Decode the shipped thumbnails into textures for the active [`Self::mode`],
+    /// re-decoding whenever the mode switches at runtime.
     ///
     /// Bytes that will not decode are a build defect the thumbnail
     /// regeneration test exists to catch — a card without its picture is the
@@ -1577,19 +1578,13 @@ impl MeridianApp {
     ///
     /// Picks each start's thumbnail for `self.mode` — see
     /// [`crate::starts::Start::thumbnail_for`] — rather than the light one
-    /// unconditionally. Safe to do once, here: `mode` is a private field of
-    /// [`MeridianApp`], out of reach of code outside `window.rs` and its
-    /// child modules; [`MeridianApp::assemble`] sets it as the window is
-    /// built, from the `Mode` each of the four public constructors takes as a
-    /// parameter; and neither `window.rs` nor a module under `window/` assigns
-    /// it afterwards. The one `.mode = …` assignment under `crates/` is in
-    /// [`LiveDashboard::set_mode`](crate::pipeline::LiveDashboard::set_mode),
-    /// on a different struct. So there is no later mode change this
-    /// cache could go stale against.
+    /// unconditionally.
     fn ensure_door_thumbs(&mut self, ctx: &egui::Context) {
-        if !self.door_thumbs.is_empty() {
+        if self.door_thumbs_mode == Some(self.mode) && !self.door_thumbs.is_empty() {
             return;
         }
+        self.door_thumbs.clear();
+        let suffix = if self.mode.is_dark() { "dark" } else { "light" };
         for start in crate::starts::on_door() {
             let Ok(decoded) = image::load_from_memory(start.thumbnail_for(self.mode)) else {
                 debug_assert!(false, "{}'s shipped thumbnail is not decodable", start.id);
@@ -1599,12 +1594,13 @@ impl MeridianApp {
             let size = [rgba.width() as usize, rgba.height() as usize];
             let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
             let tex = ctx.load_texture(
-                format!("bf-door-thumb-{}", start.id),
+                format!("bf-door-thumb-{}-{suffix}", start.id),
                 pixels,
                 egui::TextureOptions::LINEAR,
             );
             self.door_thumbs.push((start.id, tex));
         }
+        self.door_thumbs_mode = Some(self.mode);
     }
 }
 

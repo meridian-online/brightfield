@@ -101,6 +101,23 @@ impl MeridianApp {
         trusted_folders: &[PathBuf],
     ) {
         match action {
+            crate::preferences::PreferencesAction::SetAppearance(choice) => {
+                self.set_appearance(choice);
+                let viewport_theme = choice.viewport_theme();
+                if self.sent_viewport_theme != Some(viewport_theme) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(viewport_theme));
+                    self.sent_viewport_theme = Some(viewport_theme);
+                }
+                if self.persist_appearance {
+                    if let Err(why) = crate::appearance::save(choice) {
+                        self.toasts.push(Toast::new(
+                            Severity::Warning,
+                            format!("Could not save appearance setting: {why}"),
+                        ));
+                    }
+                }
+                ctx.request_repaint();
+            }
             crate::preferences::PreferencesAction::Choose => {
                 self.preferences_pick_requested = true;
             }

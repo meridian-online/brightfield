@@ -1,8 +1,9 @@
-//! The Preferences sheet: the Protocols folder, shown as a path, with Choose… to pick another with
-//! the system's folder picker, and, once one is chosen, the offer to move the old folder's
-//! Protocols into it. Below it, on a Mac, the button that asks macOS to make Brightfield the
-//! default app for CSV, Parquet and DuckDB files ([`crate::default_app`]). Below that, once a
-//! folder has been trusted with the Protocols beneath it, the trusted folders, each with Remove.
+//! The Preferences sheet: Appearance (`System` / `Light` / `Dark`), the Protocols folder, shown as
+//! a path, with Choose… to pick another with the system's folder picker, and, once one is chosen,
+//! the offer to move the old folder's Protocols into it. Below it, on a Mac, the button that asks
+//! macOS to make Brightfield the default app for CSV, Parquet and DuckDB files
+//! ([`crate::default_app`]). Below that, once a folder has been trusted with the Protocols beneath
+//! it, the trusted folders, each with Remove.
 //!
 //! The sheet draws in the window's theme tokens inside the window's modal layer, as every sheet
 //! does. What its controls ask for is answered by the window after the frame
@@ -46,6 +47,8 @@ pub struct TelemetryPreference {
 /// What a control on the sheet asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesAction {
+    /// Switch the window's appearance preference (`System`, `Light`, or `Dark`).
+    SetAppearance(crate::appearance::Appearance),
     /// Choose another Protocols folder with the system's folder picker.
     Choose,
     /// Move the old folder's Protocols into the new one.
@@ -115,23 +118,59 @@ pub(crate) fn elide_path(ui: &egui::Ui, path: &Path, font: &egui::FontId, room: 
 /// What the sheet shows in the managed edition before a Protocols folder is chosen.
 pub const NONE_CHOSEN: &str = "None chosen yet";
 
-/// Draw the sheet's body: the Protocols folder `folder`, or [`NONE_CHOSEN`] when it is `None`,
-/// the offer while one waits, the default-app button where `default_app` says there is one (`Err` with why it cannot be pressed in this
-/// launch), and the folders in `trusted` when there are any. `overridden` is the variable that
-/// sets the folder for this launch, when it is set.
-pub fn body(
-    ui: &mut egui::Ui,
-    sheet: &PreferencesSheet,
-    folder: Option<&Path>,
-    overridden: Option<&str>,
-    default_app: Option<&Result<(), String>>,
-    trusted: &[PathBuf],
-    telemetry: Option<TelemetryPreference>,
-) -> Option<PreferencesAction> {
+/// The inputs the Preferences sheet draws on one frame.
+pub struct PreferencesInputs<'a> {
+    pub sheet: &'a PreferencesSheet,
+    pub appearance: crate::appearance::Appearance,
+    pub folder: Option<&'a Path>,
+    pub overridden: Option<&'a str>,
+    pub default_app: Option<&'a Result<(), String>>,
+    pub trusted: &'a [PathBuf],
+    pub telemetry: Option<TelemetryPreference>,
+}
+
+/// Draw the sheet's body: the Appearance selector, the Protocols folder
+/// (`None` shown as [`NONE_CHOSEN`]), the move offer while one waits, the
+/// default-app button where `default_app` says there is one (`Err` with why it
+/// cannot be pressed in this launch), downloaded assets, usage telemetry, and
+/// any trusted folders.
+pub fn body(ui: &mut egui::Ui, inputs: &PreferencesInputs<'_>) -> Option<PreferencesAction> {
+    use crate::appearance::Appearance;
+    use meridian_egui::segmented::{segmented, Segmented, SegmentedOption};
     use meridian_egui::MeridianUi as _;
+    let PreferencesInputs {
+        sheet,
+        appearance,
+        folder,
+        overridden,
+        default_app,
+        trusted,
+        telemetry,
+    } = *inputs;
     let gap = ui.tokens().section_gap;
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
     let mut action = None;
+    ui.label(egui::RichText::new("Appearance").strong());
+    ui.label(
+        egui::RichText::new(
+            "Follow your system appearance, or keep Brightfield in Light or Dark mode.",
+        )
+        .color(chrome::colour(sem.text.secondary)),
+    );
+    ui.add_space(meridian_design::spacing::SPACE_2);
+    let appearance_options = [
+        SegmentedOption::new(Appearance::System.label()),
+        SegmentedOption::new(Appearance::Light.label()),
+        SegmentedOption::new(Appearance::Dark.label()),
+    ];
+    let appearance_response = segmented(
+        ui,
+        Segmented::new(&appearance_options, appearance.index()).accessible_name("Appearance"),
+    );
+    if let Some(chosen) = appearance_response.clicked.and_then(Appearance::from_index) {
+        action = Some(PreferencesAction::SetAppearance(chosen));
+    }
+    ui.add_space(gap);
     ui.label(egui::RichText::new("Protocols folder").strong());
     ui.label(
         egui::RichText::new("New Protocols are made here, and the front door lists what it holds.")
@@ -329,17 +368,25 @@ pub fn body(
             )
             .color(chrome::colour(sem.text.secondary)),
         );
-        for (index, trusted) in trusted.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let font = egui::TextStyle::Monospace.resolve(ui.style());
-                let room = (ui.available_width() - CHOOSE_ROOM).max(0.0);
-                ui.label(egui::RichText::new(elide_path(ui, trusted, &font, room)).monospace())
-                    .on_hover_text(trusted.display().to_string());
-                if ui.button("Remove").clicked() {
-                    action = Some(PreferencesAction::Untrust(index));
+        egui::ScrollArea::vertical()
+            .id_salt("preferences-trusted-folders")
+            .max_height(160.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (index, trusted) in trusted.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        let room = (ui.available_width() - CHOOSE_ROOM).max(0.0);
+                        ui.label(
+                            egui::RichText::new(elide_path(ui, trusted, &font, room)).monospace(),
+                        )
+                        .on_hover_text(trusted.display().to_string());
+                        if ui.button("Remove").clicked() {
+                            action = Some(PreferencesAction::Untrust(index));
+                        }
+                    });
                 }
             });
-        }
     }
     action
 }

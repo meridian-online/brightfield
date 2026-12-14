@@ -374,6 +374,20 @@ pub struct MeridianApp {
     /// in ([`Self::documents_changed`]).
     model: Option<ModelDoc>,
     mode: Mode,
+    /// User-selected appearance preference (`System`, `Light`, or `Dark`).
+    appearance: crate::appearance::Appearance,
+    /// Host OS appearance sampled at launch before a window existed, used while
+    /// `appearance == System` until the window event loop reports `ctx.system_theme()`.
+    initial_system_mode: Option<Mode>,
+    /// Last host OS appearance observed from `ctx.system_theme()` while
+    /// `appearance == System`.
+    observed_system_mode: Option<Mode>,
+    /// Last resolved mode applied to the egui context's styles.
+    applied_mode: Option<Mode>,
+    /// Last native window theme sent via `ViewportCommand::SetTheme`.
+    sent_viewport_theme: Option<egui::SystemTheme>,
+    /// Whether changing Appearance in Preferences persists to `preferences.json`.
+    persist_appearance: bool,
     fonts_installed: bool,
     /// The last title this window sent the OS in a `ViewportCommand::Title`, so `draw` re-titles
     /// the OS window whenever [`Self::title`] moves away from it. `None` before the first send.
@@ -581,11 +595,12 @@ pub struct MeridianApp {
     /// fill — see [`MeridianApp::front_door_ui`] — so "where is the way in
     /// that fills this pane" has one answer wherever it was drawn.
     affordances: Vec<(PaneKey, egui::Rect)>,
-    /// The front door's gallery textures, decoded once from the shipped
-    /// thumbnail bytes on the first frame the door draws. Kept for the app's
-    /// life: a `TextureHandle` is an `Arc`, and four small thumbnails are not
-    /// worth a re-decode if the user comes back to an emptied window.
+    /// The front door's gallery textures, decoded from the shipped thumbnail
+    /// bytes for `door_thumbs_mode` and re-decoded whenever the window's theme
+    /// mode changes.
     door_thumbs: Vec<(&'static str, egui::TextureHandle)>,
+    /// The mode [`Self::door_thumbs`] were decoded for.
+    door_thumbs_mode: Option<Mode>,
     /// The Meridian mark, loaded into this window's context once.
     ///
     /// Held here rather than in a `static` because a texture handle belongs to
@@ -1561,6 +1576,12 @@ impl MeridianApp {
             },
             model: None,
             mode,
+            appearance: crate::appearance::Appearance::from_mode(mode),
+            initial_system_mode: None,
+            observed_system_mode: None,
+            applied_mode: None,
+            sent_viewport_theme: None,
+            persist_appearance: false,
             fonts_installed: false,
             sent_title: None,
             closing: false,
@@ -1605,6 +1626,7 @@ impl MeridianApp {
             controls: Vec::new(),
             affordances: Vec::new(),
             door_thumbs: Vec::new(),
+            door_thumbs_mode: None,
             mark: None,
             door_cards: Vec::new(),
             door_card_feet: Vec::new(),
@@ -2276,6 +2298,85 @@ impl MeridianApp {
     fn retitle_if_changed(&mut self, ctx: &egui::Context) {
         if self.sent_title.as_deref() != Some(self.title().as_str()) {
             self.retitle(ctx);
+        }
+    }
+
+    /// Set the window's appearance preference (`System`, `Light`, or `Dark`).
+    #[must_use]
+    pub fn with_appearance(mut self, appearance: crate::appearance::Appearance) -> Self {
+        self.set_appearance(appearance);
+        self
+    }
+
+    /// Seed the host OS appearance sampled before the window opened, used when
+    /// `appearance == System` until the frame input reports `system_theme`.
+    #[must_use]
+    pub fn with_initial_system_mode(mut self, system_mode: Option<Mode>) -> Self {
+        self.initial_system_mode = system_mode;
+        self.mode = self
+            .appearance
+            .resolve(self.observed_system_mode.or(self.initial_system_mode));
+        self
+    }
+
+    /// Persist Appearance changes made in Preferences to `preferences.json`.
+    #[must_use]
+    pub fn persisting_appearance(mut self) -> Self {
+        self.persist_appearance = true;
+        self
+    }
+
+    /// The active appearance preference (`System`, `Light`, or `Dark`).
+    #[must_use]
+    pub const fn appearance(&self) -> crate::appearance::Appearance {
+        self.appearance
+    }
+
+    /// The resolved colour mode (`Light` or `Dark`) currently driving the UI.
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Change the window's appearance preference at runtime.
+    pub fn set_appearance(&mut self, appearance: crate::appearance::Appearance) {
+        self.appearance = appearance;
+        self.mode = self
+            .appearance
+            .resolve(self.observed_system_mode.or(self.initial_system_mode));
+    }
+
+    /// Synchronise `self.mode`, egui's styles, front-door thumbnails, and the
+    /// native window theme with `self.appearance` and `ctx.system_theme()`.
+    pub(super) fn sync_theme(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.appearance == crate::appearance::Appearance::System {
+            if let Some(theme) = ctx.system_theme() {
+                self.observed_system_mode = Some(crate::appearance::mode_from_egui_theme(theme));
+            }
+        }
+        let resolved = self
+            .appearance
+            .resolve(self.observed_system_mode.or(self.initial_system_mode));
+        if !self.fonts_installed {
+            crate::apply_theme_without_unaligned_marker(&ctx, resolved);
+            self.fonts_installed = true;
+            ui.set_style(ctx.global_style());
+            self.mode = resolved;
+            self.applied_mode = Some(resolved);
+        } else if self.applied_mode != Some(resolved) {
+            crate::apply_mode_without_unaligned_marker(&ctx, resolved);
+            ui.set_style(ctx.global_style());
+            self.mode = resolved;
+            self.door_thumbs.clear();
+            self.door_thumbs_mode = None;
+            self.applied_mode = Some(resolved);
+            ctx.request_repaint();
+        }
+        let desired_viewport_theme = self.appearance.viewport_theme();
+        if self.sent_viewport_theme != Some(desired_viewport_theme) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(desired_viewport_theme));
+            self.sent_viewport_theme = Some(desired_viewport_theme);
         }
     }
 

@@ -117,6 +117,7 @@
 //!   noticed by mtime poll and surfaced through `Subject::status`.
 
 pub mod app;
+pub mod appearance;
 pub mod ask_grant;
 pub mod asset_confirm;
 pub mod assets;
@@ -261,18 +262,18 @@ pub mod design {
     pub use meridian_egui::Mode;
 }
 
-/// Apply the Meridian Design System theme and turn off egui's unaligned-widget
-/// debug marker, which draws in dev builds and is not a committed feature.
-///
-/// **The marker's own switch does not exist in a release build.** egui declares
-/// `Style::debug` under `#[cfg(debug_assertions)]`, and its own doc restricts
-/// it to debug builds. Naming the field is therefore a compile error where
-/// that cfg is off — which is a `--release` build, including the one the
-/// packaged application is cut from. The
-/// suppression is therefore a debug-build concern end to end, and the guard
-/// below is what makes the release profile compile rather than a tidiness.
-pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
-    design::apply(ctx, mode);
+/// Apply the Meridian Design System styles for `mode` and suppress egui's
+/// unaligned-widget debug marker in dev builds without re-installing fonts.
+pub fn apply_mode_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
+    let style = design::meridian_style(mode);
+    // Set the mode-specific style on both theme slots and select the mode so
+    // the active style matches `mode` regardless of egui's own theme guess.
+    ctx.set_style_of(egui::Theme::Light, style.clone());
+    ctx.set_style_of(egui::Theme::Dark, style);
+    ctx.set_theme(match mode {
+        design::Mode::Light => egui::ThemePreference::Light,
+        design::Mode::Dark => egui::ThemePreference::Dark,
+    });
     // Both theme slots, so a dev build draws no debug artefact behind the
     // canvas whichever mode it installs.
     #[cfg(debug_assertions)]
@@ -284,6 +285,21 @@ pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::M
             style.debug.show_unaligned = false;
         });
     }
+}
+
+/// Apply the Meridian Design System theme and turn off egui's unaligned-widget
+/// debug marker, which draws in dev builds and is not a committed feature.
+///
+/// **The marker's own switch does not exist in a release build.** egui declares
+/// `Style::debug` under `#[cfg(debug_assertions)]`, and its own doc restricts
+/// it to debug builds. Naming the field is therefore a compile error where
+/// that cfg is off — which is a `--release` build, including the one the
+/// packaged application is cut from. The
+/// suppression is therefore a debug-build concern end to end, and the guard
+/// below is what makes the release profile compile rather than a tidiness.
+pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
+    design::install_fonts(ctx);
+    apply_mode_without_unaligned_marker(ctx, mode);
 }
 
 #[cfg(test)]

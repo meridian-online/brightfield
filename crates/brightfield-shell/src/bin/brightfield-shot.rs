@@ -18,12 +18,12 @@
 //!
 //! ```text
 //! brightfield-shot --spec S.yaml --out out.png
-//!                  [--size WxH] [--scale N] [--theme light|dark]
+//!                  [--size WxH] [--scale N] [--theme system|light|dark]
 //!                  [--script keys.ndjson] [--force-sample N]
 //!                  [--flow vertical|horizontal] [--focus <dotted-id>]
 //!                  [--crop WxH+X+Y]
 //! brightfield-shot --gallery <component-id> --out out.png
-//!                  [--size WxH] [--scale N] [--theme light|dark]
+//!                  [--size WxH] [--scale N] [--theme system|light|dark]
 //! ```
 //!
 //! `--flow` / `--focus` apply to the Protocol panel: the reading axis (vertical
@@ -149,11 +149,11 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             eprintln!(
                 "usage: brightfield-shot --spec S.yaml --out O.png \
-                 [--scale N] [--theme light|dark] [--script keys.ndjson] \
+                 [--scale N] [--theme system|light|dark] [--script keys.ndjson] \
                  [--size WxH] [--force-sample N] [--flow vertical|horizontal] \
                  [--focus <dotted-id>] [--crop WxH+X+Y]\n\
                  \x20      brightfield-shot --gallery <component-id> --out O.png \
-                 [--scale N] [--theme light|dark] [--size WxH]"
+                 [--scale N] [--theme system|light|dark] [--size WxH]"
             );
             return ExitCode::from(2);
         }
@@ -290,11 +290,11 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--scale not a number".to_string())?
             }
             "--theme" => {
-                mode = if next()? == "dark" {
-                    Mode::Dark
-                } else {
-                    Mode::Light
-                }
+                let raw = next()?;
+                mode = match brightfield_shell::appearance::Appearance::parse(&raw) {
+                    Some(choice) => choice.resolve(brightfield_shell::appearance::system_mode()),
+                    None => Mode::Light,
+                };
             }
             "--vello-only" => vello_only = true,
             "--force-sample" => {

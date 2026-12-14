@@ -29,6 +29,7 @@ mod close_question_baseline;
 mod colour_literals;
 mod column_header_type;
 mod committed_selection_ink;
+mod dark_appearance;
 mod dark_mark_ink;
 mod dashboard_baseline;
 mod data_grid;
