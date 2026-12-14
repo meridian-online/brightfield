@@ -671,10 +671,10 @@ impl MeridianApp {
             | CanvasHolds::Draft { .. }
             | CanvasHolds::Report { .. }
             | CanvasHolds::Chart => {
-                // Only clear `graph_reached_from` when the canvas already holds
-                // the target; an unheld table or chart clears it once the move
-                // or chart open completes, so cancelling back to the graph
-                // still finds where the graph was reached from.
+                // Clear `graph_reached_from` when the canvas already holds the
+                // target; an unheld table or chart clears it once the move or
+                // chart open completes, so cancelling back to the graph still
+                // finds where the graph was reached from.
                 if self.canvas_is_held(&holds) {
                     self.graph_reached_from = None;
                 }
