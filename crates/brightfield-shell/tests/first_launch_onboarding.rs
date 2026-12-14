@@ -84,7 +84,7 @@ struct RaisedProtocolsPanel {
     open: bool,
 }
 
-/// Stand-in for the Mac's asynchronous Protocols-folder Save sheet: records every sheet raised
+/// Stand-in for the Mac's asynchronous Protocols-folder Save sheet: records each sheet raised
 /// and stays active across frames until [`Self::answer_last`] resolves it.
 #[derive(Clone, Default)]
 struct LateProtocolsPanel {

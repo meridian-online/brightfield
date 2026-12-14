@@ -334,7 +334,8 @@ impl MeridianApp {
     }
 
     /// Yield the first-launch default-app modal back to `Due` while a native folder-grant or
-    /// Protocols-folder sheet takes precedence, so the native sheet never stacks over the modal.
+    /// Protocols-folder sheet takes precedence, so the native sheet does not stack over the modal
+    /// (`default_app_modal_yields_when_a_folder_grant_sheet_opens_and_returns_after`).
     pub(super) fn yield_default_app_for_folder_panel(&mut self) {
         if matches!(self.overlay, Some(Overlay::DefaultApp)) {
             self.overlay = None;
