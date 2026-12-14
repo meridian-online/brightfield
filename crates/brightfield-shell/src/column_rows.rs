@@ -66,7 +66,7 @@ pub const fn heading_label(field: SortField) -> &'static str {
     }
 }
 
-fn heading_hover(field: SortField) -> &'static str {
+pub(crate) fn heading_hover(field: SortField) -> &'static str {
     match field {
         SortField::Index => "Sort by source order (index)",
         SortField::Name => "Sort by column name",

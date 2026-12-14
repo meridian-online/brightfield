@@ -1002,16 +1002,29 @@ fn the_example_switch_shows_a_value_in_place_of_each_sparkline() {
         .list()
         .example_switch
         .expect("a wide list draws the example switch");
-    let strip_end = live.line_of("measure_a").line_rect.right();
+    let spark_rect = live.line_of("measure_a").spark_rect;
+    let name_heading = live
+        .list()
+        .heading
+        .headings
+        .iter()
+        .find(|(f, _)| *f == SortField::Name)
+        .expect("Name heading")
+        .1;
+    let valid_heading = live
+        .list()
+        .heading
+        .headings
+        .iter()
+        .find(|(f, _)| *f == SortField::Valid)
+        .expect("Valid heading")
+        .1;
     assert!(
-        switch.right() <= strip_end
-            && live
-                .list()
-                .heading
-                .headings
-                .iter()
-                .all(|(_, r)| r.right() <= switch.left()),
-        "the switch stands clear of the sort fields at the strip's end"
+        switch.left() >= spark_rect.left() - 0.5
+            && switch.right() <= spark_rect.right() + 0.5
+            && switch.left() >= name_heading.right()
+            && switch.right() <= valid_heading.left(),
+        "the example switch sits inside the sparkline column between name and valid"
     );
 
     live.click(switch.center());
@@ -1826,5 +1839,350 @@ fn the_side_list_follows_the_documents_sort() {
             Some(Scale::Linear { .. })
         ),
         "side list did not share the document's remembered Linear scale"
+    );
+}
+
+#[test]
+fn table_list_view_at_1440x900_aligns_headers_keeps_validity_intact_and_sparklines_legible() {
+    use brightfield_engine::SemanticType;
+    use brightfield_render::mark::{count_scene_glyphs, count_scene_paths};
+    use egui_kittest::Harness;
+
+    hermetic_home();
+    let dir = TempDir::new("list-view-1440x900");
+    let csv = dir.0.join("airports_like.csv");
+    let mut body =
+        String::from("id,latitude,longitude,city,utc_offset,dst,__source_file,__source_part\n");
+    let dst_codes = ["E", "A", "U", "S", "O", "Z", "N", "W"];
+    for i in 0..500 {
+        let id = i + 1;
+        let lat = -45.0 + (f64::from(i % 90)) * 1.1;
+        let lon = -160.0 + (f64::from(i % 160)) * 2.0;
+        // 3 nulls in 500 rows -> 497/500 = 99.4% valid.
+        let city = if i < 3 { "" } else { "Izmir" };
+        // 23 nulls in 500 rows -> 477/500 = 95.4% valid.
+        let utc = if i < 23 {
+            String::new()
+        } else {
+            format!("{}", (i % 24) - 12)
+        };
+        let dst = dst_codes[i as usize % dst_codes.len()];
+        let source_file = "/Users/analyst/datasets/airports.csv";
+        // All-null provenance column (`__source_part` on a single CSV).
+        body.push_str(&format!(
+            "{id},{lat:.2},{lon:.2},{city},{utc},{dst},{source_file},\n"
+        ));
+    }
+    std::fs::write(&csv, body).expect("airports_like csv writes");
+
+    let mut boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("csv boots");
+    // Simulate FineType marking populated VARCHAR columns `dst` and
+    // `__source_file` as `SemanticType::Unusable` (100% failed a misguessed
+    // schema constraint): Brightfield falls back to storage type VARCHAR and
+    // must report their non-null share (100%), not 0%.
+    if let Some(source) = boot.protocol.source.as_mut() {
+        for profile in &mut source.profiles {
+            if matches!(profile.name.as_str(), "dst" | "__source_file") {
+                profile.semantic = SemanticType::Unusable {
+                    label: "geography.location.country_code".to_owned(),
+                    confidence: 0.85,
+                    checked: 500,
+                    failed: 500,
+                    first_failure: Some("not a country code".to_owned()),
+                };
+            }
+        }
+        boot.protocol.columns = source
+            .profiles
+            .iter()
+            .map(brightfield_shell::one_step::facts_of_column)
+            .collect();
+    }
+
+    // Open at 1440x900 and expand the inspector rail so the split grid pane
+    // sits at the compact ~380pt width where validity percentages used to clip.
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+    for _ in 0..4 {
+        harness.step();
+    }
+    let click_at = |harness: &mut Harness<'_, MeridianApp>, pos: egui::Pos2| {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.step();
+        harness.input_mut().events.push(button(pos, true));
+        harness.step();
+        harness.input_mut().events.push(button(pos, false));
+        for _ in 0..4 {
+            harness.step();
+        }
+    };
+    let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    if harness.state().rail_is_collapsed(inspector) {
+        let caret = harness
+            .state()
+            .rail_collapse_rect(inspector)
+            .expect("inspector rail collapse toggle")
+            .center();
+        click_at(&mut harness, caret);
+    }
+    assert!(
+        !harness.state().rail_is_collapsed(inspector),
+        "inspector rail should be expanded for compact split-pane check"
+    );
+
+    // Switch the grid pane to List layout via the header switch.
+    let list_btn = harness
+        .state()
+        .chart_doc()
+        .grid_layout_switch
+        .as_ref()
+        .expect("grid layout switch")
+        .states
+        .iter()
+        .find(|(s, _)| *s == GridLayout::List)
+        .expect("list option")
+        .1
+        .center();
+    click_at(&mut harness, list_btn);
+    assert_eq!(harness.state().drawn_grid_layout(), GridLayout::List);
+
+    // Capture painted shapes at 1440x900 so we can check actual rendered text
+    // positions and verify zero ellipsis clipping on validity percentages.
+    let ctx = harness.ctx.clone();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(DEFAULT_SCREEN),
+            ..Default::default()
+        },
+        |ui| harness.state_mut().draw(ui),
+    );
+    let mut painted = Vec::new();
+    for clipped in &output.shapes {
+        collect_texts(&clipped.shape, &mut painted);
+    }
+
+    let doc = harness.state().chart_doc();
+    let list = doc.column_list_drawn.as_ref().expect("list drawn");
+    assert!(
+        !list.lines.is_empty(),
+        "1440x900 list view must draw column lines"
+    );
+
+    let line_by_name = |name: &str| {
+        list.lines
+            .iter()
+            .find(|l| l.column == name)
+            .unwrap_or_else(|| panic!("column {name:?} missing from list"))
+    };
+    let heading_of = |field: SortField| {
+        list.heading
+            .headings
+            .iter()
+            .find(|(f, _)| *f == field)
+            .unwrap_or_else(|| panic!("heading {field:?} missing"))
+            .1
+    };
+
+    // 1. Every column header aligns vertically with its corresponding cell column,
+    //    and the `example` switch sits directly above the sparkline column.
+    let sample_line = line_by_name("city");
+    let index_h = heading_of(SortField::Index);
+    let name_h = heading_of(SortField::Name);
+    let valid_h = heading_of(SortField::Valid);
+    let median_h = heading_of(SortField::Median);
+    let range_h = heading_of(SortField::Range);
+    let example_sw = list
+        .example_switch
+        .expect("1440x900 list view draws the example switch over the sparkline column");
+
+    assert!(
+        (index_h.left() - sample_line.index_rect.left()).abs() < 0.5
+            && index_h.right() <= sample_line.name_rect.left(),
+        "index heading {index_h:?} must align with index/glyph columns before {:?}",
+        sample_line.name_rect
+    );
+    assert!(
+        (name_h.left() - sample_line.name_rect.left()).abs() < 0.5
+            && (name_h.right() - sample_line.name_rect.right()).abs() < 0.5,
+        "name heading {name_h:?} must match name cell column {:?}",
+        sample_line.name_rect
+    );
+    assert!(
+        example_sw.left() >= sample_line.spark_rect.left() - 0.5
+            && example_sw.right() <= sample_line.spark_rect.right() + 0.5
+            && example_sw.left() >= name_h.right()
+            && example_sw.right() <= valid_h.left(),
+        "example switch {example_sw:?} must sit inside sparkline column {:?} between name and valid",
+        sample_line.spark_rect
+    );
+    assert!(
+        (valid_h.left() - sample_line.valid_rect.left()).abs() < 0.5
+            && (valid_h.right() - sample_line.valid_rect.right()).abs() < 0.5,
+        "valid heading {valid_h:?} must match valid cell column {:?}",
+        sample_line.valid_rect
+    );
+    assert!(
+        (median_h.left() - sample_line.median_rect.left()).abs() < 0.5
+            && (median_h.right() - sample_line.median_rect.right()).abs() < 0.5,
+        "median heading {median_h:?} must match median cell column {:?}",
+        sample_line.median_rect
+    );
+    assert!(
+        (range_h.left() - sample_line.range_rect.left()).abs() < 0.5
+            && (range_h.right() - sample_line.range_rect.right()).abs() < 0.5,
+        "range heading {range_h:?} must match range cell column {:?}",
+        sample_line.range_rect
+    );
+
+    // Also verify the actual painted heading glyphs sit inside each column's
+    // horizontal span (catching any right/left text-placement drift).
+    for (word, col_rect) in [
+        ("index", index_h),
+        ("name", name_h),
+        ("example", sample_line.spark_rect),
+        ("valid", valid_h),
+        ("median", median_h),
+        ("range", range_h),
+    ] {
+        let found = painted.iter().find(|(t, r)| {
+            t == word
+                && list.heading.rect.intersects(*r)
+                && r.left() >= col_rect.left() - 0.5
+                && r.right() <= col_rect.right() + 0.5
+        });
+        assert!(
+            found.is_some(),
+            "painted heading {word:?} not aligned inside column {col_rect:?}; heading texts: {:?}",
+            painted
+                .iter()
+                .filter(|(_, r)| list.heading.rect.intersects(*r))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // 2. Validity percentages render intact without ellipsis clipping (99.4%, 95.4%).
+    for (col_name, expected) in [("city", "99.4%"), ("utc_offset", "95.4%")] {
+        let line = line_by_name(col_name);
+        assert_eq!(line.valid_text, expected);
+        let valid_painted: Vec<&str> = painted
+            .iter()
+            .filter(|(_, r)| line.valid_rect.intersects(*r))
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert!(
+            valid_painted.contains(&expected),
+            "{col_name} valid cell {:?} painted {:?} instead of intact {expected:?}",
+            line.valid_rect,
+            valid_painted
+        );
+        assert!(
+            valid_painted
+                .iter()
+                .all(|t| !t.contains("...") && !t.contains('\u{2026}')),
+            "{col_name} valid cell clipped with ellipsis: {valid_painted:?}"
+        );
+    }
+
+    // 3. Populated text columns with Unusable FineType guesses report 100%
+    //    valid (not 0%), while truly all-null columns still report 0%.
+    for col_name in ["dst", "__source_file"] {
+        let line = line_by_name(col_name);
+        assert_eq!(
+            line.valid_text, "100%",
+            "populated text column {col_name:?} must report 100% valid, got {:?}",
+            line.valid_text
+        );
+        assert!(
+            painted
+                .iter()
+                .any(|(t, r)| t == "100%" && line.valid_rect.intersects(*r)),
+            "populated text column {col_name:?} did not paint 100% in {:?}",
+            line.valid_rect
+        );
+    }
+    assert_eq!(
+        line_by_name("__source_part").valid_text,
+        "0%",
+        "all-null column must still report 0% valid"
+    );
+
+    // 4. Categorical mini-charts draw bars with zero overlapping text labels
+    //    inside compact sparkline cells, while opening the row restores labels.
+    assert!(
+        list.tiles_drawn.iter().any(|c| c == "dst"),
+        "dst categorical column must draw a live sparkline tile: {:?}",
+        list.tiles_drawn
+    );
+    let spark_paths = count_scene_paths(&doc.composed.scene);
+    let spark_glyphs = count_scene_glyphs(&doc.composed.scene);
+
+    // Toggle `example` on so no sparklines are composed, establishing the exact
+    // hero-only baseline path and glyph counts for the same 1440x900 frame.
+    let example_center = example_sw.center();
+    click_at(&mut harness, example_center);
+    let ex_doc = harness.state().chart_doc();
+    let ex_list = ex_doc.column_list_drawn.as_ref().expect("examples list");
+    assert!(
+        ex_list.examples,
+        "clicking example switch toggles examples on"
+    );
+    assert!(
+        ex_list.tiles_drawn.is_empty(),
+        "examples mode composes no sparkline tiles"
+    );
+    let base_paths = count_scene_paths(&ex_doc.composed.scene);
+    let base_glyphs = count_scene_glyphs(&ex_doc.composed.scene);
+    assert!(
+        spark_paths >= base_paths + 8,
+        "sparklines (including dst's 8 categorical bars) must draw bar paths: spark={spark_paths}, base={base_paths}"
+    );
+    assert_eq!(
+        spark_glyphs, base_glyphs,
+        "categorical sparklines must add zero text glyphs inside compact sparkline boxes (spark={spark_glyphs}, base={base_glyphs})"
+    );
+
+    // Toggle `example` back off and open `dst`'s full chart row: full mode
+    // restores the categorical chart's axes and in-bar count labels, proving
+    // the zero-glyph sparkline assertion above is non-vacuous.
+    let example_center = ex_list
+        .example_switch
+        .expect("example switch visible")
+        .center();
+    click_at(&mut harness, example_center);
+    let dst_click = harness
+        .state()
+        .chart_doc()
+        .column_list_drawn
+        .as_ref()
+        .expect("list restored")
+        .lines
+        .iter()
+        .find(|l| l.column == "dst")
+        .expect("dst line")
+        .name_rect
+        .center();
+    click_at(&mut harness, dst_click);
+    let opened_doc = harness.state().chart_doc();
+    let opened_list = opened_doc
+        .column_list_drawn
+        .as_ref()
+        .expect("opened list drawn");
+    assert!(
+        opened_list.open_rows.iter().any(|r| r.column == "dst"),
+        "clicking dst opens its full chart row"
+    );
+    assert!(
+        count_scene_glyphs(&opened_doc.composed.scene) > base_glyphs,
+        "opened dst chart row must restore text labels in full mode"
+    );
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&harness.ctx, "table list view 1440x900"),
+        None
     );
 }

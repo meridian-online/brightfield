@@ -1605,15 +1605,6 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
                     brightfield_engine::semantic::ValueCheck::NoConstraint
                 },
             },
-            // A column whose values contradict its type carries no label in
-            // its facts, but its failed values still count against its share.
-            None if column.invalid > 0 => brightfield_engine::SemanticType::Unusable {
-                label: String::new(),
-                confidence: 0.0,
-                checked: column.rows.saturating_sub(column.nulls),
-                failed: column.invalid,
-                first_failure: None,
-            },
             None => brightfield_engine::SemanticType::NotAsked,
         },
         moments: column.moments.clone(),
@@ -1791,34 +1782,62 @@ mod tests {
         prepare_column_meta, ReceiptColumn,
     };
 
-    /// A column the header band draws at `0% valid` because its values
-    /// contradict its type reads the same in the receipt the fallback
-    /// profile feeds, though its facts carry no label.
+    /// An unusable FineType guess falls back to storage type with non-null
+    /// validity intact, while an accepted label with checked failures keeps its
+    /// reduced valid share through [`fallback_profile`].
     #[test]
-    fn the_fallback_profile_keeps_the_failed_values_of_an_unlabelled_column() {
-        let mut col = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
-            name: "when".to_owned(),
+    fn fallback_profile_preserves_labelled_failures_and_unusable_non_null_share() {
+        let unusable = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
+            name: "__source_file".to_owned(),
             type_name: "VARCHAR".to_owned(),
             non_null: 100,
             nulls: 0,
-            distinct: 100,
+            distinct: 1,
             min: None,
             max: None,
-            semantic: brightfield_engine::SemanticType::NotAsked,
+            semantic: brightfield_engine::SemanticType::Unusable {
+                label: "datetime.date.iso".to_owned(),
+                confidence: 0.9,
+                checked: 100,
+                failed: 100,
+                first_failure: None,
+            },
+            moments: None,
+            temporal: None,
+            top: Some("/tmp/airports.csv".to_owned()),
+            example: Some("/tmp/airports.csv".to_owned()),
+        });
+        assert_eq!(unusable.label, None);
+        assert_eq!(unusable.invalid, 0);
+        let fallback_unusable = fallback_profile(&unusable);
+        assert_eq!(crate::receipt::valid_share_text(&fallback_unusable), "100%");
+        assert_eq!(crate::receipt::type_label(&fallback_unusable), "VARCHAR");
+
+        let labelled = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
+            name: "utc_offset".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 100,
+            nulls: 0,
+            distinct: 24,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Labelled {
+                label: "representation.numeric.decimal_number".to_owned(),
+                confidence: 0.95,
+                check: brightfield_engine::semantic::ValueCheck::Checked {
+                    checked: 100,
+                    failed: 5,
+                },
+            },
             moments: None,
             temporal: None,
             top: None,
             example: None,
         });
-        col.invalid = 100;
-        let fallback = fallback_profile(&col);
-        assert_eq!(crate::receipt::valid_share_text(&fallback), "0%");
-        assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
-
-        col.invalid = 0;
+        assert_eq!(labelled.invalid, 5);
         assert_eq!(
-            crate::receipt::valid_share_text(&fallback_profile(&col)),
-            "100%"
+            crate::receipt::valid_share_text(&fallback_profile(&labelled)),
+            "95%"
         );
     }
 
