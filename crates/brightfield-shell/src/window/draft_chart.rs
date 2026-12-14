@@ -484,6 +484,7 @@ impl MeridianApp {
             draft.picked = true;
         }
         self.charts.four_square = None;
+        self.charts.four_square_worker.withdraw();
         self.charts.doc.mark_draft_edited();
         if newly_made {
             self.record_telemetry_chart_made_current();
@@ -580,6 +581,7 @@ impl MeridianApp {
         }
         self.charts.draft = None;
         self.charts.four_square = None;
+        self.charts.four_square_worker.withdraw();
         if let Some(stash) = self.charts.draft_stash.take() {
             self.charts.doc.unstash(stash);
             self.wire_chart_columns();

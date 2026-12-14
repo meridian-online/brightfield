@@ -1726,7 +1726,7 @@ fn preview_tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height
             let bare = yaml_string(tile.drawn_column());
             let title = look.title_or(&bare);
             let old = format!("{pad}yLabel: {title}\n");
-            let replacement = format!("{pad}yLabel: null\n{pad}xLabel: {title}\n{pad}xTicks: 3\n");
+            let replacement = format!("{pad}yLabel: null\n{pad}xTicks: 3\n");
             if out.contains(&old) {
                 out = out.replacen(&old, &replacement, 1);
             } else {

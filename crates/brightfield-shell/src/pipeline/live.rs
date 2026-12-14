@@ -283,11 +283,12 @@ impl UnsampledDashboard {
 
     /// Materialise local `file:` data sources whose size on disk is at or
     /// below [`crate::data_file::MATERIALISE_UNDER_BYTES`], leaving any larger
-    /// or refused source as a view.
+    /// or refused source as a view. Returns `(source, error)` for each copy
+    /// DuckDB refused so callers that log warnings can report them.
     ///
     /// Keeps multi-mark charts and four-square previews from re-parsing a local
     /// CSV or Parquet file on each mark query, row count, and sample estimate.
-    pub fn materialise_small_files(&mut self) {
+    pub fn materialise_small_files(&mut self) -> Vec<(String, String)> {
         let base = self.0.base_dir.clone();
         let small: Vec<String> = self
             .0
@@ -296,9 +297,10 @@ impl UnsampledDashboard {
             .iter()
             .filter_map(|(name, source)| match &source.kind {
                 brightfield_spec::ast::DataSourceKind::File(path) if !path.contains("://") => {
+                    let file = std::path::Path::new(path);
                     let at = match &base {
-                        Some(dir) => dir.join(path),
-                        None => std::path::PathBuf::from(path),
+                        Some(dir) if file.is_relative() => dir.join(file),
+                        _ => file.to_path_buf(),
                     };
                     let bytes = std::fs::metadata(at).map_or(u64::MAX, |m| m.len());
                     (bytes <= crate::data_file::MATERIALISE_UNDER_BYTES).then(|| name.clone())
@@ -306,11 +308,16 @@ impl UnsampledDashboard {
                 _ => None,
             })
             .collect();
-        for source in &small {
-            let _ = self
+        let mut refused = Vec::new();
+        for source in small {
+            if let Err(e) = self
                 .0
-                .materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES);
+                .materialise_source(&source, crate::data_file::MATERIALISE_BUDGET_BYTES)
+            {
+                refused.push((source, e));
+            }
         }
+        refused
     }
 
     /// Decide the automatic sample over the sources as they now stand, and hand the dashboard

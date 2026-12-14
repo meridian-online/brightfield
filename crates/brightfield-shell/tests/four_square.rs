@@ -551,6 +551,7 @@ fn opening_the_four_square_on_14k_rows_composes_off_thread_and_lays_out_dashboar
     );
 
     // First frame starts background composition rather than blocking inline.
+    let began = std::time::Instant::now();
     let first_start = std::time::Instant::now();
     win.run(vec![Vec::new()]);
     let first_frame = first_start.elapsed();
@@ -559,9 +560,9 @@ fn opening_the_four_square_on_14k_rows_composes_off_thread_and_lays_out_dashboar
         "four-square should compose on its worker instead of blocking the first frame"
     );
 
-    let began = std::time::Instant::now();
     let mut frames = 0usize;
     let mut longest = first_frame;
+    let mut saw_engine_query = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while win.app.four_square_pending() {
         assert!(
@@ -573,17 +574,39 @@ fn opening_the_four_square_on_14k_rows_composes_off_thread_and_lays_out_dashboar
         let frame_start = std::time::Instant::now();
         win.run(vec![Vec::new()]);
         longest = longest.max(frame_start.elapsed());
+        if win
+            .app
+            .chart_doc()
+            .activity
+            .is_live(brightfield_workbench::activity::Activity::EngineQuery)
+        {
+            saw_engine_query = true;
+        }
         frames += 1;
     }
-    let whole = first_frame + began.elapsed();
+    let whole = began.elapsed();
 
     assert!(
-        frames > 0,
-        "frames should keep drawing while the four-square worker composes"
+        frames >= 2,
+        "frames should keep drawing while the four-square worker composes (got {frames})"
     );
     assert!(
-        longest < whole,
-        "longest UI frame ({longest:?}) should stay well below total compose time ({whole:?})"
+        longest < whole / 2,
+        "longest UI frame ({longest:?}) should stay well below half of total compose time ({whole:?})"
+    );
+    assert!(
+        saw_engine_query,
+        "EngineQuery activity should be live while the four-square worker composes"
+    );
+    // Run one more frame while the four-square stays shown (no document swap)
+    // to verify frame.rs clears EngineQuery when composition completes.
+    win.run(vec![Vec::new()]);
+    assert!(
+        !win.app
+            .chart_doc()
+            .activity
+            .is_live(brightfield_workbench::activity::Activity::EngineQuery),
+        "EngineQuery activity stayed live after all four-square previews landed"
     );
     assert_eq!(
         win.app.four_square_pictures_ready(),
@@ -650,8 +673,9 @@ fn opening_the_four_square_on_14k_rows_composes_off_thread_and_lays_out_dashboar
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Picking a cell while the four-square worker is still composing cancels the
-/// preview batch cleanly and never leaves an EngineQuery activity stuck live.
+/// Picking a cell or leaving an untouched draft while the four-square worker
+/// is still composing cancels the batch without joining on the UI thread and
+/// leaves no EngineQuery activity stuck live.
 #[test]
 fn picking_a_cell_while_previews_compose_leaves_no_stuck_activity() {
     let dir = scenes::scratch()
@@ -672,6 +696,8 @@ fn picking_a_cell_while_previews_compose_leaves_no_stuck_activity() {
     assert!(win.app.open_draft(&ctx, &table));
     win.run(vec![Vec::new()]);
     assert!(win.app.four_square_pending());
+    // Draw one more frame so frame.rs marks EngineQuery live before we cancel.
+    win.run(vec![Vec::new()]);
 
     assert!(win.app.pick_suggestion(&ctx, 0));
     win.settle();

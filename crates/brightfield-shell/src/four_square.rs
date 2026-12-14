@@ -305,8 +305,11 @@ impl Drop for InFlight {
 /// Mirrors `ShelfWorker` and `ReportPreviewWorker`: at most one composition
 /// batch runs at a time, a newer request cancels the running batch between
 /// cells and replaces any queued request, and dropping joins the thread.
+/// Owned by the window rather than each [`FourSquare`] so picking a cell or
+/// leaving a draft cancels immediately without blocking the UI thread on an
+/// in-progress cell; the thread is joined only on window teardown.
 #[derive(Default)]
-struct FourSquareWorker {
+pub(crate) struct FourSquareWorker {
     next: Arc<Mutex<Option<ComposeJob>>>,
     busy: Arc<AtomicBool>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -322,7 +325,9 @@ impl Drop for FourSquareWorker {
 }
 
 impl FourSquareWorker {
-    fn withdraw(&self) {
+    /// Cancel and drop any queued composition batch not yet taken by the
+    /// worker thread, without waiting for a cell already running.
+    pub(crate) fn withdraw(&self) {
         if let Some(job) = self
             .next
             .lock()
@@ -468,7 +473,6 @@ pub struct FourSquare {
     pending: Option<(egui::Vec2, Instant)>,
     generation: u64,
     in_flight: Option<InFlight>,
-    worker: FourSquareWorker,
     rasters: [Option<Raster>; 4],
     drawn: [egui::Rect; 4],
 }
@@ -502,7 +506,6 @@ impl FourSquare {
             pending: None,
             generation: 0,
             in_flight: None,
-            worker: FourSquareWorker::default(),
             rasters: [None; 4],
             drawn: [egui::Rect::NOTHING; 4],
         }
@@ -629,12 +632,18 @@ impl FourSquare {
     /// worker when that is not what they were last requested at: at once for
     /// a change of mode or the first frame's size, and once a new size has
     /// held for a moment, as the panel tiles are.
-    fn compose_for(&mut self, body: egui::Vec2, mode: Mode, ctx: &egui::Context) {
+    fn compose_for(
+        &mut self,
+        body: egui::Vec2,
+        mode: Mode,
+        ctx: &egui::Context,
+        worker: &FourSquareWorker,
+    ) {
         if body.x < 1.0 || body.y < 1.0 {
             return;
         }
         let Some((at, was)) = self.composed_at else {
-            self.recompose(body, mode, ctx);
+            self.recompose(body, mode, ctx, worker);
             return;
         };
         if (at - body).abs().max_elem() <= 1.0 && was == mode {
@@ -642,13 +651,13 @@ impl FourSquare {
             return;
         }
         if was != mode {
-            self.recompose(body, mode, ctx);
+            self.recompose(body, mode, ctx, worker);
             return;
         }
         match self.pending {
             Some((size, since)) if (size - body).abs().max_elem() <= 1.0 => {
                 if since.elapsed() >= RESIZE_SETTLE {
-                    self.recompose(body, mode, ctx);
+                    self.recompose(body, mode, ctx, worker);
                 } else {
                     ctx.request_repaint_after(RESIZE_SETTLE);
                 }
@@ -660,7 +669,13 @@ impl FourSquare {
         }
     }
 
-    fn recompose(&mut self, body: egui::Vec2, mode: Mode, ctx: &egui::Context) {
+    fn recompose(
+        &mut self,
+        body: egui::Vec2,
+        mode: Mode,
+        ctx: &egui::Context,
+        worker: &FourSquareWorker,
+    ) {
         self.in_flight = None;
         self.generation += 1;
         let generation = self.generation;
@@ -695,7 +710,7 @@ impl FourSquare {
             send,
             wake: ctx.clone(),
         };
-        if let Err(err) = self.worker.ask(job) {
+        if let Err(err) = worker.ask(job) {
             for (index, source) in self.preview_sources.iter().enumerate() {
                 if source.is_some() {
                     self.pictures[index] =
@@ -749,10 +764,11 @@ pub fn cell_rects(area: egui::Rect) -> [egui::Rect; 4] {
 /// and rastered through `host` into a slot of its own. A window with no
 /// device behind it draws the frames and the words, and leaves the pictures
 /// out. A cell no kind could fill says why in place of a picture.
-pub fn draw(
+pub(crate) fn draw(
     ui: &mut egui::Ui,
     area: egui::Rect,
     cells: &mut FourSquare,
+    worker: &FourSquareWorker,
     host: Option<&mut EguiCanvasHost>,
     mode: Mode,
 ) -> Option<usize> {
@@ -765,7 +781,7 @@ pub fn draw(
         body.min.y += caption;
         body
     };
-    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx());
+    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx(), worker);
     if cells.is_composing() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(16));
@@ -1244,6 +1260,34 @@ mod tests {
         }
         assert!(preview.contains("from: earthquakes"), "{preview}");
         assert!(!preview.contains("from: opened"), "{preview}");
+
+        // A categorical column's ranked-bar preview suppresses yLabel without
+        // mislabelling the count x-axis with the category column's name.
+        let categorical = vec![
+            column("price", "DOUBLE", 90),
+            column("region", "VARCHAR", 4),
+        ];
+        let cat_cells = suggestions(&categorical, "Sales", path(), None);
+        let Cell::Dashboard {
+            preview: cat_preview,
+            ..
+        } = &cat_cells[3]
+        else {
+            panic!("cell 3 is the dashboard");
+        };
+        let cat_parsed = brightfield_spec::parse_spec(cat_preview, brightfield_spec::Format::Yaml)
+            .expect("categorical preview parses")
+            .spec;
+        let cat_plots = brightfield_spec::layout::collect_plot_nodes(&cat_parsed);
+        assert_eq!(cat_plots.len(), 2);
+        assert_eq!(
+            cat_plots[1].1.attributes.get("yLabel"),
+            Some(&brightfield_spec::ast::SpecValue::Null)
+        );
+        assert!(
+            cat_plots[1].1.attributes.get("xLabel").is_none(),
+            "ranked-bar preview must not label the count x-axis with the category name: {cat_preview}"
+        );
     }
 
     /// Multi-tile dashboard previews compose at least the minimum legible box
