@@ -153,11 +153,12 @@ pub fn system_mode() -> Option<Mode> {
 
 #[cfg(target_os = "macos")]
 fn platform_system_mode() -> Option<Mode> {
-    use objc2_foundation::{NSString, NSUserDefaults};
+    use objc2_foundation::{ns_string, NSUserDefaults};
 
     let defaults = NSUserDefaults::standardUserDefaults();
-    let key = NSString::from_str(APPLE_INTERFACE_STYLE_KEY);
-    let value = defaults.stringForKey(&key).map(|s| s.to_string());
+    let value = defaults
+        .stringForKey(ns_string!("AppleInterfaceStyle"))
+        .map(|s| s.to_string());
     Some(parse_apple_interface_style(value.as_deref()))
 }
 

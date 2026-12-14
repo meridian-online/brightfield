@@ -686,16 +686,19 @@ fn preferences_appearance_switches_mode_emits_viewport_theme_and_persists() {
 /// `winit` emitted no `ThemeChanged` event.
 #[test]
 fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     let os_is_dark = Arc::new(AtomicBool::new(true));
+    let reader_calls = Arc::new(AtomicUsize::new(0));
     let reader_flag = Arc::clone(&os_is_dark);
+    let reader_count = Arc::clone(&reader_calls);
 
     let mut app = MeridianApp::headless(Boot::empty(), Mode::Dark)
         .with_appearance(Appearance::System)
         .with_initial_system_mode(Some(Mode::Dark))
         .with_system_mode_reader(move || {
+            reader_count.fetch_add(1, Ordering::SeqCst);
             Some(if reader_flag.load(Ordering::SeqCst) {
                 Mode::Dark
             } else {
@@ -705,10 +708,18 @@ fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
     let ctx = egui::Context::default();
     let screen = egui::vec2(1280.0, 800.0);
 
-    // 1. Start in System with OS Dark Mode.
+    // 1. Start in System with OS Dark Mode: normal steady-state frames do not
+    // poll the direct OS reader.
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
     let _ =
         run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
     assert_eq!(app.mode(), Mode::Dark);
+    assert_eq!(
+        reader_calls.load(Ordering::SeqCst),
+        0,
+        "steady-state System frames should not poll the OS defaults reader"
+    );
 
     // 2. User overrides Appearance to Light in Preferences.
     app.perform_preferences_action(
@@ -743,7 +754,8 @@ fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
 
     // 5. Later (for example at sunset), the OS switches back to Dark while
     // `ctx.system_theme()` was still frozen at `Some(Theme::Dark)` with no
-    // intermediate Light frame. The window must immediately follow back to Dark.
+    // intermediate Light frame. The window must immediately follow back to Dark,
+    // and once `ctx.system_theme()` agrees, stop polling the OS reader.
     os_is_dark.store(true, Ordering::SeqCst);
     let _ =
         run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
@@ -753,6 +765,26 @@ fn returning_to_system_after_os_changed_under_override_adopts_fresh_os_mode() {
         "System must adopt the subsequent OS switch back to Dark without needing an intermediate ctx.system_theme() change"
     );
     assert_eq!(ctx.theme(), egui::Theme::Dark);
+
+    let calls_after_sync = reader_calls.load(Ordering::SeqCst);
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    assert_eq!(
+        reader_calls.load(Ordering::SeqCst),
+        calls_after_sync,
+        "once ctx.system_theme() agrees with the OS reader, steady-state frames must stop polling"
+    );
+
+    // 6. A fresh `ThemeChanged` on `ctx.system_theme()` is adopted immediately
+    // even if the OS defaults reader has not caught up yet.
+    let _ =
+        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Light));
+    assert_eq!(
+        app.mode(),
+        Mode::Light,
+        "fresh ctx.system_theme() transitions must be adopted immediately"
+    );
+    assert_eq!(ctx.theme(), egui::Theme::Light);
 }
 
 /// macOS window-theme and bundle integration check:
