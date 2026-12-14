@@ -255,6 +255,14 @@ fn clicking_colour_shelf_pill_under_five_step_spine_at_1440x900_opens_visible_cl
             Some(ShelfChannel::Colour),
             "clicking the colour shelf pill opened the colour column picker"
         );
+        assert!(
+            harness.state().shelf_list_viewport().is_some(),
+            "at 1440x900 with the navigator rail open the picker draws in the Outline rail"
+        );
+        assert!(
+            harness.state().shelf_card_drawn().is_none(),
+            "at 1440x900 with the navigator rail open no floating card is hung"
+        );
         let (viewport, row_rect) = visible_picker_and_row(&harness, "median_house_value");
         assert!(
             viewport.height() >= 160.0,
@@ -300,6 +308,14 @@ fn clicking_inspector_colour_row_under_five_step_spine_at_1440x900_opens_visible
             .map(|l| l.channel()),
         Some(ShelfChannel::Colour),
         "clicking Inspector colour row opened the colour picker"
+    );
+    assert!(
+        harness.state().shelf_list_viewport().is_some(),
+        "at 1440x900 with the navigator rail open the Inspector row opens the picker in the Outline rail"
+    );
+    assert!(
+        harness.state().shelf_card_drawn().is_none(),
+        "at 1440x900 with the navigator rail open no floating card is hung"
     );
     let (viewport, row_rect) = visible_picker_and_row(&harness, "median_income");
     assert!(

@@ -222,7 +222,7 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 
 | Module | Holds |
 | --- | --- |
-| `card.rs` | `CARD_WIDTH`, `floating_card_frame`, `CardDrawn`, and `ColumnList::show_card` (the floating card drawn when the navigator rail is shut). |
+| `card.rs` | `CARD_WIDTH`, `floating_card_frame`, `CardDrawn`, and `ColumnList::show_card` / `show_card_with_dismiss` (the floating card drawn when the navigator rail is shut or too short to give the picker `SHELF_LIST_FALLBACK_FLOOR` alongside the spine). |
 | `list.rs` | `ListColumn`, `ColumnListRequest`, `ListReport`, `ListTab`, `RowField`, `End`, `EndFields`, `ColumnList`, and its state, filtering, field-editing, and keyboard-handling methods. |
 | `list_ui.rs` | Drawn list/tab/setting/scheme records, colour ramp strip layout and painting, hint constants, warning/past-ends painters, and `ColumnList`'s egui rendering (`show`, `show_marks`, `show_tabs`, `show_settings_or_set`, `show_foot`, `foot_sentence`). |
 | `settings.rs` | `Ends`, `Number`, `ColourScaleWrite`, `RangeFacts`, `SettingKind`, `SettingValue`, `RowEdit`, `RowStep`, `SettingRow`, `ColourScaleFacts`, `FormatFacts`, `ChannelSettings`, format presets and parsers, and axis/colour row builders. |
