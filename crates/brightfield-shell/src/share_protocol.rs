@@ -130,7 +130,8 @@ pub struct SharePlan {
     /// The size in bytes of the panels' tables written as Parquet from the last run's database.
     pub results_bytes: u64,
     /// Additional reasons the archive opener or Share refuses this Protocol (outside `step.sql`,
-    /// outside SQL output paths, outside globs, or missing local sources).
+    /// outside SQL output paths, outside globs, missing local sources, or invalid report/chart
+    /// paths).
     refused: Vec<String>,
     /// Lexical relative paths inside the Protocol folder paired with their resolved on-disk
     /// targets for travelling sources, so in-folder symlinks (and case-differing spellings) are
@@ -141,7 +142,8 @@ pub struct SharePlan {
 impl SharePlan {
     /// The first reason the Protocol cannot be shared, if any: a file over [`SEED_LIMIT`], a
     /// dotenv file outside the Protocol's folder, or another refused path (an outside `step.sql`,
-    /// an outside SQL output path, an outside glob, or a missing local source).
+    /// an outside SQL output path, an outside glob, a missing local source, or an invalid
+    /// report/chart path).
     #[must_use]
     pub fn blocker(&self) -> Option<String> {
         if let Some(entry) = self.sources.iter().find(|s| s.fate == Fate::TooLarge) {
@@ -531,7 +533,11 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     collect_sources_json(&canonical_dir, &produced, &mut builder)?;
     collect_data_packages(&canonical_dir, &produced, &mut builder)?;
 
-    let results_bytes = measure_results_bytes(&canonical_dir);
+    if let Err(err) = arc::spec::report_path(&canonical_dir) {
+        builder.push_refused(err.to_string());
+    }
+
+    let results_bytes = measure_results_bytes(&canonical_dir, &mut builder);
 
     Ok(SharePlan {
         name: manifest.name,
@@ -1273,7 +1279,10 @@ fn collect_results_entries(
     canonical_dir: &Path,
     entries: &mut ArchiveEntries,
 ) -> Result<Option<tempfile::TempDir>, String> {
-    let wanted = wanted_results_tables(canonical_dir);
+    let (wanted, chart_errors) = wanted_results_tables(canonical_dir);
+    if let Some(err) = chart_errors.into_iter().next() {
+        return Err(err);
+    }
     let local_summary = arc::spec::run_summary(canonical_dir).ok();
     let db = arc::spec::protocol_db_path(canonical_dir)
         .ok()
@@ -1407,8 +1416,9 @@ fn step_sql_file(step: &arc::spec::Step) -> Option<&str> {
         .or(step.measure.as_deref())
 }
 
-fn wanted_results_tables(canonical_dir: &Path) -> BTreeSet<String> {
+fn wanted_results_tables(canonical_dir: &Path) -> (BTreeSet<String>, Vec<String>) {
     let mut raw = BTreeSet::new();
+    let mut refused = Vec::new();
     let charts_dir = canonical_dir.join(CHARTS_DIR);
 
     for path in panel_paths(canonical_dir) {
@@ -1433,11 +1443,32 @@ fn wanted_results_tables(canonical_dir: &Path) -> BTreeSet<String> {
         collect_files_by_predicate(canonical_dir, &canon_folder, &mut yaml_files, |p| {
             p.extension().is_some_and(|e| e == "yaml")
         });
+        yaml_files.sort();
         for file in yaml_files {
             if let Ok(canon) = file.canonicalize() {
                 if canon.starts_with(canonical_dir) && canon.is_file() {
                     if let Ok(text) = std::fs::read_to_string(&canon) {
                         let source = if resolve_dashboard {
+                            let rel_display = file.strip_prefix(&canon_folder).map_or_else(
+                                |_| {
+                                    format!(
+                                        "{folder}/{}",
+                                        file.file_name().unwrap_or_default().to_string_lossy()
+                                    )
+                                },
+                                |rel| format!("{folder}/{}", display_forward_slash(rel)),
+                            );
+                            if let Err(err) =
+                                crate::protocol_panels::ensure_dashboard_charts_contained(
+                                    canonical_dir,
+                                    canonical_dir,
+                                    &text,
+                                    &rel_display,
+                                )
+                            {
+                                refused.push(err);
+                                continue;
+                            }
                             crate::dashboard_file::resolve(&text, &charts_dir)
                                 .map_or(text, |r| r.text)
                         } else {
@@ -1470,6 +1501,17 @@ fn wanted_results_tables(canonical_dir: &Path) -> BTreeSet<String> {
                                 continue;
                             }
                             if let Ok(text) = std::fs::read_to_string(&canon_chart) {
+                                if let Err(err) =
+                                    crate::protocol_panels::ensure_dashboard_charts_contained(
+                                        canonical_dir,
+                                        canonical_dir,
+                                        &text,
+                                        &chart_rel,
+                                    )
+                                {
+                                    refused.push(err);
+                                    continue;
+                                }
                                 let source = crate::dashboard_file::resolve(&text, &charts_dir)
                                     .map_or(text, |r| r.text);
                                 raw.extend(protocol_tables(&source));
@@ -1488,7 +1530,7 @@ fn wanted_results_tables(canonical_dir: &Path) -> BTreeSet<String> {
             wanted.insert(table);
         }
     }
-    wanted
+    (wanted, refused)
 }
 
 /// Claim a free filename inside `data_dir` for `source`, adding `-2`, `-3`, and so on before the
@@ -2695,8 +2737,11 @@ fn format_local_label(
 /// Compute the byte size of the tables and run summary written under `.results/`. Returns `0`
 /// when the Protocol has no results, has not run, or its database cannot currently be read (for
 /// example while a run holds the database lock), so source and credential checks still succeed.
-fn measure_results_bytes(canonical_dir: &Path) -> u64 {
-    let wanted = wanted_results_tables(canonical_dir);
+fn measure_results_bytes(canonical_dir: &Path, builder: &mut PlanBuilder) -> u64 {
+    let (wanted, chart_errors) = wanted_results_tables(canonical_dir);
+    for err in chart_errors {
+        builder.push_refused(err);
+    }
     let local_summary = arc::spec::run_summary(canonical_dir).ok();
     let summary_bytes = if let Some(summary) = local_summary.as_ref() {
         serde_json::to_string_pretty(summary).map_or(0, |s| s.len() as u64)

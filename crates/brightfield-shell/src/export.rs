@@ -721,6 +721,19 @@ impl ReportChartCache {
         self.hits = 0;
         self.captures = 0;
     }
+
+    fn record_captures(
+        &mut self,
+        snapshot_epoch: u64,
+        captured: Vec<(ReportChartCacheKey, ChartImage)>,
+    ) {
+        if self.epoch == snapshot_epoch {
+            self.captures += captured.len();
+            for (key, chart) in captured {
+                self.entries.insert(key, chart);
+            }
+        }
+    }
 }
 
 impl PreparedReport {
@@ -858,7 +871,18 @@ fn read_confined_results(dir: &Path) -> Result<(PathBuf, RunSummary), ReportLoad
     Ok((canon_results, summary))
 }
 
-fn guard_notice_from_status(status: &GuardStatus) -> Option<GuardNotice> {
+fn guard_risk(manifest: &Manifest, name: &str) -> String {
+    manifest
+        .steps
+        .iter()
+        .find(|step| step.name == name && step.check.is_some())
+        .and_then(|step| step.risk.as_deref())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn guard_notice_from_status(status: &GuardStatus, manifest: &Manifest) -> Option<GuardNotice> {
     match status {
         GuardStatus::Passed => None,
         GuardStatus::Failed {
@@ -873,14 +897,14 @@ fn guard_notice_from_status(status: &GuardStatus) -> Option<GuardNotice> {
         }),
         GuardStatus::NotRun { name } => Some(GuardNotice {
             name: name.clone(),
-            risk: String::new(),
+            risk: guard_risk(manifest, name),
             rows_returned: None,
             not_run: true,
         }),
     }
 }
 
-fn convert_block(block: &ResolvedBlock) -> ReportSegment {
+fn convert_block(block: &ResolvedBlock, manifest: &Manifest) -> ReportSegment {
     match block {
         ResolvedBlock::Markdown(md) => ReportSegment::Markdown(md.clone()),
         ResolvedBlock::Table(table) => ReportSegment::Table(BoundTable {
@@ -898,9 +922,12 @@ fn convert_block(block: &ResolvedBlock) -> ReportSegment {
         ResolvedBlock::Guarded { statuses, children } => ReportSegment::Guarded {
             failed: statuses
                 .iter()
-                .filter_map(guard_notice_from_status)
+                .filter_map(|status| guard_notice_from_status(status, manifest))
                 .collect(),
-            children: children.iter().map(convert_block).collect(),
+            children: children
+                .iter()
+                .map(|child| convert_block(child, manifest))
+                .collect(),
         },
     }
 }
@@ -973,19 +1000,24 @@ fn failed_guard_errors(guards: &[GuardNotice]) -> Vec<String> {
     guards
         .iter()
         .map(|guard| {
-            let detail = guard_detail(guard);
             let risk = guard.risk.trim();
-            let risk_suffix = if risk.is_empty() {
-                String::new()
-            } else {
-                format!("; risk: {risk}")
-            };
             if guard.not_run {
+                let risk_suffix = if risk.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {risk}")
+                };
                 format!(
-                    "premise check '{}' did not run ({detail}{risk_suffix}); pass --allow-failed-guards to export anyway",
+                    "premise check '{}' did not run{risk_suffix}; pass --allow-failed-guards to export anyway",
                     guard.name
                 )
             } else {
+                let detail = guard_detail(guard);
+                let risk_suffix = if risk.is_empty() {
+                    String::new()
+                } else {
+                    format!("; risk: {risk}")
+                };
                 format!(
                     "premise check '{}' failed ({detail}{risk_suffix}); pass --allow-failed-guards to export anyway",
                     guard.name
@@ -1165,7 +1197,7 @@ fn prepare_report_inner(
     let failed_guards: Vec<GuardNotice> = resolved
         .failed_guards
         .iter()
-        .filter_map(guard_notice_from_status)
+        .filter_map(|status| guard_notice_from_status(status, &manifest))
         .collect();
     if refuse_failed_guards && !failed_guards.is_empty() {
         return Err(ReportLoadProblem::Error(failed_guard_errors(
@@ -1265,12 +1297,7 @@ fn prepare_report_inner(
             }
             if let Some(cache_lock) = chart_cache {
                 let mut cache = cache_lock.lock().unwrap_or_else(PoisonError::into_inner);
-                cache.captures += captured.len();
-                if cache.epoch == snapshot_epoch {
-                    for (key, chart) in captured {
-                        cache.entries.insert(key, chart);
-                    }
-                }
+                cache.record_captures(snapshot_epoch, captured);
             }
         } else {
             drop(db_read_guard);
@@ -1307,7 +1334,11 @@ fn prepare_report_inner(
     let provenance = resolved
         .provenance_enabled
         .then(|| convert_provenance(&resolved.provenance));
-    let segments = resolved.blocks.iter().map(convert_block).collect();
+    let segments = resolved
+        .blocks
+        .iter()
+        .map(|block| convert_block(block, &manifest))
+        .collect();
 
     Ok(PreparedReport {
         input_owned: OwnedReportInput {
@@ -1456,6 +1487,32 @@ mod tests {
 
     #[test]
     fn failed_guard_errors_and_banner_name_check_rows_and_risk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(MANIFEST_FILENAME),
+            "\
+name: check_risk
+engine: duckdb
+steps:
+  - name: skipped_check
+    check: checks/skipped.sql
+    severity: warn
+    risk: Premise was not checked in latest run
+",
+        )
+        .expect("writes manifest");
+        let manifest = Manifest::load(dir.path()).expect("loads manifest");
+        let looked_up = guard_notice_from_status(
+            &GuardStatus::NotRun {
+                name: "skipped_check".to_string(),
+            },
+            &manifest,
+        )
+        .expect("NotRun yields GuardNotice");
+        assert!(looked_up.not_run);
+        assert_eq!(looked_up.risk, "Premise was not checked in latest run");
+        assert_eq!(looked_up.rows_returned, None);
+
         let guards = vec![
             GuardNotice {
                 name: "every_g7_below_1990".to_string(),
@@ -1469,9 +1526,10 @@ mod tests {
                 rows_returned: None,
                 not_run: true,
             },
+            looked_up,
         ];
         let errors = failed_guard_errors(&guards);
-        assert_eq!(errors.len(), 2);
+        assert_eq!(errors.len(), 3);
         assert!(
             errors[0].contains("every_g7_below_1990")
                 && errors[0].contains("1 row")
@@ -1479,19 +1537,56 @@ mod tests {
             "{:?}",
             errors[0]
         );
-        assert!(
-            errors[1].contains("missing_check") && errors[1].contains("not run"),
-            "{:?}",
-            errors[1]
+        assert_eq!(
+            errors[1],
+            "premise check 'missing_check' did not run; pass --allow-failed-guards to export anyway"
+        );
+        assert_eq!(
+            errors[2],
+            "premise check 'skipped_check' did not run: Premise was not checked in latest run; pass --allow-failed-guards to export anyway"
         );
 
         let banner = failed_guards_banner(&guards);
-        assert!(banner.contains("2 failed premise checks"), "{banner}");
+        assert!(banner.contains("3 failed premise checks"), "{banner}");
         assert!(
             banner.contains("every_g7_below_1990 (1 row): G7 premise broken"),
             "{banner}"
         );
         assert!(banner.contains("missing_check (not run)"), "{banner}");
+        assert!(
+            banner.contains("skipped_check (not run): Premise was not checked in latest run"),
+            "{banner}"
+        );
+    }
+
+    #[test]
+    fn chart_cache_ignores_stale_epoch_captures() {
+        let mut cache = ReportChartCache::default();
+        let snapshot_epoch = cache.epoch;
+        cache.clear();
+        let key = ReportChartCacheKey {
+            dir: PathBuf::from("proto"),
+            path: "charts/a.yaml".to_string(),
+            chart_hash: [7u8; 32],
+            run_id: "run-1".to_string(),
+            confined: false,
+        };
+        let chart = ChartImage {
+            path: "charts/a.yaml".to_string(),
+            title: "Chart A".to_string(),
+            png: vec![1, 2, 3],
+            width_px: 10,
+            height_px: 10,
+            note: None,
+        };
+        cache.record_captures(snapshot_epoch, vec![(key.clone(), chart.clone())]);
+        assert_eq!(cache.captures, 0);
+        assert!(cache.entries.is_empty());
+
+        let current_epoch = cache.epoch;
+        cache.record_captures(current_epoch, vec![(key, chart)]);
+        assert_eq!(cache.captures, 1);
+        assert_eq!(cache.entries.len(), 1);
     }
 
     #[test]

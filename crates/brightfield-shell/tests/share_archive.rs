@@ -903,3 +903,103 @@ steps:
     );
     assert!(!missing_zip.exists());
 }
+
+#[test]
+fn share_plan_blocks_missing_configured_report() {
+    let root = scratch();
+    let src = root.join("work/missing_report_plan/proto");
+    write_file(&src.join("data/orders.csv"), measures_csv());
+    write_file(
+        &src.join("models/01_orders.sql"),
+        b"CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('data/orders.csv');\n",
+    );
+    write_file(
+        &src.join(MANIFEST_FILENAME),
+        b"name: missing_report\nengine: duckdb\nreport: reports/missing.md\nsteps:\n  - name: orders\n    sql: models/01_orders.sql\n",
+    );
+
+    let share_plan = brightfield_shell::share_protocol::plan(&src)
+        .expect("plan surfaces missing configured report as a blocker");
+    let blocker = share_plan
+        .blocker()
+        .expect("missing configured report must set SharePlan::blocker");
+    assert!(
+        blocker.contains("reports/missing.md"),
+        "blocker should name missing configured report path: {blocker}"
+    );
+
+    let out = root.join("work/missing_report_plan/out/missing_report.zip");
+    let err = write_archive(&src, &out).expect_err("write_archive must refuse missing report");
+    assert!(
+        err.contains("reports/missing.md"),
+        "write_archive error should name missing report: {err}"
+    );
+    assert!(!out.exists(), "refused archive must write nothing");
+}
+
+#[cfg(unix)]
+#[test]
+fn share_plan_and_write_archive_refuse_escaping_dashboard_chart_symlink() {
+    let root = scratch();
+    let outside_chart = root.join("work/dashboard_symlink/outside/secret_chart.yaml");
+    write_file(
+        &outside_chart,
+        b"\
+title: Outside chart
+plot:
+  - mark: barY
+    data: { from: orders }
+    x: region
+    y: amount
+",
+    );
+
+    let src = root.join("work/dashboard_symlink/proto");
+    write_file(&src.join("data/orders.csv"), measures_csv());
+    write_file(
+        &src.join("models/01_orders.sql"),
+        b"CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv('data/orders.csv');\n",
+    );
+    write_file(
+        &src.join(MANIFEST_FILENAME),
+        b"name: dashboard_symlink\nengine: duckdb\nsteps:\n  - name: orders\n    sql: models/01_orders.sql\n",
+    );
+    write_file(
+        &src.join("dashboards/overview.yaml"),
+        b"\
+title: Overview
+hconcat:
+  - chart: secret_chart
+",
+    );
+    write_file(&src.join("report.md"), b"![](dashboards/overview.yaml)\n");
+    // Sentinel `.results/orders.parquet` lets us assert `plan()` never reads `outside_chart`
+    // to discover `orders` during `wanted_results_tables`.
+    write_file(&src.join(RESULTS_DIR).join("orders.parquet"), b"PAR1");
+    std::fs::create_dir_all(src.join("charts")).expect("create charts dir");
+    std::os::unix::fs::symlink(&outside_chart, src.join("charts/secret_chart.yaml"))
+        .expect("create escaping chart symlink");
+
+    let share_plan = brightfield_shell::share_protocol::plan(&src)
+        .expect("plan refuses escaping dashboard chart symlink via blocker");
+    let blocker = share_plan
+        .blocker()
+        .expect("escaping chart symlink referenced by dashboard must block plan");
+    assert!(
+        blocker.contains("secret_chart.yaml") && blocker.contains("outside"),
+        "blocker should name escaping chart symlink: {blocker}"
+    );
+    assert_eq!(
+        share_plan.results_bytes, 0,
+        "outside chart symlink must never be read to discover result tables"
+    );
+
+    let out = root.join("work/dashboard_symlink/out/dashboard_symlink.zip");
+    let err = write_archive(&src, &out)
+        .expect_err("write_archive must refuse escaping dashboard chart symlink");
+    assert!(
+        err.contains("secret_chart.yaml") && err.contains("outside"),
+        "write_archive error should name escaping chart symlink: {err}"
+    );
+    assert!(!out.exists(), "refused archive must write nothing");
+}

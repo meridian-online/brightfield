@@ -26,7 +26,7 @@ A bound report is UTF-8 Markdown with optional YAML frontmatter and four lightwe
 
 An optional `---`-delimited YAML block at byte 0 supports three keys:
 
-- `title` (optional string): Overrides the PDF document title, top heading, and Brightfield Report node label. When omitted, Brightfield falls back to the first heading of `README.md`, then the Protocol manifest `name`.
+- `title` (optional string): Overrides the PDF document title, top heading, and Brightfield Report node label. When omitted, the PDF document title and preview heading fall back to the first heading in `README.md` then the Protocol manifest `name`, while the Brightfield Report node label falls back to the report filename stem.
 - `subtitle` (optional string): Rendered beneath the title. When omitted, Brightfield defaults to `Run finished <date>` from the latest run's completion date.
 - `provenance` (optional bool, default `true`): Controls whether Brightfield appends the render-time *How this was derived* and *Run* sections.
 - Unknown frontmatter keys are ignored with a validation warning from `arc report check`.
@@ -47,7 +47,7 @@ Optional `| <format>` pipes cover numeric fixed formats (`,.0f`, `,.1f`, `,.2f`,
 
 ### Inline table bindings
 
-A standalone paragraph holding `{{ table("<table_name>" [, cols="a,b,c"] [, limit=N]) }}` expands to a Typst table drawn from `<table_name>`. It defaults to `limit=50` rows and appends an italic truncation caption (`Showing first N of M rows from <table>.`) when truncated, using `brightfield-report`'s table layout rules (9pt default, 8pt from 7 columns, right-aligned numeric columns, repeated headers across page breaks, and a dedicated landscape page from 10 columns at the top level of the report).
+A standalone paragraph holding `{{ table("<table_name>" [, cols="a,b,c"] [, limit=N]) }}` expands to a Typst table drawn from `<table_name>`. It defaults to `limit=50` rows and appends a small muted medium-weight truncation caption (`Showing first N of M rows from <table>.`) when truncated, using `brightfield-report`'s table layout rules (9pt default, 8pt from 7 columns, right-aligned numeric columns, repeated headers across page breaks, and a dedicated landscape page from 10 columns at the top level of the report).
 
 ### Inline chart embeds
 

@@ -8,7 +8,7 @@ Every G7 country emits less CO2 per person than it did in 1990, while China's pe
 
 {{ table("co2_per_capita_change", cols="country,t1990,t_latest,change_pct,peak_year") }}
 
-In {{ measures.co2_headline.latest_year | year }}, the United States ({{ tables.co2_per_capita_change[country="United States"].t_latest | .2f }} t) and Canada ({{ tables.co2_per_capita_change[country="Canada"].t_latest | .2f }} t) still emit more per person than China ({{ tables.co2_per_capita_change[country="China"].t_latest | .2f }} t), while India stands at {{ tables.co2_per_capita_change[country="India"].t_latest | .2f }} t. Peak years span from {{ tables.co2_per_capita_change[country="Germany"].peak_year | year }} in Germany and {{ tables.co2_per_capita_change[country="United Kingdom"].peak_year | year }} in the United Kingdom to {{ tables.co2_per_capita_change[country="Japan"].peak_year | year }} in Japan (`china_overtakes_g7`).
+In {{ measures.co2_headline.latest_year | year }}, the United States ({{ tables.co2_per_capita_change[country="United States"].t_latest | .2f }} t) and Canada ({{ tables.co2_per_capita_change[country="Canada"].t_latest | .2f }} t) still emit more per person than China ({{ tables.co2_per_capita_change[country="China"].t_latest | .2f }} t), while India stands at {{ tables.co2_per_capita_change[country="India"].t_latest | .2f }} t. Peak years span from {{ tables.co2_per_capita_change[country="Germany"].peak_year | year }} in Germany and {{ tables.co2_per_capita_change[country="United Kingdom"].peak_year | year }} in the United Kingdom to {{ tables.co2_per_capita_change[country="Japan"].peak_year | year }} in Japan (`co2_per_capita_change`).
 
 ![](panels/co2_per_capita_since_1990.yaml)
 

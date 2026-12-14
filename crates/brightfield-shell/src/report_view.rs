@@ -984,14 +984,24 @@ fn draw_report_header(
         action = ReportViewAction::ExportPdf;
     }
 
+    const REVEAL_UNAVAILABLE_REASON: &str = "No report Markdown file found on disk.";
     let reveal_target = report_file.filter(|p| p.exists());
     let reveal_btn_spec = match &reveal_target {
         Some(_) => Button::new("Reveal file").dense(),
         None => Button::new("Reveal file")
             .dense()
-            .unavailable("No report Markdown file found on disk."),
+            .unavailable(REVEAL_UNAVAILABLE_REASON),
     };
     let reveal_btn = button(&mut left_ui, reveal_btn_spec);
+    if let Some(anchor) = reveal_btn.pointed_unavailable {
+        let _ = Popover::show_reason(
+            left_ui.ctx(),
+            "report-reveal-unavailable-reason",
+            anchor,
+            REVEAL_UNAVAILABLE_REASON,
+            None,
+        );
+    }
     record_control(
         &left_ui,
         &mut state.controls,
@@ -1154,14 +1164,14 @@ fn draw_needs_run_panel(
                         .color(chrome::colour(sem.text.secondary)),
                 );
                 ui.add_space(t.control_gap);
-                let run_btn_spec = if can_run {
-                    Button::new("Run Protocol").weight(Weight::Primary)
-                } else {
-                    Button::new("Run Protocol")
+                let unavailable_reason = (!can_run).then(|| {
+                    run_unavailable_reason.unwrap_or("This Protocol cannot currently run.")
+                });
+                let run_btn_spec = match unavailable_reason {
+                    None => Button::new("Run Protocol").weight(Weight::Primary),
+                    Some(reason) => Button::new("Run Protocol")
                         .weight(Weight::Primary)
-                        .unavailable(
-                            run_unavailable_reason.unwrap_or("This Protocol cannot currently run."),
-                        )
+                        .unavailable(reason),
                 };
                 let key = run_key_label();
                 let run_btn_spec = match &key {
@@ -1169,6 +1179,16 @@ fn draw_needs_run_panel(
                     None => run_btn_spec,
                 };
                 let btn = button(ui, run_btn_spec);
+                if let (Some(anchor), Some(reason)) = (btn.pointed_unavailable, unavailable_reason)
+                {
+                    let _ = Popover::show_reason(
+                        ui.ctx(),
+                        "report-run-unavailable-reason",
+                        anchor,
+                        reason,
+                        None,
+                    );
+                }
                 record_control(ui, controls, btn.response.rect, "Run Protocol");
                 clicked = Some(btn.clicked);
             });
@@ -1410,5 +1430,95 @@ mod tests {
             texts.iter().any(|t| t == "250%"),
             "zoom label should match clamped MAX_ZOOM (250%): {texts:?}"
         );
+    }
+
+    #[test]
+    fn unavailable_reveal_and_run_buttons_show_reason_popovers_on_hover() {
+        let ctx = egui::Context::default();
+        let mut state = ReportViewState {
+            landed: Some(LandedReportState::NeedsRun {
+                heading: "Protocol has not run yet".to_string(),
+                detail: "Run the Protocol to preview its report.".to_string(),
+                report_file: None,
+            }),
+            ..Default::default()
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let run_reason = "Restricted Protocols cannot run.";
+
+        // First pass lays out controls so we can read exact button rects.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                state.begin_frame();
+                let _ = draw_report_canvas(
+                    ui,
+                    ReportCanvasContext {
+                        state: &mut state,
+                        fallback_title: "Test Report",
+                        export_unavailable_reason: Some("Run first.".to_string()),
+                        can_run: false,
+                        run_unavailable_reason: Some(run_reason.to_string()),
+                        has_panels: false,
+                        mode: Mode::Light,
+                    },
+                );
+            },
+        );
+
+        let reveal_rect = state
+            .controls()
+            .iter()
+            .find(|c| c.name == "Reveal file")
+            .expect("Reveal file control")
+            .rect;
+        let run_rect = state
+            .controls()
+            .iter()
+            .find(|c| c.name == "Run Protocol")
+            .expect("Run Protocol control")
+            .rect;
+
+        for (target_rect, expected_reason) in [
+            (reveal_rect, "No report Markdown file found on disk."),
+            (run_rect, run_reason),
+        ] {
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                texts.clear();
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::PointerMoved(target_rect.center())],
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    state.begin_frame();
+                    let _ = draw_report_canvas(
+                        ui,
+                        ReportCanvasContext {
+                            state: &mut state,
+                            fallback_title: "Test Report",
+                            export_unavailable_reason: Some("Run first.".to_string()),
+                            can_run: false,
+                            run_unavailable_reason: Some(run_reason.to_string()),
+                            has_panels: false,
+                            mode: Mode::Light,
+                        },
+                    );
+                });
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        texts.push(text.galley.text().to_owned());
+                    }
+                }
+            }
+            assert!(
+                texts.iter().any(|t| t.contains(expected_reason)),
+                "expected popover with {expected_reason:?}, got {texts:?}"
+            );
+        }
     }
 }
