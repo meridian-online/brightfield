@@ -126,9 +126,10 @@ impl ProtocolModel {
     /// each with the table it reads: the chart the document holds over the
     /// held table, then the collapsed graph's chart and dashboard nodes that
     /// read a table or view (directly or through a chart they arrange), paired
-    /// with the first such table ([`Self::table_read_by`]). Empty while the
-    /// Protocol holds no table, where the graph holds the canvas and a click
-    /// selects the node instead.
+    /// with the held table when they read it and otherwise the first table
+    /// they read ([`Self::tables_read_by`]). Empty while the Protocol holds no
+    /// table, where the graph holds the canvas and a click selects the node
+    /// instead.
     #[must_use]
     pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
         let mut pages: Vec<(AssetId, AssetId)> = self
@@ -137,16 +138,22 @@ impl ProtocolModel {
             .zip(self.table.clone())
             .into_iter()
             .collect();
-        if self.table.is_none() {
+        let Some(held_table) = self.table.as_ref() else {
             return pages;
-        }
+        };
         for (id, node) in &self.graph_collapsed.nodes {
             if !matches!(node.kind, AssetKind::Chart | AssetKind::Dashboard)
                 || pages.iter().any(|(page, _)| page == id)
             {
                 continue;
             }
-            if let Some(table) = self.table_read_by(id) {
+            let tables = self.tables_read_by(id);
+            let table = if tables.contains(&held_table) {
+                Some(held_table)
+            } else {
+                tables.into_iter().next()
+            };
+            if let Some(table) = table {
                 pages.push((id.clone(), table.clone()));
             }
         }

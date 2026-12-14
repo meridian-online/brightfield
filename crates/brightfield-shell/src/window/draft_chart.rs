@@ -629,11 +629,12 @@ impl MeridianApp {
     /// A column kept on the draft's shelf edits it. A cell the last frame's
     /// four-square picked is picked. A canvas that has gone to another chart or
     /// another node leaves the draft: one that holds no work goes at once, and
-    /// otherwise the way out asks first. Another chart over the draft's table
-    /// is opened through [`Leaving::OpenChart`], with the canvas kept on the
-    /// draft until the question is answered; another node is left to the
-    /// move, which asks ([`Leaving::Focus`]). The graph, and the grid of the
-    /// draft's own table, keep the draft: they show the same rows.
+    /// otherwise the way out asks first. A chart or dashboard on the canvas,
+    /// over the draft's table or another one, is opened through
+    /// [`Leaving::OpenChart`], with the canvas kept on the draft until the
+    /// question is answered; a grid of another node is left to the move, which
+    /// asks ([`Leaving::Focus`]). The graph, and the grid of the draft's own
+    /// table, keep the draft: they show the same rows.
     pub(super) fn follow_the_draft(&mut self, ctx: &egui::Context) {
         if let Some(cell) = self.charts.cell_picked.take() {
             self.pick_suggestion(ctx, cell);

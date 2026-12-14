@@ -917,3 +917,47 @@ fn clicking_a_saved_chart_over_another_table_from_an_edited_draft_asks_and_opens
         .as_ref()
         .is_some_and(|p| p.ends_with("charts/b.yaml")));
 }
+
+#[test]
+fn clicking_a_multi_table_dashboard_keeps_the_held_table_when_it_reads_it() {
+    let mut win = scenes::two_tables(
+        "multitable",
+        &[
+            ("charts/p.yaml", PLOT_OVER_PRICES),
+            ("charts/b.yaml", PLOT_OVER_BANDS),
+            (
+                "dashboards/both.yaml",
+                "hconcat:\n  - chart: p\n  - chart: b\n",
+            ),
+        ],
+    );
+    let proto = win.app.protocol_model().protocol.clone();
+    let both = format!("dashboard.{proto}.both");
+    let bands = format!("asset.{proto}.price_bands");
+
+    // Move to `price_bands` first via its saved chart `b`.
+    click_spine_asset(&mut win, "b");
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+
+    // Clicking `both` (which reads both `prices` and `price_bands`) opens it
+    // over the already-held `price_bands` without moving back to `prices`.
+    click_spine_asset(&mut win, "both");
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&both));
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: both,
+            table: bands,
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win
+        .app
+        .chart_doc()
+        .spec_path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("dashboards/both.yaml")));
+    assert_eq!(win.app.chart_doc().composed.plots.len(), 2);
+}
