@@ -957,8 +957,9 @@ fn rewrite_version_logs(from: &Path, to: &Path) -> Result<(), NotRecorded> {
     Ok(())
 }
 
-/// Rewrite every JSON log line in `text` whose top-level `"file"` equals `old`
-/// so its `"file"` becomes `new`, returning `None` when no line matched.
+/// Rewrite matching JSON log lines in `text` whose top-level `"file"` equals
+/// `old` so their `"file"` becomes `new`, returning `None` when no line
+/// matched.
 fn rewrite_log_text(text: &str, old: &str, new: &str) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(text.len());
@@ -977,7 +978,8 @@ fn rewrite_log_text(text: &str, old: &str, new: &str) -> Option<String> {
 }
 
 /// Rewrite the top-level `"file"` JSON string value in `line` from `old` to
-/// `new`, preserving key order, spacing, and all other fields byte-for-byte.
+/// `new`, preserving key order, spacing, and other fields byte-for-byte
+/// (`rewrite_log_line_file_preserves_key_order_and_ignores_unrelated_fields`).
 /// Returns `None` when `line` is not a JSON object with `"file" == old`.
 fn rewrite_log_line_file(line: &str, old: &str, new: &str) -> Option<String> {
     let parsed: serde_json::Value = serde_json::from_str(line).ok()?;
