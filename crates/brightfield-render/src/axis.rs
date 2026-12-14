@@ -116,8 +116,9 @@ pub(crate) fn plot_title_baseline() -> f64 {
 /// size, in the semibold face, left-aligned at `x`.
 ///
 /// A heading wider than `width` wraps onto a second line at the same size
-/// ([`heading_lines`]), so headings side by side are the one size; only one
-/// that two lines cannot hold is set smaller.
+/// ([`heading_lines`]), so headings side by side are the one size; one that
+/// two lines cannot hold is set smaller down to the axis-title size, and any
+/// line that still exceeds `width` there is cut short with an ellipsis.
 pub fn render_heading_at(
     scene: &mut Scene,
     x: f64,
@@ -141,8 +142,9 @@ pub fn render_heading_at(
 /// to make room).
 ///
 /// A title wider than the chart wraps onto a second line at the same size
-/// ([`heading_lines`]), so headings side by side are the one size; only one
-/// that two lines cannot hold is set smaller.
+/// ([`heading_lines`]), so headings side by side are the one size; one that
+/// two lines cannot hold is set smaller down to the axis-title size, and any
+/// line that still exceeds the chart width there is cut short with an ellipsis.
 pub fn render_plot_title(scene: &mut Scene, layout: &ChartLayout, title: &str, ink: ChartInk) {
     render_heading_at(scene, 0.0, 0.0, layout.width, title, ink);
 }
@@ -181,10 +183,24 @@ pub struct HeadingLines {
     pub size: f32,
 }
 
+/// The vertical extent a plot heading's glyphs actually occupy from `y = 0`
+/// when wrapped to `width`, plus a small air gap below the last baseline.
+///
+/// Used as the `top_floor` in [`crate::layout::Margins::fit_in`] so a plot
+/// squeezed vertically trims blank margin padding before letting marks touch
+/// its heading text.
+#[must_use]
+pub fn heading_text_height(title: &str, width: f64) -> f64 {
+    let lines = heading_lines(title, width).lines.len();
+    plot_title_baseline() + HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64) + 4.0
+}
+
 /// How the plot title `title` is set in a chart `width` wide: on one line at
 /// the heading size when it fits; else broken between words onto a second
 /// line at the same size; else, when two lines cannot hold it either, at the
-/// largest size at which two lines do, never below the axis title's size.
+/// largest size at which two lines do, never below the axis title's size. If
+/// two lines still exceed `width` at the axis-title size, each overflowing
+/// line is cut short with an ellipsis so it stays within `width`.
 #[must_use]
 pub fn heading_lines(title: &str, width: f64) -> HeadingLines {
     if measure_heading_width(title, HEADING_SIZE) <= width {
@@ -199,11 +215,52 @@ pub fn heading_lines(title: &str, width: f64) -> HeadingLines {
         let fits = lines
             .iter()
             .all(|line| measure_heading_width(line, size) <= width);
-        if fits || size <= TITLE_SIZE {
+        if fits {
+            return HeadingLines { lines, size };
+        }
+        if size <= TITLE_SIZE {
+            let lines = lines
+                .into_iter()
+                .map(|line| {
+                    if !width.is_finite() || width <= 0.0 {
+                        line
+                    } else {
+                        ellipsize(&line, width, |s| measure_heading_width(s, size))
+                            .map_or_else(String::new, |(text, _)| text)
+                    }
+                })
+                .collect();
             return HeadingLines { lines, size };
         }
         size = (size - 0.5).max(TITLE_SIZE);
     }
+}
+
+/// Truncate `text` with a trailing ellipsis so `measure` is at most `avail`,
+/// returning `(text, measured_width)` or `None` when not even an ellipsis fits.
+/// Strings that already fit `avail` are returned unchanged.
+fn ellipsize(text: &str, avail: f64, measure: impl Fn(&str) -> f64) -> Option<(String, f64)> {
+    if text.is_empty() {
+        return None;
+    }
+    let full = measure(text);
+    if full <= avail {
+        return Some((text.to_string(), full));
+    }
+    let ellipsis = measure("\u{2026}");
+    if ellipsis > avail {
+        return None;
+    }
+    let mut kept = text.to_string();
+    while !kept.is_empty() {
+        let candidate = format!("{}\u{2026}", kept.trim_end());
+        let width = measure(&candidate);
+        if width <= avail {
+            return Some((candidate, width));
+        }
+        kept.pop();
+    }
+    Some(("\u{2026}".to_string(), ellipsis))
 }
 
 /// `title` broken between words into at most two lines at `size`: as many
@@ -1279,6 +1336,7 @@ pub(crate) fn render_x_axis_with_reserves(
             t,
             layout.plot_x_start(),
             layout.plot_x_end(),
+            layout.width,
             title_reserves,
         )
     }) {
@@ -1324,17 +1382,22 @@ pub fn render_y_axis(
     title: Option<&str>,
     ink: ChartInk,
 ) -> AxisTargets {
-    render_y_axis_with_reserves(scene, layout, ticks, title, (0.0, 0.0), ink)
+    render_y_axis_with_reserves(scene, layout, ticks, title, (0.0, 0.0), false, ink)
 }
 
 /// [`render_y_axis`] with `(top_reserve, bottom_reserve)` pixels kept clear at
-/// the ends of the title column for out-of-range counts.
+/// the ends of the title column for out-of-range counts. When
+/// `ellipsize_labels` is true (category band axes), tick labels that would
+/// overflow the left margin or collide with the y-axis title are cut short with
+/// an ellipsis; continuous and formatted numeric/date axes pass `false` so
+/// values never lose magnitude or units.
 pub(crate) fn render_y_axis_with_reserves(
     scene: &mut Scene,
     layout: &ChartLayout,
     ticks: &[Tick],
     title: Option<&str>,
     title_reserves: (f64, f64),
+    ellipsize_labels: bool,
     ink: ChartInk,
 ) -> AxisTargets {
     let x = layout.plot_x_start();
@@ -1349,6 +1412,11 @@ pub(crate) fn render_y_axis_with_reserves(
     scene.stroke(&stroke, Affine::IDENTITY, ink.axis, None, &axis_line);
 
     // Tick marks and labels.
+    let label_left_bound = if title.is_some() {
+        Y_TITLE_X + f64::from(TITLE_SIZE) * DESCENT
+    } else {
+        2.0
+    };
     for tick in ticks {
         let tick_line = Line::new(
             Point::new(x - TICK_LENGTH, tick.position),
@@ -1359,26 +1427,35 @@ pub(crate) fn render_y_axis_with_reserves(
         // Label, right-aligned in the left margin and vertically centred on the tick.
         let right = x - TICK_LENGTH - 3.0;
         let baseline = tick.position + f64::from(LABEL_SIZE) / 3.0;
+        let Some((drawn_label, label_width)) = (if ellipsize_labels {
+            ellipsize(&tick.label, (right - label_left_bound).max(0.0), |s| {
+                measure_width(s, LABEL_SIZE)
+            })
+        } else if tick.label.is_empty() {
+            None
+        } else {
+            Some((tick.label.clone(), measure_width(&tick.label, LABEL_SIZE)))
+        }) else {
+            continue;
+        };
         draw_text(
             scene,
-            &tick.label,
+            &drawn_label,
             right,
             baseline,
             LABEL_SIZE,
             ink.label,
             TextAnchor::End,
         );
-        if !tick.label.is_empty() {
-            cover(
-                &mut labels,
-                Rect::new(
-                    right - measure_width(&tick.label, LABEL_SIZE),
-                    baseline - f64::from(LABEL_SIZE),
-                    right,
-                    baseline + f64::from(LABEL_SIZE) * DESCENT,
-                ),
-            );
-        }
+        cover(
+            &mut labels,
+            Rect::new(
+                right - label_width,
+                baseline - f64::from(LABEL_SIZE),
+                right,
+                baseline + f64::from(LABEL_SIZE) * DESCENT,
+            ),
+        );
     }
 
     // Axis title, rotated bottom-to-top and centred on the plot height,
@@ -1389,6 +1466,7 @@ pub(crate) fn render_y_axis_with_reserves(
             t,
             layout.plot_y_start(),
             layout.plot_y_end(),
+            layout.height,
             title_reserves,
         )
     }) {
@@ -1424,18 +1502,23 @@ pub(crate) fn render_y_axis_with_reserves(
     }
 }
 
-/// Fit an axis title into `[plot_start + start_reserve, plot_end - end_reserve]`.
+/// Fit an axis title into `[plot_start + start_reserve, plot_end - end_reserve]`
+/// (or `[2.0, outer_extent - 2.0]` when both reserves are zero and the centred
+/// title would otherwise overflow the plot's outer bounds).
 ///
-/// With both reserves zero, returns the full title centred on the plot so axes
-/// without out-of-range counts draw byte-identically to before. When either end
-/// reserves space for an out-of-range count, the title keeps the plot's centre
-/// whenever it clears both reserves, shifts inside the clear span when one end
-/// crowds it, truncates with an ellipsis when the full string exceeds the
-/// clear span, or returns `None` when not even an ellipsis fits.
+/// With both reserves zero and the title fitting inside `[0.0, outer_extent]`,
+/// returns the full title centred on the plot so axes without out-of-range
+/// counts draw byte-identically to before. When either end reserves space for
+/// an out-of-range count, or when the title would overflow the plot's outer
+/// bounds, the title keeps the plot's centre whenever it clears both bounds,
+/// shifts inside the clear span when one end crowds it, truncates with an
+/// ellipsis when the full string exceeds the clear span, or returns `None` when
+/// not even an ellipsis fits.
 fn fit_axis_title(
     title: &str,
     plot_start: f64,
     plot_end: f64,
+    outer_extent: f64,
     (start_reserve, end_reserve): (f64, f64),
 ) -> Option<(String, f64, f64)> {
     if title.is_empty() {
@@ -1443,11 +1526,21 @@ fn fit_axis_title(
     }
     let plot_centre = (plot_start + plot_end) / 2.0;
     let full = measure_width(title, TITLE_SIZE);
-    if start_reserve == 0.0 && end_reserve == 0.0 {
-        return Some((title.to_string(), plot_centre, full));
-    }
-    let lo = plot_start + start_reserve;
-    let hi = plot_end - end_reserve;
+    let (lo, hi) = if start_reserve == 0.0 && end_reserve == 0.0 {
+        let half = full / 2.0;
+        if !outer_extent.is_finite()
+            || outer_extent <= 0.0
+            || (plot_centre - half >= 0.0 && plot_centre + half <= outer_extent)
+        {
+            return Some((title.to_string(), plot_centre, full));
+        }
+        (
+            2.0_f64.min(outer_extent / 2.0),
+            (outer_extent - 2.0).max(0.0),
+        )
+    } else {
+        (plot_start + start_reserve, plot_end - end_reserve)
+    };
     let avail = (hi - lo).max(0.0);
     if full <= avail {
         let half = full / 2.0;
@@ -1458,20 +1551,8 @@ fn fit_axis_title(
         };
         return Some((title.to_string(), centre, full));
     }
-    if measure_width("\u{2026}", TITLE_SIZE) > avail {
-        return None;
-    }
-    let mut kept = title.to_string();
-    while !kept.is_empty() {
-        let candidate = format!("{}\u{2026}", kept.trim_end());
-        let width = measure_width(&candidate, TITLE_SIZE);
-        if width <= avail {
-            return Some((candidate, (lo + hi) / 2.0, width));
-        }
-        kept.pop();
-    }
-    let width = measure_width("\u{2026}", TITLE_SIZE);
-    (width <= avail).then(|| ("\u{2026}".to_string(), (lo + hi) / 2.0, width))
+    let (candidate, width) = ellipsize(title, avail, |s| measure_width(s, TITLE_SIZE))?;
+    Some((candidate, (lo + hi) / 2.0, width))
 }
 
 /// Draw a map's graticule labels where a cartesian plot's tick labels sit: the
@@ -3244,6 +3325,156 @@ mod tests {
         );
         for at in drawn_run_origins(&scene) {
             assert!(labels.contains(at), "{at:?} is outside {labels:?}");
+        }
+    }
+
+    #[test]
+    fn y_axis_tick_labels_truncate_within_left_margin_and_clear_title() {
+        let margins = Margins {
+            left: 80.0,
+            right: 12.0,
+            top: 20.0,
+            bottom: 30.0,
+        };
+        let layout = ChartLayout::with_margins(170.0, 160.0, margins);
+        let ticks = vec![
+            Tick {
+                value: 0.0,
+                position: 60.0,
+                label: "government or collective".to_string(),
+            },
+            Tick {
+                value: 1.0,
+                position: 100.0,
+                label: "industry and academia".to_string(),
+            },
+        ];
+        let mut scene = Scene::new();
+        let category_scale = Scale::Band {
+            categories: vec![
+                "government or collective".to_string(),
+                "industry and academia".to_string(),
+            ],
+            range_start: 20.0,
+            range_end: 130.0,
+            padding: 0.1,
+        };
+        assert_eq!(axis_kind(&category_scale), Some(AxisKind::Category));
+        let axis = render_y_axis_with_reserves(
+            &mut scene,
+            &layout,
+            &ticks,
+            Some("organisation"),
+            (0.0, 0.0),
+            axis_kind(&category_scale) == Some(AxisKind::Category),
+            ChartInk::LIGHT,
+        );
+        let labels = axis.labels.expect("truncated labels drew");
+        let title = axis.title.expect("y-axis title drew");
+        assert!(
+            labels.x0 >= title.x1,
+            "y-axis tick labels {labels:?} collided with y-axis title {title:?}"
+        );
+        assert!(
+            labels.x0 >= 0.0,
+            "y-axis tick labels overflowed left of the plot: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn formatted_numeric_y_axis_tick_labels_are_never_truncated() {
+        let margins = Margins {
+            left: 60.0,
+            right: 20.0,
+            top: 20.0,
+            bottom: 30.0,
+        };
+        let layout = ChartLayout::with_margins(240.0, 160.0, margins);
+        let numeric_scale = Scale::Linear {
+            domain_min: 0.0,
+            domain_max: 140_000.0,
+            range_start: 130.0,
+            range_end: 20.0,
+        };
+        assert_ne!(axis_kind(&numeric_scale), Some(AxisKind::Category));
+        for sample in ["$140,000", "1.4M", "1e+24", "140,000"] {
+            let ticks = vec![Tick {
+                value: 140_000.0,
+                position: 40.0,
+                label: sample.to_string(),
+            }];
+            let mut scene = Scene::new();
+            let axis = render_y_axis_with_reserves(
+                &mut scene,
+                &layout,
+                &ticks,
+                Some("value"),
+                (0.0, 0.0),
+                axis_kind(&numeric_scale) == Some(AxisKind::Category),
+                ChartInk::LIGHT,
+            );
+            let labels = axis.labels.expect("formatted numeric tick drew");
+            let full = measure_width(sample, LABEL_SIZE);
+            assert!(
+                (labels.width() - full).abs() < 1e-6,
+                "formatted numeric label {sample:?} was truncated (width {:.1} vs full {:.1})",
+                labels.width(),
+                full
+            );
+        }
+    }
+
+    #[test]
+    fn axis_titles_stay_within_plot_bounds_when_narrow() {
+        let margins = Margins {
+            top: 20.0,
+            right: 20.0,
+            bottom: 50.0,
+            left: 60.0,
+        };
+        let layout = ChartLayout::with_margins(220.0, 140.0, margins);
+        let mut scene = Scene::new();
+        let x_axis = render_x_axis(
+            &mut scene,
+            &layout,
+            &[],
+            Some("hour of pickup (January 2026 has five Thursdays, Fridays and Saturdays)"),
+            ChartInk::LIGHT,
+        );
+        let x_title = x_axis.title.expect("x-axis title drew");
+        assert!(
+            x_title.x0 >= 0.0 && x_title.x1 <= layout.width,
+            "x-axis title {x_title:?} overflowed [0, {}]",
+            layout.width
+        );
+
+        let y_axis = render_y_axis(
+            &mut scene,
+            &layout,
+            &[],
+            Some("training compute, log10 FLOP (24 means 10^24)"),
+            ChartInk::LIGHT,
+        );
+        let y_title = y_axis.title.expect("y-axis title drew");
+        assert!(
+            y_title.y0 >= 0.0 && y_title.y1 <= layout.height,
+            "y-axis title {y_title:?} overflowed [0, {}]",
+            layout.height
+        );
+    }
+
+    #[test]
+    fn heading_lines_truncates_when_squeezed_below_minimum_size() {
+        let title = "The regulars carry this shop: in every full month of 2011, returning customers placed 77% to 87% of orders";
+        let width = 160.0;
+        let squeezed = heading_lines(title, width);
+        assert_eq!(squeezed.size, TITLE_SIZE);
+        for line in &squeezed.lines {
+            let measured = measure_heading_width(line, squeezed.size);
+            assert!(
+                measured <= width + 0.5,
+                "heading line {line:?} ({measured:.1}px) overflowed {width}px"
+            );
         }
     }
 }

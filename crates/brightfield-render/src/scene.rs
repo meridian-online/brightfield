@@ -11,8 +11,8 @@ use peniko::Fill;
 use vello::Scene;
 
 use crate::axis::{
-    compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title, render_x_axis,
-    render_x_axis_with_reserves, render_y_axis, render_y_axis_with_reserves, PlotAxes,
+    axis_kind, compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title,
+    render_x_axis, render_x_axis_with_reserves, render_y_axis_with_reserves, AxisKind, PlotAxes,
 };
 use crate::channel::{Channel, ChannelMap};
 use crate::grid::{render_x_grid, render_y_grid};
@@ -282,7 +282,15 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         }
         if let Some(y_scale) = scales.get(Channel::Y) {
             let y_ticks = compute_ticks(y_scale, 5);
-            render_y_axis(&mut scene, &data.layout, &y_ticks, None, ink);
+            render_y_axis_with_reserves(
+                &mut scene,
+                &data.layout,
+                &y_ticks,
+                None,
+                (0.0, 0.0),
+                axis_kind(y_scale) == Some(AxisKind::Category),
+                ink,
+            );
         }
     }
     if let Some(graticule) = &graticule {
@@ -1503,6 +1511,7 @@ fn draw_axes(
             &y_ticks,
             frame.titles.y.as_deref(),
             reserves,
+            axis_kind(y_scale) == Some(AxisKind::Category),
             ink,
         )
     });

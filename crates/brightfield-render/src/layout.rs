@@ -82,6 +82,51 @@ impl Margins {
             left: declared.left.unwrap_or(self.left),
         }
     }
+
+    /// Shrink margins proportionally along any axis where they would crowd or
+    /// invert a narrowed plot's data area, leaving margins that already fit
+    /// untouched.
+    ///
+    /// `top_floor` preserves a plot heading's vertical band above the frame
+    /// whenever the remaining height can still hold the data-area floor.
+    ///
+    /// A plot authored with a generous `marginLeft` for a wider container (such
+    /// as a multi-column dashboard reflowed into a half-width split pane) can
+    /// otherwise end up with `left + right >= width`, inverting the x-scale and
+    /// drawing marks backwards over the axis labels.
+    #[must_use]
+    pub fn fit_in(self, width: f64, height: f64, top_floor: f64) -> Self {
+        let fit_axis = |near: f64, far: f64, extent: f64, share: f64, cap: f64, near_floor: f64| {
+            if !extent.is_finite() || extent <= 0.0 {
+                return (near, far);
+            }
+            let min_data = (extent * share).min(cap).min(extent);
+            let max_margins = (extent - min_data).max(0.0);
+            let sum = near + far;
+            if sum > max_margins && sum > 0.0 {
+                let floor = near_floor.clamp(0.0, near).min(max_margins);
+                let extra_near = (near - floor).max(0.0);
+                let extra_sum = extra_near + far;
+                let extra_budget = (max_margins - floor).max(0.0);
+                if extra_sum > 0.0 {
+                    let scale = extra_budget / extra_sum;
+                    (floor + extra_near * scale, far * scale)
+                } else {
+                    (floor, 0.0)
+                }
+            } else {
+                (near, far)
+            }
+        };
+        let (left, right) = fit_axis(self.left, self.right, width, 0.45, 80.0, 0.0);
+        let (top, bottom) = fit_axis(self.top, self.bottom, height, 0.30, 36.0, top_floor);
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
 }
 
 impl ChartLayout {
@@ -293,6 +338,57 @@ mod tests {
         assert!(
             (m.right - 12.0).abs() < f64::EPSILON,
             "undeclared right kept"
+        );
+    }
+
+    #[test]
+    fn fit_in_leaves_margins_that_fit_unchanged() {
+        let normal = Margins::default();
+        let fitted = normal.fit_in(640.0, 480.0, 0.0);
+        assert_eq!(fitted.top, normal.top);
+        assert_eq!(fitted.right, normal.right);
+        assert_eq!(fitted.bottom, normal.bottom);
+        assert_eq!(fitted.left, normal.left);
+
+        let generous = Margins {
+            top: 50.0,
+            right: 20.0,
+            bottom: 50.0,
+            left: 210.0,
+        };
+        let fitted = generous.fit_in(380.0, 200.0, 37.5);
+        assert_eq!(fitted.left, 210.0);
+        assert_eq!(fitted.right, 20.0);
+        assert_eq!(fitted.top, 50.0);
+        assert_eq!(fitted.bottom, 50.0);
+    }
+
+    #[test]
+    fn fit_in_prevents_inversion_on_narrow_plots_and_preserves_top_floor() {
+        // Declared marginLeft (190) + y-title (20) = 210 inside a 172px-wide
+        // narrow column would otherwise produce a negative data width (-58px).
+        let narrow = Margins {
+            top: 68.0,
+            right: 20.0,
+            bottom: 50.0,
+            left: 210.0,
+        };
+        let fitted = narrow.fit_in(172.0, 120.0, 37.5);
+        let layout = ChartLayout::with_margins(172.0, 120.0, fitted);
+        assert!(
+            layout.plot_width() >= 70.0,
+            "data width collapsed or inverted: {}",
+            layout.plot_width()
+        );
+        assert!(
+            layout.plot_height() >= 35.0,
+            "data height collapsed or inverted: {}",
+            layout.plot_height()
+        );
+        assert!(
+            fitted.top >= 37.5 - 1e-9,
+            "top margin {} encroached on the heading floor 37.5",
+            fitted.top
         );
     }
 }

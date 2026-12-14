@@ -745,6 +745,9 @@ pub(super) fn compose_from_results(
             let plot_sample = (!sparkline)
                 .then(|| chart_data.iter().find_map(|d| d.sample))
                 .flatten();
+            let title_top_floor = titles.plot.as_deref().map_or(0.0, |title| {
+                brightfield_render::axis::heading_text_height(title, rect.width)
+            });
             let base_margins = if sparkline {
                 Margins {
                     top: 2.0,
@@ -761,6 +764,7 @@ pub(super) fn compose_from_results(
                     ),
                     plot_sample.is_some(),
                 )
+                .fit_in(rect.width, rect.height, title_top_floor)
             };
             let base_layout =
                 ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
@@ -787,7 +791,11 @@ pub(super) fn compose_from_results(
                         ink,
                     )
                 };
-                let grown = rows_past_band_margins(base_margins, &titles, past);
+                let grown = rows_past_band_margins(base_margins, &titles, past).fit_in(
+                    rect.width,
+                    rect.height,
+                    title_top_floor,
+                );
                 let unchanged = (grown.bottom - base_margins.bottom).abs() < f64::EPSILON
                     && (grown.left - base_margins.left).abs() < f64::EPSILON;
                 (grown, unchanged.then_some((scales, past)))
