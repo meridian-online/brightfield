@@ -18,7 +18,12 @@
 //!   `INSTALL <name> FROM core` of an extension built into the app (which arc skips before running
 //!   the step against the managed DuckDB, leaving the Protocol file unchanged; `docs/managed-duckdb.md`),
 //!   or that runs `FORCE INSTALL` or `UPDATE EXTENSIONS`, which would download code;
-//! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file;
+//! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file,
+//!   or declares one in `extensions:`;
+//! - a step or top-level `connections:` entry (or a non-DuckDB `engine:`) whose database type
+//!   requires a DuckDB extension the app does not have built in (such as `postgres`, `mysql`,
+//!   `motherduck`, `bigquery`, `snowflake`, `athena`, or `redshift`; `duckdb`, `sqlite`, and
+//!   `ducklake` run because their extensions are built in);
 //! - a top-level `secrets:` entry (or a step referencing one) whose service type requires a DuckDB
 //!   extension the app does not have built in (such as `ai` or `azure`; `httpfs`-backed secrets
 //!   like `s3`, `r2`, `gcs`, `http`, `huggingface`, and `bearer` run because `httpfs` is built in).
@@ -36,10 +41,13 @@
 //! add, is taken to start a program of its own until it is listed: the managed edition opens the
 //! Protocol restricted rather than run a step nobody has looked at.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use arc::spec::{build_secret_prelude, Manifest, Precondition, SecretPreludeOptions, Step};
+use arc::spec::{
+    build_secret_prelude, connection_prelude, ConnectionType, Manifest, Precondition, PreludeMode,
+    PreludeOptions, SecretPreludeOptions, Step,
+};
 
 use crate::edition::{Capability, Edition};
 
@@ -177,6 +185,7 @@ pub fn beyond_edition(dir: &Path, manifest: &Manifest, edition: Edition) -> Opti
 pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> Vec<BeyondEdition> {
     let hooks = &manifest.hooks;
     let mut referenced_secrets: BTreeSet<&str> = BTreeSet::new();
+    let mut referenced_connections: BTreeSet<&str> = BTreeSet::new();
     let mut beyond: Vec<BeyondEdition> = manifest
         .steps
         .iter()
@@ -190,25 +199,81 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
                     referenced_secrets.insert(name.as_str());
                 }
             }
+            if let Some(conn) = step.connection.as_deref() {
+                if manifest.connections.contains_key(conn) {
+                    referenced_connections.insert(conn);
+                }
+            } else if step.sql.is_some() {
+                if let Some(kind) = non_duckdb_engine_connection(&manifest.engine) {
+                    if manifest.connections.contains_key(kind.canonical_name()) {
+                        referenced_connections.insert(kind.canonical_name());
+                    }
+                }
+            }
             step_beyond(dir, manifest, step, edition).map(|reason| BeyondEdition {
                 step: step.name.clone(),
                 reason,
             })
         })
         .collect();
-    // Catch top-level `secrets:` declarations whose required DuckDB extension is not built into
-    // this edition even when no step references them yet.
-    if !edition.allows(Capability::ExtensionInstall) && !manifest.secrets.is_empty() {
-        for secret_name in manifest.secrets.keys() {
-            if referenced_secrets.contains(secret_name.as_str()) {
-                continue;
+    if !edition.allows(Capability::ExtensionInstall) {
+        // Catch top-level `connections:` entries whose required DuckDB extension is not built into
+        // this edition even when no step references them yet.
+        if !manifest.connections.is_empty() {
+            for (conn_name, conn) in &manifest.connections {
+                if referenced_connections.contains(conn_name.as_str()) {
+                    continue;
+                }
+                if let Some(ext) = connection_type_extension_beyond(conn.r#type) {
+                    beyond.push(BeyondEdition {
+                        step: format!("connections.{conn_name}"),
+                        reason: Reason::Extension(ext.to_string()),
+                    });
+                }
             }
-            if let Some(ext) = secret_extension_beyond(manifest, std::slice::from_ref(secret_name))
-            {
-                beyond.push(BeyondEdition {
-                    step: format!("secrets.{secret_name}"),
-                    reason: Reason::Extension(ext),
-                });
+            // Backstop against `connection_prelude` for additional extensions attached by a
+            // connection.
+            let opts = PreludeOptions {
+                mode: PreludeMode::BestEffort,
+                force_read_only: true,
+                include_install: false,
+                statically_linked: BUILT_IN_EXTENSIONS
+                    .iter()
+                    .map(|ext| (*ext).to_string())
+                    .collect(),
+                installed_extensions: None,
+            };
+            if let Ok(prelude) = connection_prelude(manifest, dir, &HashMap::new(), &opts) {
+                for req in prelude.required_extensions {
+                    if !is_built_in_extension(&req.name)
+                        && !referenced_connections.contains(req.connection.as_str())
+                        && !beyond
+                            .iter()
+                            .any(|b| b.step == format!("connections.{}", req.connection))
+                    {
+                        beyond.push(BeyondEdition {
+                            step: format!("connections.{}", req.connection),
+                            reason: Reason::Extension(req.name),
+                        });
+                    }
+                }
+            }
+        }
+        // Catch top-level `secrets:` declarations whose required DuckDB extension is not built into
+        // this edition even when no step references them yet.
+        if !manifest.secrets.is_empty() {
+            for secret_name in manifest.secrets.keys() {
+                if referenced_secrets.contains(secret_name.as_str()) {
+                    continue;
+                }
+                if let Some(ext) =
+                    secret_extension_beyond(manifest, std::slice::from_ref(secret_name))
+                {
+                    beyond.push(BeyondEdition {
+                        step: format!("secrets.{secret_name}"),
+                        reason: Reason::Extension(ext),
+                    });
+                }
             }
         }
     }
@@ -301,6 +366,24 @@ fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -
                 }
             }
         }
+        for ext in &step.extensions {
+            if !is_built_in_extension(ext) {
+                return Some(Reason::Extension(ext.clone()));
+            }
+        }
+        if let Some(conn_name) = step.connection.as_deref() {
+            if let Some(conn) = manifest.connections.get(conn_name) {
+                if let Some(ext) = connection_type_extension_beyond(conn.r#type) {
+                    return Some(Reason::Extension(ext.to_string()));
+                }
+            }
+        } else if step.sql.is_some() {
+            if let Some(kind) = non_duckdb_engine_connection(&manifest.engine) {
+                if let Some(ext) = connection_type_extension_beyond(kind) {
+                    return Some(Reason::Extension(ext.to_string()));
+                }
+            }
+        }
         let secret_names: Vec<String> = step
             .secrets
             .iter()
@@ -312,6 +395,40 @@ fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -
         }
     }
     None
+}
+
+/// Whether `name` names a DuckDB extension built into the managed edition.
+fn is_built_in_extension(name: &str) -> bool {
+    BUILT_IN_EXTENSIONS
+        .iter()
+        .any(|built_in| built_in.eq_ignore_ascii_case(name))
+}
+
+/// Connection type implied by a non-DuckDB top-level `engine:`, if runnable by `arc`.
+fn non_duckdb_engine_connection(engine: &str) -> Option<ConnectionType> {
+    let trimmed = engine.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("duckdb") {
+        return None;
+    }
+    ConnectionType::from_engine_name(trimmed)
+}
+
+/// First DuckDB extension required by `kind` that is not present in [`BUILT_IN_EXTENSIONS`], if
+/// any.
+fn connection_type_extension_beyond(kind: ConnectionType) -> Option<&'static str> {
+    let ext = match kind {
+        ConnectionType::Duckdb => return None,
+        ConnectionType::Sqlite => "sqlite",
+        ConnectionType::Ducklake => "ducklake",
+        ConnectionType::Postgres => "postgres",
+        ConnectionType::Mysql => "mysql",
+        ConnectionType::Motherduck => "motherduck",
+        ConnectionType::Bigquery => "bigquery",
+        ConnectionType::Snowflake => "snowflake",
+        ConnectionType::Athena => "athena",
+        ConnectionType::Redshift => "redshift",
+    };
+    (!is_built_in_extension(ext)).then_some(ext)
 }
 
 /// First DuckDB extension required by `secret_names` in `manifest.secrets` that is not present in
@@ -330,11 +447,7 @@ fn secret_extension_beyond(manifest: &Manifest, secret_names: &[String]) -> Opti
     prelude
         .required_extensions
         .into_iter()
-        .find(|ext| {
-            !BUILT_IN_EXTENSIONS
-                .iter()
-                .any(|built_in| built_in.eq_ignore_ascii_case(&ext.name))
-        })
+        .find(|ext| !is_built_in_extension(&ext.name))
         .map(|ext| ext.name)
 }
 

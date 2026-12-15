@@ -497,6 +497,145 @@ steps:
 }
 
 #[test]
+fn beyond_edition_store_restricts_unbundled_step_extensions_and_connections() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    // Step declaring an unbundled extension (`extensions: [postgres]`) is beyond Store edition,
+    // while built-in extensions (`spatial`, `httpfs`) are allowed.
+    let ext_ok_dir = tmp.path().join("ext_builtin");
+    write_protocol(
+        &ext_ok_dir,
+        "name: ext_ok\nengine: duckdb\nsteps:\n  - name: geo\n    sql: models/geo.sql\n    extensions: [spatial, httpfs]\n",
+        &[("models/geo.sql", "CREATE TABLE t AS SELECT 1 AS x;\n")],
+    );
+    let ext_ok_manifest = Manifest::load(&ext_ok_dir).expect("builtin extensions manifest loads");
+    assert_eq!(
+        beyond_edition(&ext_ok_dir, &ext_ok_manifest, Edition::Managed),
+        None
+    );
+
+    let ext_pg_dir = tmp.path().join("ext_postgres");
+    write_protocol(
+        &ext_pg_dir,
+        "name: ext_pg\nengine: duckdb\nsteps:\n  - name: pull\n    sql: models/pull.sql\n    extensions: [postgres]\n",
+        &[("models/pull.sql", "CREATE TABLE t AS SELECT 1 AS x;\n")],
+    );
+    let ext_pg_manifest = Manifest::load(&ext_pg_dir).expect("postgres extension manifest loads");
+    let ext_pg_beyond = beyond_edition(&ext_pg_dir, &ext_pg_manifest, Edition::Managed)
+        .expect("Store edition must restrict step extensions: [postgres]");
+    assert_eq!(ext_pg_beyond.step, "pull");
+    assert_eq!(
+        ext_pg_beyond.reason,
+        Reason::Extension("postgres".to_string())
+    );
+    assert_eq!(
+        beyond_edition(&ext_pg_dir, &ext_pg_manifest, Edition::Full),
+        None
+    );
+
+    // Step bound to a Postgres connection (even with credentials unset in env) is beyond Store.
+    let conn_pg_dir = tmp.path().join("conn_postgres");
+    write_protocol(
+        &conn_pg_dir,
+        r#"name: conn_pg
+engine: duckdb
+connections:
+  app_db:
+    type: postgres
+    host: db.example.internal
+    database: app
+    credentials:
+      user: PG_USER
+      password: PG_PASSWORD
+steps:
+  - name: query_pg
+    sql: models/query_pg.sql
+    connection: app_db
+"#,
+        &[("models/query_pg.sql", "SELECT 1 AS x;\n")],
+    );
+    let conn_pg_manifest = Manifest::load(&conn_pg_dir).expect("postgres connection loads");
+    let conn_pg_beyond = beyond_edition(&conn_pg_dir, &conn_pg_manifest, Edition::Managed)
+        .expect("Store edition must restrict postgres connection");
+    assert_eq!(conn_pg_beyond.step, "query_pg");
+    assert_eq!(
+        conn_pg_beyond.reason,
+        Reason::Extension("postgres".to_string())
+    );
+    assert_eq!(
+        beyond_edition(&conn_pg_dir, &conn_pg_manifest, Edition::Full),
+        None
+    );
+
+    // Unreferenced top-level Postgres connection and non-DuckDB `engine: postgres` are also beyond Store.
+    let unref_pg_dir = tmp.path().join("unref_conn_postgres");
+    write_protocol(
+        &unref_pg_dir,
+        r#"name: unref_pg
+engine: duckdb
+connections:
+  app_db:
+    type: postgres
+    host: db.example.internal
+steps:
+  - name: local
+    sql: models/local.sql
+"#,
+        &[("models/local.sql", "CREATE TABLE t AS SELECT 1 AS x;\n")],
+    );
+    let unref_pg_manifest = Manifest::load(&unref_pg_dir).expect("unref postgres loads");
+    let unref_pg_beyond = beyond_edition(&unref_pg_dir, &unref_pg_manifest, Edition::Managed)
+        .expect("Store edition must restrict unreferenced top-level postgres connection");
+    assert_eq!(unref_pg_beyond.step, "connections.app_db");
+    assert_eq!(
+        unref_pg_beyond.reason,
+        Reason::Extension("postgres".to_string())
+    );
+
+    let engine_pg_dir = tmp.path().join("engine_postgres");
+    write_protocol(
+        &engine_pg_dir,
+        "name: engine_pg\nengine: postgres\nsteps:\n  - name: query\n    sql: models/query.sql\n",
+        &[("models/query.sql", "SELECT 1 AS x;\n")],
+    );
+    let engine_pg_manifest = Manifest::load(&engine_pg_dir).expect("engine postgres loads");
+    let engine_pg_beyond = beyond_edition(&engine_pg_dir, &engine_pg_manifest, Edition::Managed)
+        .expect("Store edition must restrict engine: postgres");
+    assert_eq!(engine_pg_beyond.step, "query");
+    assert_eq!(
+        engine_pg_beyond.reason,
+        Reason::Extension("postgres".to_string())
+    );
+    assert_eq!(
+        beyond_edition(&engine_pg_dir, &engine_pg_manifest, Edition::Full),
+        None
+    );
+
+    // Built-in connection types (`sqlite`, `duckdb`, `ducklake`) remain allowed in Store edition.
+    let conn_sqlite_dir = tmp.path().join("conn_sqlite");
+    write_protocol(
+        &conn_sqlite_dir,
+        r#"name: conn_sqlite
+engine: duckdb
+connections:
+  crm:
+    type: sqlite
+    path: data/crm.sqlite
+steps:
+  - name: read_crm
+    sql: models/read_crm.sql
+    connection: crm
+"#,
+        &[("models/read_crm.sql", "SELECT 1 AS x;\n")],
+    );
+    let conn_sqlite_manifest = Manifest::load(&conn_sqlite_dir).expect("sqlite connection loads");
+    assert_eq!(
+        beyond_edition(&conn_sqlite_dir, &conn_sqlite_manifest, Edition::Managed),
+        None
+    );
+}
+
+#[test]
 fn run_begin_with_secrets_pipes_over_stdin_without_temp_files_and_scrubs_log() {
     let mut env = ScopedEnv::lock();
     let root = tempfile::tempdir().expect("tempdir");

@@ -961,9 +961,12 @@ impl CredentialsVault {
 
     /// Delete a saved credential, its Keychain item(s), and any dangling Protocol bindings.
     ///
+    /// Persists the updated index before removing Keychain items so a failed save leaves both
+    /// the index entry and its secrets intact (`failed_delete_save_keeps_entry_and_keychain_items`).
+    ///
     /// # Errors
     ///
-    /// Returns an error if Keychain deletion or index persistence fails.
+    /// Returns an error if index persistence or Keychain deletion fails.
     pub fn delete(&mut self, entry_id: &str) -> Result<bool, SecretStoreError> {
         let Some(pos) = self.index.entries.iter().position(|e| e.id == entry_id) else {
             return Ok(false);
@@ -973,9 +976,6 @@ impl CredentialsVault {
             .into_iter()
             .map(str::to_string)
             .collect();
-        for item_id in &item_ids {
-            self.store.delete(item_id)?;
-        }
 
         let prev_index = self.index.clone();
         self.index.entries.remove(pos);
@@ -985,6 +985,9 @@ impl CredentialsVault {
         if let Err(e) = self.save() {
             self.index = prev_index;
             return Err(e);
+        }
+        for item_id in &item_ids {
+            self.store.delete(item_id)?;
         }
         Ok(true)
     }
@@ -1359,5 +1362,35 @@ mod tests {
         );
         assert!(!resolved.contains_key("STALE_UNDECLARED_VAR"));
         assert_eq!(store.get_count(), 1);
+    }
+
+    #[test]
+    fn failed_delete_save_keeps_entry_and_keychain_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let index_path = tmp.path().join("credentials.json");
+        let store = Arc::new(MemorySecretStore::new());
+        let mut vault = CredentialsVault::load(index_path.clone(), store.clone()).unwrap();
+        let entry = vault
+            .add_single("Keep Me", None, "secret-value-must-survive")
+            .unwrap();
+        let item_id = entry.item_ids()[0].to_string();
+
+        // Replace `credentials.json` with a directory so atomic rename fails on delete().
+        std::fs::remove_file(&index_path).unwrap();
+        std::fs::create_dir(&index_path).unwrap();
+
+        let err = vault
+            .delete(&entry.id)
+            .expect_err("delete must fail when credentials.json cannot be saved");
+        assert!(matches!(err, SecretStoreError::Io(_)), "{err:?}");
+        assert!(
+            vault.entry(&entry.id).is_some(),
+            "entry must remain in index after failed save"
+        );
+        assert_eq!(
+            store.get(&item_id).unwrap(),
+            Some("secret-value-must-survive".to_string()),
+            "Keychain item must not be deleted when index save fails"
+        );
     }
 }
