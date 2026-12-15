@@ -20,10 +20,11 @@
 //! holds. So "is this band on the token set?" is answered by reading one
 //! function.
 //!
-//! Which density a pane draws at follows where the pane is rather than what is
-//! in it: [`GridDensity::Compact`] under the hero in the canvas's pane group,
-//! where the grid has a quarter of the canvas, and [`GridDensity::Full`] where
-//! the grid IS the canvas's view of the node and has the whole of it.
+//! Which density a pane draws at follows how much room the grid has beside the
+//! other surfaces rather than what is in it: [`GridDensity::Compact`] under the
+//! hero in the canvas's pane group and on the Grid canvas while the right rail
+//! is open, and [`GridDensity::Full`] where the grid IS the canvas's view of
+//! the node with the right rail collapsed.
 //!
 //! # The extents are summed, never stated
 //!

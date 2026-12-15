@@ -2075,6 +2075,7 @@ impl MeridianApp {
         self.wire_chart_columns();
         if let Some(index) = open_panel {
             self.open_panel_with_grid(index);
+            self.apply_rail_defaults();
         }
     }
 }

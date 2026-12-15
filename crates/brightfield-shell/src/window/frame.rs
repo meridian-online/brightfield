@@ -2168,9 +2168,14 @@ impl MeridianApp {
                                 } else {
                                     charts.doc.set_column_tile_height(None);
                                     charts.doc.set_min_page_height(0.0);
-                                    // Use compact distribution headers on the Grid canvas so more
-                                    // rows and columns stay legible alongside the right rail.
-                                    charts.doc.grid_density = Some(GridDensity::Compact);
+                                    // Use compact distribution headers while the right rail is open
+                                    // beside the Grid, and full headers when the Grid has the whole
+                                    // canvas with the right rail collapsed.
+                                    charts.doc.grid_density = Some(if inspector_collapsed {
+                                        GridDensity::Full
+                                    } else {
+                                        GridDensity::Compact
+                                    });
                                     canvas_scroll = 0.0;
                                     let offer_switches = has_preview
                                         || (!previewed && !charts.doc.tile_columns().is_empty());

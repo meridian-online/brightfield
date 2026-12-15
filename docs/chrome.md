@@ -90,8 +90,8 @@ A band of its own under the title band, for the selected tab, the only band that
 ### The navigator rail: open places over the spine
 
 - **The spine stays on screen.** It has three widths, which ⇧⌘B (`cycle-spine-width`) cycles:
-  - **Thin:** a column of state marks, one per step, with the focused step marked. It is the rail's collapsed extent, so a hidden spine still shows every step's state. A click on a mark focuses its step.
-  - **List,** the width the window opens in: one row per step and table. Each row carries the graph's edges in a gutter, a state mark (not run, running, ok, failed, stale) and what it produced (a row count for a table, a table count for a step). A step that ran also carries a timeline bar and its duration. A family of steps, such as six fetches, folds to one row.
+  - **Thin:** a column of state marks, one per step, with the focused step marked. It is the rail's collapsed extent, so a hidden spine still shows every step's state. A click on a mark focuses its step. Raw single-file drops (`Boot::data_file`, `Boot::of_one_source` with no saved chart and no recorded steps) and multi-panel Protocol tile galleries start in Thin width.
+  - **List:** one row per step and table. Authored and saved Protocols (saved charts, agent-authored dashboards and charts, single-panel Protocols, and multi-step Protocols) open in List width. Each row carries the graph's edges in a gutter, a state mark (not run, running, ok, failed, stale) and what it produced (a row count for a table, a table count for a step). A step that ran also carries a timeline bar and its duration. A family of steps, such as six fetches, folds to one row.
   - **Graph:** the asset graph drawn in the rail, at a wider default.
 - **Picking a node in the spine makes it the focus,** and the activity switcher then acts on it.
 - **The open places sit above the spine** as vertical tabs (`docs/open-places.md`).
@@ -113,7 +113,7 @@ A band of its own under the title band, for the selected tab, the only band that
 
 ### The inspector
 
-The right rail is one inspector of stacked sections that describes the selection (`docs/inspector.md`). ⌘⌥B hides it and brings it back.
+The right rail is one inspector of stacked sections that describes the selection (`docs/inspector.md`), defaulting to 348 pt wide (minimum 220 pt). Raw single-file drops open onto a calm two-surface layout: the compact Data Grid beside the open right rail, with the ribbon collapsed, the spine thin, and the console collapsed (while keeping the generated auto-chart live for Chart `⌥⌘C` and Split `⌘\`). Authored and saved Protocols open onto their authored dashboard or panel with the ribbon and console collapsed, the spine in List width, and the right rail collapsed on non-Grid views. ⌘⌥B hides the right rail and brings it back.
 
 ### The console
 

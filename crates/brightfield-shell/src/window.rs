@@ -1392,6 +1392,7 @@ impl MeridianApp {
         app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
             app.open_panel_with_grid(index);
+            app.apply_rail_defaults();
         }
         app.queue_open_later(open_later);
         app
@@ -1454,6 +1455,7 @@ impl MeridianApp {
         app.run_table_copy = run_table_copy;
         if let Some(index) = open_panel {
             app.open_panel_with_grid(index);
+            app.apply_rail_defaults();
         }
         app.queue_open_later(open_later);
         app
@@ -2299,7 +2301,11 @@ impl MeridianApp {
         // had opened a many-step Protocol and then went Home kept that
         // Protocol's open rail standing over an empty document it has no
         // step to summarise.
-        self.apply_rail_defaults();
+        if clear_report_cache {
+            self.apply_rail_defaults();
+        } else {
+            self.apply_rail_defaults_for_growth();
+        }
         self.say_folder_refused();
         self.say_reading_refused();
         self.say_refused(Ask::Now);
@@ -3252,8 +3258,11 @@ impl MeridianApp {
                 ));
             }
             for line in &list.lines {
-                if line.line_rect.is_positive() {
-                    controls.push(chrome::NamedControl::labelled(line.line_rect, &line.column));
+                if line.visible_rect.is_positive() {
+                    controls.push(chrome::NamedControl::labelled(
+                        line.visible_rect,
+                        &line.column,
+                    ));
                 }
             }
         }

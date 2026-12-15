@@ -240,3 +240,23 @@ fn own_files_single_source_drop_opens_calm_screen1() {
     ));
     assert_eq!(win.app.chart_doc().grid_density, Some(GridDensity::Compact));
 }
+
+#[test]
+fn collapsing_right_rail_on_grid_restores_full_column_header_band() {
+    let csv = data_path("california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
+        .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
+    let mut win = scenes::Window::open(boot);
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.chart_doc().grid_density, Some(GridDensity::Compact));
+
+    win.app.open_queue().ask_verb("toggle-inspector-rail");
+    win.settle();
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.chart_doc().grid_density, Some(GridDensity::Full));
+
+    win.app.open_queue().ask_verb("toggle-inspector-rail");
+    win.settle();
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.chart_doc().grid_density, Some(GridDensity::Compact));
+}

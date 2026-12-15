@@ -6,7 +6,7 @@ Every table Brightfield shows in the grid - the opening table on the first scree
 
 The grid pane's header carries a three-word layout switch: `rows · list · charts`.
 
-- **`rows`** draws the table's rows under the column header band (compact in the split dashboard, full in the spine's grid view). A fresh document opens on `rows`. When the grid pane is at least 900 points wide (`SIDE_LIST_FROM = 900.0`), a 340-point column list (`SIDE_LIST_WIDTH = 340.0`) appears automatically along the pane's trailing edge beside the rows, separated by a 1-point hairline. Below 900 points, the rows take the full pane width.
+- **`rows`** draws the table's rows under the column header band (compact in the split dashboard and on the Grid canvas while the right rail is open; full on the Grid canvas when the right rail is collapsed). A fresh document opens on `rows`. When the grid pane is at least 900 points wide (`SIDE_LIST_FROM = 900.0`), a 340-point column list (`SIDE_LIST_WIDTH = 340.0`) appears automatically along the pane's trailing edge beside the rows, separated by a 1-point hairline. Below 900 points, the rows take the full pane width.
 - **`list`** draws one 30-point line per column (`LINE_HEIGHT = 30.0`): its 1-based source sequence index, FineType glyph, name, a bare brushable sparkline (the column's tile drawn with no axes or labels), valid share, median (most frequent value for text), and range (distinct count for text). Clicking a line outside a sparkline brush drag opens that column's full chart row directly beneath it; a second click closes it, and several lines may stay open at once. Open lines are ephemeral per pane and are not saved. In the 340-point side list, opening a line stacks the receipt above the histogram.
 
 ## Example values in the list
