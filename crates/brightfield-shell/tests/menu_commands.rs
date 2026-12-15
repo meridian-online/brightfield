@@ -158,6 +158,7 @@ fn a_sheet_stops_each_menu_command_but_quit_and_save() {
 #[test]
 fn a_command_chosen_under_a_picker_closes_the_picker_first() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     win.press("space");
     assert_eq!(win.app.open_overlay(), Some("palette"));
     assert!(

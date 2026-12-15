@@ -322,6 +322,12 @@ pub(super) fn draw_inspector_sections(
                 });
             ui.spacing_mut().scroll = content_scroll;
         });
+        if drawn.response.rect.is_positive() {
+            charts.doc.controls.push(chrome::NamedControl::labelled(
+                drawn.response.rect,
+                section.title(),
+            ));
+        }
         if drawn.toggled {
             toggled = Some(*section);
         }
@@ -365,17 +371,99 @@ impl MeridianApp {
         self.protocol.doc.model.sheet().len() == 1
     }
 
-    /// Put the ledger AND the inspector rail at the state
-    /// [`Self::ledger_opens_collapsed`] gives the document this window is now
-    /// holding, and put the inspector's sections back at their defaults.
-    ///
-    /// One function for the three because they are one fact about the
-    /// document just adopted, read at one moment: a caller that ran the
-    /// ledger's half alone would leave the inspector rail open on a Protocol
-    /// of one step, and a caller that kept the sections the reader set would
-    /// carry them over to a document they were not set on. The inspector rail's own default is the ledger's,
-    /// copied rather than re-derived from a rule of its own.
+    /// Whether this window opened a raw single data file with no saved or
+    /// authored chart and no user-recorded transformation steps, which starts
+    /// on the calm two-surface Grid layout.
+    pub(super) fn opens_as_raw_single_file(&self) -> bool {
+        let has_recorded_steps = self
+            .protocol
+            .doc
+            .model
+            .generated()
+            .is_some_and(super::boot::has_recorded_work);
+        let multi_step_protocol = self.protocol.doc.model.generated().is_none()
+            && self.protocol.doc.model.sheet().len() > 1;
+        self.opening_surface == super::OpeningSurface::RawSingleFile
+            && !has_recorded_steps
+            && !multi_step_protocol
+    }
+
+    /// Whether this window holds an authored or saved Protocol dashboard,
+    /// chart, or open panel tile.
+    pub(super) fn opens_as_authored_dashboard(&self) -> bool {
+        self.opening_surface == super::OpeningSurface::AuthoredDashboard
+            || self.charts.doc.drawn_over.is_some()
+            || self
+                .tiles
+                .as_ref()
+                .is_some_and(|tiles| tiles.selected().is_some())
+    }
+
+    /// Put the navigator, ledger, and inspector rails at the defaults for the
+    /// document this window is now holding, and reset the inspector's sections.
     pub(super) fn apply_rail_defaults(&mut self) {
+        self.apply_rail_defaults_inner(true);
+    }
+
+    /// Re-apply ledger and inspector rail defaults after the current Protocol
+    /// gains a step (Save or kept typed SQL), leaving the navigator spine at
+    /// whatever width the reader currently has open.
+    pub(super) fn apply_rail_defaults_for_growth(&mut self) {
+        self.apply_rail_defaults_inner(false);
+    }
+
+    fn apply_rail_defaults_inner(&mut self, reset_spine: bool) {
+        self.inspector_open.clear();
+        // **A Protocol's panel tiles overview takes the window's width.** The
+        // ledger and inspector have nothing to say about the tile gallery, and
+        // the navigator starts thin so two tiles stand side by side at the
+        // default window size.
+        if self
+            .tiles
+            .as_ref()
+            .is_some_and(|tiles| tiles.selected().is_none())
+        {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+            if reset_spine {
+                self.set_spine_width(crate::spine::SpineWidth::Thin);
+                self.rails_shut_for_tiles = true;
+            }
+            return;
+        }
+        // **Raw single-file drop:** calm two-surface Screen 1 with thin spine,
+        // collapsed console, and open right rail beside the compact Data Grid.
+        if self.opens_as_raw_single_file() {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+            if reset_spine {
+                self.set_spine_width(crate::spine::SpineWidth::Thin);
+                self.rails_shut_for_tiles = true;
+            }
+            return;
+        }
+        // **Authored or saved Protocol dashboard/panel:** keep the authored
+        // workflow visible in the List spine with calm chrome (collapsed
+        // console, and collapsed right rail on pure dashboards).
+        if self.opens_as_authored_dashboard() {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if matches!(
+                self.canvas_holds,
+                super::CanvasHolds::View {
+                    view: crate::protocol::NodeView::Grid,
+                    ..
+                }
+            ) {
+                self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+            } else {
+                self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+            }
+            if reset_spine && self.rails_shut_for_tiles {
+                self.set_spine_width(self.spine_open_width);
+                self.rails_shut_for_tiles = false;
+            }
+            return;
+        }
         if self.ledger_opens_collapsed() {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
@@ -383,29 +471,9 @@ impl MeridianApp {
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
         }
-        self.inspector_open.clear();
-        // **A Protocol's panel tiles take the window's width.** The ledger
-        // and the inspector have nothing to say about the tiles, so they stay
-        // shut while the tiles hold the canvas. The navigator lists the
-        // Protocol's steps and tables; it opens shut, so two tiles stand side
-        // by side at the default window size, and stays as the reader leaves
-        // it after that. It opens again with the next document.
-        match &self.tiles {
-            Some(tiles) => {
-                if tiles.selected().is_none() {
-                    self.collapsed.insert(arrangement::LEDGER_RAIL);
-                    self.collapsed.insert(arrangement::INSPECTOR_RAIL);
-                }
-                if !self.rails_shut_for_tiles {
-                    self.set_spine_width(crate::spine::SpineWidth::Thin);
-                }
-                self.rails_shut_for_tiles = true;
-            }
-            None if self.rails_shut_for_tiles => {
-                self.set_spine_width(self.spine_open_width);
-                self.rails_shut_for_tiles = false;
-            }
-            None => {}
+        if reset_spine && self.rails_shut_for_tiles {
+            self.set_spine_width(self.spine_open_width);
+            self.rails_shut_for_tiles = false;
         }
     }
 
@@ -483,6 +551,7 @@ impl MeridianApp {
     /// sync when the rail is the navigator.
     pub(super) fn toggle_rail_collapsed(&mut self, id: RegionId) {
         if id == arrangement::NAVIGATOR_RAIL {
+            self.rails_shut_for_tiles = false;
             if self.spine_width == crate::spine::SpineWidth::Thin {
                 self.set_spine_width(self.spine_open_width);
             } else {
@@ -495,6 +564,7 @@ impl MeridianApp {
 
     /// Cycle the navigator spine through `Thin -> List -> Graph -> Thin`.
     pub(super) fn cycle_spine_width(&mut self, ctx: &egui::Context) {
+        self.rails_shut_for_tiles = false;
         let next = self.spine_width.next();
         self.set_spine_width(next);
         ctx.request_repaint();

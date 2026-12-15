@@ -107,7 +107,31 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
     // Enter keeps it on colour and closes the list. The legend row is the third of
     // colour's settings, at the right until it is set, and `l` steps it from right
     // to below, and again to none.
-    let mut script = vec![Vec::new(), Vec::new()];
+    let mut cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let mut cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    if cfg!(target_os = "macos") {
+        cmd_alt |= egui::Modifiers::MAC_CMD;
+        cmd_shift |= egui::Modifiers::MAC_CMD;
+    }
+    let chord = |key, modifiers| {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    };
+    let mut script = vec![
+        Vec::new(),
+        chord(egui::Key::C, cmd_alt),
+        Vec::new(),
+        chord(egui::Key::B, cmd_alt),
+        Vec::new(),
+        chord(egui::Key::B, cmd_shift),
+        Vec::new(),
+        Vec::new(),
+    ];
     script.extend([
         key(egui::Key::E, "e"),
         Vec::new(),
@@ -140,6 +164,9 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
         for _ in 0..steps {
             script.push(key(egui::Key::L, "l"));
             script.push(Vec::new());
+        }
+        if steps > 0 {
+            script.extend((0..6).map(|_| Vec::new()));
         }
     }
     if placement == Placement::BelowClosed {

@@ -918,6 +918,18 @@ fn the_spine_picks_among_the_models_tables_while_one_is_in_the_grid() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         win.frame(Vec::new());
     }
+    while win
+        .app
+        .spine_pick()
+        .is_some_and(|p| p.candidates().iter().any(|c| c.columns.is_none()))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the append pick columns never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        win.frame(Vec::new());
+    }
     win.frame(Vec::new());
     win.frame(Vec::new());
     let again = win.app.spine_pick().expect("the pick opened again").clone();
@@ -937,11 +949,12 @@ fn the_spine_picks_among_the_models_tables_while_one_is_in_the_grid() {
     let selected = again.under_cursor().expect("a candidate").table.clone();
     for candidate in again.candidates() {
         let row = win.drawn_row(&candidate.table);
-        assert!(
-            !row.muted && row.control,
-            "{} has no row to pick",
+        assert_eq!(
+            row.muted, candidate.disjoint,
+            "{} muted state did not match disjointness",
             candidate.table
         );
+        assert!(row.control, "{} has no row to pick", candidate.table);
         assert_eq!(
             row.washed,
             candidate.table == selected,

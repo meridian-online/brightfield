@@ -180,15 +180,17 @@ fn has(drawn: &[String], text: &str) -> bool {
     drawn.iter().any(|t| t == text)
 }
 
-/// **`w` on a cell opens the Inspector rail with its Operation section at the
-/// top.** A data file's rail starts collapsed, so the key is what opens it.
+/// **`w` on a cell opens a collapsed Inspector rail with its Operation section
+/// at the top.** A raw data file opens on Grid with the rail open, so this test
+/// collapses the rail first to verify the key opens it.
 #[test]
 fn w_opens_the_operation_section_at_the_top() {
     let mut win = Window::housing(Some(runner()));
     assert!(
-        win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "a data file's inspector rail starts collapsed"
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "a raw data file's Grid opens with the inspector rail open"
     );
+    collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
     assert!(matches!(
@@ -230,6 +232,7 @@ fn a_short_window_keeps_the_step_header_in_the_rail() {
 #[test]
 fn escape_closes_the_operation_section() {
     let mut win = Window::housing(Some(runner()));
+    collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
     assert!(win.showing_operation_pane());
@@ -255,15 +258,7 @@ fn escape_closes_the_operation_section() {
 #[test]
 fn escape_leaves_an_already_open_rail_open() {
     let mut win = Window::housing(Some(runner()));
-    let collapse = win
-        .app
-        .rail_collapse_rect(INSPECTOR_RAIL)
-        .expect("the collapsed rail draws its control");
-    win.click(collapse.center());
-    assert!(
-        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "the control did not open the rail"
-    );
+    open_rail(&mut win);
 
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
@@ -279,6 +274,7 @@ fn escape_leaves_an_already_open_rail_open() {
     // section goes with the asking, since nothing is asked once the operation
     // is applied.
     let mut win = Window::housing(Some(runner()));
+    collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");
     win.key(egui::Key::Enter);
@@ -438,6 +434,21 @@ fn escape_from_a_field_a_press_opened_leaves_the_rail_open() {
     );
 }
 
+/// Collapse the rail by its collapse control, when it is open.
+fn collapse_rail(win: &mut Window) {
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        let collapse = win
+            .app
+            .rail_collapse_rect(INSPECTOR_RAIL)
+            .expect("the open rail draws its collapse control");
+        win.click(collapse.center());
+    }
+    assert!(
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail did not collapse"
+    );
+}
+
 /// Open the rail by its collapse control, when it is collapsed.
 fn open_rail(win: &mut Window) {
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
@@ -489,6 +500,8 @@ fn a_grid_with_no_table_in_view_leaves_the_rail_alone() {
     for open in [false, true] {
         if open {
             open_rail(&mut win);
+        } else {
+            collapse_rail(&mut win);
         }
         no_panel_for_a_grid_with_no_table(&mut win);
     }

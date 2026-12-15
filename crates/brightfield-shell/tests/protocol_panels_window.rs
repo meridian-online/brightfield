@@ -1077,6 +1077,35 @@ fn escape_goes_back_to_the_tiles() {
     assert_eq!(win.selected(), None);
 }
 
+#[test]
+fn moving_between_panel_gallery_and_tile_keeps_readers_spine_width() {
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    assert_eq!(
+        win.app.spine_width(),
+        brightfield_shell::spine::SpineWidth::Thin
+    );
+    win.app.open_queue().ask_verb("cycle-spine-width");
+    win.settle();
+    assert_eq!(
+        win.app.spine_width(),
+        brightfield_shell::spine::SpineWidth::List
+    );
+    win.open_bar_tile();
+    assert_eq!(
+        win.app.spine_width(),
+        brightfield_shell::spine::SpineWidth::List,
+        "opening a panel tile must not reset the spine width the reader chose"
+    );
+    win.key(egui::Key::Escape);
+    assert_eq!(win.selected(), None);
+    assert_eq!(
+        win.app.spine_width(),
+        brightfield_shell::spine::SpineWidth::List,
+        "returning to the panel gallery must not snap the reader's spine back to Thin"
+    );
+}
+
 /// Esc puts a row dropped from a collapsed ribbon away before it goes back
 /// to the tiles: the row stands over the panel, so the key is the row's.
 #[test]
@@ -1084,8 +1113,6 @@ fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
     let ran = ran_fixture(CO2);
     let mut win = Window::over(open(&ran.dir));
     let at = win.open_bar_tile();
-    win.app.open_queue().ask_verb("toggle-ribbon");
-    win.settle();
     assert!(win.app.ribbon().collapsed);
     let tab = win
         .app

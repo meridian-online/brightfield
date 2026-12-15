@@ -122,6 +122,16 @@ impl Live {
             screen,
         };
         live.settle();
+        // Switch from the calm Grid opening to the split dashboard with the
+        // inspector rail collapsed so the grid pane sits beside the hero.
+        live.app.open_queue().ask_verb("show-chart");
+        if !live
+            .app
+            .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+        {
+            live.app.open_queue().ask_verb("toggle-inspector-rail");
+        }
+        live.settle();
         live
     }
 
@@ -254,7 +264,15 @@ impl Live {
         self.scroll_at(grid_body.center(), delta_y, steps);
     }
 
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
+    }
+
     fn click_first_grid(&mut self) {
+        self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let grid = rows
             .iter()
@@ -264,6 +282,7 @@ impl Live {
     }
 
     fn click_grid_under(&mut self, node_name: &str) {
+        self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let idx = rows
             .iter()
@@ -1253,6 +1272,14 @@ fn an_authored_and_versioned_dashboard_with_over_24_plots_composes_all_plots() {
         ctx: egui::Context::default(),
         screen: TRANSPOSED_SCREEN,
     };
+    versioned.settle();
+    versioned.app.open_queue().ask_verb("show-chart");
+    if !versioned
+        .app
+        .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+    {
+        versioned.app.open_queue().ask_verb("toggle-inspector-rail");
+    }
     versioned.settle();
 
     let manifest = versioned

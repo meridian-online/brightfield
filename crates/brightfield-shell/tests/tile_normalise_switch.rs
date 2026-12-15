@@ -60,11 +60,17 @@ impl Live {
     fn open(boot: Boot) -> Self {
         let size = boot.window_size();
         let ctx = egui::Context::default();
-        Self {
+        let mut live = Self {
             app: MeridianApp::headless(boot, Mode::Light),
             ctx,
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)),
+        };
+        live.settle();
+        if live.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            live.settle();
         }
+        live
     }
 
     fn run(&mut self, frames: Vec<Vec<egui::Event>>) {

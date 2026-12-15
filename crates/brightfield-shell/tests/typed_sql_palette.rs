@@ -438,6 +438,16 @@ fn a_window_without_a_data_file_reads_select_as_a_search() {
 #[test]
 fn the_typed_grid_title_is_cut_short_of_the_layout_switch_in_a_narrow_window() {
     let (mut win, _f) = Window::housing(&TempDir::new("narrow-title"));
+    // Switch from the calm Grid opening to the dashboard split view with the
+    // inspector rail collapsed so the grid pane sits beside the chart.
+    win.app.open_queue().ask_verb("show-chart");
+    if !win
+        .app
+        .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+    {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+    }
+    win.settle();
     win.key(egui::Key::Space);
     win.type_text("select * from california_housing order by median_income desc");
     assert!(win.app.finish_typed_reads(Duration::from_secs(60)));

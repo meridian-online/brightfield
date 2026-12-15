@@ -681,7 +681,7 @@ fn the_layout_file_survives_a_restart_and_every_way_it_can_be_broken() {
     // The ribbon's collapse. After the ids are published, since it goes
     // through a whole layout file.
     // -----------------------------------------------------------------
-    the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(&scratch);
+    legacy_layout_file_without_ribbon_field_defaults_collapsed(&scratch);
     a_full_layout_with_missing_or_future_grid_fields_still_restores();
 }
 
@@ -750,24 +750,30 @@ fn a_full_layout_with_missing_or_future_grid_fields_still_restores() {
     assert_eq!(restored.recents[2].grid_scale, GridScale::Auto);
 }
 
-/// **A collapsed ribbon is written to the file and read back collapsed, and a
-/// file written before the field existed opens the ribbon open.**
+/// **The ribbon defaults collapsed, an explicit open state round-trips, and a
+/// legacy file written before the field existed opens the ribbon collapsed.**
 ///
-/// Would catch: the field without `#[serde(default)]`, which makes every file
-/// already on disk fail to parse, and the window coming up on the default
-/// arrangement with the analyst's own discarded.
-fn the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(scratch: &Scratch) {
+/// Would catch: the field without `#[serde(default = "default_true")]`, which
+/// either fails to parse older files or opens them with the ribbon expanded.
+fn legacy_layout_file_without_ribbon_field_defaults_collapsed(scratch: &Scratch) {
     let path = scratch.0.join("ribbon.json");
-    let mut collapsed = defaults();
-    arrange(&mut collapsed, 0.37);
-    collapsed.ribbon_collapsed = true;
-    collapsed.save(&path).expect("the layout is written");
+    let mut open = defaults();
+    assert!(
+        open.ribbon_collapsed,
+        "a fresh layout should default the ribbon collapsed"
+    );
+    arrange(&mut open, 0.37);
+    open.ribbon_collapsed = false;
+    open.save(&path).expect("the layout is written");
     let (back, outcome) = persist::load(&path, defaults);
     assert_eq!(outcome, LoadOutcome::Restored);
-    assert!(back.ribbon_collapsed, "the collapse was not read back");
+    assert!(
+        !back.ribbon_collapsed,
+        "an explicit ribbon_collapsed: false was not preserved"
+    );
 
     let mut older: serde_json::Value =
-        serde_json::from_str(&collapsed.to_json().expect("a layout serialises"))
+        serde_json::from_str(&open.to_json().expect("a layout serialises"))
             .expect("the layout is JSON");
     older
         .as_object_mut()
@@ -781,8 +787,8 @@ fn the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(scratch: &
         "a file from before the field existed was discarded"
     );
     assert!(
-        !back.ribbon_collapsed,
-        "an older file opened the ribbon collapsed"
+        back.ribbon_collapsed,
+        "a legacy file without ribbon_collapsed did not default collapsed"
     );
     assert!(
         (share_of(&back) - 0.37).abs() < 1e-6,

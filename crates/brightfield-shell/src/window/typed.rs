@@ -631,7 +631,7 @@ impl MeridianApp {
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
                 if was_one_step && !self.ledger_opens_collapsed() {
-                    self.apply_rail_defaults();
+                    self.apply_rail_defaults_for_growth();
                 }
                 self.say_folder_refused();
                 self.say_reading_refused();

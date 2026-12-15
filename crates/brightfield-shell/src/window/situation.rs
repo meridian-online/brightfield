@@ -10,7 +10,7 @@ use meridian_egui::{Notification, NotificationId, Severity, Toast};
 
 use crate::inspector::RetypeHandle;
 
-use super::{hero_shelf_channels, CanvasHolds, MeridianApp, OneSourceOpenKind};
+use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
 
 /// What retype says when it is chosen over rows the model pane opened with no
 /// column selected.
@@ -610,7 +610,7 @@ impl MeridianApp {
             None => self.open_keeping_grid(ctx, file),
             Some(protocol) => match crate::data_file::open_grid_copy(file, &protocol) {
                 Ok(opened) => self.keeping_grid(|app| {
-                    app.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload);
+                    app.adopt_one_source_reloading(ctx, opened, protocol);
                 }),
                 Err(e) => {
                     self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e);

@@ -624,9 +624,22 @@ fn the_split_dashboards_grid_reserves_header_room_for_its_layout_switch_at_narro
 
     let boot = Boot::data_file(&data.to_string_lossy()).expect("the housing file opens");
     let mut win = Window::over(boot);
+    // Switch from the calm Grid opening to the split dashboard with the
+    // navigator rail open and the inspector rail collapsed.
+    win.app.open_queue().ask_verb("show-chart");
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+    }
+    if !win
+        .app
+        .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+    {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+    }
+    win.settle();
     assert!(
         win.app.split_is_open(),
-        "data file opens on split dashboard"
+        "data file switches to split dashboard"
     );
     assert_eq!(win.app.drawn_grid_layout(), GridLayout::Rows);
 

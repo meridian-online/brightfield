@@ -63,6 +63,19 @@ impl Live {
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SCREEN.0, SCREEN.1)),
         };
         live.settle();
+        if live.app.canvas_holds().view() == Some(NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            if !live
+                .app
+                .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            {
+                live.app.open_queue().ask_verb("toggle-inspector-rail");
+            }
+            if live.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+                live.app.open_queue().ask_verb("cycle-spine-width");
+            }
+            live.settle();
+        }
         live
     }
 

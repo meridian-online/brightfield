@@ -9,12 +9,22 @@ use brightfield_shell::protocol::NodeView;
 use brightfield_shell::spine::Place;
 use brightfield_shell::window::CanvasHolds;
 
-/// The data file's table and the chart that reads it, off the canvas it opens
-/// on.
+/// The data file's table and the chart that reads it. A raw data file opens on
+/// its Grid with its generated dashboard live behind it.
 fn table_and_chart(win: &scenes::Window) -> (String, String) {
     match win.app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            let chart = win
+                .app
+                .chart_reading(node)
+                .unwrap_or_else(|| panic!("no chart reads {node}"));
+            (node.clone(), chart)
+        }
         CanvasHolds::Dashboard { node, table } => (table.clone(), node.clone()),
-        other => panic!("a data file opens on its dashboard, not {other:?}"),
+        other => panic!("a data file opens on its grid or dashboard, not {other:?}"),
     }
 }
 
@@ -22,12 +32,12 @@ fn places(win: &scenes::Window) -> Vec<Place> {
     win.app.open_places().places().to_vec()
 }
 
-/// The data file with three places open: its chart, its grid and the graph,
+/// The data file with three places open: its grid, its chart and the graph,
 /// the graph current.
 fn three_places() -> (scenes::Window, String, String) {
     let mut win = scenes::data_file();
     let (table, chart) = table_and_chart(&win);
-    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
     assert!(
         win.graph_to_canvas(),
         "the graph chip put no graph on the canvas"
@@ -36,11 +46,11 @@ fn three_places() -> (scenes::Window, String, String) {
     assert_eq!(
         places(&win),
         [
+            Place::Grid(table.clone()),
             Place::Chart {
                 node: chart.clone(),
                 table: table.clone()
             },
-            Place::Grid(table.clone()),
             Place::Graph,
         ]
     );
@@ -50,21 +60,19 @@ fn three_places() -> (scenes::Window, String, String) {
 #[test]
 fn focusing_a_node_adds_its_place_once() {
     let mut win = scenes::data_file();
+    win.expand_spine();
     let (table, chart) = table_and_chart(&win);
-    let on_chart = Place::Chart {
-        node: chart,
-        table: table.clone(),
-    };
-    assert_eq!(places(&win), std::slice::from_ref(&on_chart));
-    win.press("cmd-alt-g");
+    let on_grid = Place::Grid(table.clone());
+    assert_eq!(places(&win), std::slice::from_ref(&on_grid));
     win.press("cmd-alt-c");
     win.press("cmd-alt-g");
-    assert_eq!(places(&win), [on_chart, Place::Grid(table)]);
+    win.press("cmd-alt-c");
+    assert_eq!(places(&win), [on_grid, Place::Chart { node: chart, table }]);
     assert_eq!(win.app.open_places().current(), Some(1));
     let drawn = win.app.places_drawn();
     assert_eq!(drawn.len(), 2, "both places are drawn: {drawn:?}");
-    assert!(drawn[0].label.ends_with(" · Chart"), "{drawn:?}");
-    assert!(drawn[1].label.ends_with(" · Grid"), "{drawn:?}");
+    assert!(drawn[0].label.ends_with(" · Grid"), "{drawn:?}");
+    assert!(drawn[1].label.ends_with(" · Chart"), "{drawn:?}");
     assert!(drawn[1].current && !drawn[0].current, "{drawn:?}");
     assert!(
         drawn[0].rect.bottom() <= drawn[1].rect.top(),
@@ -85,7 +93,7 @@ fn focusing_a_node_adds_its_place_once() {
 #[test]
 fn clicking_a_place_brings_its_node_and_view_back() {
     let (mut win, table, chart) = three_places();
-    let grid = win.app.places_drawn()[1].rect.left_center() + egui::vec2(24.0, 0.0);
+    let grid = win.app.places_drawn()[0].rect.left_center() + egui::vec2(24.0, 0.0);
     win.click(grid);
     assert_eq!(
         win.app.canvas_holds(),
@@ -94,8 +102,8 @@ fn clicking_a_place_brings_its_node_and_view_back() {
             view: NodeView::Grid,
         }
     );
-    assert_eq!(win.app.open_places().current(), Some(1));
-    let chart_at = win.app.places_drawn()[0].rect.left_center() + egui::vec2(24.0, 0.0);
+    assert_eq!(win.app.open_places().current(), Some(0));
+    let chart_at = win.app.places_drawn()[1].rect.left_center() + egui::vec2(24.0, 0.0);
     win.click(chart_at);
     assert_eq!(
         win.app.canvas_holds(),
@@ -104,6 +112,7 @@ fn clicking_a_place_brings_its_node_and_view_back() {
             table: table.clone()
         }
     );
+    assert_eq!(win.app.open_places().current(), Some(1));
     let graph_at = win.app.places_drawn()[2].rect.left_center() + egui::vec2(24.0, 0.0);
     win.click(graph_at);
     assert!(
@@ -134,18 +143,18 @@ fn closing_the_current_place_moves_to_the_one_above() {
     assert_eq!(
         places(&win),
         [
+            Place::Grid(table.clone()),
             Place::Chart {
                 node: chart.clone(),
                 table: table.clone()
             },
-            Place::Grid(table.clone()),
         ]
     );
     assert_eq!(
         win.app.canvas_holds(),
-        &CanvasHolds::View {
-            node: table.clone(),
-            view: NodeView::Grid,
+        &CanvasHolds::Dashboard {
+            node: chart,
+            table: table.clone(),
         }
     );
     // The close control on the current place does the same.
@@ -155,11 +164,14 @@ fn closing_the_current_place_moves_to_the_one_above() {
         row.center().y,
     );
     win.click(close);
-    assert_eq!(places(&win), [Place::Chart { node: chart, table }]);
-    assert!(matches!(
+    assert_eq!(places(&win), [Place::Grid(table.clone())]);
+    assert_eq!(
         win.app.canvas_holds(),
-        CanvasHolds::Dashboard { .. }
-    ));
+        &CanvasHolds::View {
+            node: table,
+            view: NodeView::Grid,
+        }
+    );
 }
 
 #[test]
@@ -174,10 +186,7 @@ fn the_last_place_cannot_be_closed_out_of_the_window() {
         !win.app.front_door_is_live(),
         "the window stays on the Protocol"
     );
-    assert!(matches!(
-        win.app.canvas_holds(),
-        CanvasHolds::Dashboard { .. }
-    ));
+    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
 }
 
 #[test]
@@ -190,11 +199,6 @@ fn next_and_previous_place_walk_the_list() {
         Some(0),
         "the top after the bottom"
     );
-    assert!(matches!(
-        win.app.canvas_holds(),
-        CanvasHolds::Dashboard { .. }
-    ));
-    win.press("cmd-shift-]");
     assert_eq!(
         win.app.canvas_holds(),
         &CanvasHolds::View {
@@ -202,6 +206,11 @@ fn next_and_previous_place_walk_the_list() {
             view: NodeView::Grid,
         }
     );
+    win.press("cmd-shift-]");
+    assert!(matches!(
+        win.app.canvas_holds(),
+        CanvasHolds::Dashboard { .. }
+    ));
     win.press("cmd-shift-[");
     assert_eq!(win.answered, [PREV_PLACE]);
     assert_eq!(win.app.open_places().current(), Some(0));
@@ -229,7 +238,7 @@ fn the_front_door_closes_every_place_and_offers_no_place_verb() {
 
 /// **Opening another file closes the places of the one before.** The places
 /// are one Protocol's: a file opened over the data file, with no visit to the
-/// front door between, lists its own chart alone, not the graph and grid the
+/// front door between, lists its own grid alone, not the graph and chart the
 /// file before it had open.
 #[test]
 fn opening_another_file_closes_the_places_of_the_one_before() {
@@ -238,18 +247,12 @@ fn opening_another_file_closes_the_places_of_the_one_before() {
         .join("tests/data/california_housing_sample.csv");
     win.open_path(&other);
     win.settle();
-    let (other_table, other_chart) = table_and_chart(&win);
+    let (other_table, _) = table_and_chart(&win);
     assert_ne!(
         other_table, table,
         "the second file opened the first's table"
     );
-    assert_eq!(
-        places(&win),
-        [Place::Chart {
-            node: other_chart,
-            table: other_table
-        }]
-    );
+    assert_eq!(places(&win), [Place::Grid(other_table)]);
 }
 
 /// **The model lists places of its own.** With the model pane on the canvas

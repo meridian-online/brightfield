@@ -380,6 +380,8 @@ pub struct ListLineDrawn {
     pub index: usize,
     /// Full 30-point line rectangle.
     pub line_rect: egui::Rect,
+    /// Clipped visible portion of [`Self::line_rect`] inside the list viewport.
+    pub visible_rect: egui::Rect,
     /// Index text box.
     pub index_rect: egui::Rect,
     /// Type glyph box.
@@ -1084,6 +1086,7 @@ pub(crate) fn draw_column_list_planned(
                 column: profile.name.clone(),
                 index: sequence_index,
                 line_rect: item.line_rect,
+                visible_rect: line_hit,
                 index_rect: item.slots.index,
                 glyph_rect,
                 glyph,

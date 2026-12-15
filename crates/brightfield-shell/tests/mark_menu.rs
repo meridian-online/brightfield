@@ -104,6 +104,7 @@ fn a_greyed_row_says_its_sentence_and_choosing_it_does_nothing() {
 #[test]
 fn choosing_a_row_applies_its_command() {
     let mut win = on_a_host_with_no_menu_bar(scenes::data_file());
+    win.press("cmd-alt-c");
     open_menu(&mut win, "View");
     let zoom = drawn(&win, "View", Some("zoom-in"));
     assert!(

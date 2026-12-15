@@ -102,6 +102,7 @@ fn the_renamed_charts_spine_row_reads_the_new_name() {
             table: opened(),
         }
     );
+    win.expand_spine();
     let rows: Vec<String> = win
         .app
         .spine_rows()

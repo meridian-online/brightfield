@@ -96,7 +96,15 @@ impl Window {
         win.app.open_queue().push(OpenRequest::Path(csv));
         win.settle();
         win.assert_holds();
+        win.expand_spine();
         win
+    }
+
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
     }
 
     fn dir(&self) -> PathBuf {
@@ -298,6 +306,7 @@ impl Window {
         if self.app.graph_on_canvas() {
             return;
         }
+        self.expand_spine();
         let chip = self
             .app
             .spine_rows()
@@ -340,6 +349,7 @@ impl Window {
 
     /// Click the asset row under the step `step`'s row, whatever the canvas holds.
     fn click_made_by(&mut self, step: &str) {
+        self.expand_spine();
         let rows = self.rows();
         let at = rows
             .iter()

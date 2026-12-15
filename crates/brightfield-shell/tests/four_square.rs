@@ -31,9 +31,19 @@ fn held(win: &scenes::Window) -> String {
         .expect("the data file holds a table")
 }
 
+/// Switch a raw single-file window from its calm opening Grid onto its live
+/// generated dashboard.
+fn show_chart(win: &mut scenes::Window) {
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+    }
+}
+
 /// A window over the housing sample with a draft chart open over its table.
 fn drafted() -> (scenes::Window, String) {
     let mut win = scenes::data_file();
+    show_chart(&mut win);
     let table = held(&win);
     let ctx = win.ctx.clone();
     assert!(
@@ -77,6 +87,7 @@ fn point(win: &mut scenes::Window, at: egui::Pos2) {
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
     win.settle();
+    win.expand_spine();
     let row = win
         .app
         .spine_rows()
@@ -327,7 +338,8 @@ fn plot_paths(win: &scenes::Window) -> Vec<String> {
 }
 
 /// Where the open place shown as `label` was drawn.
-fn place_at(win: &scenes::Window, label: &str) -> egui::Pos2 {
+fn place_at(win: &mut scenes::Window, label: &str) -> egui::Pos2 {
+    win.expand_spine();
     win.app
         .places_drawn()
         .iter()
@@ -341,6 +353,7 @@ fn place_at(win: &scenes::Window, label: &str) -> egui::Pos2 {
 #[test]
 fn closing_an_untouched_drafts_place_puts_the_dashboard_back() {
     let mut win = scenes::data_file();
+    show_chart(&mut win);
     let before = win.app.canvas_holds().clone();
     assert!(matches!(before, CanvasHolds::Dashboard { .. }));
     let plots = plot_paths(&win);
@@ -357,13 +370,14 @@ fn closing_an_untouched_drafts_place_puts_the_dashboard_back() {
 #[test]
 fn going_back_to_the_charts_place_puts_the_dashboard_back() {
     let mut win = scenes::data_file();
+    show_chart(&mut win);
     let before = win.app.canvas_holds().clone();
     let plots = plot_paths(&win);
     let table = held(&win);
     let ctx = win.ctx.clone();
     assert!(win.app.open_draft(&ctx, &table));
     win.settle();
-    let dashboard = place_at(&win, "dashboard");
+    let dashboard = place_at(&mut win, "dashboard");
     win.click(dashboard);
     assert_eq!(win.app.canvas_holds(), &before, "the dashboard is not back");
     assert!(win.app.draft().is_none(), "the draft stayed");
@@ -377,7 +391,7 @@ fn a_picked_draft_asks_before_it_is_left() {
     let ctx = win.ctx.clone();
     assert!(win.app.pick_suggestion(&ctx, 0));
     win.settle();
-    let dashboard = place_at(&win, "dashboard");
+    let dashboard = place_at(&mut win, "dashboard");
     win.click(dashboard);
     assert_eq!(
         win.app.open_overlay(),

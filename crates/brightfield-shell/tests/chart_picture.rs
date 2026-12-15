@@ -274,6 +274,10 @@ fn a_pointer_where_no_pane_drew_the_page_is_over_no_chart() {
         commands: Vec::new(),
     };
     win.run(vec![Vec::new(), Vec::new(), Vec::new()]);
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.run(vec![Vec::new(), Vec::new(), Vec::new()]);
+    }
     let doc = win.app.chart_doc();
     let page = doc.raster_rect.expect("the dashboard drew its page");
     let views = doc.pane_views;

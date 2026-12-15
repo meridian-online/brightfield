@@ -233,6 +233,10 @@ fn housing_in(folder: &Path) -> PathBuf {
 fn open_and_save(data: &str) -> String {
     let boot = Boot::data_file(data).unwrap_or_else(|e| panic!("open {data}: {e}"));
     let mut window = Window::new(boot);
+    if window.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        window.app.open_queue().ask_verb("show-chart");
+        window.settle();
+    }
     window.throw("population", ScaleType::Log);
     window.save();
     // The chart sits under `dashboards/` beside the Protocol, which is beside the

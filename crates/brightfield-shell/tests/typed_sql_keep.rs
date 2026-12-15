@@ -275,9 +275,18 @@ impl Window {
         self.key(egui::Key::Enter);
     }
 
+    /// Expand the navigator spine from Thin to List so asset and step rows are drawn.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
+    }
+
     /// Click the `grid` row under the asset row labelled `node`, and wait
     /// for its preview.
     fn click_grid_under(&mut self, node: &str) {
+        self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let at = rows
             .iter()
@@ -332,6 +341,7 @@ fn cmd_enter_keeps_a_statement_as_a_new_step_in_front() {
         win.app.chart_doc().grid_cursor.map(|c| (c.row, c.col)),
         Some((0, 0))
     );
+    win.expand_spine();
     win.until(|w| {
         w.app
             .spine_rows()

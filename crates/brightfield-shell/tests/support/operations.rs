@@ -20,7 +20,7 @@ use brightfield_shell::run::Runner;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::typed_sql::TypedStep;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::arrangement::{LEDGER_RAIL, NAVIGATOR_RAIL};
 use tempfile::TempDir;
 
 /// The suite's runner: the binary cargo built for it, which becomes arc.
@@ -548,9 +548,20 @@ impl OpWindow {
             .collect()
     }
 
+    /// Expand the navigator spine from Thin to List so asset and step rows are
+    /// drawn in full.
+    pub fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            if let Some(caret) = self.app.rail_collapse_rect(NAVIGATOR_RAIL) {
+                self.click(caret.center());
+            }
+        }
+    }
+
     /// Put the grid of the table the step `step` makes on the canvas, by a
     /// click on the `grid` row under its asset row, and wait for its preview.
     pub fn show_grid_of(&mut self, step: &str) {
+        self.expand_spine();
         let rows = self.rows();
         let at = rows
             .iter()
@@ -624,6 +635,7 @@ impl OpWindow {
         if self.app.graph_on_canvas() {
             return;
         }
+        self.expand_spine();
         let chip = self
             .app
             .spine_rows()

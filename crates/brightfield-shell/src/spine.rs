@@ -17,9 +17,11 @@ use crate::window::CanvasHolds;
 
 /// The three widths the navigator's spine cycles through.
 ///
-/// - [`SpineWidth::Thin`] is the collapsed extent: a column of state marks,
-///   one per step, with the focused step marked.
-/// - [`SpineWidth::List`] is the default width: open places above the list of
+/// - [`SpineWidth::Thin`] is the collapsed extent (and the opening width for
+///   raw single-file drops): a column of state marks, one per step, with the
+///   focused step marked.
+/// - [`SpineWidth::List`] is the default expanded width (and the opening width
+///   for multi-step and authored Protocols): open places above the list of
 ///   steps, tables and views.
 /// - [`SpineWidth::Graph`] is the wide extent: open places above the asset
 ///   DAG drawn inside the rail.
@@ -27,7 +29,7 @@ use crate::window::CanvasHolds;
 pub enum SpineWidth {
     /// A column of step state marks in the collapsed extent.
     Thin,
-    /// The step and table list (the width the window opens in).
+    /// The step and table list (the default expanded width).
     #[default]
     List,
     /// The asset DAG in the rail.

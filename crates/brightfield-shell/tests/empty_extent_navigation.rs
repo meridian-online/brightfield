@@ -62,6 +62,12 @@ fn settle(boot: Boot) -> (MeridianApp, egui::Context) {
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        for _ in 0..3 {
+            let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+        }
+    }
     (app, ctx)
 }
 

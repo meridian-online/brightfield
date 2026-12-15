@@ -848,11 +848,17 @@ fn gesture_frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::E
 }
 
 /// A window that has opened `path` through the control the front door's
-/// *Open a data file* reaches, with a frame drawn and the raster presented.
+/// *Open a data file* reaches, switched onto its live chart view, with a frame
+/// drawn and the raster presented.
 fn opened_window(path: &Path, ctx: &egui::Context) -> MeridianApp {
     let mut app = MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light);
     gesture_frame(&mut app, ctx, Vec::new());
     app.open_data_file(ctx, &path.to_string_lossy());
+    gesture_frame(&mut app, ctx, Vec::new());
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+    }
+    gesture_frame(&mut app, ctx, Vec::new());
     gesture_frame(&mut app, ctx, Vec::new());
     gesture_frame(&mut app, ctx, Vec::new());
     app

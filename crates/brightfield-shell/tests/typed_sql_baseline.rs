@@ -70,6 +70,12 @@ fn script(keep: bool) -> Vec<Vec<egui::Event>> {
     }
     if keep {
         frames.push(vec![press(egui::Key::Enter, egui::Modifiers::COMMAND)]);
+        let mut cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            cmd_shift |= egui::Modifiers::MAC_CMD;
+        }
+        frames.push(vec![press(egui::Key::B, cmd_shift)]);
+        frames.push(Vec::new());
     }
     frames
 }

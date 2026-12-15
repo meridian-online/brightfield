@@ -291,6 +291,12 @@ fn opening_a_csv_populates_semantic_column_types_and_surfaces_failed_cast_rows()
         "inspector rail must open"
     );
 
+    if app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        app.open_queue().ask_verb("cycle-spine-width");
+        let _ = draw_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::default());
+        let _ = draw_frame(&mut app, &ctx, Vec::new(), egui::Modifiers::default());
+    }
+
     let spine_labels: Vec<String> = app
         .spine_rows()
         .iter()

@@ -122,6 +122,13 @@ impl Window {
         self.run(vec![Vec::new(), Vec::new()]);
     }
 
+    fn show_chart(&mut self) {
+        if self.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            self.app.open_queue().ask_verb("show-chart");
+            self.settle();
+        }
+    }
+
     /// A pointer position at `fraction` across plot `index`'s **data area**,
     /// halfway down it, in the window coordinates the raster was presented at.
     ///
@@ -523,6 +530,7 @@ fn a_true_false_column_opens_as_a_ranking_that_draws() {
     let ctx = win.ctx.clone();
     win.app.open_data_file(&ctx, &path.to_string_lossy());
     win.settle();
+    win.show_chart();
 
     let said = |win: &Window| -> Vec<String> {
         win.app
@@ -840,6 +848,7 @@ fn a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page() {
     let ctx = win.ctx.clone();
     win.app.open_data_file(&ctx, &path.to_string_lossy());
     win.settle();
+    win.show_chart();
     assert_eq!(win.app.chart_doc().composed.plots.len(), 3);
 
     win.click(0, 0.5);
@@ -934,6 +943,7 @@ fn a_click_on_a_tile_of_a_column_the_file_named_with_a_space_keeps_its_sibling()
     let ctx = win.ctx.clone();
     win.app.open_data_file(&ctx, &path.to_string_lossy());
     win.settle();
+    win.show_chart();
     assert_eq!(
         win.app.chart_doc().composed.plots.len(),
         2,
@@ -1011,6 +1021,7 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
         let ctx = win.ctx.clone();
         win.app.open_data_file(&ctx, &path.to_string_lossy());
         win.settle();
+        win.show_chart();
 
         let raster = win.app.chart_doc().raster_rect.unwrap_or_else(|| {
             panic!(
@@ -1405,6 +1416,7 @@ fn a_pointer_sweep_on_one_tile_filters_the_others() {
     let ctx = win.ctx.clone();
     win.app.open_data_file(&ctx, &path.to_string_lossy());
     win.settle();
+    win.show_chart();
 
     assert_eq!(
         win.app.chart_doc().composed.plots.len(),

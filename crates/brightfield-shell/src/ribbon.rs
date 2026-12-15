@@ -220,7 +220,7 @@ impl Default for RibbonState {
     fn default() -> Self {
         Self {
             selected: RibbonPick::Stage(Stage::Shape),
-            collapsed: false,
+            collapsed: true,
             dropdown: false,
         }
     }
@@ -389,15 +389,16 @@ mod tests {
     }
 
     #[test]
-    fn the_ribbon_opens_on_shape_and_open() {
+    fn the_ribbon_opens_on_shape_and_collapsed() {
         let state = RibbonState::default();
         assert_eq!(state.selected, RibbonPick::Stage(Stage::Shape));
-        assert!(!state.collapsed);
+        assert!(state.collapsed);
     }
 
     #[test]
     fn each_tab_verb_selects_its_tab_and_leaves_the_collapse() {
         let mut state = RibbonState::default();
+        state.perform(TOGGLE_RIBBON);
         for stage in Stage::ALL {
             assert!(state.perform(stage.tab_verb()));
             assert_eq!(state.selected, RibbonPick::Stage(stage));
@@ -412,15 +413,16 @@ mod tests {
         let mut state = RibbonState::default();
         state.perform(SHOW_MODEL_TAB);
         state.perform(TOGGLE_RIBBON);
-        assert!(state.collapsed);
-        state.perform(TOGGLE_RIBBON);
         assert!(!state.collapsed);
+        state.perform(TOGGLE_RIBBON);
+        assert!(state.collapsed);
         assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
     }
 
     #[test]
     fn a_tab_of_a_collapsed_ribbon_drops_its_commands_and_a_second_pick_puts_them_away() {
         let mut state = RibbonState::default();
+        state.perform(TOGGLE_RIBBON);
         state.perform(SHOW_SHAPE_TAB);
         assert!(!state.dropdown, "an open ribbon drops nothing");
         state.perform(TOGGLE_RIBBON);
@@ -441,7 +443,6 @@ mod tests {
     #[test]
     fn opening_the_ribbon_puts_its_dropped_row_away() {
         let mut state = RibbonState::default();
-        state.perform(TOGGLE_RIBBON);
         state.perform(SHOW_CONNECT_TAB);
         assert!(state.dropdown);
         state.perform(TOGGLE_RIBBON);

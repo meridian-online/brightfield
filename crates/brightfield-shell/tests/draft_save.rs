@@ -157,6 +157,7 @@ fn the_saved_chart_is_a_spine_row_and_holds_the_canvas() {
         "{}",
         win.said()
     );
+    win.expand_spine();
     assert!(
         win.app
             .spine_rows()

@@ -447,13 +447,48 @@ fn the_preference_between_applicable_kinds_is_the_registrys_declaration_order() 
     );
 }
 
+/// The frames that switch a raw single-file window from its calm Grid opening
+/// onto its live generated Dashboard (`show-chart`, `Cmd+Alt+C`), followed by
+/// settle frames so the pane group and its header switches are laid out.
+fn show_chart_script() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
+/// The frames that expand the navigator spine from `Thin` to `List`
+/// (`cycle-spine-width`, `Cmd+Shift+B`) and let its rows settle.
+fn expand_the_spine() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![egui::Event::Key {
+            key: egui::Key::B,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
 /// **The dashboard generated for a data file, as pixels** — the composed
 /// picture a reader is shown for a table nobody wrote a spec for.
 ///
 /// The boot is [`Boot::data_file`]'s, which is the boot the front door's picker
 /// builds and the boot `brightfield-shot --spec table.csv` builds; the capture
-/// is the crate's own headless path. The table is [`housing`] — the first
-/// screen is a picture of a file with a map in it. The dashboard that chose the tiles is
+/// is the crate's own headless path. The table is [`housing`] — the dashboard
+/// is a picture of a file with a map in it. The dashboard that chose the tiles is
 /// asked for separately, because a `Boot` carries the composed document rather
 /// than the walk that produced it.
 ///
@@ -463,7 +498,8 @@ fn the_preference_between_applicable_kinds_is_the_registrys_declaration_order() 
 /// can alone is that the ink moves and nothing else does.
 #[test]
 fn the_generated_dashboard_light_baseline() {
-    assert_one_grid_per_frame(&[]);
+    let script = show_chart_script();
+    assert_one_grid_per_frame(&script);
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
 
@@ -487,7 +523,7 @@ fn the_generated_dashboard_light_baseline() {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let out = scratch("dashboard_light");
-    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, script)
         .unwrap_or_else(|e| panic!("capture dashboard_light: {e}"));
     assert!(w > 0 && h > 0, "dashboard_light: empty capture");
 
@@ -536,14 +572,15 @@ fn pixels_of(image: &image::RgbaImage, token: meridian_design::colour::Rgba) -> 
 /// composition inside a dark window.
 #[test]
 fn the_generated_dashboard_dark_baseline() {
-    assert_one_grid_per_frame(&[]);
+    let script = show_chart_script();
+    assert_one_grid_per_frame(&script);
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
 
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let out = scratch("dashboard_dark");
-    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, script)
         .unwrap_or_else(|e| panic!("capture dashboard_dark: {e}"));
     assert!(w > 0 && h > 0, "dashboard_dark: empty capture");
 
@@ -761,6 +798,11 @@ fn pane_rects(
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    for events in show_chart_script() {
+        let mut input = raw.clone();
+        input.events = events;
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    }
     // The control that reopens the ledger rail, read before it is clicked and
     // returned for the capture to aim at. A data file opens as a one-step
     // Protocol, so the rail opens closed to its strip and hands the canvas its
@@ -913,7 +955,8 @@ fn the_pane_group_clips_the_page_to_the_panes_it_is_drawn_in() {
     // scroll moved. Two empty frames lead: a resizable panel's reported size
     // is read back on the frame after, so the pointer has to land on a settled
     // layout.
-    let mut point = reopen_the_ledger(ledger_control);
+    let mut point = show_chart_script();
+    point.extend(reopen_the_ledger(ledger_control));
     point.extend(throw_the_switch(switch_at));
     point.extend([
         Vec::new(),
@@ -1379,6 +1422,11 @@ fn site_readings_app_at(size: (f32, f32)) -> brightfield_shell::window::Meridian
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    for events in show_chart_script() {
+        let mut input = raw.clone();
+        input.events = events;
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    }
     app
 }
 
@@ -1622,7 +1670,7 @@ fn the_site_readings_dashboard_light_baseline() {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let out = scratch("site_readings_dashboard_light");
-    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Light, SCALE, &out, show_chart_script())
         .unwrap_or_else(|e| panic!("capture site_readings_dashboard_light: {e}"));
     assert!(
         w > 0 && h > 0,
@@ -1666,7 +1714,7 @@ fn the_site_readings_dashboard_dark_baseline() {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let out = scratch("site_readings_dashboard_dark");
-    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Dark, SCALE, &out, show_chart_script())
         .unwrap_or_else(|e| panic!("capture site_readings_dashboard_dark: {e}"));
     assert!(
         w > 0 && h > 0,
@@ -1722,6 +1770,11 @@ fn grid_row_centre() -> egui::Pos2 {
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    for events in expand_the_spine() {
+        let mut input = raw.clone();
+        input.events = events;
+        let _ = ctx.run_ui(input, |ui| app.draw(ui));
+    }
     let rows = app.spine_rows().to_vec();
     rows.iter()
         .find(|row| row.label == "grid")
@@ -1733,8 +1786,8 @@ fn grid_row_centre() -> egui::Pos2 {
         .center()
 }
 
-/// The frames that put the grid on the canvas: the pointer onto the rail's
-/// `grid` row, the press and release, then three to settle.
+/// The frames that expand the navigator spine and click its `grid` row, then
+/// three to settle.
 fn open_the_grid_view(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
@@ -1742,13 +1795,15 @@ fn open_the_grid_view(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
         pressed,
         modifiers: egui::Modifiers::default(),
     };
-    vec![
+    let mut script = expand_the_spine();
+    script.extend([
         vec![egui::Event::PointerMoved(at)],
         vec![button(true), button(false)],
         Vec::new(),
         Vec::new(),
         Vec::new(),
-    ]
+    ]);
+    script
 }
 
 /// The structural guard the two captures below run first.
@@ -1802,10 +1857,9 @@ fn assert_grid_view_is_what_is_being_photographed(at: egui::Pos2) {
     );
     assert!(
         drawn.band.iter().all(|cell| cell.density
-            == brightfield_shell::column_header::GridDensity::Full
-            && cell.stats.is_some()
-            && !cell.bars.is_empty()),
-        "the band in the frame being photographed is not the full one: {:?}",
+            == brightfield_shell::column_header::GridDensity::Compact
+            && cell.distinct.is_some()),
+        "the band in the frame being photographed is not the compact one: {:?}",
         drawn.band
     );
 }
@@ -1930,6 +1984,10 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
     for _ in 0..3 {
         frame(&mut app, Vec::new());
     }
+    let to_dashboard = show_chart_script();
+    for events in to_dashboard.clone() {
+        frame(&mut app, events);
+    }
     let at = app
         .chart_doc()
         .grid_layout_switch
@@ -1947,17 +2005,22 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
         pressed,
         modifiers: egui::Modifiers::default(),
     };
-    let script = vec![
+    let click = vec![
         vec![egui::Event::PointerMoved(at), press(true)],
         vec![press(false)],
         Vec::new(),
         Vec::new(),
         Vec::new(),
     ];
-    for events in script.clone() {
+    for events in click.clone() {
         frame(&mut app, events);
     }
 
+    assert_eq!(
+        app.canvas_panes().panes.len(),
+        2,
+        "transposed dashboard must hold the hero pane beside the grid pane"
+    );
     assert_eq!(
         app.grid_layout(),
         brightfield_shell::app::GridLayout::Charts,
@@ -1985,7 +2048,7 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
             row.cell
         );
     }
-    script
+    to_dashboard.into_iter().chain(click).collect()
 }
 
 /// [`housing`] with the grid transposed, captured at [`TRANSPOSED_WINDOW`].
@@ -2088,6 +2151,10 @@ fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
     for _ in 0..3 {
         frame(&mut app, Vec::new());
     }
+    let to_dashboard = show_chart_script();
+    for events in to_dashboard.clone() {
+        frame(&mut app, events);
+    }
     let at = app
         .chart_doc()
         .grid_layout_switch
@@ -2105,17 +2172,22 @@ fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
         pressed,
         modifiers: egui::Modifiers::default(),
     };
-    let script = vec![
+    let click = vec![
         vec![egui::Event::PointerMoved(at), press(true)],
         vec![press(false)],
         Vec::new(),
         Vec::new(),
         Vec::new(),
     ];
-    for events in script.clone() {
+    for events in click.clone() {
         frame(&mut app, events);
     }
 
+    assert_eq!(
+        app.canvas_panes().panes.len(),
+        2,
+        "column list dashboard must hold the hero pane beside the grid pane"
+    );
     assert_eq!(
         app.grid_layout(),
         brightfield_shell::app::GridLayout::List,
@@ -2133,7 +2205,7 @@ fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
         list.lines.len(),
         path.display()
     );
-    script
+    to_dashboard.into_iter().chain(click).collect()
 }
 
 /// [`housing`] with the grid in list mode, captured at [`SHORT_WINDOW`].
@@ -2198,13 +2270,22 @@ fn assert_side_list_is_what_is_being_photographed(mode: Mode) {
         egui::Pos2::ZERO,
         egui::vec2(WIDE_SPLIT_WINDOW.0, WIDE_SPLIT_WINDOW.1),
     );
-    for _ in 0..4 {
+    for events in std::iter::repeat_n(Vec::new(), 2)
+        .chain(show_chart_script())
+        .chain(std::iter::repeat_n(Vec::new(), 2))
+    {
         let raw = egui::RawInput {
             screen_rect: Some(screen),
+            events,
             ..Default::default()
         };
         let _ = ctx.run_ui(raw, |ui| app.draw(ui));
     }
+    assert_eq!(
+        app.canvas_panes().panes.len(),
+        2,
+        "wide split dashboard must hold the hero pane beside the grid pane"
+    );
     assert_eq!(app.grid_layout(), brightfield_shell::app::GridLayout::Rows);
     assert!(
         app.chart_doc().grid_drawn().is_some(),
@@ -2238,7 +2319,7 @@ fn capture_side_list(mode: Mode, name: &str) -> image::RgbaImage {
         SCALE,
         WIDE_SPLIT_WINDOW,
         &out,
-        vec![Vec::new(); 4],
+        show_chart_script(),
     )
     .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     assert!(w > 0 && h > 0, "{name}: empty capture");
@@ -2301,9 +2382,8 @@ fn assert_one_grid_per_frame(script: &[Vec<egui::Event>]) {
         let _ = ctx.run_ui(raw, |ui| app.draw(ui));
     };
     let settle = |app: &mut MeridianApp, script: &[Vec<egui::Event>]| {
-        for events in script
-            .iter()
-            .cloned()
+        for events in std::iter::once(Vec::new())
+            .chain(script.iter().cloned())
             .chain(std::iter::repeat_n(Vec::new(), 3))
         {
             run(app, events);

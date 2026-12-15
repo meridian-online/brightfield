@@ -94,6 +94,20 @@ impl Window {
             commands: Vec::new(),
         };
         win.settle();
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            if !win
+                .app
+                .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            {
+                win.app.open_queue().ask_verb("toggle-inspector-rail");
+            }
+            win.settle();
+        }
+        if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            win.app.open_queue().ask_verb("cycle-spine-width");
+            win.settle();
+        }
         win
     }
 
@@ -166,6 +180,20 @@ impl Window {
             win.app.own_protocol().is_some(),
             "the open made no Protocol to rename"
         );
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            if !win
+                .app
+                .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            {
+                win.app.open_queue().ask_verb("toggle-inspector-rail");
+            }
+            win.settle();
+        }
+        if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            win.app.open_queue().ask_verb("cycle-spine-width");
+            win.settle();
+        }
         win
     }
 
@@ -1380,13 +1408,18 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                 assert_ne!(at.app.ribbon(), before, "{verb} did not move the ribbon");
             }
             verb if brightfield_keys::places::PLACE_VERBS.contains(&verb) => {
-                // The dashboard's chart, then the graph: two places, the graph
-                // current, so each verb is seen to move the list.
+                // The opening grid, the dashboard's chart, then the graph:
+                // three places, the graph current, so each verb is seen to move
+                // the list.
                 let mut at = Window::fixture();
                 at.graph_to_canvas();
                 at.settle();
                 let before = at.app.open_places().clone();
-                assert_eq!(before.places().len(), 2, "{verb}: two places were not open");
+                assert_eq!(
+                    before.places().len(),
+                    3,
+                    "{verb}: three places were not open"
+                );
                 at.confirm(verb);
                 assert_ne!(
                     *at.app.open_places(),

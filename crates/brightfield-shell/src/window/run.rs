@@ -972,6 +972,7 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::panels).is_some()
             && self.open_panel_with_grid(0)
         {
+            self.apply_rail_defaults();
             self.record_landed(ctx, landing.id);
         }
     }

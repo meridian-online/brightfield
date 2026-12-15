@@ -3261,6 +3261,12 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
             if let Some(run) = boot.protocol.run.as_mut() {
                 run.run_id = "first-run".to_string();
             }
+            for (index, step) in boot.protocol.steps.values_mut().enumerate() {
+                if step.duration_ms.is_some() {
+                    step.start_ms = Some((index as u64) * 100);
+                    step.duration_ms = Some(100);
+                }
+            }
         }
         // The window the start itself asks for — its content's own natural
         // size, the same answer the live click gives.

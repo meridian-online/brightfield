@@ -129,6 +129,9 @@ impl Session {
         session
             .app
             .set_versions_env(Clock::System, Some(session.root.0.clone()));
+        session.app.open_queue().ask_verb("show-chart");
+        session.app.open_queue().ask_verb("toggle-inspector-rail");
+        session.app.open_queue().ask_verb("cycle-spine-width");
         session.settle();
         session
     }

@@ -956,6 +956,8 @@ impl MeridianApp {
             // off this frame like any other.
             let door_frame =
                 chrome::region_frame(canvas.frame, ui, mode).inner_margin(chrome::view_padding());
+            self.inspector_drawn.clear();
+            self.charts.inspector_sections.begin();
             let drawn = CentralPanel::default().frame(door_frame).show(ui, |ui| {
                 self.front_door_ui(ui, &mut requests);
             });
@@ -965,6 +967,8 @@ impl MeridianApp {
             // the Protocol's spine; the ledger and inspector rails are not drawn, since both
             // documents are empty and they would show only their empty states. No stale door
             // geometry, for the reason the dock's branch clears it.
+            self.inspector_drawn.clear();
+            self.charts.inspector_sections.begin();
             self.door_cards.clear();
             self.door_card_feet.clear();
             self.door_sections.clear();
@@ -2168,9 +2172,14 @@ impl MeridianApp {
                                 } else {
                                     charts.doc.set_column_tile_height(None);
                                     charts.doc.set_min_page_height(0.0);
-                                    // The grid has the whole canvas here, so the band has
-                                    // room for everything the contract gives it.
-                                    charts.doc.grid_density = Some(GridDensity::Full);
+                                    // Use compact distribution headers while the right rail is open
+                                    // beside the Grid, and full headers when the Grid has the whole
+                                    // canvas with the right rail collapsed.
+                                    charts.doc.grid_density = Some(if inspector_collapsed {
+                                        GridDensity::Full
+                                    } else {
+                                        GridDensity::Compact
+                                    });
                                     canvas_scroll = 0.0;
                                     let offer_switches = has_preview
                                         || (!previewed && !charts.doc.tile_columns().is_empty());
@@ -2696,11 +2705,12 @@ impl MeridianApp {
             if picks.inspector.is_some() {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
             }
-            self.inspector_drawn = if inspector_collapsed {
-                Vec::new()
+            if inspector_collapsed {
+                self.inspector_drawn.clear();
+                self.charts.inspector_sections.begin();
             } else {
-                inspector_sections
-            };
+                self.inspector_drawn = inspector_sections;
+            }
             if let Some(section) = inspector_toggled {
                 self.toggle_inspector_section(section);
             }

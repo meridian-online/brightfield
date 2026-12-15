@@ -169,6 +169,7 @@ fn settled_after(
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    show_chart(&mut app, &ctx, &raw);
     if ledger == Ledger::Reopened {
         reopen_the_ledger(&mut app, &ctx, &raw);
     }
@@ -198,6 +199,24 @@ fn settled_after(
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
     app
+}
+
+/// Switch a raw single-file window from its calm opening Grid onto its live
+/// generated dashboard (the hero + grid pane group this file tests), collapsing
+/// the open inspector rail so the dashboard gets its full split width.
+fn show_chart(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput) {
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        if !app.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
+            app.open_queue().ask_verb("toggle-inspector-rail");
+        }
+        if app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            app.open_queue().ask_verb("cycle-spine-width");
+        }
+        for _ in 0..3 {
+            let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+        }
+    }
 }
 
 /// Click the collapsed ledger rail's control, where the last frame drew it,
@@ -1035,6 +1054,7 @@ fn window() -> (MeridianApp, egui::Context, egui::RawInput) {
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    show_chart(&mut app, &ctx, &raw);
     reopen_the_ledger(&mut app, &ctx, &raw);
     transpose_the_grid(&mut app, &ctx, &raw);
     (app, ctx, raw)
@@ -2289,6 +2309,7 @@ fn the_rows_grid_scrolls_sideways_to_a_column_the_pane_cannot_fit() {
     for _ in 0..3 {
         frame(&mut app, Vec::new());
     }
+    show_chart(&mut app, &ctx, &raw);
 
     let whole_now = |app: &MeridianApp| -> Vec<usize> {
         app.chart_doc()
@@ -2365,6 +2386,7 @@ fn settled_window() -> (MeridianApp, egui::Context, egui::RawInput) {
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    show_chart(&mut app, &ctx, &raw);
     (app, ctx, raw)
 }
 
@@ -2965,6 +2987,7 @@ fn the_band_scrolls_with_its_columns_and_not_with_its_rows() {
     for _ in 0..3 {
         frame(&mut app, Vec::new());
     }
+    show_chart(&mut app, &ctx, &raw);
 
     /// Where each band cell the reader can see is, this frame.
     ///
@@ -3185,6 +3208,7 @@ fn settled_over(
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    show_chart(&mut app, &ctx, &raw);
     (app, ctx, raw)
 }
 
@@ -3417,6 +3441,7 @@ fn settled_window_transposed(screen: egui::Rect) -> (MeridianApp, egui::Context,
     for _ in 0..3 {
         let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
     }
+    show_chart(&mut app, &ctx, &raw);
     transpose_the_grid(&mut app, &ctx, &raw);
     (app, ctx, raw)
 }
@@ -3598,7 +3623,16 @@ fn a_press_in_the_grid_pane_lands_on_no_tile_the_hero_pane_is_hiding() {
          at the case this test is about"
     );
 
-    click(&mut app, hero_tile.center());
+    // Click inside the hero tile's empty upper-right corner (away from KDE
+    // region blobs) so the hero column is selected without committing a region
+    // filter before the grid sweep runs.
+    let hero_empty = egui::pos2(hero_tile.right() - 8.0, hero_tile.top() + 8.0);
+    click(&mut app, hero_empty);
+    assert_eq!(
+        app.chart_doc().selection_sql(),
+        None,
+        "clicking the hero tile's empty corner must not commit a region selection"
+    );
     let selected = selected_column(&app);
     assert!(
         selected.is_some(),

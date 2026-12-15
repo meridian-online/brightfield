@@ -184,6 +184,25 @@ impl Session {
         session
             .app
             .set_versions_env(Clock::System, Some(session.root.0.clone()));
+        let mut cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        let mut cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            cmd_alt |= egui::Modifiers::MAC_CMD;
+            cmd_shift |= egui::Modifiers::MAC_CMD;
+        }
+        let chord = |key, modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        session.run(Vec::new());
+        session.run(chord(egui::Key::C, cmd_alt));
+        session.run(chord(egui::Key::B, cmd_alt));
+        session.run(chord(egui::Key::B, cmd_shift));
         session.settle();
         session
     }

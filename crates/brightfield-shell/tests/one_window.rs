@@ -167,6 +167,7 @@ fn both() -> Boot {
         panels_problem: None,
         open_panel: None,
         open_later: None,
+        opening: brightfield_shell::window::OpeningSurface::Default,
     }
 }
 

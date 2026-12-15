@@ -27,12 +27,13 @@ fn the_tab_keys_select_their_tabs_over_a_protocol() {
 #[test]
 fn the_collapse_key_and_its_menu_command_fold_the_ribbon_and_open_it() {
     let mut win = scenes::data_file();
+    assert!(win.app.ribbon().collapsed);
     win.press("alt-r");
     assert_eq!(win.answered, ["toggle-ribbon"]);
-    assert!(win.app.ribbon().collapsed);
+    assert!(!win.app.ribbon().collapsed);
     win.choose("toggle-ribbon");
     assert_eq!(win.applied, ["toggle-ribbon"]);
-    assert!(!win.app.ribbon().collapsed);
+    assert!(win.app.ribbon().collapsed);
 }
 
 #[test]

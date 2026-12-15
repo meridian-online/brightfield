@@ -223,8 +223,12 @@ impl MeridianApp {
     /// deleted or moved. Reopening files across launches is a recent-files
     /// list, which is its own piece of work.
     pub fn open_data_file(&mut self, ctx: &egui::Context, chosen: &str) {
+        self.open_data_file_inner(ctx, chosen, false);
+    }
+
+    fn open_data_file_inner(&mut self, ctx: &egui::Context, chosen: &str, preserve_chrome: bool) {
         match crate::data_file::open(chosen) {
-            Ok(opened) => self.adopt_opened_file(ctx, opened),
+            Ok(opened) => self.adopt_opened_file_inner(ctx, opened, preserve_chrome),
             Err(e) => self.say_open_failed(ctx, chosen, e),
         }
     }
@@ -286,8 +290,13 @@ impl MeridianApp {
     }
 
     /// Take a flat file that opened into the window and say so.
-    fn adopt_opened_file(&mut self, ctx: &egui::Context, opened: crate::data_file::OpenedFile) {
-        self.adopt_opened_boot(ctx, Boot::of_opened_file(opened));
+    fn adopt_opened_file_inner(
+        &mut self,
+        ctx: &egui::Context,
+        opened: crate::data_file::OpenedFile,
+        preserve_chrome: bool,
+    ) {
+        self.adopt_opened_boot_inner(ctx, Boot::of_opened_file(opened), preserve_chrome);
     }
 
     /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
@@ -300,9 +309,32 @@ impl MeridianApp {
         protocol: crate::own_files::OwnProtocol,
         kind: OneSourceOpenKind,
     ) {
+        self.adopt_one_source_inner(ctx, opened, protocol, kind, false);
+    }
+
+    /// [`Self::adopt_one_source`] for reloading the already-open own-files
+    /// Protocol in place, keeping the reader's canvas view, spine width, and
+    /// rail collapse state.
+    pub(super) fn adopt_one_source_reloading(
+        &mut self,
+        ctx: &egui::Context,
+        opened: crate::data_file::OpenedFile,
+        protocol: crate::own_files::OwnProtocol,
+    ) {
+        self.adopt_one_source_inner(ctx, opened, protocol, OneSourceOpenKind::Reload, true);
+    }
+
+    fn adopt_one_source_inner(
+        &mut self,
+        ctx: &egui::Context,
+        opened: crate::data_file::OpenedFile,
+        protocol: crate::own_files::OwnProtocol,
+        kind: OneSourceOpenKind,
+        preserve_chrome: bool,
+    ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
         match Boot::of_one_source(opened, protocol, None) {
-            Ok(read) => self.adopt_one_source_boot(ctx, read, kind),
+            Ok(read) => self.adopt_one_source_boot_inner(ctx, read, kind, preserve_chrome),
             Err(e) => match kind {
                 OneSourceOpenKind::New => self.say_open_failed(ctx, &dir, e),
                 OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => {
@@ -319,13 +351,23 @@ impl MeridianApp {
         read: OneSourceRead,
         kind: OneSourceOpenKind,
     ) {
+        self.adopt_one_source_boot_inner(ctx, read, kind, false);
+    }
+
+    fn adopt_one_source_boot_inner(
+        &mut self,
+        ctx: &egui::Context,
+        read: OneSourceRead,
+        kind: OneSourceOpenKind,
+        preserve_chrome: bool,
+    ) {
         let OneSourceRead {
             boot,
             protocol,
             source_path,
             refused,
         } = read;
-        self.adopt_opened_boot(ctx, boot);
+        self.adopt_opened_boot_inner(ctx, boot, preserve_chrome);
         self.remember_own_protocol(&protocol.dir, true);
         self.own_protocol = Some(protocol);
         match kind {
@@ -480,8 +522,12 @@ impl MeridianApp {
     }
 
     /// Take `boot`, an opened data file's, into the window and say so.
-    fn adopt_opened_boot(&mut self, ctx: &egui::Context, boot: Boot) {
-        self.adopt_boot(boot);
+    fn adopt_opened_boot_inner(&mut self, ctx: &egui::Context, boot: Boot, preserve_chrome: bool) {
+        if preserve_chrome {
+            self.adopt_boot_reloading(boot);
+        } else {
+            self.adopt_boot(boot);
+        }
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
         self.toasts.push(Toast::new(
@@ -1777,7 +1823,7 @@ impl MeridianApp {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
                 Some(runner) => match crate::data_file::reload_one_table(&dir, &runner) {
                     Ok((opened, protocol)) => {
-                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
+                        self.adopt_one_source_reloading(ctx, opened, protocol)
                     }
                     Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
                 },
@@ -1792,10 +1838,10 @@ impl MeridianApp {
         self.open_keeping_grid(ctx, &path);
     }
 
-    /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale
-    /// and the open document's id, as a reload does.
+    /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale,
+    /// the open document's id, and the reader's canvas and rail choices, as a reload does.
     pub(super) fn open_keeping_grid(&mut self, ctx: &egui::Context, file: &std::path::Path) {
-        self.keeping_grid(|app| app.open_data_file(ctx, &file.to_string_lossy()));
+        self.keeping_grid(|app| app.open_data_file_inner(ctx, &file.to_string_lossy(), true));
     }
 
     /// Run `open`, which opens a document in place of this one, and put the grid's layout, sort

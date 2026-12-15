@@ -29,6 +29,10 @@ fn open_housing() -> Harness<'static, MeridianApp> {
         .with_pixels_per_point(1.0)
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
     settle(&mut harness);
+    if harness.state().ribbon().collapsed {
+        harness.state().open_queue().ask_verb("toggle-ribbon");
+        settle(&mut harness);
+    }
     harness
 }
 
@@ -159,6 +163,14 @@ fn first_row_house_age(harness: &mut Harness<'_, MeridianApp>) -> String {
 #[test]
 fn split_view_footer_and_toolbar_filter_and_sort_work_without_prior_cell_click() {
     let mut harness = open_housing();
+    // Switch from the calm Grid opening to the dashboard split view so the
+    // chart and rows sit side by side with no cell clicked yet.
+    harness.state().open_queue().ask_verb("show-chart");
+    settle(&mut harness);
+    assert!(
+        harness.state().split_partner().is_some(),
+        "dashboard split view should be open"
+    );
     assert!(
         harness.state().chart_doc().grid_cursor.is_none(),
         "starts with no grid cell clicked"

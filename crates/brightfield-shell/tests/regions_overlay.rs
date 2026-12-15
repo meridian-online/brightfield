@@ -606,6 +606,12 @@ fn settled_point_map_labels(csv: &std::path::Path) -> (usize, Vec<String>) {
     let boot = Boot::data_file_with(csv.to_str().expect("utf-8 csv path"), &options)
         .expect("open global csv");
     let app = MeridianApp::headless(boot, Mode::Light);
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+        if !app.rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL) {
+            app.open_queue().ask_verb("toggle-inspector-rail");
+        }
+    }
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
         .build_ui_state(
@@ -614,6 +620,7 @@ fn settled_point_map_labels(csv: &std::path::Path) -> (usize, Vec<String>) {
             },
             app,
         );
+    harness.step();
     harness.step();
     harness.step();
     let deadline = Instant::now() + Duration::from_secs(60);

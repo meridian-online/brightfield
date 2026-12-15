@@ -372,6 +372,18 @@ impl Rail {
         for _ in 0..3 {
             rail.frame(Vec::new());
         }
+        if rail.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            rail.app.open_queue().ask_verb("show-chart");
+            for _ in 0..3 {
+                rail.frame(Vec::new());
+            }
+        }
+        if rail.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            rail.app.open_queue().ask_verb("cycle-spine-width");
+            for _ in 0..3 {
+                rail.frame(Vec::new());
+            }
+        }
         rail
     }
 
