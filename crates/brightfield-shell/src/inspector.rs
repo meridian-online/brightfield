@@ -1239,7 +1239,7 @@ impl InspectorPane {
                 channel,
                 label,
                 keystroke,
-                rect: drawn.response.rect,
+                rect: drawn.response.rect.intersect(ui.clip_rect()),
             });
         }
     }

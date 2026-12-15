@@ -260,3 +260,162 @@ fn collapsing_right_rail_on_grid_restores_full_column_header_band() {
     assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
     assert_eq!(win.app.chart_doc().grid_density, Some(GridDensity::Compact));
 }
+
+#[test]
+fn reloading_raw_csv_preserves_widened_spine_and_collapsed_right_rail() {
+    // Own-files Protocol path (`reload_one_table` -> `adopt_one_source_reloading`).
+    let mut win = scenes::data_file();
+    assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    win.app.open_queue().ask_verb("cycle-spine-width");
+    win.app.open_queue().ask_verb("toggle-inspector-rail");
+    win.settle();
+    assert_eq!(win.app.spine_width(), SpineWidth::List);
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    let ctx = win.ctx.clone();
+    win.app.reload_data_file(&ctx);
+    win.settle();
+    assert_eq!(
+        win.app.spine_width(),
+        SpineWidth::List,
+        "reloading an own-files CSV must not snap a widened spine back to Thin"
+    );
+    assert!(
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "reloading an own-files CSV must not reopen a collapsed right rail"
+    );
+    assert!(matches!(
+        win.app.canvas_holds(),
+        CanvasHolds::View {
+            view: NodeView::Grid,
+            ..
+        }
+    ));
+
+    // Flat-file reload path (`open_keeping_grid`).
+    let csv = data_path("california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
+        .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
+    let mut flat = scenes::Window::open(boot);
+    flat.app.open_queue().ask_verb("cycle-spine-width");
+    flat.app.open_queue().ask_verb("toggle-inspector-rail");
+    flat.settle();
+    assert_eq!(flat.app.spine_width(), SpineWidth::List);
+    assert!(flat.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    let ctx = flat.ctx.clone();
+    flat.app.reload_data_file(&ctx);
+    flat.settle();
+    assert_eq!(
+        flat.app.spine_width(),
+        SpineWidth::List,
+        "reloading a flat CSV must not snap a widened spine back to Thin"
+    );
+    assert!(
+        flat.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "reloading a flat CSV must not reopen a collapsed right rail"
+    );
+}
+
+#[test]
+fn reloading_csv_after_saving_chart_keeps_grid_and_open_right_rail() {
+    let mut win = scenes::data_file();
+    let protocol_dir = win
+        .app
+        .own_protocol()
+        .expect("own-files Protocol")
+        .dir
+        .clone();
+
+    // Save the generated dashboard so the Protocol now carries a saved chart on disk.
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    win.app.open_queue().ask_verb("save-spec");
+    win.settle();
+    let dashboards_dir = protocol_dir.join("dashboards");
+    assert!(
+        std::fs::read_dir(&dashboards_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("yaml")),
+        "saving should write a dashboard yaml under {}",
+        dashboards_dir.display()
+    );
+
+    // Return to Grid with the right rail open, then reload the CSV in place.
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+        win.settle();
+    }
+    assert!(matches!(
+        win.app.canvas_holds(),
+        CanvasHolds::View {
+            view: NodeView::Grid,
+            ..
+        }
+    ));
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    let ctx = win.ctx.clone();
+    win.app.reload_data_file(&ctx);
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "reloading in place after saving a chart should stay on Grid, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "reloading in place on Grid should keep the right rail open"
+    );
+}
+
+#[test]
+fn opening_panel_gallery_after_widening_csv_spine_starts_thin() {
+    let csv = data_path("california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
+        .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
+    let mut win = scenes::Window::open(boot);
+    assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+
+    win.app.open_queue().ask_verb("cycle-spine-width");
+    win.settle();
+    assert_eq!(win.app.spine_width(), SpineWidth::List);
+
+    let dir = agent_protocol::ran_fixture("co2-per-capita");
+    let manifest = dir.dir.join("arcform.yaml");
+    let ctx = win.ctx.clone();
+    win.app
+        .open_protocol_path(&ctx, manifest.to_str().expect("utf-8 manifest path"));
+    for _ in 0..20 {
+        win.settle();
+        if win.app.panel_tiles().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    assert!(
+        win.app
+            .panel_tiles()
+            .is_some_and(|tiles| tiles.selected().is_none()),
+        "multi-panel Protocol should open onto its tile gallery"
+    );
+    assert_eq!(
+        win.app.spine_width(),
+        SpineWidth::Thin,
+        "opening a multi-panel gallery after widening a CSV's spine should start Thin"
+    );
+}

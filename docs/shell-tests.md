@@ -113,16 +113,16 @@ Things the audit saw and left alone:
 | `column_header_type_light` | `column_header_type.rs::compact_band_light_baseline` | keep | Two compact header cells: mail icon, name, `Email Address` title, validity bar and count on the type-tinted ground; and an unlabelled one with the text icon. |
 | `dashboard_column_list_dark` | `dashboard_baseline.rs::the_column_list_dashboard_dark_baseline` | keep | The list layout in dark. |
 | `dashboard_column_list_light` | `dashboard_baseline.rs::the_column_list_dashboard_light_baseline` | keep | Whole window at 1440x900 with the grid pane in list layout: nine 30-point lines with glyph, sparkline, valid share, median and range. |
-| `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same first screen in dark, the theme's ink over map, grid and chrome. |
-| `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at the default 1594x948 for a data file's first screen: hero point map with region outlines beside the rows grid with its compact header band. |
+| `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same Chart view in dark, the theme's ink over map, grid and chrome. |
+| `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a data file: hero point map with region outlines beside the rows grid with its compact header band. |
 | `dashboard_side_list_dark` | `dashboard_baseline.rs::the_side_list_dashboard_dark_baseline` | keep | The wide rows pane with side list in dark. |
 | `dashboard_side_list_light` | `dashboard_baseline.rs::the_side_list_dashboard_light_baseline` | keep | Whole window at 2400x900: hero map, rows grid and the 340-point side list side by side. |
 | `dashboard_transposed_dark` | `dashboard_baseline.rs::the_transposed_dashboard_dark_baseline` | keep | The transposed layout in dark, reached through a second pane view. |
 | `dashboard_transposed_light` | `dashboard_baseline.rs::the_transposed_dashboard_light_baseline` | keep | Whole window at 1440x1344 with the grid in charts layout: nine rows each with a stats block, histogram, rug and box mark. |
-| `grid_view_dark` | `dashboard_baseline.rs::the_grid_view_dark_baseline` | keep | The grid view in dark. |
-| `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: full-density header band (histograms, mean, median, sd) and the side list. |
+| `grid_view_dark` | `dashboard_baseline.rs::the_grid_view_dark_baseline` | keep | The calm Grid opening in dark. |
+| `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: compact header band beside the open right rail and thin Protocol spine. |
 | `site_readings_dashboard_dark` | `dashboard_baseline.rs::the_site_readings_dashboard_dark_baseline` | keep | The same window in dark. |
-| `site_readings_dashboard_light` | `dashboard_baseline.rs::the_site_readings_dashboard_light_baseline` | keep | Whole window at 1594x948 for a four-column file with a date: three-dot hero map and a 12-row grid whose band has a date cell with clock glyph and date range. |
+| `site_readings_dashboard_light` | `dashboard_baseline.rs::the_site_readings_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a four-column file with a date: three-dot hero map and a 12-row grid whose band has a date cell with clock glyph and date range. |
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
 | `data_grid_light` | `data_grid.rs::data_grid_light_snapshot` | keep | The grid pane's own golden: header, dense rows, zebra stripes, right-aligned numbers, footer. |
 | `door_tree_dark` | `door_tree.rs::door_tree_dark_surface` | keep | The same in dark. |

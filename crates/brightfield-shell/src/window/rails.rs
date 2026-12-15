@@ -425,10 +425,10 @@ impl MeridianApp {
         {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
-            if reset_spine && !self.rails_shut_for_tiles {
+            if reset_spine {
                 self.set_spine_width(crate::spine::SpineWidth::Thin);
+                self.rails_shut_for_tiles = true;
             }
-            self.rails_shut_for_tiles = true;
             return;
         }
         // **Raw single-file drop:** calm two-surface Screen 1 with thin spine,
@@ -551,6 +551,7 @@ impl MeridianApp {
     /// sync when the rail is the navigator.
     pub(super) fn toggle_rail_collapsed(&mut self, id: RegionId) {
         if id == arrangement::NAVIGATOR_RAIL {
+            self.rails_shut_for_tiles = false;
             if self.spine_width == crate::spine::SpineWidth::Thin {
                 self.set_spine_width(self.spine_open_width);
             } else {
@@ -563,6 +564,7 @@ impl MeridianApp {
 
     /// Cycle the navigator spine through `Thin -> List -> Graph -> Thin`.
     pub(super) fn cycle_spine_width(&mut self, ctx: &egui::Context) {
+        self.rails_shut_for_tiles = false;
         let next = self.spine_width.next();
         self.set_spine_width(next);
         ctx.request_repaint();

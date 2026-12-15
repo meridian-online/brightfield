@@ -2008,7 +2008,19 @@ impl MeridianApp {
     /// entry: it clears the session, the spec path, the authored record and
     /// everything else that belonged to the outgoing document, so each of them
     /// has to be put back **after** it rather than before.
-    pub(super) fn adopt_boot(&mut self, mut boot: Boot) {
+    pub(super) fn adopt_boot(&mut self, boot: Boot) {
+        self.adopt_boot_inner(boot, false);
+    }
+
+    /// [`Self::adopt_boot`] for an in-place reload of the open document:
+    /// preserves the reader's canvas view (when still viewable), navigator
+    /// spine width, and rail collapse state instead of snapping back to
+    /// fresh-open defaults.
+    pub(super) fn adopt_boot_reloading(&mut self, boot: Boot) {
+        self.adopt_boot_inner(boot, true);
+    }
+
+    fn adopt_boot_inner(&mut self, mut boot: Boot, preserve_chrome: bool) {
         self.landing = None;
         self.landing_reload = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
@@ -2036,7 +2048,7 @@ impl MeridianApp {
         }
         self.tiles = panel_tiles_of(boot.panels, boot.panels_problem);
         self.opening_surface = boot.opening;
-        if self.opening_surface == OpeningSurface::AuthoredDashboard {
+        if !preserve_chrome && self.opening_surface == OpeningSurface::AuthoredDashboard {
             self.canvas_holds = CanvasHolds::Chart;
         }
         // The model pane belongs to the own-files Protocol it was opened for, and a different
@@ -2071,11 +2083,17 @@ impl MeridianApp {
         // above — so it runs before `wire_columns` rather than after: a
         // later default that read a wired column would want the order
         // reversed, and that is the cost if this placement turns out wrong.
-        self.documents_changed();
+        if preserve_chrome {
+            self.documents_changed_reloading();
+        } else {
+            self.documents_changed();
+        }
         self.wire_chart_columns();
         if let Some(index) = open_panel {
             self.open_panel_with_grid(index);
-            self.apply_rail_defaults();
+            if !preserve_chrome {
+                self.apply_rail_defaults();
+            }
         }
     }
 }

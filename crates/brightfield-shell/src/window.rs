@@ -1317,6 +1317,19 @@ impl Drop for MeridianApp {
     }
 }
 
+/// How [`MeridianApp::documents_changed_inner`] updates rails and spine width.
+#[derive(Clone, Copy)]
+enum RailUpdate {
+    /// Fresh document open: apply full rail and spine defaults.
+    Defaults,
+    /// Transition within the same document (such as panel gallery <-> tile):
+    /// refresh ledger/inspector defaults while keeping the reader's spine width.
+    Growth,
+    /// In-place reload of the open document: keep the reader's rails, spine
+    /// width, and split state as they are.
+    Preserve,
+}
+
 impl MeridianApp {
     /// Build the window over `boot`, rastering each view through its own host.
     ///
@@ -2195,10 +2208,17 @@ impl MeridianApp {
     }
 
     fn documents_changed(&mut self) {
-        self.documents_changed_inner(true);
+        self.documents_changed_inner(true, RailUpdate::Defaults);
     }
 
-    fn documents_changed_inner(&mut self, clear_report_cache: bool) {
+    /// [`Self::documents_changed`] when reloading the already-open document in
+    /// place: refreshes document state and reconciles the canvas latch without
+    /// resetting the reader's rails, navigator spine width, or split state.
+    pub(super) fn documents_changed_reloading(&mut self) {
+        self.documents_changed_inner(true, RailUpdate::Preserve);
+    }
+
+    fn documents_changed_inner(&mut self, clear_report_cache: bool, rails: RailUpdate) {
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
         // rather than at each opener, because a latch cleared at a list of call
@@ -2289,10 +2309,13 @@ impl MeridianApp {
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
-        // Each document opens on its own page: a Protocol starts split, and a
-        // standalone chart starts as one pane until Split is asked for.
-        self.split_open = !self.is_standalone_chart();
-        self.split_focus = crate::node_activity::NodeActivity::Chart;
+        // Each new document opens on its own page: a Protocol starts split, and
+        // a standalone chart starts as one pane until Split is asked for. An
+        // in-place reload keeps the reader's split state.
+        if !matches!(rails, RailUpdate::Preserve) {
+            self.split_open = !self.is_standalone_chart();
+            self.split_focus = crate::node_activity::NodeActivity::Chart;
+        }
         // The ledger and inspector rails' collapsed default, and which
         // inspector pane the caret opens on — re-derived here so a document
         // swap through `land_start`, `adopt_boot` or `open_home` gives the
@@ -2301,10 +2324,10 @@ impl MeridianApp {
         // had opened a many-step Protocol and then went Home kept that
         // Protocol's open rail standing over an empty document it has no
         // step to summarise.
-        if clear_report_cache {
-            self.apply_rail_defaults();
-        } else {
-            self.apply_rail_defaults_for_growth();
+        match rails {
+            RailUpdate::Defaults => self.apply_rail_defaults(),
+            RailUpdate::Growth => self.apply_rail_defaults_for_growth(),
+            RailUpdate::Preserve => {}
         }
         self.say_folder_refused();
         self.say_reading_refused();
@@ -2853,7 +2876,7 @@ impl MeridianApp {
     fn documents_changed_within(&mut self) {
         let opening = self.opening.take();
         let landed = self.landed.take();
-        self.documents_changed_inner(false);
+        self.documents_changed_inner(false, RailUpdate::Growth);
         self.opening = opening;
         self.landed = landed;
     }
