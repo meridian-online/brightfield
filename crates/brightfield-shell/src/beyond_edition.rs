@@ -72,6 +72,12 @@ pub enum Reason {
     /// A DuckDB extension the app does not have built in, as the step names it: a name, or the
     /// path of a file the step loads one from.
     Extension(String),
+    /// A top-level `connections:` declaration requiring a DuckDB extension the app does not have
+    /// built in, even when no step references it yet.
+    ConnectionExtension { name: String, extension: String },
+    /// A top-level `secrets:` declaration requiring a DuckDB extension the app does not have
+    /// built in, even when no step references it yet.
+    SecretExtension { name: String, extension: String },
     /// A DuckDB extension install that arc does not skip and the app's DuckDB refuses (an
     /// extension that is not built in, a repository other than `core`, `FORCE INSTALL`, a
     /// `VERSION` clause, or a file path).
@@ -227,7 +233,10 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
                 if let Some(ext) = connection_type_extension_beyond(conn.r#type) {
                     beyond.push(BeyondEdition {
                         step: format!("connections.{conn_name}"),
-                        reason: Reason::Extension(ext.to_string()),
+                        reason: Reason::ConnectionExtension {
+                            name: conn_name.clone(),
+                            extension: ext.to_string(),
+                        },
                     });
                 }
             }
@@ -253,7 +262,10 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
                     {
                         beyond.push(BeyondEdition {
                             step: format!("connections.{}", req.connection),
-                            reason: Reason::Extension(req.name),
+                            reason: Reason::ConnectionExtension {
+                                name: req.connection,
+                                extension: req.name,
+                            },
                         });
                     }
                 }
@@ -271,7 +283,10 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
                 {
                     beyond.push(BeyondEdition {
                         step: format!("secrets.{secret_name}"),
-                        reason: Reason::Extension(ext),
+                        reason: Reason::SecretExtension {
+                            name: secret_name.clone(),
+                            extension: ext,
+                        },
                     });
                 }
             }
@@ -309,6 +324,14 @@ pub fn sentence(b: &BeyondEdition) -> String {
         Reason::Extension(ext) => {
             format!("Step {step} loads the DuckDB extension {ext}, which this edition can't load.")
         }
+        Reason::ConnectionExtension { name, extension } => format!(
+            "The connection {name} needs the DuckDB extension {extension}, which this edition \
+             can't load."
+        ),
+        Reason::SecretExtension { name, extension } => format!(
+            "The secret {name} needs the DuckDB extension {extension}, which this edition can't \
+             load."
+        ),
         Reason::Install(ext) => format!(
             "Step {step} installs the DuckDB extension {ext}, and this edition installs no \
              extensions: it runs only the ones built into it."

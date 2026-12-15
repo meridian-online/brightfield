@@ -875,17 +875,26 @@ impl CredentialsVault {
 
         let prev_index = self.index.clone();
         let mut newly_created_ids: Vec<String> = Vec::new();
-        let mut removed_item_ids: Vec<String> = Vec::new();
+        let mut superseded_item_ids: Vec<String> = Vec::new();
         let mut removed_slots: BTreeSet<String> = BTreeSet::new();
 
-        // Write updated secret values to SecretStore.
+        // Stage updated secret values under fresh opaque item IDs so a mid-update or index-save
+        // failure leaves the original Keychain values untouched
+        // (`failed_update_save_keeps_original_keychain_value`).
         match &mut self.index.entries[pos].kind {
             CredentialKind::Single {
                 item_id,
                 suggested_env,
             } => {
                 if let Some(val) = changes.single_value {
-                    self.store.set(item_id, val.as_str())?;
+                    let new_id = uuid::Uuid::new_v4().to_string();
+                    if let Err(e) = self.store.set(&new_id, val.as_str()) {
+                        self.index = prev_index;
+                        return Err(e);
+                    }
+                    newly_created_ids.push(new_id.clone());
+                    let old_id = std::mem::replace(item_id, new_id);
+                    superseded_item_ids.push(old_id);
                 }
                 if let Some(env_opt) = new_suggested {
                     *suggested_env = env_opt;
@@ -895,30 +904,22 @@ impl CredentialsVault {
                 for (slot, opt_val) in changes.group_slots {
                     match opt_val {
                         Some(val) => {
-                            if let Some(existing_id) = slots.get(&slot) {
-                                if let Err(e) = self.store.set(existing_id, val.as_str()) {
-                                    self.index = prev_index;
-                                    for id in &newly_created_ids {
-                                        let _ = self.store.delete(id);
-                                    }
-                                    return Err(e);
+                            let new_id = uuid::Uuid::new_v4().to_string();
+                            if let Err(e) = self.store.set(&new_id, val.as_str()) {
+                                self.index = prev_index;
+                                for id in &newly_created_ids {
+                                    let _ = self.store.delete(id);
                                 }
-                            } else {
-                                let new_id = uuid::Uuid::new_v4().to_string();
-                                if let Err(e) = self.store.set(&new_id, val.as_str()) {
-                                    self.index = prev_index;
-                                    for id in &newly_created_ids {
-                                        let _ = self.store.delete(id);
-                                    }
-                                    return Err(e);
-                                }
-                                newly_created_ids.push(new_id.clone());
-                                slots.insert(slot, new_id);
+                                return Err(e);
+                            }
+                            newly_created_ids.push(new_id.clone());
+                            if let Some(old_id) = slots.insert(slot, new_id) {
+                                superseded_item_ids.push(old_id);
                             }
                         }
                         None => {
                             if let Some(old_id) = slots.remove(&slot) {
-                                removed_item_ids.push(old_id);
+                                superseded_item_ids.push(old_id);
                                 removed_slots.insert(slot);
                             }
                         }
@@ -951,8 +952,10 @@ impl CredentialsVault {
             return Err(e);
         }
 
-        // Delete removed slot items from Keychain after the index no longer references them.
-        for old_id in &removed_item_ids {
+        // Delete superseded and removed Keychain items only after the saved index points away
+        // from them; best-effort cleanup so a single Keychain error does not roll back a saved
+        // update.
+        for old_id in &superseded_item_ids {
             let _ = self.store.delete(old_id);
         }
 
@@ -986,8 +989,11 @@ impl CredentialsVault {
             self.index = prev_index;
             return Err(e);
         }
+        // Best-effort cleanup across all Keychain items once the index no longer references them,
+        // so one backend error neither aborts remaining item deletions nor reports a completed
+        // index delete as failed.
         for item_id in &item_ids {
-            self.store.delete(item_id)?;
+            let _ = self.store.delete(item_id);
         }
         Ok(true)
     }
@@ -1391,6 +1397,48 @@ mod tests {
             store.get(&item_id).unwrap(),
             Some("secret-value-must-survive".to_string()),
             "Keychain item must not be deleted when index save fails"
+        );
+    }
+
+    #[test]
+    fn failed_update_save_keeps_original_keychain_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let index_path = tmp.path().join("credentials.json");
+        let store = Arc::new(MemorySecretStore::new());
+        let mut vault = CredentialsVault::load(index_path.clone(), store.clone()).unwrap();
+        let entry = vault
+            .add_single("Original", None, "original-secret-value")
+            .unwrap();
+        let original_item_id = entry.item_ids()[0].to_string();
+
+        // Replace `credentials.json` with a directory so save() fails during update().
+        std::fs::remove_file(&index_path).unwrap();
+        std::fs::create_dir(&index_path).unwrap();
+
+        let err = vault
+            .update(
+                &entry.id,
+                CredentialUpdate {
+                    label: Some("Rotated".to_string()),
+                    single_value: Some(Zeroizing::new("rotated-secret-value".to_string())),
+                    ..CredentialUpdate::default()
+                },
+            )
+            .expect_err("update must fail when credentials.json cannot be saved");
+        assert!(matches!(err, SecretStoreError::Io(_)), "{err:?}");
+
+        let kept = vault.entry(&entry.id).expect("entry stays in index");
+        assert_eq!(kept.label, "Original");
+        assert_eq!(kept.item_ids(), vec![original_item_id.as_str()]);
+        assert_eq!(
+            store.get(&original_item_id).unwrap(),
+            Some("original-secret-value".to_string()),
+            "original Keychain value must remain untouched after failed update save"
+        );
+        assert_eq!(
+            store.len(),
+            1,
+            "staged replacement Keychain item must be cleaned up on rollback"
         );
     }
 }

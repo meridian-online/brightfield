@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use arc::spec::Manifest;
-use brightfield_shell::beyond_edition::{beyond_edition, Reason};
+use brightfield_shell::beyond_edition::{beyond_edition, sentence, Reason};
 use brightfield_shell::edition::Edition;
 use brightfield_shell::run::{runs_dir, Run};
 use brightfield_shell::secrets::{
@@ -493,7 +493,17 @@ steps:
     let unref_manifest = Manifest::load(&unref_azure_dir).expect("unref azure loads");
     let unref_beyond = beyond_edition(&unref_azure_dir, &unref_manifest, Edition::Managed)
         .expect("Store edition must restrict unreferenced top-level azure secrets");
-    assert_eq!(unref_beyond.reason, Reason::Extension("azure".to_string()));
+    assert_eq!(
+        unref_beyond.reason,
+        Reason::SecretExtension {
+            name: "blob".to_string(),
+            extension: "azure".to_string(),
+        }
+    );
+    assert_eq!(
+        sentence(&unref_beyond),
+        "The secret blob needs the DuckDB extension azure, which this edition can't load."
+    );
 }
 
 #[test]
@@ -589,7 +599,14 @@ steps:
     assert_eq!(unref_pg_beyond.step, "connections.app_db");
     assert_eq!(
         unref_pg_beyond.reason,
-        Reason::Extension("postgres".to_string())
+        Reason::ConnectionExtension {
+            name: "app_db".to_string(),
+            extension: "postgres".to_string(),
+        }
+    );
+    assert_eq!(
+        sentence(&unref_pg_beyond),
+        "The connection app_db needs the DuckDB extension postgres, which this edition can't load."
     );
 
     let engine_pg_dir = tmp.path().join("engine_postgres");
