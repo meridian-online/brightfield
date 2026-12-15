@@ -652,7 +652,7 @@ impl CredentialsVault {
             .or_else(|| self.index.protocol_bindings.get(protocol_dir))
     }
 
-    /// Every Protocol directory currently holding an explicit binding to `entry_id`.
+    /// Protocol directories currently holding an explicit binding to `entry_id`.
     #[must_use]
     pub fn protocols_binding_entry(&self, entry_id: &str) -> Vec<PathBuf> {
         self.index
@@ -1094,10 +1094,12 @@ impl CredentialsVault {
         Ok(true)
     }
 
-    /// Resolve ONLY the secrets explicitly bound to `protocol_dir` and declared by `manifest`.
+    /// Resolve only the secrets explicitly bound to `protocol_dir` and declared by `manifest`
+    /// (`undeclared_bindings_are_not_resolved_for_run`).
     ///
     /// Never matches Keychain items by variable name alone and performs zero [`SecretStore::get`]
-    /// calls when `protocol_dir` has no explicit bindings.
+    /// calls when `protocol_dir` has no explicit bindings
+    /// (`explicit_wins_unbound_protocol_receives_no_keychain_secrets` in `tests/secrets_bridge.rs`).
     ///
     /// # Errors
     ///
