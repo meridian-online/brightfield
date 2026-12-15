@@ -1088,6 +1088,8 @@ mod tests {
                 max,
                 distribution: Distribution::Bins(vec![10, 30, 50, 10]),
             }),
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -1302,6 +1304,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let narrow = egui::Rect::from_min_size(
             egui::Pos2::ZERO,

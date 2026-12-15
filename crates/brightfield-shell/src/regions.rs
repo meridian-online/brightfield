@@ -694,17 +694,24 @@ fn profile_rows(
         .enumerate()
         .map(|(i, (name, type_name))| {
             let non_null = count(1 + 2 * i)?;
+            let distinct = if non_null <= 1 {
+                non_null.min(rows)
+            } else {
+                count(2 + 2 * i)?.min(non_null).min(rows)
+            };
             Some(ColumnProfile {
                 name,
                 type_name,
                 non_null,
                 nulls: rows.saturating_sub(non_null),
-                distinct: count(2 + 2 * i)?,
+                distinct,
+                distinct_approximate: non_null > 1,
                 min: None,
                 max: None,
                 semantic: SemanticType::NotAsked,
                 temporal: None,
                 top: None,
+                top_values: Vec::new(),
                 example: None,
                 moments: None,
             })

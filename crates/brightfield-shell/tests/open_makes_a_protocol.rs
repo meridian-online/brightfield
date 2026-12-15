@@ -1619,6 +1619,8 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
         top: None,
         example: None,
         moments: None,
+        distinct_approximate: false,
+        top_values: Vec::new(),
     };
     let table = format!("raw_{}", protocol.sources.tables[0].name);
     brightfield_shell::chart_kinds::choose_choropleth(

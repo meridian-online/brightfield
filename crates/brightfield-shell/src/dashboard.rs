@@ -2107,6 +2107,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -3546,6 +3548,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let source = Dashboard::of(&csv, std::slice::from_ref(&profile)).to_spec();
         let composed = crate::pipeline::compose_spec_str(&source, None)

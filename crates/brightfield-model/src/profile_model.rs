@@ -131,12 +131,14 @@ mod tests {
             non_null,
             nulls,
             distinct,
+            distinct_approximate: false,
             min: min.map(str::to_string),
             max: max.map(str::to_string),
             semantic: SemanticType::NotAsked,
             moments: None,
             temporal: None,
             top: None,
+            top_values: Vec::new(),
             example: None,
         }
     }

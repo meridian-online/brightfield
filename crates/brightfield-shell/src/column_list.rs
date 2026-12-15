@@ -1208,6 +1208,8 @@ mod tests {
                 max,
                 distribution: Distribution::Values(vec![(min, 10), (median, 20), (max, 10)]),
             }),
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -1225,6 +1227,8 @@ mod tests {
             top: top.map(str::to_owned),
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 

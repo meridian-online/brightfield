@@ -1429,6 +1429,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -1556,6 +1558,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let facts = facts_of_column(&profile);
         assert_eq!(facts.label, None);
