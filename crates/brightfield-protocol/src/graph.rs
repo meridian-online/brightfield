@@ -2823,6 +2823,7 @@ steps:
             sources: Vec::new(),
             depends_on: arc::spec::Declared::Absent,
             produces: arc::spec::Declared::Absent,
+            connection: None,
         }
     }
 
@@ -2862,6 +2863,7 @@ steps:
                 reading_asset("b", "table", &["build"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -2916,6 +2918,7 @@ steps:
                 reading_asset("orders", "table", &["create_orders"], &["upsert_orders"]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -2975,6 +2978,7 @@ steps:
             )],
             assets: Vec::new(),
             warnings: vec![warning.to_string()],
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3030,6 +3034,7 @@ steps:
                 reading_asset("ab", "table", &["combine"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3069,6 +3074,7 @@ steps:
                 reading_asset("x.csv", "file", &[], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3129,6 +3135,7 @@ steps:
                 reading_asset("data/in.csv", "file", &[], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3168,6 +3175,7 @@ steps:
                 reading_asset("x.csv", "file", &[], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3226,6 +3234,7 @@ steps:
                 reading_asset("raw_tables", "file", &["make_raw"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3281,6 +3290,7 @@ steps:
                 reading_asset("raw/*.csv", "source", &[], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3332,6 +3342,7 @@ steps:
                 reading_asset("summary", "table", &["read_out"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3394,6 +3405,7 @@ steps:
                 reading_asset("tmp_out", "table", &["export_sql"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3436,6 +3448,7 @@ steps:
             )],
             assets: vec![reading_asset("data/orders.csv", "file", &[], &[])],
             warnings: vec![warning.to_string()],
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3496,6 +3509,7 @@ steps:
                 reading_asset("orders", "source", &[], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3535,6 +3549,7 @@ steps:
                 reading_asset("items", "table", &["load"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);
@@ -3718,6 +3733,7 @@ steps:
                 reading_asset("raw/items.csv", "file", &["fetch_csv"], &[]),
             ],
             warnings: Vec::new(),
+            connections: Vec::new(),
         };
 
         let g = build_graph_from_reading(&manifest, &reading);

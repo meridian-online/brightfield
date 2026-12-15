@@ -648,6 +648,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             sources: Vec::new(),
             depends_on: Declared::Absent,
             produces: Declared::Absent,
+            connection: None,
         },
     );
     if !is_check && !reading.assets.iter().any(|a| a.name == table) {

@@ -18,7 +18,10 @@
 //!   `INSTALL <name> FROM core` of an extension built into the app (which arc skips before running
 //!   the step against the managed DuckDB, leaving the Protocol file unchanged; `docs/managed-duckdb.md`),
 //!   or that runs `FORCE INSTALL` or `UPDATE EXTENSIONS`, which would download code;
-//! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file.
+//! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file;
+//! - a top-level `secrets:` entry (or a step referencing one) whose service type requires a DuckDB
+//!   extension the app does not have built in (such as `ai` or `azure`; `httpfs`-backed secrets
+//!   like `s3`, `r2`, `gcs`, `http`, `huggingface`, and `bearer` run because `httpfs` is built in).
 //!
 //! The lifecycle hooks are steps too, and are asked about the same way, after the steps.
 //!
@@ -33,9 +36,10 @@
 //! add, is taken to start a program of its own until it is listed: the managed edition opens the
 //! Protocol restricted rather than run a step nobody has looked at.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use arc::spec::{Manifest, Precondition, Step};
+use arc::spec::{build_secret_prelude, Manifest, Precondition, SecretPreludeOptions, Step};
 
 use crate::edition::{Capability, Edition};
 
@@ -172,7 +176,8 @@ pub fn beyond_edition(dir: &Path, manifest: &Manifest, edition: Edition) -> Opti
 #[must_use]
 pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> Vec<BeyondEdition> {
     let hooks = &manifest.hooks;
-    manifest
+    let mut referenced_secrets: BTreeSet<&str> = BTreeSet::new();
+    let mut beyond: Vec<BeyondEdition> = manifest
         .steps
         .iter()
         .chain(hooks.on_init.iter())
@@ -180,12 +185,34 @@ pub fn every_step_beyond(dir: &Path, manifest: &Manifest, edition: Edition) -> V
         .chain(hooks.on_failure.iter())
         .chain(hooks.on_exit.iter())
         .filter_map(|step| {
-            step_beyond(dir, step, edition).map(|reason| BeyondEdition {
+            for name in &step.secrets {
+                if manifest.secrets.contains_key(name.as_str()) {
+                    referenced_secrets.insert(name.as_str());
+                }
+            }
+            step_beyond(dir, manifest, step, edition).map(|reason| BeyondEdition {
                 step: step.name.clone(),
                 reason,
             })
         })
-        .collect()
+        .collect();
+    // Catch top-level `secrets:` declarations whose required DuckDB extension is not built into
+    // this edition even when no step references them yet.
+    if !edition.allows(Capability::ExtensionInstall) && !manifest.secrets.is_empty() {
+        for secret_name in manifest.secrets.keys() {
+            if referenced_secrets.contains(secret_name.as_str()) {
+                continue;
+            }
+            if let Some(ext) = secret_extension_beyond(manifest, std::slice::from_ref(secret_name))
+            {
+                beyond.push(BeyondEdition {
+                    step: format!("secrets.{secret_name}"),
+                    reason: Reason::Extension(ext),
+                });
+            }
+        }
+    }
+    beyond
 }
 
 /// Whether a SQL statement recorded as the step `name` is beyond `edition`: whether it installs an
@@ -233,7 +260,7 @@ pub fn sentence(b: &BeyondEdition) -> String {
 }
 
 /// Why `edition` cannot run `step`, if it cannot.
-fn step_beyond(dir: &Path, step: &Step, edition: Edition) -> Option<Reason> {
+fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -> Option<Reason> {
     if let Some(op) = &step.op {
         if !crate::unknown_operator::is_known(op) {
             return Some(Reason::UnknownOperator(op.trim().to_string()));
@@ -274,8 +301,41 @@ fn step_beyond(dir: &Path, step: &Step, edition: Edition) -> Option<Reason> {
                 }
             }
         }
+        let secret_names: Vec<String> = step
+            .secrets
+            .iter()
+            .filter(|name| manifest.secrets.contains_key(name.as_str()))
+            .cloned()
+            .collect();
+        if let Some(ext) = secret_extension_beyond(manifest, &secret_names) {
+            return Some(Reason::Extension(ext));
+        }
     }
     None
+}
+
+/// First DuckDB extension required by `secret_names` in `manifest.secrets` that is not present in
+/// [`BUILT_IN_EXTENSIONS`], if any.
+fn secret_extension_beyond(manifest: &Manifest, secret_names: &[String]) -> Option<String> {
+    if secret_names.is_empty() {
+        return None;
+    }
+    let prelude = build_secret_prelude(
+        manifest,
+        secret_names,
+        &SecretPreludeOptions::default(),
+        &|_| None,
+    )
+    .ok()?;
+    prelude
+        .required_extensions
+        .into_iter()
+        .find(|ext| {
+            !BUILT_IN_EXTENSIONS
+                .iter()
+                .any(|built_in| built_in.eq_ignore_ascii_case(&ext.name))
+        })
+        .map(|ext| ext.name)
 }
 
 /// Whether a precondition runs a shell command.
