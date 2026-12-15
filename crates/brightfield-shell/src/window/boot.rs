@@ -167,7 +167,8 @@ pub(super) fn boot_tile_body(count: usize) -> egui::Vec2 {
     let [w, h] = WindowGeometry::default().size;
     // The rails are shut while the tiles hold the canvas
     // (`MeridianApp::apply_rail_defaults`), and the ribbon starts collapsed, so
-    // each rail takes its collapsed extent and the ribbon takes none.
+    // each rail takes its collapsed extent and the collapsed ribbon is omitted
+    // from the height budget.
     let plan = arrangement::default_arrangement();
     let across = rail_collapsed(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
