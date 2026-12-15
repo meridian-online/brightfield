@@ -79,6 +79,8 @@
 //! - [`run`] — the ledger strip's Run control underneath: `arc` running that
 //!   Protocol in a child process of this binary, on a worker, and the run
 //!   records it leaves beside the spec, read back newest first.
+//! - [`secrets`] — the local credential vault, macOS Keychain [`secrets::SecretStore`]
+//!   backend, non-secret `credentials.json` index, and explicit per-Protocol bindings.
 //! - [`open_queue`] — the window's ways in as one queue of requests, and where each path goes:
 //!   a Protocol opened where it is, or a new one made of the data.
 //! - [`beyond_edition`] — the first step of a Protocol this edition cannot run, and why: what
@@ -219,6 +221,7 @@ pub mod resample;
 pub mod ribbon;
 pub mod rosetta;
 pub mod run;
+pub mod secrets;
 pub mod share_dialog;
 pub mod share_door;
 pub mod share_menu;
