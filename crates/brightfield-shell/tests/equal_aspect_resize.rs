@@ -78,9 +78,9 @@ fn settle_at(app: &mut MeridianApp, ctx: &egui::Context, size: egui::Vec2, frame
 const WIDE: egui::Vec2 = egui::vec2(1440.0, 900.0);
 const NARROW: egui::Vec2 = egui::vec2(900.0, 620.0);
 
-/// Frames enough for a resizable panel's reported size to be read back on the
-/// frame after, the settle count `tests/canvas_pane_group.rs` and
-/// `tests/pane_reflow.rs` both use.
+/// Frames enough for the queued `show-chart` switch from the opening Grid to
+/// take effect and for the resizable panel's reported size to be read back on
+/// the frame after.
 const SETTLE: usize = 4;
 
 // ---------------------------------------------------------------------------
