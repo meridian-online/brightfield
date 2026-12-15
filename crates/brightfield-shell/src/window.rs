@@ -3304,7 +3304,7 @@ impl MeridianApp {
                 controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
             }
         }
-        if !self.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
+        if !self.inspector_drawn.is_empty() {
             for row in self.charts.inspector_sections.encoding() {
                 if row.rect.is_positive() {
                     controls.push(chrome::NamedControl::labelled(row.rect, row.label));

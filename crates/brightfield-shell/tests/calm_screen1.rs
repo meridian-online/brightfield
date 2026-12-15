@@ -3,10 +3,19 @@
 //! rail, while authored Protocols keep their dashboard with calm chrome.
 
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use crate::support::agent_protocol;
 use crate::support::harness::runner;
 use crate::support::scenes;
+
+/// Serialise tests in this file that run `PALMER_PENGUINS` against the shared
+/// test-process DuckDB store so parallel `cargo test` threads do not collide
+/// on `palmer_penguins.duckdb`.
+fn palmer_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::column_header::GridDensity;
 use brightfield_shell::design::Mode;
@@ -170,13 +179,8 @@ fn single_file_drop_keeps_auto_chart_available_for_split() {
 
 #[test]
 fn authored_protocol_opens_dashboard_with_calm_chrome() {
-    agent_protocol::arc_stores();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("calm_screen1")
-        .join("authored_protocol");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch config dir");
-    std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &dir);
+    let _serial = palmer_lock();
+    scenes::scratch();
 
     let boot = Boot::start_running(starts::PALMER_PENGUINS, Flow::Vertical, Some(&runner()))
         .expect("boot Palmer Penguins getting-started Protocol");
@@ -382,6 +386,19 @@ fn reloading_csv_after_saving_chart_keeps_grid_and_open_right_rail() {
     );
 }
 
+fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("create fixture copy dir");
+    for entry in std::fs::read_dir(from).expect("read fixture dir") {
+        let entry = entry.expect("fixture dir entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("entry file type").is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy fixture file");
+        }
+    }
+}
+
 #[test]
 fn opening_panel_gallery_after_widening_csv_spine_starts_thin() {
     let csv = data_path("california_housing_sample.csv");
@@ -394,17 +411,31 @@ fn opening_panel_gallery_after_widening_csv_spine_starts_thin() {
     win.settle();
     assert_eq!(win.app.spine_width(), SpineWidth::List);
 
-    let dir = agent_protocol::ran_fixture("co2-per-capita");
-    let manifest = dir.dir.join("arcform.yaml");
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-co2-")
+        .tempdir()
+        .expect("tempdir for co2 fixture");
+    let dir = tmp.path().join("co2-per-capita");
+    copy_dir_all(&agent_protocol::fixture_dir("co2-per-capita"), &dir);
+    agent_protocol::drop_fetch_steps(&dir);
+    let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &["run"]);
+    assert!(
+        out.succeeded,
+        "co2-per-capita arc run failed:\n{}\n{}",
+        out.stdout, out.stderr
+    );
+    let manifest = dir.join("arcform.yaml");
     let ctx = win.ctx.clone();
     win.app
         .open_protocol_path(&ctx, manifest.to_str().expect("utf-8 manifest path"));
-    for _ in 0..20 {
-        win.settle();
-        if win.app.panel_tiles().is_some() {
-            break;
-        }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.panel_tiles().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "co2-per-capita panel gallery did not open within 60s"
+        );
         std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
     }
 
     assert!(
@@ -417,5 +448,115 @@ fn opening_panel_gallery_after_widening_csv_spine_starts_thin() {
         win.app.spine_width(),
         SpineWidth::Thin,
         "opening a multi-panel gallery after widening a CSV's spine should start Thin"
+    );
+}
+
+#[test]
+fn landing_single_panel_start_from_front_door_opens_list_spine() {
+    let _serial = palmer_lock();
+    let scratch = scenes::scratch();
+    // Clear any prior unpack so the first open runs through `finish_shipped_landing`.
+    let _ = std::fs::remove_dir_all(scratch.join("config/datasets/protocols"));
+
+    let start = starts::find(starts::PALMER_PENGUINS).expect("Palmer Penguins start ships");
+    let protocol = start
+        .protocol
+        .as_ref()
+        .expect("Palmer Penguins should be a shipped Protocol start");
+
+    let mut win = scenes::Window::open(Boot::empty());
+    let ctx = win.ctx.clone();
+    // First open runs the shipped Protocol and lands via `finish_shipped_landing`.
+    win.app
+        .open_shipped_protocol(&ctx, starts::PALMER_PENGUINS, protocol);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_outstanding()
+        || win.app.panel_tiles_reloading()
+        || win
+            .app
+            .panel_tiles()
+            .and_then(|tiles| tiles.selected())
+            .is_none()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Palmer Penguins start did not land on panel 0 within 60s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert_eq!(
+        win.app.spine_width(),
+        SpineWidth::List,
+        "landing a single-panel start after its first run should open in List spine width"
+    );
+    assert!(
+        !win.app.rail_is_collapsed(NAVIGATOR_RAIL),
+        "List spine should keep NAVIGATOR_RAIL open"
+    );
+    assert!(win.app.rail_is_collapsed(LEDGER_RAIL));
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    // Return Home and open the already-run start again so `land_panels` opens panel 0 immediately.
+    win.app.open_queue().ask_verb("open-home");
+    win.settle();
+    assert!(
+        win.app.front_door_is_live(),
+        "open-home should return to the front door"
+    );
+    let ctx = win.ctx.clone();
+    win.app
+        .open_shipped_protocol(&ctx, starts::PALMER_PENGUINS, protocol);
+    win.settle();
+    assert_eq!(
+        win.app.panel_tiles().and_then(|tiles| tiles.selected()),
+        Some(0),
+        "second click on already-run single-panel start should open panel 0 immediately"
+    );
+    assert_eq!(
+        win.app.spine_width(),
+        SpineWidth::List,
+        "opening an already-run single-panel start from the front door should open in List spine width"
+    );
+    assert!(!win.app.rail_is_collapsed(NAVIGATOR_RAIL));
+}
+
+#[test]
+fn going_home_from_chart_clears_encoding_named_controls() {
+    let csv = data_path("california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
+        .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
+    let mut win = scenes::Window::open(boot);
+
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+        win.settle();
+    }
+    assert!(
+        win.app
+            .named_controls()
+            .iter()
+            .any(|c| c.name.starts_with("x axis \u{b7}")),
+        "open right rail over a chart should report Encoding rows in named_controls"
+    );
+
+    win.app.open_queue().ask_verb("open-home");
+    win.settle();
+    assert!(
+        win.app.front_door_is_live(),
+        "open-home should return to the front door"
+    );
+    let stale: Vec<String> = win
+        .app
+        .named_controls()
+        .iter()
+        .filter(|c| c.name.starts_with("x axis \u{b7}") || c.name.starts_with("y axis \u{b7}"))
+        .map(|c| c.name.clone())
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "front door frame must not carry stale Encoding rows from the previous chart: {stale:?}"
     );
 }

@@ -25,7 +25,7 @@ use brightfield_shell::dashboard::{ChosenBy, Dashboard};
 use brightfield_shell::data_file::OpenOptions;
 use brightfield_shell::design::Mode;
 use brightfield_shell::run::{arc_with_args, Runner};
-use brightfield_shell::window::Boot;
+use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp};
 use brightfield_shell::{chart_kinds, data_file};
 
 /// Device pixels per logical point — `tests/dashboard_baseline.rs`'s scale.
@@ -175,6 +175,62 @@ fn the_joint_map_and_a_histogram_per_column_are_the_tiles_this_table_earns() {
     assert_choices(&opened().dashboard);
 }
 
+/// The frames that switch a single-file drop from its calm Grid opening onto
+/// its generated Chart dashboard (`show-chart`, `Cmd+Alt+C`) and let the plots
+/// settle.
+fn show_chart_script() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
+/// Confirm that [`show_chart_script`] puts the generated point-map dashboard
+/// on the canvas before any snapshot is taken, so `UPDATE_SNAPSHOTS=1` cannot
+/// silently photograph the Grid instead of the map.
+fn assert_dashboard_is_what_is_being_photographed() {
+    let mut app = MeridianApp::headless(boot(), Mode::Light);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1662.0, 916.0));
+    for _ in 0..3 {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+    }
+    for events in show_chart_script() {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+    }
+    assert!(
+        matches!(app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "point_map baseline script did not land on the generated dashboard: {:?}",
+        app.canvas_holds()
+    );
+    assert!(
+        app.canvas_panes().panes.iter().any(|p| p.name == "map"),
+        "point_map baseline canvas drew no map pane: {:?}",
+        app.canvas_panes().panes
+    );
+}
+
 /// **The generated dashboard for a coordinate pair, as pixels — light.**
 #[test]
 fn the_point_map_dashboard_light_baseline() {
@@ -198,9 +254,10 @@ fn the_point_map_dashboard_light_baseline() {
     );
     drop(opened);
 
+    assert_dashboard_is_what_is_being_photographed();
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let out = scratch("point_map_light");
-    let (w, h) = capture_png(boot(), Mode::Light, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot(), Mode::Light, SCALE, &out, show_chart_script())
         .unwrap_or_else(|e| panic!("capture point_map_light: {e}"));
     assert!(w > 0 && h > 0, "point_map_light: empty capture");
 
@@ -215,9 +272,10 @@ fn the_point_map_dashboard_light_baseline() {
 fn the_point_map_dashboard_dark_baseline() {
     let _serial = one_at_a_time();
 
+    assert_dashboard_is_what_is_being_photographed();
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let out = scratch("point_map_dark");
-    let (w, h) = capture_png(boot(), Mode::Dark, SCALE, &out, Vec::new())
+    let (w, h) = capture_png(boot(), Mode::Dark, SCALE, &out, show_chart_script())
         .unwrap_or_else(|e| panic!("capture point_map_dark: {e}"));
     assert!(w > 0 && h > 0, "point_map_dark: empty capture");
 

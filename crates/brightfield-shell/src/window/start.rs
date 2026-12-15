@@ -520,7 +520,11 @@ impl MeridianApp {
             // Landed only when the panel opened: a panel that cannot draw
             // leaves the tiles saying why, and a start recorded as opened
             // would be restored on a panel that never opened.
-            return self.open_panel_with_grid(0);
+            if self.open_panel_with_grid(0) {
+                self.apply_rail_defaults();
+                return true;
+            }
+            return false;
         }
         let not_run = matches!(
             tiles.problem(),
