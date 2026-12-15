@@ -55,9 +55,10 @@ pub struct ColumnProfile {
     pub non_null: u64,
     /// Rows where the column is null (`row_count - non_null`).
     pub nulls: u64,
-    /// Distinct count, always clamped to `non_null.min(row_count)`: exact for
-    /// numeric columns (`count(DISTINCT)`), columns with at most one non-null
-    /// row, constant temporal columns, and non-numeric columns whose initial
+    /// Distinct count, clamped to `non_null.min(row_count)`
+    /// (`distinct_count_is_clamped_to_non_null_rows`): exact for numeric
+    /// columns (`count(DISTINCT)`), columns with at most one non-null row,
+    /// constant temporal columns, and non-numeric columns whose initial
     /// estimate is at or below [`EXACT_DISTINCT_CEILING`]; clamped
     /// `approx_count_distinct` for wider non-numeric columns.
     pub distinct: u64,
@@ -188,7 +189,9 @@ pub struct NumericRebin {
     pub bins: [u64; DISPLAY_BINS],
     /// Total rows counted into `bins` (`bins.iter().sum()`).
     pub included: u64,
-    /// Finite non-null rows with `v <= 0` omitted from [`RebinScale::Log`]; always `0` for [`RebinScale::Symlog`].
+    /// Finite non-null rows with `v <= 0` omitted from [`RebinScale::Log`];
+    /// `0` for [`RebinScale::Symlog`]
+    /// (`rebin_numeric_column_handles_log_and_symlog`).
     pub excluded_non_positive: u64,
     /// Minimum transformed coordinate across included rows (`0.0` when `included == 0`).
     pub t_min: f64,

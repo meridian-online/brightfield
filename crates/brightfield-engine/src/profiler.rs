@@ -1183,9 +1183,9 @@ fn temporal_bin_key(col: &str, duckdb_type: &str, min_us: i64, max_us: i64) -> S
     }
 }
 
-/// One column's unified Pass-3 work item. Every profiled column emits at most
-/// one `FollowUpAsk`, keeping Pass 3 strictly within one statement per
-/// 64-column chunk.
+/// One column's unified Pass-3 work item. Each profiled column emits at most
+/// one `FollowUpAsk`, keeping Pass 3 within one statement per 64-column chunk
+/// (`wide_empty_and_all_null_tables_profile_cleanly`).
 struct FollowUpAsk {
     /// Where the column sits in [`ProfileOutcome::Profiled`]'s `columns`.
     at: usize,
