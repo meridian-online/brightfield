@@ -75,9 +75,27 @@ fn counted_pair(nodes: usize, steps: usize) -> String {
     format!("{} \u{b7} {}", noun(nodes, "node"), noun(steps, "step"))
 }
 
+/// The frames that expand the navigator spine from `Thin` to `List`
+/// (`cycle-spine-width`, `Cmd+Shift+B`) and let its rows settle.
+fn expand_the_spine() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![egui::Event::Key {
+            key: egui::Key::B,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        }],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+}
+
 /// A headless window over [`housing_boot`] at [`WINDOW`], laid out through
-/// three settle frames on one `egui::Context` kept for the window's whole
-/// life — a click resolves against the widget id a previous frame registered.
+/// three settle frames and with the navigator spine expanded from `Thin` to
+/// `List` on one `egui::Context` kept for the window's whole life — a click
+/// resolves against the widget id a previous frame registered.
 ///
 /// `MeridianApp::headless` differs from the device path in the raster alone,
 /// so the chip rect read off this window is the chip rect the pixel capture
@@ -85,15 +103,14 @@ fn counted_pair(nodes: usize, steps: usize) -> String {
 fn probe() -> (MeridianApp, egui::Context) {
     let mut app = MeridianApp::headless(housing_boot(), Mode::Light);
     let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(WINDOW.0, WINDOW.1),
-        )),
-        ..Default::default()
-    };
-    for _ in 0..3 {
-        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WINDOW.0, WINDOW.1));
+    for events in std::iter::repeat_n(Vec::new(), 3).chain(expand_the_spine()) {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
     }
     (app, ctx)
 }
@@ -267,8 +284,8 @@ fn assert_workflow_graph_structure(app: &MeridianApp) {
         "a one-step Protocol's ledger rail should open collapsed to its strip"
     );
     assert!(
-        app.rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL),
-        "a one-step Protocol's inspector rail should open collapsed to its strip"
+        !app.rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL),
+        "a raw single-file drop's inspector rail opens at its default width"
     );
     assert!(
         app.rail_summary_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
@@ -327,14 +344,20 @@ fn workflow_graph_capture(mode: Mode, name: &str) {
     let (probe_app, _ctx) = probe();
     let at = chip_pos(&probe_app);
 
-    let clicked = capture(mode, click_the_chip(at), name);
-    let unclicked = capture(mode, Vec::new(), &format!("{name}_unclicked_reference"));
+    let mut script = expand_the_spine();
+    script.extend(click_the_chip(at));
+    let clicked = capture(mode, script, name);
+    let unclicked = capture(
+        mode,
+        expand_the_spine(),
+        &format!("{name}_unclicked_reference"),
+    );
     assert_ne!(
         clicked.as_raw(),
         unclicked.as_raw(),
         "{name} is pixel-identical to the same window with no click — the \
          chip's click did not dispatch, so this baseline photographs the \
-         dashboard rather than the graph and would pass forever"
+         opening view rather than the graph and would pass forever"
     );
 
     egui_kittest::image_snapshot(&clicked, name);

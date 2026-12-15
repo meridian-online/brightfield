@@ -144,6 +144,10 @@ fn an_early_access_verb_opens_the_door_in_the_browser_and_sends_nothing() {
 fn every_early_access_verb_opens_its_exact_door_url() {
     for want in Want::ALL {
         let (_dir, mut win) = Window::open_protocol();
+        if want == Want::Publish {
+            win.app.open_queue().ask_verb("show-chart");
+            win.settle();
+        }
         win.commands.clear();
 
         win.confirm_verb(want.verb());

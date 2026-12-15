@@ -716,8 +716,15 @@ impl MeridianApp {
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
-                let unread = Boot::read_saved_chart_tried(&mut opened).err();
-                self.adopt_boot(Boot::of_opened_file(opened));
+                let (has_saved_chart, unread) = match Boot::read_saved_chart_tried(&mut opened) {
+                    Ok(saved) => (saved, None),
+                    Err(err) => (false, Some(err)),
+                };
+                let mut boot = Boot::of_opened_file(opened);
+                if has_saved_chart {
+                    boot.opening = super::OpeningSurface::AuthoredDashboard;
+                }
+                self.adopt_boot(boot);
                 let id = remembered_id(
                     &model
                         .doc

@@ -114,6 +114,16 @@ impl Live {
             }),
         };
         live.settle();
+        // Switch from the calm Grid opening to the split dashboard with the
+        // inspector rail collapsed so the grid pane sits beside the hero.
+        live.app.open_queue().ask_verb("show-chart");
+        if !live
+            .app
+            .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+        {
+            live.app.open_queue().ask_verb("toggle-inspector-rail");
+        }
+        live.settle();
         live
     }
 

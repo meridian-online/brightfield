@@ -113,8 +113,22 @@ impl Live {
         self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
     }
 
+    /// Expand the navigator spine from Thin to List so its full rows and graph
+    /// chip are drawn.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            let caret = self
+                .app
+                .rail_collapse_rect(NAVIGATOR_RAIL)
+                .expect("the navigator rail drew its caret")
+                .center();
+            self.run(vec![click_at(caret), Vec::new(), Vec::new()]);
+        }
+    }
+
     /// Click the graph chip where the last frame drew it, and settle.
     fn click_graph_chip(&mut self) {
+        self.expand_spine();
         let at = self.graph_chip().rect.center();
         self.run(vec![click_at(at), Vec::new(), Vec::new()]);
     }
@@ -321,8 +335,8 @@ fn the_list_names_the_first_screens_controls_by_name() {
     // The carets draw no words, so each is named by its hover text — and the
     // entry has to be the one at that rail's caret, not a stray string.
     for (rail, name) in [
-        (NAVIGATOR_RAIL, "Hide the navigator"),
-        (INSPECTOR_RAIL, "Show the inspector"),
+        (NAVIGATOR_RAIL, "Show the navigator"),
+        (INSPECTOR_RAIL, "Hide the inspector"),
         (LEDGER_RAIL, "Show the ledger"),
     ] {
         let caret = live.named(name);
@@ -347,6 +361,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
         );
     }
 
+    live.expand_spine();
     let chip = live.named(GRAPH_CHIP_HINT);
     assert_eq!(
         chip.by,
@@ -392,6 +407,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
 #[test]
 fn hovering_the_graph_chip_and_the_inspectors_caret_paints_their_names() {
     let mut live = Live::housing();
+    live.expand_spine();
     let chip = live.graph_chip().rect.center();
     let caret = live
         .app
@@ -405,7 +421,7 @@ fn hovering_the_graph_chip_and_the_inspectors_caret_paints_their_names() {
 
     for (pos, name, what) in [
         (chip, GRAPH_CHIP_HINT, "the graph chip"),
-        (caret, "Show the inspector", "the inspector's caret"),
+        (caret, "Hide the inspector", "the inspector's caret"),
     ] {
         assert!(
             !away.iter().any(|t| t == name),
@@ -476,7 +492,11 @@ fn with_the_graph_on_the_canvas_every_control_still_carries_a_name() {
 /// composes no grouped histogram and so draws none.
 #[test]
 fn a_tile_switch_state_the_pane_clips_away_names_no_control() {
-    let live = Live::housing();
+    let mut live = Live::housing();
+    // Switch from the calm Grid view to the generated dashboard so its hero
+    // pane clips the column tiles' scale switches.
+    let chart = live.named("Chart").rect.center();
+    live.run(vec![click_at(chart), Vec::new(), Vec::new()]);
     let doc = live.app.chart_doc();
     let clipped: Vec<(egui::Rect, egui::Rect)> = doc
         .scale_switches

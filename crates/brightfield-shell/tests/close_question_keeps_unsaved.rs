@@ -245,6 +245,21 @@ impl Session {
             .app
             .set_versions_env(Clock::System, Some(session.root.0.clone()));
         session.settle();
+        if session.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            session.app.open_queue().ask_verb("show-chart");
+            session.settle();
+        }
+        if !session
+            .app
+            .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+        {
+            session.app.open_queue().ask_verb("toggle-inspector-rail");
+            session.settle();
+        }
+        if session.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            session.app.open_queue().ask_verb("cycle-spine-width");
+            session.settle();
+        }
         session
     }
 

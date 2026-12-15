@@ -123,9 +123,18 @@ impl Live {
         self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes
     }
 
+    /// Expand the navigator spine from Thin to List so its rows are drawn.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
+    }
+
     /// Click where the last frame drew the navigator rail's row labelled
     /// `label` — the gesture that puts a node's view on the canvas.
     fn click_row(&mut self, label: &str) {
+        self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let row = rows
             .iter()
@@ -259,22 +268,18 @@ const EPSILON: f64 = 1e-9;
 // ---------------------------------------------------------------------------
 
 /// **AC2 — with the grid as the canvas's view of the table, the band draws at
-/// the full density.**
-///
-/// Every row the contract adds over the compact density, read off the drawn
-/// record: the finetype leaf and the storage type, the bar distribution, the
-/// range, and the three caption rows. Then the extents, compared with the
-/// compact band the same fixture draws beneath the hero — the difference is
-/// stated as the rows that make it up rather than as one number, so a row that
-/// changed height fails here naming itself.
+/// the compact density matching the split grid pane.**
 #[test]
 fn the_grid_as_the_canvas_view_draws_the_full_band() {
     let mut win = Live::open();
-    let compact = win.drawn();
+    // Capture the split grid pane beneath the hero first, then return to the
+    // full-canvas grid view via the navigator rail.
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    let split = win.drawn();
     assert!(
-        !compact.band.is_empty(),
-        "the grid pane beneath the hero drew no band at all, so nothing below \
-         is a comparison between two densities"
+        !split.band.is_empty(),
+        "the grid pane beneath the hero drew no band at all"
     );
 
     win.click_row("grid");
@@ -283,18 +288,18 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
         Some(NodeView::Grid),
         "clicking the grid row puts the grid on the canvas"
     );
-    let full = win.drawn();
+    let canvas_grid = win.drawn();
 
     assert_eq!(
-        full.band.len(),
-        full.header_cells.len(),
+        canvas_grid.band.len(),
+        canvas_grid.header_cells.len(),
         "the band drew a cell for each header cell the table laid out — \
          {} bands against {} header cells means the record is carrying \
          duplicates or dropping columns",
-        full.band.len(),
-        full.header_cells.len()
+        canvas_grid.band.len(),
+        canvas_grid.header_cells.len()
     );
-    let mut seen: Vec<usize> = full.band.iter().map(|cell| cell.column).collect();
+    let mut seen: Vec<usize> = canvas_grid.band.iter().map(|cell| cell.column).collect();
     let before = seen.len();
     seen.sort_unstable();
     seen.dedup();
@@ -307,87 +312,75 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
          stopped"
     );
 
-    for cell in &full.band {
-        assert_eq!(cell.density, GridDensity::Full);
+    for cell in &canvas_grid.band {
+        assert_eq!(cell.density, GridDensity::Compact);
         assert!(
-            cell.leaf.is_some() && cell.storage.is_some(),
-            "the full band states the finetype leaf and the storage type: {cell:?}"
+            cell.leaf.is_none() && cell.storage.is_none(),
+            "the compact band reserves the type row for the right rail: {cell:?}"
         );
         assert!(
-            !cell.bars.is_empty(),
-            "the full band draws a bar distribution: {cell:?}"
-        );
-        assert!(
-            cell.rug.is_none(),
-            "the bar distribution replaces the rug at this density: {cell:?}"
+            cell.bars.is_empty() && cell.rug.is_some(),
+            "the compact band draws a rug rather than a bar distribution: {cell:?}"
         );
         assert!(
             cell.range.is_some(),
-            "the full band states the range: {cell:?}"
+            "the compact band states the range: {cell:?}"
         );
-        let stats = cell
-            .stats
-            .as_ref()
-            .unwrap_or_else(|| panic!("the full band states the statistics: {cell:?}"));
-        assert!(stats.mean_text.starts_with("mean "));
-        assert!(stats.median_text.starts_with("median "));
-        assert!(stats.sd_text.starts_with("sd "));
-        assert!(stats.distinct_text.ends_with(" distinct"));
+        assert!(
+            cell.stats.is_none(),
+            "the compact band reserves full summary stats for the right rail: {cell:?}"
+        );
+        let distinct = cell
+            .distinct_text
+            .as_deref()
+            .unwrap_or_else(|| panic!("the compact band states the distinct count: {cell:?}"));
+        assert!(distinct.ends_with(" distinct"));
     }
 
-    // The extents, and the rows that separate them. The band's own record
-    // carries the height it was drawn at, and `TableDrawn::header_height` is
-    // what the widget was told — two answers that have to be the one number.
-    let compact_extent = compact.band[0].extent;
-    let full_extent = full.band[0].extent;
+    // The extents match the header height handed to `egui_table`, and both
+    // split and full-canvas grids draw at the compact extent.
+    let split_extent = split.band[0].extent;
+    let grid_extent = canvas_grid.band[0].extent;
     assert!(
-        (compact.header_height - compact_extent).abs() < f32::EPSILON
-            && (full.header_height - full_extent).abs() < f32::EPSILON,
-        "the height the table handed `egui_table` ({} compact, {} full) is not \
-         the extent the band drew at ({compact_extent} and {full_extent})",
-        compact.header_height,
-        full.header_height
+        (split.header_height - split_extent).abs() < f32::EPSILON
+            && (canvas_grid.header_height - grid_extent).abs() < f32::EPSILON,
+        "the height the table handed `egui_table` ({} split, {} grid) is not \
+         the extent the band drew at ({split_extent} and {grid_extent})",
+        split.header_height,
+        canvas_grid.header_height
     );
-    // The leaf-and-storage row (13), the bar chart over the rug (28 less 12),
-    // two more points of range row (11 less 9), and three caption rows (13
-    // each) — less the one row the compact density carries and the full one
-    // does not, its own solo distinct-count row (13).
-    let added = 13.0 + (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
     assert!(
-        (full_extent - compact_extent - added).abs() < f32::EPSILON,
-        "the full band is {full_extent} points and the compact one \
-         {compact_extent}, a difference of {}, where the rows the contract \
+        (grid_extent - split_extent).abs() < f32::EPSILON,
+        "split grid extent ({split_extent}) and canvas grid extent ({grid_extent}) diverged"
+    );
+    // The full-density frame remains the compact extent plus the leaf-and-storage
+    // row (13), bar chart over rug (28 less 12), range delta (11 less 9), and
+    // three caption rows (13 each) less compact's solo distinct-count row (13).
+    let added = 13.0 + (28.0 - 12.0) + (11.0 - 9.0) + 3.0 * 13.0 - 13.0;
+    let full_frame_extent =
+        brightfield_shell::column_header::column_header_frame(GridDensity::Full, Mode::Light)
+            .extent();
+    assert!(
+        (full_frame_extent - grid_extent - added).abs() < f32::EPSILON,
+        "the full frame is {full_frame_extent} points and the compact band \
+         {grid_extent}, a difference of {}, where the rows the contract \
          adds come to {added}",
-        full_extent - compact_extent
+        full_frame_extent - grid_extent
     );
 
-    // …and the rows are on screen, not merely in the record. Three of the
-    // strings the full density adds, painted inside the band's own cells.
-    let cells: Vec<egui::Rect> = full.band.iter().map(|cell| cell.cell).collect();
+    // …and the compact rows are on screen, not merely in the record.
+    let cells: Vec<egui::Rect> = canvas_grid.band.iter().map(|cell| cell.cell).collect();
     let painted: Vec<String> = texts(&win.shapes())
         .into_iter()
         .filter(|(pos, _)| cells.iter().any(|r| r.contains(*pos)))
         .map(|(_, text)| text)
         .collect();
     for wanted in [
-        full.band[0]
-            .stats
-            .as_ref()
-            .expect("stats")
-            .mean_text
-            .clone(),
-        full.band[0]
-            .stats
-            .as_ref()
-            .expect("stats")
-            .median_text
-            .clone(),
-        full.band[0]
-            .stats
-            .as_ref()
-            .expect("stats")
+        canvas_grid.band[0].count_text.clone(),
+        canvas_grid.band[0]
             .distinct_text
-            .clone(),
+            .clone()
+            .expect("distinct text"),
     ] {
         assert!(
             painted.contains(&wanted),
@@ -413,6 +406,7 @@ fn the_bands_values_are_the_values_the_file_holds() {
     let mut win = Live::open();
     win.click_row("grid");
     let drawn = win.drawn();
+    let columns = win.app.protocol_model().columns();
     let oracle = fixture_stats();
 
     for (name, bars) in [("median_income", 24usize), ("house_age", 52usize)] {
@@ -422,10 +416,14 @@ fn the_bands_values_are_the_values_the_file_holds() {
         let want = oracle
             .get(name)
             .unwrap_or_else(|| panic!("the fixture has no column {name}"));
-        let stats = cell
-            .stats
+        let facts = columns
+            .iter()
+            .find(|c| c.column == name)
+            .unwrap_or_else(|| panic!("the protocol model has no column {name}"));
+        let moments = facts
+            .moments
             .as_ref()
-            .unwrap_or_else(|| panic!("{name} drew no statistics"));
+            .unwrap_or_else(|| panic!("{name} has no column moments"));
 
         assert_eq!(
             cell.missing as usize, want.nulls,
@@ -446,25 +444,32 @@ fn the_bands_values_are_the_values_the_file_holds() {
             "{name}: the band's count is the share of its rows that hold a valid value"
         );
         assert_eq!(
-            stats.distinct as usize, want.distinct,
-            "{name}: the band says {} distinct values and the file has {}",
-            stats.distinct, want.distinct
+            cell.distinct,
+            u64::try_from(want.distinct).ok(),
+            "{name}: the compact band says {:?} distinct values and the file has {}",
+            cell.distinct,
+            want.distinct
+        );
+        assert_eq!(
+            moments.distinct as usize, want.distinct,
+            "{name}: the profile says {} distinct values and the file has {}",
+            moments.distinct, want.distinct
         );
         assert!(
-            (stats.mean - want.mean).abs() < EPSILON,
+            (moments.mean - want.mean).abs() < EPSILON,
             "{name}: mean {} against the file's {}",
-            stats.mean,
+            moments.mean,
             want.mean
         );
         assert!(
-            (stats.median - want.median).abs() < EPSILON,
+            (moments.median - want.median).abs() < EPSILON,
             "{name}: median {} against the file's {} — DuckDB's median \
              interpolates, so an even row count gives the mean of the middle \
              pair",
-            stats.median,
+            moments.median,
             want.median
         );
-        let sd = stats
+        let sd = moments
             .sd
             .unwrap_or_else(|| panic!("{name}: 240 rows have a sample deviation"));
         assert!(
@@ -494,19 +499,28 @@ fn the_bands_values_are_the_values_the_file_holds() {
         );
 
         assert_eq!(
-            cell.bars.len(),
+            moments.bars().len(),
             bars,
-            "{name}: {} distinct values should draw {bars} bars — one per \
+            "{name}: {} distinct values should yield {bars} bars — one per \
              value at 64 or fewer, and 24 bins above that",
             want.distinct
         );
     }
 
     // The two branches really are two branches, and not one number twice.
+    let bar_count = |name: &str| {
+        columns
+            .iter()
+            .find(|c| c.column == name)
+            .and_then(|c| c.moments.as_ref())
+            .expect("moments")
+            .bars()
+            .len()
+    };
     assert_ne!(
-        drawn.band_named("median_income").expect("drawn").bars.len(),
-        drawn.band_named("house_age").expect("drawn").bars.len(),
-        "both columns drew the same number of bars, so this test would hold \
+        bar_count("median_income"),
+        bar_count("house_age"),
+        "both columns produced the same number of bars, so this test would hold \
          with the per-value branch deleted"
     );
 }
@@ -525,9 +539,25 @@ fn the_bands_values_are_the_values_the_file_holds() {
 #[test]
 fn the_same_table_draws_two_densities_by_where_its_pane_is() {
     let mut win = Live::open();
-    let compact = win.drawn();
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    let split = win.drawn();
     assert!(
-        compact
+        split.band.iter().all(|c| c.density == GridDensity::Compact
+            && c.leaf.is_none()
+            && c.stats.is_none()
+            && c.bars.is_empty()
+            && c.rug.is_some()
+            && c.distinct.is_some()),
+        "beneath the hero the band draws the compact rows — the distinct \
+         count among them — and no others: {:?}",
+        split.band
+    );
+
+    win.click_row("grid");
+    let canvas_grid = win.drawn();
+    assert!(
+        canvas_grid
             .band
             .iter()
             .all(|c| c.density == GridDensity::Compact
@@ -536,21 +566,9 @@ fn the_same_table_draws_two_densities_by_where_its_pane_is() {
                 && c.bars.is_empty()
                 && c.rug.is_some()
                 && c.distinct.is_some()),
-        "beneath the hero the band draws the compact rows — the distinct \
-         count among them — and no others: {:?}",
-        compact.band
-    );
-
-    win.click_row("grid");
-    let full = win.drawn();
-    assert!(
-        full.band
-            .iter()
-            .all(|c| c.density == GridDensity::Full && c.distinct.is_none()),
-        "as the canvas's view the band draws at the full density, where the \
-         distinct count is a clause of the caption rows rather than a row of \
-         its own: {:?}",
-        full.band
+        "as the canvas's view the band also draws at the compact density so \
+         more rows and columns stay legible beside the right rail: {:?}",
+        canvas_grid.band
     );
 
     let names = |drawn: &brightfield_shell::data_grid::TableDrawn| -> Vec<String> {
@@ -559,7 +577,7 @@ fn the_same_table_draws_two_densities_by_where_its_pane_is() {
         out
     };
     assert!(
-        !names(&compact).is_empty() && !names(&full).is_empty(),
+        !names(&split).is_empty() && !names(&canvas_grid).is_empty(),
         "one of the two frames drew no columns"
     );
 }
@@ -860,50 +878,45 @@ fn the_full_band_names_what_a_varchar_column_means() {
     );
     let drawn = win.drawn();
     let cell = band_cell_named(&drawn, MEANT);
+    assert_eq!(cell.density, GridDensity::Compact);
+    let facts = win
+        .app
+        .protocol_model()
+        .columns()
+        .iter()
+        .find(|c| c.column == MEANT)
+        .unwrap_or_else(|| panic!("the protocol model has no column {MEANT}"))
+        .clone();
     assert_eq!(
-        cell.density,
-        GridDensity::Full,
-        "the leaf-and-storage row is the full density's, so a cell drawn at the \
-         compact one would state neither: {cell:?}"
+        facts.storage, STORAGE,
+        "DuckDB stored {MEANT} as {STORAGE}: {facts:?}"
     );
     assert_eq!(
-        cell.storage.as_deref(),
-        Some(STORAGE),
-        "DuckDB stored {MEANT} as {STORAGE} and the band's storage half has to \
-         say so: {cell:?}"
-    );
-    assert_eq!(
-        cell.leaf.as_deref(),
-        Some(LEAF),
+        facts.leaf, LEAF,
         "{MEANT} holds email addresses and a build carrying a type source knows \
-         it; the band's finetype half drew {:?}: {cell:?}",
-        cell.leaf
+         it; the column's finetype leaf was {:?}: {facts:?}",
+        facts.leaf
     );
     assert_ne!(
-        cell.leaf, cell.storage,
-        "the two halves of the row drew the same word, which is the header \
-         reading {STORAGE} twice — the state this fixture exists to fail on"
+        facts.leaf, facts.storage,
+        "the column fell back to its storage type {STORAGE}"
     );
 
-    // …and on screen, inside this column's own cell.
     let painted: Vec<String> = texts(&win.shapes())
         .into_iter()
-        .filter(|(pos, _)| cell.cell.contains(*pos))
         .map(|(_, text)| text)
         .collect();
     assert!(
         painted.iter().any(|t| t == LEAF),
-        "the record says the band drew {LEAF:?} and no galley inside \
-         {MEANT}'s cell {:?} carries it. Painted there: {painted:?}",
-        cell.cell
+        "no galley on the frame carries {LEAF:?}. Painted: {painted:?}"
     );
 }
 
-/// **AC3 — with no type source the header still states the storage type.**
+/// **AC3 — with no type source the column still states the storage type.**
 ///
 /// The behaviour a build with no bundle had before this file named a type
-/// source, held as a test rather than assumed: the row is drawn, both halves
-/// say `VARCHAR`, and the window settles without a panic or a blank.
+/// source, held as a test rather than assumed: the column leaf falls back to
+/// `VARCHAR`, and the window settles without a panic or a blank.
 ///
 /// `None` is passed rather than left to `OpenOptions::default`, which looks for
 /// a bundle beside the running executable — and what sits beside a test binary
@@ -914,28 +927,31 @@ fn a_varchar_column_with_no_type_source_draws_its_storage_type() {
     win.click_row("grid");
     let drawn = win.drawn();
     let cell = band_cell_named(&drawn, MEANT);
-    assert_eq!(cell.density, GridDensity::Full);
+    assert_eq!(cell.density, GridDensity::Compact);
+    let facts = win
+        .app
+        .protocol_model()
+        .columns()
+        .iter()
+        .find(|c| c.column == MEANT)
+        .unwrap_or_else(|| panic!("the protocol model has no column {MEANT}"))
+        .clone();
     assert_eq!(
-        cell.storage.as_deref(),
-        Some(STORAGE),
-        "with nobody to ask, the storage half is still DuckDB's answer: {cell:?}"
+        facts.storage, STORAGE,
+        "with nobody to ask, the storage type is still DuckDB's answer: {facts:?}"
     );
     assert_eq!(
-        cell.leaf.as_deref(),
-        Some(STORAGE),
-        "with nobody to ask, the finetype half falls back to the storage type — \
-         it does not go empty, and it does not go missing: {cell:?}"
+        facts.leaf, STORAGE,
+        "with nobody to ask, the finetype leaf falls back to the storage type — \
+         it does not go empty, and it does not go missing: {facts:?}"
     );
     let painted: Vec<String> = texts(&win.shapes())
         .into_iter()
-        .filter(|(pos, _)| cell.cell.contains(*pos))
         .map(|(_, text)| text)
         .collect();
     assert!(
         painted.iter().any(|t| t == STORAGE),
-        "no galley inside {MEANT}'s cell {:?} carries {STORAGE}, so the row the \
-         record claims is drawn is not on screen. Painted there: {painted:?}",
-        cell.cell
+        "no galley on the frame carries {STORAGE}. Painted: {painted:?}"
     );
 }
 
@@ -956,21 +972,30 @@ fn one_process_opens_one_file_with_a_type_source_and_without_one() {
 
     let mut labelled = Live::open_typed(&path, Some(bundle_from_env()));
     labelled.click_row("grid");
-    let with = band_cell_named(&labelled.drawn(), MEANT);
+    let with = labelled
+        .app
+        .protocol_model()
+        .columns()
+        .iter()
+        .find(|c| c.column == MEANT)
+        .expect("labelled column facts")
+        .clone();
 
     let mut plain = Live::open_typed(&path, None);
     plain.click_row("grid");
-    let without = band_cell_named(&plain.drawn(), MEANT);
+    let without = plain
+        .app
+        .protocol_model()
+        .columns()
+        .iter()
+        .find(|c| c.column == MEANT)
+        .expect("unlabelled column facts")
+        .clone();
 
     assert_eq!(with.storage, without.storage, "one file, one storage type");
+    assert_eq!(with.leaf, LEAF, "the first open carried a bundle: {with:?}");
     assert_eq!(
-        with.leaf.as_deref(),
-        Some(LEAF),
-        "the first open carried a bundle: {with:?}"
-    );
-    assert_eq!(
-        without.leaf.as_deref(),
-        Some(STORAGE),
+        without.leaf, STORAGE,
         "the second open carried none, and got the first one's answer instead \
          of its own: {without:?}"
     );

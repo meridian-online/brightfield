@@ -57,6 +57,18 @@ fn the_dashboard(app: &MeridianApp) -> CanvasHolds {
     }
 }
 
+/// What a window over a raw single-file drop opens on: its table's grid view.
+fn the_grid(app: &MeridianApp) -> CanvasHolds {
+    CanvasHolds::View {
+        node: app
+            .protocol_model()
+            .table()
+            .cloned()
+            .expect("the fixture opened as a one-step Protocol with a table"),
+        view: NodeView::Grid,
+    }
+}
+
 /// A window that keeps its own `egui::Context` for its whole life, because a
 /// click is resolved against the widget id a *previous* frame registered — the
 /// same harness `tests/arrangement.rs` uses and for the same reason.
@@ -98,6 +110,54 @@ impl Live {
     /// reason `tests/arrangement.rs` runs three.
     fn settle(&mut self) {
         self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
+    }
+
+    /// Expand the navigator spine from Thin to List so the rail draws its rows.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            let mut modifiers = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            if cfg!(target_os = "macos") {
+                modifiers |= egui::Modifiers::MAC_CMD;
+            }
+            let raw = egui::RawInput {
+                screen_rect: Some(self.screen),
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::B,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+            self.settle();
+        }
+    }
+
+    /// Switch the canvas from a raw data file's opening Grid to its live Dashboard.
+    fn show_dashboard(&mut self) {
+        if self.app.canvas_holds().view() == Some(NodeView::Grid) {
+            let mut modifiers = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+            if cfg!(target_os = "macos") {
+                modifiers |= egui::Modifiers::MAC_CMD;
+            }
+            let raw = egui::RawInput {
+                screen_rect: Some(self.screen),
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::C,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+            self.settle();
+        }
     }
 
     /// One more frame with no events, handing back every shape it painted.
@@ -453,6 +513,7 @@ const HOUSING_COLUMNS: &[(&str, &str)] = &[
 fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
 
     let rows = win.rows();
     let drawn: Vec<(SpineRole, &str, &str, u8, Option<StepMark>)> =
@@ -520,6 +581,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
 fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
     let mut fresh = Live::open(housing_boot());
     fresh.settle();
+    fresh.expand_spine();
     assert_eq!(fresh.row("load").mark, Some(StepMark::NotRun));
     assert_eq!(spine_row(&fresh, "load").state, Some(SpineState::NotRun));
 
@@ -538,6 +600,7 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
         .insert("load".to_string(), SeamStatus::Ok);
     let mut win = Live::open(boot);
     win.settle();
+    win.expand_spine();
 
     let step = win.row("load");
     assert_eq!(
@@ -572,6 +635,7 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
     );
     let mut win = Live::open(boot);
     win.settle();
+    win.expand_spine();
     assert_eq!(
         win.row("california_housing_sample").mark,
         Some(StepMark::Ok),
@@ -610,6 +674,7 @@ fn a_table_a_skipped_step_left_in_place_is_drawn_as_there() {
         );
         let mut win = Live::open(boot);
         win.settle();
+        win.expand_spine();
         win
     };
     assert_eq!(
@@ -750,6 +815,7 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
 fn a_step_row_shows_its_duration_and_a_table_row_its_row_count() {
     let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Failed));
     win.settle();
+    win.expand_spine();
 
     let step = win.row("load");
     assert_eq!(step.duration.as_deref(), Some("2.3s"));
@@ -784,6 +850,7 @@ fn a_step_row_shows_its_duration_and_a_table_row_its_row_count() {
 fn a_step_row_too_narrow_for_its_timeline_keeps_what_it_made() {
     let mut win = Live::open(housing_with_a_timed_load(SeamStatus::Ok));
     win.settle();
+    win.expand_spine();
     let step = win.row("load");
     assert_eq!(step.kind, "1 table", "the step says what it made");
     assert_eq!(step.mark, Some(StepMark::Ok));
@@ -808,25 +875,22 @@ fn a_step_row_too_narrow_for_its_timeline_keeps_what_it_made() {
 fn the_focused_nodes_row_is_marked_apart_from_the_cursor() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     let focused: Vec<String> = win
         .rows()
         .into_iter()
         .filter(|row| row.on_canvas.is_some())
         .map(|row| row.label)
         .collect();
-    assert_eq!(focused, ["dashboard"], "the canvas opens on the dashboard");
+    assert_eq!(focused, ["grid"], "the canvas opens on the table's grid");
 
     win.click_row("california_housing_sample");
     let table = win.row("california_housing_sample");
-    let dashboard = win.row("dashboard");
+    let grid = win.row("grid");
     assert!(table.washed, "the cursor moved to the table");
     assert_eq!(table.on_canvas, None, "the cursor is not the focus");
-    assert!(!dashboard.washed);
-    assert_eq!(
-        dashboard.on_canvas,
-        Some(dashboard.rect),
-        "the dashboard keeps the focus"
-    );
+    assert!(!grid.washed);
+    assert_eq!(grid.on_canvas, Some(grid.rect), "the grid keeps the focus");
 }
 
 /// **Clicking a row's fold control unfolds its family**, and a second click
@@ -973,26 +1037,27 @@ fn a_family_folds_to_one_row_and_unfolds_to_its_members() {
 // AC2 — two marks, and what a click on a view row moves
 // ---------------------------------------------------------------------------
 
-/// **AC2.** A fresh open holds the table's `dashboard`: that row carries the
-/// bar, no row carries the wash, and the canvas is the pane group's three
-/// panes.
+/// **AC2.** A fresh open holds the table's `grid` on calm Screen 1: that row
+/// carries the bar, no row carries the wash, and switching to the `dashboard`
+/// brings the pane group and moves the bar to its row.
 #[test]
 fn a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
 
     assert_eq!(
         win.app.canvas_holds(),
-        &the_dashboard(&win.app),
-        "a data file opens holding its table's dashboard"
+        &the_grid(&win.app),
+        "a raw data file opens holding its table's grid"
     );
 
-    let dashboard = win.row("dashboard");
-    let bar = dashboard
+    let grid = win.row("grid");
+    let bar = grid
         .on_canvas
-        .expect("the dashboard row carries the on-canvas bar");
+        .expect("the grid row carries the on-canvas bar");
     assert!(
-        (bar.left() - dashboard.rect.left()).abs() < 0.01,
+        (bar.left() - grid.rect.left()).abs() < 0.01,
         "the bar is at the row's leading edge"
     );
 
@@ -1006,6 +1071,34 @@ fn a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so() {
         washed.is_empty(),
         "a fresh open selects nothing, so no row may carry the selection wash \
          — {washed:?} do"
+    );
+
+    let grid_names: Vec<&str> = win
+        .app
+        .canvas_panes()
+        .panes
+        .iter()
+        .map(|pane| pane.name)
+        .collect();
+    assert_eq!(
+        grid_names,
+        vec!["grid"],
+        "a raw data file opens on the grid pane"
+    );
+
+    win.show_dashboard();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &the_dashboard(&win.app),
+        "switching to chart holds the table's dashboard"
+    );
+    let dashboard = win.row("dashboard");
+    let bar = dashboard
+        .on_canvas
+        .expect("the dashboard row carries the on-canvas bar");
+    assert!(
+        (bar.left() - dashboard.rect.left()).abs() < 0.01,
+        "the bar is at the row's leading edge"
     );
 
     let names: Vec<&str> = win
@@ -1051,7 +1144,12 @@ fn a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so() {
 fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
     let mut win = Live::open(housing_boot());
     win.settle();
-    win.click_rail_caret(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    if win
+        .app
+        .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+    {
+        win.click_rail_caret(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    }
 
     let shapes = win.shapes();
     let step = texts(&shapes)
@@ -1158,6 +1256,8 @@ fn a_selected_node_on_a_manifest_window_draws_the_yank_hint() {
 fn clicking_a_view_row_moves_the_canvas_and_the_bar_with_it() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
+    win.show_dashboard();
     // The canvas body, read off the group that fills it — what the one grid
     // pane is asserted to occupy below. Reading it off the arrangement instead
     // would compare a declaration with itself.
@@ -1278,10 +1378,12 @@ fn clicking_a_view_row_moves_the_canvas_and_the_bar_with_it() {
 fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboard() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     win.click_row("grid");
+    let first_grid = the_grid(&win.app);
     assert_eq!(
-        win.app.canvas_holds().view(),
-        Some(NodeView::Grid),
+        win.app.canvas_holds(),
+        &first_grid,
         "the fixture: the first table's grid is on the canvas before the \
          second file opens"
     );
@@ -1292,12 +1394,18 @@ fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboar
     win.app
         .open_data_file(&ctx, path.to_str().expect("utf-8 fixture path"));
     win.settle();
+    win.expand_spine();
 
-    assert_eq!(
+    assert_ne!(
         win.app.canvas_holds(),
-        &the_dashboard(&win.app),
+        &first_grid,
         "the latch still names the first table's grid after a second, \
          unrelated file opened"
+    );
+    assert_eq!(
+        win.app.canvas_holds(),
+        &the_grid(&win.app),
+        "opening a second raw data file resets the latch to the new table's grid"
     );
     let bar_row: Vec<String> = win
         .rows()
@@ -1307,8 +1415,8 @@ fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboar
         .collect();
     assert_eq!(
         bar_row,
-        vec!["dashboard".to_string()],
-        "the on-canvas bar does not sit on the new table's dashboard row: \
+        vec!["grid".to_string()],
+        "the on-canvas bar does not sit on the new table's grid row: \
          {bar_row:?}"
     );
 }
@@ -1323,6 +1431,8 @@ fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboar
 fn selecting_a_column_washes_that_row_and_leaves_the_bar_where_the_canvas_is() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
+    win.show_dashboard();
     let before = win.row("dashboard").rect;
 
     win.click_row("house_age");
@@ -1467,6 +1577,8 @@ fn the_spines_measurements_hold_at_both_windows() {
     for size in [MEASURED_AT, housing_boot().window_size()] {
         let mut win = Live::at(housing_boot(), size);
         win.settle();
+        win.expand_spine();
+        win.show_dashboard();
         let rows = win.rows();
         assert!(
             rows.len() > 6,
@@ -1580,6 +1692,7 @@ fn the_spines_measurements_hold_at_both_windows() {
 fn the_navigator_rails_strip_names_the_pane_protocol() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     let name = win
         .app
         .rail_name_rect(brightfield_workbench::arrangement::NAVIGATOR_RAIL, 0)
@@ -1754,6 +1867,8 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
 fn the_spines_head_carries_an_unfilled_graph_chip_over_a_dashboard() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
+    win.show_dashboard();
 
     let head = win
         .rows()
@@ -1848,6 +1963,7 @@ fn the_head_captions_clip_keeps_it_off_the_chip_at_the_rails_floor() {
 
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     // Well past the floor, so what stops the drag is the floor rather than
     // where the pointer was let go — `a_rail_dragged_past_its_floor_stops_
     // at_the_floor_it_declares` in `tests/arrangement.rs` is the same move.
@@ -1923,6 +2039,8 @@ fn the_head_captions_clip_keeps_it_off_the_chip_at_the_rails_floor() {
 fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_brings_the_view_back() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
+    win.show_dashboard();
     assert_eq!(
         win.app
             .canvas_panes()
@@ -2052,6 +2170,7 @@ fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_bring
 fn the_graph_chip_comes_back_to_the_view_it_left_and_not_to_the_dashboard() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     win.click_row("grid");
     assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
 
@@ -2084,6 +2203,7 @@ fn the_graph_chip_comes_back_to_the_view_it_left_and_not_to_the_dashboard() {
 fn clicking_a_view_chip_on_the_graph_puts_that_view_on_the_canvas() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     win.click_chip();
     assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
 
@@ -2246,6 +2366,7 @@ fn the_boot_layout_is_the_layout_the_canvas_draws() {
 fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
     win.click_chip();
     assert_eq!(
         win.app.canvas_holds(),
@@ -2260,10 +2381,11 @@ fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard()
     win.app
         .open_data_file(&ctx, path.to_str().expect("utf-8 fixture path"));
     win.settle();
+    win.expand_spine();
 
     assert_eq!(
         win.app.canvas_holds(),
-        &the_dashboard(&win.app),
+        &the_grid(&win.app),
         "the latch still holds the graph after a second, unrelated file opened"
     );
     assert!(
@@ -2278,13 +2400,13 @@ fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard()
     win.click_chip();
     assert_eq!(
         win.app.canvas_holds(),
-        &the_dashboard(&win.app),
+        &the_grid(&win.app),
         "the chip's round trip landed somewhere other than the new table's \
-         dashboard"
+         grid"
     );
     assert!(
-        win.row("dashboard").on_canvas.is_some(),
-        "…and the bar is not on the new table's dashboard row"
+        win.row("grid").on_canvas.is_some(),
+        "…and the bar is not on the new table's grid row"
     );
 }
 
@@ -2300,9 +2422,12 @@ fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard()
 fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    if !win.app.rail_is_collapsed(inspector) {
+        win.click_rail_caret(inspector);
+    }
     let shapes = win.shapes();
 
-    let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     let width = win
         .app
         .region_rect(inspector)
@@ -2310,8 +2435,8 @@ fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
         .width();
     assert!(
         (width - brightfield_workbench::chrome::rail_selector_height()).abs() < 0.5,
-        "a one-step Protocol's inspector did not collapse to the stub's own \
-         width by default: {width}"
+        "the collapsed inspector stub did not draw at the stub's own \
+         width: {width}"
     );
 
     assert_eq!(
@@ -2355,9 +2480,13 @@ fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
 fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.show_dashboard();
     win.transpose();
 
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    if !win.app.rail_is_collapsed(inspector) {
+        win.click_rail_caret(inspector);
+    }
     let before_width = win
         .app
         .region_rect(inspector)
@@ -2437,9 +2566,15 @@ fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
 fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     let mut win = Live::open(housing_boot());
     win.settle();
-    win.click_tile(1); // median_income — see the AC2 test above for why.
+    win.show_dashboard();
+    win.transpose();
 
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    if !win.app.rail_is_collapsed(inspector) {
+        win.click_rail_caret(inspector);
+    }
+    win.click_tile(1); // median_income — see the AC2 test above for why.
+
     win.click_rail_caret(inspector);
 
     let width = win
@@ -2479,6 +2614,8 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
 fn the_pane_header_reads_the_step_and_the_node() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    win.expand_spine();
+    win.show_dashboard();
 
     let crumbs = win.app.header_crumbs();
     assert_eq!(
@@ -2585,6 +2722,8 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
     }
     let mut win = Live::open(boot);
     win.settle();
+    win.expand_spine();
+    win.show_dashboard();
 
     assert_eq!(win.app.canvas_holds(), &the_dashboard(&win.app));
     assert_eq!(
@@ -2615,6 +2754,7 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
 fn the_graph_head_reads_the_graphs_own_counts() {
     let mut housing = Live::open(housing_boot());
     housing.settle();
+    housing.expand_spine();
     housing.click_chip();
     assert_eq!(
         housing.app.canvas_holds(),

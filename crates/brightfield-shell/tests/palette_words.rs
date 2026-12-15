@@ -750,6 +750,10 @@ impl Window {
     }
 
     fn show_grid(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
         let grid = self
             .app
             .spine_rows()

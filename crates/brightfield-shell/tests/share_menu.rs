@@ -27,6 +27,7 @@ fn drew(win: &scenes::Window, text: &str) -> bool {
 #[test]
 fn the_share_button_opens_the_menu_below_it() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     win.settle();
     let share = win
         .app

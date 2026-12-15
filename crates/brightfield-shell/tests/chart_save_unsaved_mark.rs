@@ -146,6 +146,13 @@ impl Live {
         self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
     }
 
+    fn show_chart(&mut self) {
+        if self.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            self.app.open_queue().ask_verb("show-chart");
+            self.settle();
+        }
+    }
+
     /// Press and release the primary button over `pos`, as five frames.
     fn click(&mut self, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
@@ -291,6 +298,7 @@ fn throwing_a_tiles_scale_switch_marks_the_title() {
     let (dir, boot) = no_coord_housing_boot("marks-title");
     let mut live = Live::open(boot);
     live.settle();
+    live.show_chart();
     let before = clean_title(&live);
 
     live.switch_to("population", ScaleType::Log);
@@ -311,6 +319,7 @@ fn throwing_a_switch_re_titles_the_os_window() {
     let (dir, boot) = no_coord_housing_boot("retitles-os");
     let mut live = Live::open(boot);
     live.settle();
+    live.show_chart();
     let before = clean_title(&live);
     live.titles.clear();
 
@@ -332,6 +341,7 @@ fn throwing_a_switch_re_titles_the_os_window() {
 fn a_y_scale_write_marks_the_title() {
     let mut live = Live::open(housing_boot());
     live.settle();
+    live.show_chart();
     let before = clean_title(&live);
     let plot = live.plot_of("population");
 
@@ -544,6 +554,7 @@ fn opening_a_data_file_after_an_edit_starts_unmarked() {
     let (dir, boot) = no_coord_housing_boot("starts-unmarked");
     let mut live = Live::open(boot);
     live.settle();
+    live.show_chart();
     live.switch_to("population", ScaleType::Log);
     assert!(
         live.app.title().ends_with(UNSAVED_MARK),

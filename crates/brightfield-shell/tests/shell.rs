@@ -37,6 +37,7 @@ mod boundaries;
 mod brand_mark;
 mod brush_data_area;
 mod by_example_form;
+mod calm_screen1;
 mod canvas_pane_group;
 mod chart_checks;
 mod chart_contract;

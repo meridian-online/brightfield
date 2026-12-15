@@ -119,13 +119,18 @@ impl Window {
         }
     }
 
+    fn run(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
     fn settle(&mut self) {
         for _ in 0..2 {
-            let raw = egui::RawInput {
-                screen_rect: Some(self.screen),
-                ..Default::default()
-            };
-            let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+            self.run(Vec::new());
         }
     }
 }
@@ -418,6 +423,21 @@ fn photographs_itself_at(scale: f32) {
     let boot = Boot::open(&named, Flow::Vertical, None).expect("the file opens");
     let (want_w, want_h) = boot.window_size();
 
+    // A raw single-file drop opens on its calm Grid view; `show-chart`
+    // (`Cmd+Alt+C`) switches onto the generated dashboard so this test
+    // photographs the dashboard's chart raster at both 1x and 2x scale.
+    let show_chart = vec![
+        vec![egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        }],
+        Vec::new(),
+        Vec::new(),
+    ];
+
     // Where the raster lands, from a device-free frame at the same window size.
     // `MeridianApp::headless` lays out identically to the one `capture_png`
     // builds — every rect around the canvas is a pure function of the loaded
@@ -425,6 +445,10 @@ fn photographs_itself_at(scale: f32) {
     // points, as the layout is: the crop below takes it into device pixels.
     let mut laid_out = Window::over(Boot::open(&named, Flow::Vertical, None).expect("it opens"));
     laid_out.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(want_w, want_h));
+    laid_out.run(Vec::new());
+    for events in show_chart.clone() {
+        laid_out.run(events);
+    }
     laid_out.settle();
     let raster = laid_out
         .app
@@ -434,7 +458,7 @@ fn photographs_itself_at(scale: f32) {
 
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("scripted-open-{scale}.png"));
     let _ = std::fs::remove_file(&out);
-    let (w, h) = capture_png(boot, Mode::Light, scale, &out, Vec::new())
+    let (w, h) = capture_png(boot, Mode::Light, scale, &out, show_chart)
         .unwrap_or_else(|e| panic!("capture the generated dashboard at {scale}x: {e}"));
 
     assert!(out.is_file(), "no PNG at {}", out.display());

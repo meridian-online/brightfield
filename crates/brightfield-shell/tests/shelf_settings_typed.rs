@@ -439,6 +439,14 @@ impl Window {
             _root: root,
         };
         win.settle();
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            win.settle();
+        }
+        if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            win.app.open_queue().ask_verb("cycle-spine-width");
+            win.settle();
+        }
         assert!(
             win.app.focus_pane(PaneKey::new(CHART)),
             "the pane takes focus"

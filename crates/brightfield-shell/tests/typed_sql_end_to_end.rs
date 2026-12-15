@@ -350,9 +350,18 @@ impl Window {
         self.key(egui::Key::Enter);
     }
 
+    /// Expand the navigator spine from Thin to List so asset and step rows are drawn.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
+    }
+
     /// Click the `grid` row under the asset row labelled `node`, and wait
     /// for its preview.
     fn click_grid_under(&mut self, node: &str) {
+        self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let at = rows
             .iter()
@@ -604,6 +613,7 @@ fn a_typed_statement_no_operation_covers_is_kept_saved_reopened_and_run() {
         unrecorded.len() >= 2 && unrecorded.iter().all(|m| *m == SpineMarker::Unrecorded),
         "the step and its table carry the not-recorded mark: {unrecorded:?}"
     );
+    win.expand_spine();
     let rows = win.app.spine_rows();
     let last_of = |label: &str| rows.iter().rposition(|r| r.label == label).unwrap();
     let first_of = |label: &str| rows.iter().position(|r| r.label == label).unwrap();

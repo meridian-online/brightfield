@@ -388,15 +388,15 @@ fn choose_on_chart_palette(win: &mut scenes::Window, longname: &str) -> Option<&
     win.app.open_overlay()
 }
 
-/// The data file's dashboard with its table's grid opened beside it: two open
-/// places, the grid current.
-fn data_file_with_its_grid() -> scenes::Window {
+/// The data file's grid with its generated dashboard opened as a second place:
+/// two open places, the dashboard current.
+fn data_file_with_two_places() -> scenes::Window {
     let mut win = scenes::data_file();
-    assert_eq!(choose_on_chart_palette(&mut win, "show-grid"), None);
+    assert_eq!(choose_on_chart_palette(&mut win, "show-chart"), None);
     assert_eq!(
         win.app.open_places().places().len(),
         2,
-        "the grid did not open as a second place"
+        "the chart did not open as a second place"
     );
     assert_eq!(win.app.open_places().current(), Some(1));
     win
@@ -1112,6 +1112,12 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
                 );
                 win.settle();
+                if win.app.canvas_holds().view()
+                    == Some(brightfield_shell::protocol::NodeView::Grid)
+                {
+                    win.app.open_queue().ask_verb("show-chart");
+                    win.settle();
+                }
                 win.commands.clear();
                 confirm_chart_verb(&mut win, verb);
                 let opened: Vec<_> = win
@@ -1341,7 +1347,13 @@ fn console_tab_opens(verb: &str) {
 }
 
 fn grid_takes_the_canvas(verb: &str) {
-    let win = data_file_with_its_grid();
+    let mut win = data_file_with_two_places();
+    assert_ne!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid),
+        "precondition: canvas holds the dashboard before {verb}"
+    );
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
     assert_eq!(
         win.app.canvas_holds().view(),
         Some(brightfield_shell::protocol::NodeView::Grid),
@@ -1350,7 +1362,12 @@ fn grid_takes_the_canvas(verb: &str) {
 }
 
 fn chart_takes_the_canvas_back(verb: &str) {
-    let mut win = data_file_with_its_grid();
+    let mut win = scenes::data_file();
+    assert_eq!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid),
+        "precondition: data file opens on the grid before {verb}"
+    );
     assert_eq!(choose_on_chart_palette(&mut win, verb), None);
     assert_ne!(
         win.app.canvas_holds().view(),
@@ -1395,7 +1412,7 @@ fn relate_brings_the_model_back(verb: &str) {
 /// Of two places, the one after the current and the one before it are both
 /// the other.
 fn place_walk_moves(verb: &str) {
-    let mut win = data_file_with_its_grid();
+    let mut win = data_file_with_two_places();
     assert_eq!(choose_on_chart_palette(&mut win, verb), None);
     assert_eq!(
         win.app.open_places().current(),
@@ -1405,7 +1422,7 @@ fn place_walk_moves(verb: &str) {
 }
 
 fn close_place_closes(verb: &str) {
-    let mut win = data_file_with_its_grid();
+    let mut win = data_file_with_two_places();
     assert_eq!(choose_on_chart_palette(&mut win, verb), None);
     assert_eq!(
         win.app.open_places().places().len(),

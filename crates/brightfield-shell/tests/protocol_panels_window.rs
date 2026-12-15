@@ -1084,8 +1084,6 @@ fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
     let ran = ran_fixture(CO2);
     let mut win = Window::over(open(&ran.dir));
     let at = win.open_bar_tile();
-    win.app.open_queue().ask_verb("toggle-ribbon");
-    win.settle();
     assert!(win.app.ribbon().collapsed);
     let tab = win
         .app

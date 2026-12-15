@@ -187,6 +187,7 @@ impl Window {
             .chart_doc()
             .grid_preview()
             .is_some_and(|p| p.is_reading())
+            || self.drew(PREVIEW_READING)
         {
             assert!(Instant::now() < deadline, "the preview never arrived");
             std::thread::sleep(Duration::from_millis(5));
@@ -362,8 +363,8 @@ fn a_load_plus_generated_folder_opens_as_a_protocol_without_the_offline_variable
         .collect();
     assert_eq!(names, vec!["load".to_string(), FILTER_STEP.to_string()]);
     assert!(
-        !win.app.rail_is_collapsed(LEDGER_RAIL),
-        "the ledger rail is shut"
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "a saved Protocol opens with the ledger rail collapsed"
     );
     assert_eq!(win.status_of(FILTER_STEP), "not run");
 }

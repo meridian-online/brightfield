@@ -15,7 +15,7 @@
 use crate::support::harness::{button, housing, key_down};
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::app::{PaneViews, CHART};
-use brightfield_shell::capture::capture_png;
+use brightfield_shell::capture::{capture_png_prepared, WindowCapture};
 use brightfield_shell::data_grid::DATA;
 use brightfield_shell::design::Mode;
 use brightfield_shell::navigation::AxisLock;
@@ -84,6 +84,10 @@ impl Window {
             win.app.set_shelf_band_drawn(false);
         }
         win.settle();
+        if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            win.app.open_queue().ask_verb("show-chart");
+            win.settle();
+        }
         assert!(
             win.app.focus_pane(PaneKey::new(CHART)),
             "the dashboard's pane takes focus"
@@ -439,6 +443,7 @@ fn cell_grounds() -> Vec<[u8; 3]> {
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
     let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.open_queue().ask_verb("show-chart");
     let ctx = egui::Context::default();
     let raw = |events| egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -491,9 +496,24 @@ fn a_headless_capture_of_the_dashboard_draws_no_band() {
     let grounds = cell_grounds();
     let path = housing();
     let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
+    let size = boot.window_size();
     let out =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shelf_band_window.capture.png");
-    capture_png(boot, Mode::Light, 1.0, &out, Vec::new()).expect("the capture ran");
+    capture_png_prepared(
+        WindowCapture {
+            boot,
+            layout: default_layout(),
+            mode: Mode::Light,
+            scale: 1.0,
+            size,
+            out: &out,
+            script: Vec::new(),
+        },
+        |app| {
+            app.open_queue().ask_verb("show-chart");
+        },
+    )
+    .expect("the capture ran");
     let image = image::open(&out)
         .expect("the capture reads back")
         .to_rgba8();
@@ -563,7 +583,10 @@ fn assert_the_hero_gives_up_the_band_once(label: &str, with: &Window, without: &
 fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
     // Where each window's hero room stands against the rows' floor: under it
     // both with and without the band, either side of it, and over it both ways.
-    for (height, place) in [(900.0, "under"), (1150.0, "across"), (2200.0, "over")] {
+    // The ribbon opens collapsed by default, so the straddling height sits one
+    // ribbon band lower than when the ribbon stood open.
+    let across = 1150.0 - brightfield_workbench::arrangement::RIBBON_BAND_HEIGHT;
+    for (height, place) in [(900.0, "under"), (across, "across"), (2200.0, "over")] {
         let mut with = Window::open_at(true, height);
         let mut without = Window::open_at(false, height);
         with.transpose();

@@ -90,7 +90,16 @@ impl Session {
         std::fs::copy(housing(), &data).expect("the housing fixture copies");
         let boot = Boot::data_file(data.to_str().expect("utf-8 path"))
             .unwrap_or_else(|e| panic!("open {}: {e}", data.display()));
-        Self::around(boot, folder, root)
+        let mut session = Self::around(boot, folder, root);
+        session.show_chart();
+        session
+    }
+
+    fn show_chart(&mut self) {
+        if self.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            self.app.open_queue().ask_verb("show-chart");
+            self.settle();
+        }
     }
 
     fn around(boot: Boot, folder: PathBuf, root: TempDir) -> Self {
@@ -564,7 +573,8 @@ fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
     let files = saved.files();
     assert!(!files.iter().any(|f| f.starts_with("dashboards")));
 
-    let reopened = saved.reopen();
+    let mut reopened = saved.reopen();
+    reopened.show_chart();
 
     assert_eq!(reopened.active("population"), ScaleType::Linear);
     assert_eq!(reopened.active("house_age"), ScaleType::Linear);
@@ -753,6 +763,7 @@ fn an_open_on_a_worker_does_not_land_over_a_document_opened_after_it_began() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         window.run(Vec::new());
     }
+    window.show_chart();
     assert_eq!(
         window.active("population"),
         ScaleType::Linear,

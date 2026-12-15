@@ -102,6 +102,11 @@ fn even_canvas_split() -> f32 {
     EVEN_CANVAS_SPLIT
 }
 
+/// The serde default for [`SavedLayout::ribbon_collapsed`] — see the field.
+fn default_true() -> bool {
+    true
+}
+
 /// How long the layout must sit still before it is written, in milliseconds.
 ///
 /// The same 10s window the gpui-era shell used, and the same one
@@ -297,13 +302,14 @@ pub struct SavedLayout {
     /// way the analyst left it. Like the canvas split, it is the window's and
     /// not the document's.
     ///
-    /// A file written before this field existed opens the ribbon open, which
-    /// is how every such file last drew it. Since this is a `bool` and not an
-    /// `Option`, `#[serde(default)]` is what lets that file parse, so adding
-    /// the field is no [`LAYOUT_VERSION`] bump;
-    /// `the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open`
-    /// in `tests/layout_file.rs` holds it.
-    #[serde(default)]
+    /// Defaults to `true` (collapsed to the title-band stage tabs), including
+    /// for files written before this field existed, while honouring an
+    /// explicit `false` when saved. Because this is a `bool` and not an
+    /// `Option`, `#[serde(default = "default_true")]` lets older files parse
+    /// without a [`LAYOUT_VERSION`] bump;
+    /// `legacy_layout_file_without_ribbon_field_defaults_collapsed` in
+    /// `tests/layout_file.rs` holds it.
+    #[serde(default = "default_true")]
     pub ribbon_collapsed: bool,
 }
 
@@ -564,7 +570,7 @@ impl SavedLayout {
             reopen_protocol: None,
             recents: Vec::new(),
             canvas_split: EVEN_CANVAS_SPLIT,
-            ribbon_collapsed: false,
+            ribbon_collapsed: true,
         }
     }
 

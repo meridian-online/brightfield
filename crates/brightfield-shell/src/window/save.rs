@@ -785,7 +785,7 @@ impl MeridianApp {
                         view: NodeView::Grid,
                     };
                 }
-                self.apply_rail_defaults();
+                self.apply_rail_defaults_for_growth();
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Not);

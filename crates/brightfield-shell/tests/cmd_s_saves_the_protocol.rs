@@ -471,6 +471,10 @@ fn cmd_s_on_a_one_source_protocol_shows_the_step_on_the_spine() {
     win.cmd_s();
 
     win.assert_saved("on a one-source Protocol");
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
     let step = win.filter_step();
     let drawn: Vec<String> = win
         .app

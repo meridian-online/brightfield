@@ -1282,6 +1282,8 @@ fn the_encoding_section_lists_each_channel_and_its_field() {
     // A chart spec with no Protocol behind it draws no shelf band, so the
     // click is made where the band is drawn: over a data file's chart.
     let mut win = OpWindow::on_copy_of(SAMPLE);
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
     open_rail(&mut win);
     assert!(
         win.app.shelf_band().is_some_and(|b| b.active().is_none()),

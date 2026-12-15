@@ -152,6 +152,26 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
         frames: Vec::new(),
     };
     probe.settle();
+    // A raw single-file drop opens on calm Grid with a thin spine; switch to
+    // the live dashboard (`Cmd+Alt+C`) and expand the spine to List
+    // (`Cmd+Shift+B`) via recorded frames so `capture_png_staged` replays the
+    // exact same path before the Outline chip edit.
+    probe.run(vec![egui::Event::Key {
+        key: egui::Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+    }]);
+    probe.settle();
+    probe.run(vec![egui::Event::Key {
+        key: egui::Key::B,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    }]);
+    probe.settle();
     probe.put("median_income", ShelfChannel::X);
     assert!(
         probe.app.title().contains(UNSAVED_MARK),

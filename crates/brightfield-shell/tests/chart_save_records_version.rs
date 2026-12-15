@@ -109,6 +109,10 @@ impl Session {
             root,
         };
         session.settle();
+        if session.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            session.app.open_queue().ask_verb("show-chart");
+            session.settle();
+        }
         session
     }
 

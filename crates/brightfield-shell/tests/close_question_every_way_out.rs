@@ -663,6 +663,10 @@ fn waiting_on_a_held_run(name: &str) -> (Window, HeldRunner) {
 impl Window {
     /// Click the dashboard on the spine, so the canvas holds it again.
     fn back_to_the_dashboard(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
         let row = self
             .app
             .spine_rows()

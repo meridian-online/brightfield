@@ -571,6 +571,10 @@ const FRAME_KEYS: [egui::Key; 8] = [
 #[test]
 fn with_the_grid_focused_the_frame_keys_leave_the_chart_alone() {
     let mut win = Window::housing();
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+    }
     win.press_cell(2, 1);
     assert_eq!(win.app.focused_pane(), Some(grid_key()));
 

@@ -74,6 +74,16 @@ fn spine_text(file: &str, mode: Mode) -> Vec<(SpineRole, String, String)> {
         };
         shapes = ctx.run_ui(raw, |ui| app.draw(ui)).shapes;
     }
+    if app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        app.open_queue().ask_verb("cycle-spine-width");
+        for _ in 0..4 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            shapes = ctx.run_ui(raw, |ui| app.draw(ui)).shapes;
+        }
+    }
     let mut texts = Vec::new();
     for clipped in &shapes {
         collect(&clipped.shape, &mut texts);

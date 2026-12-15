@@ -11,19 +11,41 @@ use brightfield_shell::protocol::NodeView;
 use brightfield_shell::window::CanvasHolds;
 use brightfield_workbench::arrangement;
 
-/// The data file's table and the chart that reads it, off the canvas it opens
-/// on.
+/// The data file's table and the chart that reads it. A raw data file opens on
+/// its Grid with its generated dashboard live behind it.
 fn table_and_chart(win: &scenes::Window) -> (String, String) {
     match win.app.canvas_holds() {
         CanvasHolds::Dashboard { node, table } => (table.clone(), node.clone()),
-        other => panic!("a data file opens on its dashboard, not {other:?}"),
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            let chart = win
+                .app
+                .chart_reading(node)
+                .unwrap_or_else(|| panic!("no chart reads {node}"));
+            (node.clone(), chart)
+        }
+        other => panic!("a data file opens on its grid or dashboard, not {other:?}"),
+    }
+}
+
+/// Switch a raw data file window from its initial Grid to its live Dashboard,
+/// returning `(table, chart)`.
+fn open_chart(win: &mut scenes::Window) -> (String, String) {
+    if win.app.canvas_holds().view() == Some(NodeView::Grid) {
+        win.press("cmd-alt-c");
+    }
+    match win.app.canvas_holds() {
+        CanvasHolds::Dashboard { node, table } => (table.clone(), node.clone()),
+        other => panic!("cmd-alt-c did not open the dashboard: {other:?}"),
     }
 }
 
 #[test]
 fn switching_from_chart_to_grid_and_back_keeps_the_node_and_the_selection() {
     let mut win = scenes::data_file();
-    let (table, chart) = table_and_chart(&win);
+    let (table, chart) = open_chart(&mut win);
     assert!(
         scenes::arrange(&mut win, Need::Column(brightfield_keys::ColumnKind::Any)),
         "a column could not be selected"
@@ -78,7 +100,7 @@ fn switching_from_chart_to_grid_and_back_keeps_the_node_and_the_selection() {
 #[test]
 fn chart_opens_the_one_chart_that_reads_the_node() {
     let mut win = scenes::data_file();
-    let (table, chart) = table_and_chart(&win);
+    let (table, chart) = open_chart(&mut win);
     let model = win.app.protocol_model();
     assert_eq!(model.charts_reading(&table), vec![chart.clone()]);
     assert_eq!(model.table_read_by(&chart), Some(&table));
@@ -98,7 +120,7 @@ fn chart_opens_the_one_chart_that_reads_the_node() {
 #[test]
 fn a_table_and_a_chart_each_offer_grid_then_chart_and_both_can_be_taken() {
     let mut win = scenes::data_file();
-    let (table, chart) = table_and_chart(&win);
+    let (table, chart) = open_chart(&mut win);
     let on_chart = FocusedNode::Chart {
         node: chart,
         table: table.clone(),
@@ -372,12 +394,9 @@ fn the_header_offers_grid_and_chart_with_their_keys() {
             ),
         ]
     );
-    assert_eq!(
-        choices[selected].label, "Chart",
-        "the dashboard shows Chart"
-    );
+    assert_eq!(choices[selected].label, "Grid", "a data file opens on Grid");
 
-    // A click on Grid, the switcher's first option, performs Grid's command.
+    // A click on Chart, the switcher's second option, performs Chart's command.
     let switcher = win
         .app
         .pane_header()
@@ -391,18 +410,6 @@ fn the_header_offers_grid_and_chart_with_their_keys() {
     );
     win.applied.clear();
     win.click(egui::pos2(
-        switcher.left() + switcher.width() / 4.0,
-        switcher.center().y,
-    ));
-    assert_eq!(win.applied, [SHOW_GRID]);
-    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
-    let (_, selected) = win.app.canvas_header().activities.unwrap();
-    assert_eq!(selected, 0, "the grid's header does not show Grid");
-
-    // …and Chart, its second, brings the chart back.
-    let switcher = win.app.pane_header().and_then(|h| h.switcher).unwrap();
-    win.applied.clear();
-    win.click(egui::pos2(
         switcher.right() - switcher.width() / 4.0,
         switcher.center().y,
     ));
@@ -411,6 +418,20 @@ fn the_header_offers_grid_and_chart_with_their_keys() {
         win.app.canvas_holds(),
         CanvasHolds::Dashboard { .. }
     ));
+    let (_, selected) = win.app.canvas_header().activities.unwrap();
+    assert_eq!(selected, 1, "the dashboard's header does not show Chart");
+
+    // …and Grid, its first, brings the grid back.
+    let switcher = win.app.pane_header().and_then(|h| h.switcher).unwrap();
+    win.applied.clear();
+    win.click(egui::pos2(
+        switcher.left() + switcher.width() / 4.0,
+        switcher.center().y,
+    ));
+    assert_eq!(win.applied, [SHOW_GRID]);
+    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
+    let (_, selected) = win.app.canvas_header().activities.unwrap();
+    assert_eq!(selected, 0, "the grid's header does not show Grid");
 }
 
 #[test]
@@ -505,7 +526,11 @@ fn the_headers_right_end_says_the_nodes_kind_and_size() {
 
 #[test]
 fn the_open_header_is_two_rows() {
-    let win = scenes::data_file();
+    let mut win = scenes::data_file();
+    if win.app.ribbon().collapsed {
+        win.app.open_queue().ask_verb("toggle-ribbon");
+        win.settle();
+    }
     let ribbon = win
         .app
         .region_rect(arrangement::RIBBON_BAND)
@@ -602,11 +627,16 @@ fn focus_pane(win: &mut scenes::Window, activity: NodeActivity) {
 #[test]
 fn split_opens_the_same_node_in_the_other_activity_beside_it() {
     let mut win = scenes::data_file();
-    let (table, chart) = table_and_chart(&win);
+    assert_eq!(
+        panes_showing(&win),
+        [NodeActivity::Grid],
+        "a raw data file opens on Grid alone"
+    );
+    let (table, chart) = open_chart(&mut win);
     assert_eq!(
         panes_showing(&win),
         [NodeActivity::Chart, NodeActivity::Grid],
-        "a data file opens split, its chart beside its rows"
+        "switching to Chart opens split, its chart beside its rows"
     );
 
     // From the table's grid alone, the split opens its chart beside it, and
@@ -659,8 +689,8 @@ fn split_opens_the_same_node_in_the_other_activity_beside_it() {
 
 #[test]
 fn each_pane_of_a_split_keeps_its_own_header() {
-    let win = scenes::data_file();
-    let (table, chart) = table_and_chart(&win);
+    let mut win = scenes::data_file();
+    let (table, chart) = open_chart(&mut win);
     let panes = win.app.canvas_panes();
     assert_eq!(panes.panes.len(), 2);
     assert_eq!(panes.headers.len(), 2, "each pane drew its own node header");
@@ -723,6 +753,7 @@ fn each_pane_of_a_split_keeps_its_own_header() {
 #[test]
 fn the_activity_keys_act_on_the_pane_with_focus() {
     let mut win = scenes::data_file();
+    open_chart(&mut win);
     assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
 
     // With the grid's pane in focus, Grid is the pane's own, and the split
@@ -764,6 +795,7 @@ fn the_activity_keys_act_on_the_pane_with_focus() {
 #[test]
 fn split_again_closes_the_pane_without_focus() {
     let mut win = scenes::data_file();
+    open_chart(&mut win);
     // The chart has focus, so the grid's pane closes.
     win.press("cmd-\\");
     assert_eq!(win.answered, [SPLIT_CANVAS]);

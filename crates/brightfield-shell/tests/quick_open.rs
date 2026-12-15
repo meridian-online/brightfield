@@ -55,20 +55,20 @@ fn cmd_p_finds_a_table_by_its_duckdb_name_from_any_focus() {
         "a table's row names the step that makes it"
     );
 
-    // Over a chart, and over a grid.
+    // Over a grid, and over a chart.
     let mut win = scenes::data_file();
     let table = win.table.clone().expect("the data file's table");
-    assert!(matches!(
-        win.app.canvas_holds(),
-        CanvasHolds::Dashboard { .. }
-    ));
+    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
     find(&mut win, &table);
     assert_eq!(first_row(&win).as_deref(), Some(table.as_str()));
     win.key(egui::Key::Escape);
     assert_eq!(win.app.open_overlay(), None);
 
-    win.press("cmd-alt-g");
-    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
+    win.press("cmd-alt-c");
+    assert!(matches!(
+        win.app.canvas_holds(),
+        CanvasHolds::Dashboard { .. }
+    ));
     find(&mut win, &table);
     assert_eq!(first_row(&win).as_deref(), Some(table.as_str()));
 }
@@ -110,9 +110,10 @@ fn choosing_a_table_focuses_it_in_the_current_activity() {
 #[test]
 fn over_a_chart_the_chart_stays_and_a_table_no_chart_reads_opens_as_its_grid() {
     let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
     let (chart, held) = match win.app.canvas_holds() {
         CanvasHolds::Dashboard { node, table } => (node.clone(), table.clone()),
-        other => panic!("a data file opens on its chart: {other:?}"),
+        other => panic!("cmd-alt-c did not open the chart: {other:?}"),
     };
     let listed = tables(&win);
 
@@ -155,7 +156,7 @@ fn over_a_chart_the_chart_stays_and_a_table_no_chart_reads_opens_as_its_grid() {
 #[test]
 fn quick_open_is_offered_off_the_graph_too() {
     let mut win = scenes::data_file();
-    assert!(!win.app.graph_on_canvas(), "a data file opens on its chart");
+    assert!(!win.app.graph_on_canvas(), "a data file opens on its grid");
     assert_eq!(
         win.app.availability_of(QUICK_OPEN),
         Some(Availability::Available)

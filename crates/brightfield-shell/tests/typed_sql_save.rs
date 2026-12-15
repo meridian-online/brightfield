@@ -295,6 +295,10 @@ impl Window {
     /// Click the `grid` row under the asset row labelled `node`, and wait
     /// for its preview.
     fn click_grid_under(&mut self, node: &str) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.settle();
+        }
         let rows = self.app.spine_rows().to_vec();
         let at = rows
             .iter()

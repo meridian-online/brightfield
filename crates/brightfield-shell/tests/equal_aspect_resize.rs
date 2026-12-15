@@ -54,10 +54,11 @@ fn open() -> (MeridianApp, egui::Context) {
     let path = fixture();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    (
-        MeridianApp::headless(boot, Mode::Light),
-        egui::Context::default(),
-    )
+    let app = MeridianApp::headless(boot, Mode::Light);
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+    }
+    (app, egui::Context::default())
 }
 
 /// Run `frames` frames of `app` at `size`, egui's screen rect — the resize
@@ -80,7 +81,7 @@ const NARROW: egui::Vec2 = egui::vec2(900.0, 620.0);
 /// Frames enough for a resizable panel's reported size to be read back on the
 /// frame after, the settle count `tests/canvas_pane_group.rs` and
 /// `tests/pane_reflow.rs` both use.
-const SETTLE: usize = 3;
+const SETTLE: usize = 4;
 
 // ---------------------------------------------------------------------------
 // Reading a drawn scale and its grid

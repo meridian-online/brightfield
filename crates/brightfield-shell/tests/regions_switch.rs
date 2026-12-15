@@ -102,7 +102,12 @@ impl Live {
             .join("tests/data/california_housing_sample.csv");
         let boot = Boot::data_file(path.to_str().expect("utf-8 path"))
             .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-        Self::boot(boot)
+        let mut live = Self::boot(boot);
+        if live.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+            live.app.open_queue().ask_verb("show-chart");
+            live.settle();
+        }
+        live
     }
 
     fn boot(boot: Boot) -> Self {

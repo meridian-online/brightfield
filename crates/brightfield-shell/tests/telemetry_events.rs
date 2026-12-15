@@ -301,7 +301,9 @@ fn enabled_window_emits_expected_events_and_leaks_no_private_sentinels() {
     win.queue.ask_verb("reload-data");
     win.step();
 
-    // 5. Switch stages via ribbon verbs and export the generated chart as a PNG.
+    // 5. Switch to the generated chart, switch stages via ribbon verbs, and export as a PNG.
+    win.queue.ask_verb("show-chart");
+    win.step();
     win.queue
         .ask_verb(brightfield_keys::ribbon::Stage::Publish.tab_verb());
     win.step();

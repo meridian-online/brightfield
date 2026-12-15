@@ -651,6 +651,10 @@ fn both_halves_of_a_coordinate_pair_are_drawn_and_share_one_plot() {
     let path = dir.write("points.csv", COORDINATE_CSV);
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+    }
 
     let columns = win.app.protocol_model().columns().to_vec();
     let lon = columns
@@ -856,6 +860,10 @@ fn clicking_a_tile_selects_the_column_that_plot_draws_and_the_inspector_shows_it
     let path = dir.write("harbour.csv", DECLINED_FIRST_CSV);
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
+    if win.app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+    }
     // The fixture is one step, so the inspector opened collapsed to its stub
     // — reopened here so its empty state is legible below, the way a reader
     // who clicked the caret first would see it.
@@ -2178,6 +2186,10 @@ fn the_strip_reads_the_run_and_the_spine_reads_the_step() {
     let path = dir.write("harbour.csv", HARBOUR_CSV);
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
 
     let ledger = win
         .app

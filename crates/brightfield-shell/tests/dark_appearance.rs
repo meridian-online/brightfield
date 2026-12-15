@@ -213,13 +213,17 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
     let boot = Boot::data_file(chosen).expect("open housing data file");
     let size = boot.window_size();
     let out = scratch("system_dark_window");
+    let mut layout = brightfield_shell::startup::default_layout();
+    layout.ribbon_collapsed = false;
 
     // Capture the exact window started in Mode::Light with Appearance::System
-    // while the OS reports Theme::Dark.
+    // while the OS reports Theme::Dark, with the ribbon open, spine expanded,
+    // and live dashboard (chart + data grid) on canvas so every chrome region
+    // and both canvas halves are verified.
     let (w, h) = capture_png_with_system_theme(
         WindowCapture {
             boot,
-            layout: brightfield_shell::startup::default_layout(),
+            layout: layout.clone(),
             mode: Mode::Light,
             scale: SCALE,
             size,
@@ -229,6 +233,8 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
         Some(egui::Theme::Dark),
         |app| {
             app.set_appearance(Appearance::System);
+            app.open_queue().ask_verb("show-chart");
+            app.open_queue().ask_verb("cycle-spine-width");
         },
     )
     .expect("capture system dark window");
@@ -237,13 +243,22 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
     // Measure the same layout's region rects in a matching headless frame so we
     // can assert each region's pixels directly.
     let boot2 = Boot::data_file(chosen).expect("open housing data file for rects");
-    let mut app = MeridianApp::headless(boot2, Mode::Light).with_appearance(Appearance::System);
+    let mut app = MeridianApp::headless_with_layout(boot2, layout, Mode::Light)
+        .with_appearance(Appearance::System);
+    app.open_queue().ask_verb("show-chart");
+    app.open_queue().ask_verb("cycle-spine-width");
     let ctx = egui::Context::default();
     let screen = egui::vec2(size.0, size.1);
-    let _ =
-        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
-    let out_frame =
-        run_frame_with_system_theme(&ctx, &mut app, screen, Vec::new(), Some(egui::Theme::Dark));
+    let mut out_frame = None;
+    for _ in 0..4 {
+        out_frame = Some(run_frame_with_system_theme(
+            &ctx,
+            &mut app,
+            screen,
+            Vec::new(),
+            Some(egui::Theme::Dark),
+        ));
+    }
     assert_eq!(
         app.mode(),
         Mode::Dark,

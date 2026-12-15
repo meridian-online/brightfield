@@ -121,7 +121,9 @@ fn open(dir: &Path, manifest: &str, models: &[(&str, &str)]) -> scenes::Window {
     inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
     inputs.source = boot.protocol.source.take();
     boot.protocol = inputs;
-    scenes::Window::open(boot)
+    let mut win = scenes::Window::open(boot);
+    win.expand_spine();
+    win
 }
 
 fn open_bands(stem: &str) -> (PathBuf, scenes::Window) {

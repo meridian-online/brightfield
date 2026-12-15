@@ -139,9 +139,18 @@ impl Live {
         }
     }
 
+    /// Expand the navigator spine from Thin to List so its rows are drawn.
+    fn expand_spine(&mut self) {
+        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+            self.app.open_queue().ask_verb("cycle-spine-width");
+            self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
+        }
+    }
+
     /// Click where the last frame drew the rail's row labelled `label` — the
     /// gesture that puts a node's view on the canvas.
     fn click_row(&mut self, label: &str) {
+        self.expand_spine();
         let rows = self.app.spine_rows().to_vec();
         let row = rows
             .iter()
@@ -311,7 +320,8 @@ fn rail_rows(live: &Live) -> Vec<(String, egui::Rect, egui::Rect)> {
 /// budgeted-character calls this replaces could not fit.
 #[test]
 fn the_rails_name_and_type_stay_apart_at_this_width() {
-    let live = Live::open("wide_labels_sample.csv");
+    let mut live = Live::open("wide_labels_sample.csv");
+    live.expand_spine();
     let rows = rail_rows(&live);
     assert!(
         rows.iter().any(|(label, ..)| label == "updated"),

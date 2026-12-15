@@ -95,11 +95,14 @@ fn boot_over(dir: &Path) -> Boot {
 
 fn open(stem: &str, files: &[(&str, &str)]) -> scenes::Window {
     let dir = ran_folder(stem, files);
-    scenes::Window::open(boot_over(&dir))
+    let mut win = scenes::Window::open(boot_over(&dir));
+    win.expand_spine();
+    win
 }
 
 /// Click the `grid` row under the asset row labelled `node`.
 fn click_grid_under(win: &mut scenes::Window, node: &str) {
+    win.expand_spine();
     let rows = win.app.spine_rows().to_vec();
     let at = rows
         .iter()

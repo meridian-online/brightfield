@@ -503,9 +503,9 @@ impl MeridianApp {
         self.canvas_holds = if self.canvas_is_held(&self.settled_canvas) {
             self.settled_canvas.clone()
         } else {
-            let model = &self.protocol.doc.model;
-            match model.table().cloned() {
-                Some(table) => super::opening_canvas(model.held_chart().cloned(), table),
+            let table = self.protocol.doc.model.table().cloned();
+            match table {
+                Some(table) => self.default_table_canvas(table),
                 None => CanvasHolds::Graph,
             }
         };

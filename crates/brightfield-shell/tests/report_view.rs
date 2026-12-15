@@ -1071,6 +1071,8 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
 
     // Confirming with Export flagged PDF runs write job in background and writes the flagged PDF.
     let toasts_before = win.app.toasts().len();
+    let publish = ribbon_tab_rect(&win, RibbonPick::Stage(Stage::Publish));
+    win.click(publish.center());
     let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
     win.click(publish_cmd.center());
     win.wait_report_export_settled(Duration::from_secs(30));
@@ -1092,6 +1094,8 @@ fn export_report_pdf_with_failed_guard_prompts_confirmation_before_writing() {
     );
 
     // Switching documents while the confirmation modal is open clears the overlay.
+    let publish = ribbon_tab_rect(&win, RibbonPick::Stage(Stage::Publish));
+    win.click(publish.center());
     let publish_cmd = ribbon_cmd_rect(&win, "export-report-pdf");
     win.click(publish_cmd.center());
     win.wait_report_export_settled(Duration::from_secs(30));

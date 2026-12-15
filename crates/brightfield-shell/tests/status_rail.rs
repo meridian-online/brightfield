@@ -498,6 +498,22 @@ fn the_status_band_always_names_the_node_the_activity_and_the_selection() {
 
     let lead = w.app.status_lead();
     assert!(
+        lead.contains("california_housing_sample")
+            && lead.contains("Grid")
+            && lead.contains("column house_age"),
+        "status_lead() on a data file's grid must name node, activity and selection; got {lead:?}"
+    );
+    let (_, galleys) = status_band_galleys(&mut w);
+    let texts: Vec<&str> = galleys.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        texts.contains(&lead.as_str()),
+        "the status band did not draw status_lead {lead:?}; drew {texts:?}"
+    );
+
+    w.app.open_queue().ask_verb("show-chart");
+    w.settle();
+    let lead = w.app.status_lead();
+    assert!(
         lead.contains("dashboard")
             && lead.contains("Chart")
             && lead.contains("column house_age"),

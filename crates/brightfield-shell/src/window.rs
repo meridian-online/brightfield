@@ -1254,8 +1254,12 @@ pub struct MeridianApp {
     /// document, under [`crate::panel_tiles::back_band`].
     tiles: Option<PanelTiles>,
     /// Whether [`Self::apply_rail_defaults`] shut the navigator for panel
-    /// tiles, so the next document opens it again.
+    /// tiles or a raw single-file drop, so the next document restores the
+    /// expanded spine width.
     rails_shut_for_tiles: bool,
+    /// Which opening surface and chrome defaults the current document booted
+    /// with.
+    opening_surface: OpeningSurface,
     /// Where the canvas's pane header drew its linked first crumb, the way
     /// back to every panel tile or to the model, on the last frame that drew one.
     crumb_link_rect: Option<egui::Rect>,
@@ -1358,6 +1362,7 @@ impl MeridianApp {
         let opened_id = boot.opened_id.clone();
         let open_panel = boot.open_panel;
         let open_later = boot.open_later;
+        let opening = boot.opening;
         let run_table_copy = boot.run_table_copy;
         let tiles = panel_tiles_of(boot.panels, boot.panels_problem);
         let mut doc = ChartDoc::new(boot.composed, chart_host);
@@ -1371,14 +1376,17 @@ impl MeridianApp {
             doc.set_authored(authored);
         }
         doc.set_stacked_tiles(boot.stacked_tiles);
-        let model = ProtocolModel::new(boot.protocol, boot.flow);
+        let mut model = ProtocolModel::new(boot.protocol, boot.flow);
+        if let Some(id) = boot.focus {
+            model.select_id(id);
+        }
         let mut app = Self::assemble(
-            boot.focus,
             opened_id,
             layout,
             doc,
             ProtocolDoc::new(model, protocol_host),
             tiles,
+            opening,
             mode,
         );
         app.run_table_copy = run_table_copy;
@@ -1416,6 +1424,7 @@ impl MeridianApp {
         let opened_id = boot.opened_id.clone();
         let open_panel = boot.open_panel;
         let open_later = boot.open_later;
+        let opening = boot.opening;
         let run_table_copy = boot.run_table_copy;
         let tiles = panel_tiles_of(boot.panels, boot.panels_problem);
         let mut doc = ChartDoc::headless(boot.composed);
@@ -1429,14 +1438,17 @@ impl MeridianApp {
             doc.set_authored(authored);
         }
         doc.set_stacked_tiles(boot.stacked_tiles);
-        let model = ProtocolModel::new(boot.protocol, boot.flow);
+        let mut model = ProtocolModel::new(boot.protocol, boot.flow);
+        if let Some(id) = boot.focus {
+            model.select_id(id);
+        }
         let mut app = Self::assemble(
-            boot.focus,
             opened_id,
             layout,
             doc,
             ProtocolDoc::headless(model),
             tiles,
+            opening,
             mode,
         );
         app.run_table_copy = run_table_copy;
@@ -1452,12 +1464,12 @@ impl MeridianApp {
     /// one, `layout` is consulted under to seed the grid pane's opening
     /// state; see that field's own docs for who sets it and why.
     fn assemble(
-        focus: Option<String>,
         opened_id: Option<String>,
         mut layout: SavedLayout,
         mut chart_doc: ChartDoc,
         mut protocol_doc: ProtocolDoc,
         tiles: Option<PanelTiles>,
+        opening_surface: OpeningSurface,
         mode: Mode,
     ) -> Self {
         // Both registries' vocabularies, published before any layout file
@@ -1470,10 +1482,6 @@ impl MeridianApp {
         // all.
         crate::app::publish_item_ids();
         crate::protocol::publish_item_ids();
-
-        if let Some(id) = focus {
-            protocol_doc.model.select_id(id);
-        }
 
         let charts = chart_registry();
         let protocol = protocol_registry();
@@ -1922,6 +1930,7 @@ impl MeridianApp {
             // the one pass of each sees them.
             tiles,
             rails_shut_for_tiles: false,
+            opening_surface,
             crumb_link_rect: None,
             pane_header: None,
             keyboard_held: false,
@@ -2131,7 +2140,22 @@ impl MeridianApp {
         };
         if !held {
             self.graph_reached_from = None;
-            self.canvas_holds = opening_canvas(model.held_chart().cloned(), table);
+            self.canvas_holds = self.default_table_canvas(table);
+        }
+    }
+
+    /// What the canvas opens on for `table` when no user choice is held:
+    /// `NodeView::Grid` on a raw single-file drop (keeping the generated
+    /// auto-chart ready for Chart and Split), and the table's dashboard
+    /// otherwise.
+    pub(super) fn default_table_canvas(&self, table: AssetId) -> CanvasHolds {
+        if self.opens_as_raw_single_file() {
+            CanvasHolds::View {
+                node: table,
+                view: NodeView::Grid,
+            }
+        } else {
+            opening_canvas(self.protocol.doc.model.held_chart().cloned(), table)
         }
     }
 
@@ -3220,15 +3244,18 @@ impl MeridianApp {
                 chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
             }));
         }
-        if let Some(switch) = doc
-            .column_list_drawn
-            .as_ref()
-            .and_then(|list| list.example_switch)
-        {
-            controls.push(chrome::NamedControl::labelled(
-                switch,
-                crate::column_list::EXAMPLE_LABEL,
-            ));
+        if let Some(list) = &doc.column_list_drawn {
+            if let Some(switch) = list.example_switch {
+                controls.push(chrome::NamedControl::labelled(
+                    switch,
+                    crate::column_list::EXAMPLE_LABEL,
+                ));
+            }
+            for line in &list.lines {
+                if line.line_rect.is_positive() {
+                    controls.push(chrome::NamedControl::labelled(line.line_rect, &line.column));
+                }
+            }
         }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
@@ -3236,6 +3263,21 @@ impl MeridianApp {
             controls.extend(ShelfChannel::ALL.iter().map(|channel| {
                 chrome::NamedControl::labelled(band.cells[channel.index()], channel.word())
             }));
+        }
+        if let Some(foot) = doc.foot_drawn() {
+            if foot.where_rect.is_positive() {
+                controls.push(chrome::NamedControl::labelled(foot.where_rect, "where"));
+            }
+            if foot.order_rect.is_positive() {
+                controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
+            }
+        }
+        if !self.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
+            for row in self.charts.inspector_sections.encoding() {
+                if row.rect.is_positive() {
+                    controls.push(chrome::NamedControl::labelled(row.rect, row.label));
+                }
+            }
         }
         controls.extend(doc.controls.iter().cloned());
         controls.extend(self.report_view.controls().iter().cloned());
@@ -3463,7 +3505,7 @@ use boot::{boot_tile_body, opening_canvas};
 pub use boot::{
     chart_toolbar_band, chart_window_size, fit_window_to_display, graph_takes_the_canvas,
     names_a_data_file, protocol_window_size, protocol_window_size_for, rows_layout_window_size,
-    window_size_on_display, Boot, CanvasHolds, DisplayFit,
+    window_size_on_display, Boot, CanvasHolds, DisplayFit, OpeningSurface,
 };
 pub(crate) use canvas_panes::canvas_condition_frame;
 pub(crate) use canvas_panes::hero_pane_title;

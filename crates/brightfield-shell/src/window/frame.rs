@@ -2168,9 +2168,9 @@ impl MeridianApp {
                                 } else {
                                     charts.doc.set_column_tile_height(None);
                                     charts.doc.set_min_page_height(0.0);
-                                    // The grid has the whole canvas here, so the band has
-                                    // room for everything the contract gives it.
-                                    charts.doc.grid_density = Some(GridDensity::Full);
+                                    // Use compact distribution headers on the Grid canvas so more
+                                    // rows and columns stay legible alongside the right rail.
+                                    charts.doc.grid_density = Some(GridDensity::Compact);
                                     canvas_scroll = 0.0;
                                     let offer_switches = has_preview
                                         || (!previewed && !charts.doc.tile_columns().is_empty());

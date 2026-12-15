@@ -115,29 +115,28 @@ fn window() -> MeridianApp {
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    MeridianApp::headless(boot, Mode::Light)
+    let app = MeridianApp::headless(boot, Mode::Light);
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+    }
+    app
 }
 
-/// [`window`], with the inspector rail's caret already clicked once.
-///
-/// The fixture is a one-step Protocol, so the inspector opens collapsed to
-/// its stub — clicked open here, on the app's own state, before it is handed
-/// to a `Harness`: the click is driven through the plain `egui::Context`
-/// helpers this file already has (`frame`, `button`, `settle`), and the app
-/// they mutate is the one the caller's harness then wraps, so the reopened
-/// rail is what its first `run()` draws.
+/// [`window`], with the inspector rail guaranteed open.
 fn window_with_inspector_open() -> MeridianApp {
     let mut app = window();
     let ctx = egui::Context::default();
     settle(&mut app, &ctx);
-    let at = app
-        .rail_collapse_rect(arrangement::INSPECTOR_RAIL)
-        .expect("the inspector rail drew its collapse control")
-        .center();
-    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
-    frame(&mut app, &ctx, vec![button(at, true)]);
-    frame(&mut app, &ctx, vec![button(at, false)]);
-    settle(&mut app, &ctx);
+    if app.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
+        let at = app
+            .rail_collapse_rect(arrangement::INSPECTOR_RAIL)
+            .expect("the inspector rail drew its collapse control")
+            .center();
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, &ctx, vec![button(at, true)]);
+        frame(&mut app, &ctx, vec![button(at, false)]);
+        settle(&mut app, &ctx);
+    }
     app
 }
 
@@ -168,7 +167,7 @@ fn frame(app: &mut MeridianApp, ctx: &egui::Context, events: Vec<egui::Event>) {
 /// reads it back on the frame after, so a rect read before this is not the one
 /// the window keeps.
 fn settle(app: &mut MeridianApp, ctx: &egui::Context) {
-    for _ in 0..3 {
+    for _ in 0..4 {
         frame(app, ctx, Vec::new());
     }
 }

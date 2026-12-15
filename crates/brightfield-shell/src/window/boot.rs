@@ -148,8 +148,9 @@ pub(super) fn chrome_budget(surface: Surface) -> (f32, f32) {
     let plan = arrangement::default_arrangement();
     let across = rail_default(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL));
+    // The ribbon starts collapsed by default, so it consumes no height in the
+    // boot window's budget.
     let mut down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
-        + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_default(plan.expect_region(arrangement::LEDGER_RAIL));
     if surface == Surface::Graph {
@@ -165,13 +166,12 @@ pub(super) fn chrome_budget(surface: Surface) -> (f32, f32) {
 pub(super) fn boot_tile_body(count: usize) -> egui::Vec2 {
     let [w, h] = WindowGeometry::default().size;
     // The rails are shut while the tiles hold the canvas
-    // (`MeridianApp::apply_rail_defaults`), so each takes its collapsed
-    // extent rather than the open one `chrome_budget` counts.
+    // (`MeridianApp::apply_rail_defaults`), and the ribbon starts collapsed, so
+    // each rail takes its collapsed extent and the ribbon takes none.
     let plan = arrangement::default_arrangement();
     let across = rail_collapsed(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
     let down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
-        + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
         + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL));
     crate::panel_tiles::body_for_canvas(egui::vec2(w - across, h - down), count)
@@ -440,6 +440,20 @@ pub const fn graph_takes_the_canvas(has_graph: bool, has_chart: bool) -> bool {
     has_graph && !has_chart
 }
 
+/// Whether `generated` carries any user-recorded step beyond the bundled
+/// boundary backdrop steps (`countries`, `country_names`) added automatically
+/// for a coordinate table.
+pub(super) fn has_recorded_work(generated: &crate::generated::GeneratedProtocol) -> bool {
+    generated.steps.iter().any(|step| {
+        let is_bundled_backdrop = step.reads.is_empty()
+            && (step.name.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+                || step
+                    .name
+                    .eq_ignore_ascii_case(crate::boundaries::COUNTRY_NAMES));
+        !is_bundled_backdrop
+    })
+}
+
 /// What the canvas opens on over a Protocol that holds `table`: the table's
 /// dashboard, when the graph has one, else the table's grid.
 ///
@@ -610,6 +624,22 @@ impl CanvasHolds {
     }
 }
 
+/// Which opening surface and resting chrome defaults a [`Boot`] asks for.
+///
+/// Raw single-file drops open onto the compact Data Grid beside a thin
+/// Protocol spine, collapsed console, and open right rail, while authored and
+/// saved Protocols keep their dashboard with calm chrome and a list spine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpeningSurface {
+    /// Standard Protocol, bare chart, or front-door open.
+    #[default]
+    Default,
+    /// Raw single data file opened without an authored or saved chart.
+    RawSingleFile,
+    /// Authored or saved Protocol carrying a dashboard, chart, or panels.
+    AuthoredDashboard,
+}
+
 /// What a window opens with: both documents' contents.
 ///
 /// One value rather than two entry points, because the window holds both
@@ -725,6 +755,8 @@ pub struct Boot {
     /// as a model of their tables or onto the grid. Set with the boot otherwise empty, so the
     /// first frame draws the door and the open replaces it.
     pub open_later: Option<String>,
+    /// Which opening surface and chrome defaults this boot asks for.
+    pub opening: OpeningSurface,
 }
 
 impl Boot {
@@ -748,6 +780,7 @@ impl Boot {
             panels_problem: None,
             open_panel: None,
             open_later: None,
+            opening: OpeningSurface::Default,
         }
     }
 
@@ -771,6 +804,7 @@ impl Boot {
             panels_problem: None,
             open_panel: None,
             open_later: None,
+            opening: OpeningSurface::Default,
         }
     }
 
@@ -782,6 +816,7 @@ impl Boot {
         Self {
             panels: Some(panels),
             flow,
+            opening: OpeningSurface::AuthoredDashboard,
             ..Self::empty()
         }
     }
@@ -819,6 +854,7 @@ impl Boot {
             panels_problem: None,
             open_panel: None,
             open_later: None,
+            opening: OpeningSurface::Default,
         }
     }
 
@@ -1085,8 +1121,12 @@ impl Boot {
     ///
     /// A chart file that will not parse or load.
     fn with_saved_chart(mut opened: crate::data_file::OpenedFile) -> Result<Self, String> {
-        Self::read_saved_chart(&mut opened)?;
-        Ok(Self::of_opened_file(opened))
+        let has_saved_chart = Self::read_saved_chart(&mut opened)?;
+        let mut boot = Self::of_opened_file(opened);
+        if has_saved_chart {
+            boot.opening = OpeningSurface::AuthoredDashboard;
+        }
+        Ok(boot)
     }
 
     /// The document of the own-files Protocol `protocol` of one source, `opened` being its
@@ -1159,13 +1199,14 @@ impl Boot {
     }
 
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
-    /// `panels/`) in place of its generated dashboard, when that file is there. `opened` is left as it was when the file is not there,
-    /// and when it will not parse or load.
+    /// `panels/`) in place of its generated dashboard, when that file is there. Returns `true`
+    /// when a saved chart file was loaded and `false` when none existed. `opened` is left as it
+    /// was when the file is not there, and when it will not parse or load.
     ///
     /// # Errors
     ///
     /// A chart file that will not parse or load.
-    fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<(), String> {
+    fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<bool, String> {
         Self::read_saved_chart_tried(opened).map_err(|(_, refusal)| refusal)
     }
 
@@ -1173,7 +1214,7 @@ impl Boot {
     /// is the older `panels/` file when no `dashboards/` file is there.
     pub(super) fn read_saved_chart_tried(
         opened: &mut crate::data_file::OpenedFile,
-    ) -> Result<(), (std::path::PathBuf, String)> {
+    ) -> Result<bool, (std::path::PathBuf, String)> {
         // Where Save writes, then where a Protocol saved before it did kept the chart.
         let chart = [
             opened.protocol.chart_file(),
@@ -1195,8 +1236,9 @@ impl Boot {
             opened.live = live;
             opened.composed = composed;
             opened.spec_file = Some(chart);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// What an opened data file becomes, for **both** routes that open one.
@@ -1249,6 +1291,12 @@ impl Boot {
             fields: vec![tile.field().clone()],
             block: tile.block().to_string(),
         });
+        let has_recorded_steps = inputs.generated.as_ref().is_some_and(has_recorded_work);
+        let opening = if protocol.model_grid.is_none() && !has_recorded_steps {
+            OpeningSurface::RawSingleFile
+        } else {
+            OpeningSurface::Default
+        };
         Self {
             live: Some(live),
             spec_path: spec_file,
@@ -1259,6 +1307,7 @@ impl Boot {
                 .hero_index()
                 .map(|_| dashboard.column_tiles().len()),
             protocol: inputs,
+            opening,
             ..Self::charts(composed)
         }
     }
@@ -1738,6 +1787,7 @@ impl Boot {
                 panels_problem: None,
                 open_panel: None,
                 open_later: None,
+                opening: OpeningSurface::AuthoredDashboard,
             };
         }
         Self::protocol(inputs, flow, None)
@@ -1984,6 +2034,10 @@ impl MeridianApp {
             self.overlay = None;
         }
         self.tiles = panel_tiles_of(boot.panels, boot.panels_problem);
+        self.opening_surface = boot.opening;
+        if self.opening_surface == OpeningSurface::AuthoredDashboard {
+            self.canvas_holds = CanvasHolds::Chart;
+        }
         // The model pane belongs to the own-files Protocol it was opened for, and a different
         // document is arriving. `open_model_pane` and `open_model_in_grid` put it back after.
         self.model = None;
