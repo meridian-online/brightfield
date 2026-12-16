@@ -118,6 +118,7 @@ It is built from an allow-list, not from the whole folder minus exclusions, so n
 It never holds:
 
 - a dotenv file the manifest names, since those hold credentials. The dialog lists each as "stays here: credentials", and the manifest keeps naming it for the receiver to supply their own;
+- secret values stored in local Keychain. Declared secret environment-variable names travel in `arcform.yaml`, and the dialog lists each declared secret from `arc::spec::required_secrets` as "stays here: stored in your Keychain (names only travel in arcform.yaml)";
 - the working database, since the results travel as `.results/` and a run rebuilds it;
 - the `.profile` folder, `exports/`, hidden files, or any other file nobody reads;
 - a link entry: every entry is a regular file, and a symlink under an allow-listed path that points outside the folder is refused.

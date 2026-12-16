@@ -20,9 +20,9 @@ use crate::typed_sql::{TypedAnswer, TypedReads};
 
 use super::closing::Leaving;
 use super::{
-    archive_file_name, chart_choice, chart_rename_sheet, display_name, downloaded_assets_state,
-    protocols_dir_override, ArchiveToSave, CanvasHolds, ExportReportConfirmSheet, GrantAsk,
-    GrantThen, MeridianApp, ModelDoc,
+    archive_file_name, chart_choice, chart_rename_sheet, credentials_state, display_name,
+    downloaded_assets_state, protocols_dir_override, ArchiveToSave, CanvasHolds,
+    ExportReportConfirmSheet, GrantAsk, GrantThen, MeridianApp, ModelDoc,
 };
 
 /// Which grammar overlay is open over the workspace, holding the live
@@ -100,6 +100,9 @@ pub(super) enum Overlay {
     /// The Downloaded assets sheet: Operator packs, Cached datasets, and Runtime
     /// artefacts ([`crate::downloaded_assets`]).
     DownloadedAssets(Box<crate::downloaded_assets::DownloadedAssetsSheet>),
+    /// The Credentials sheet: **This Protocol** explicit bindings and machine-wide saved
+    /// Keychain credentials ([`crate::credentials_sheet`]).
+    Credentials(Box<crate::credentials_sheet::CredentialsSheet>),
     /// Confirmation modal before exporting a bound report PDF when narrative premise checks
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
@@ -610,6 +613,7 @@ impl MeridianApp {
         let mut asset_answer = None;
         let mut downloaded_assets_action = None;
         let mut downloaded_assets_inspect = None;
+        let mut credentials_action = None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
@@ -939,6 +943,7 @@ impl MeridianApp {
                     default_app: default_app.as_ref(),
                     trusted: &trusted_folders,
                     telemetry: telemetry_pref,
+                    credentials_count: self.credentials_vault.entries().len(),
                 };
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
                     crate::preferences::body(ui, &inputs)
@@ -972,6 +977,15 @@ impl MeridianApp {
                 );
                 downloaded_assets_action = out.action;
                 downloaded_assets_inspect = out.inspect_opened;
+                close = dismissed;
+            }
+            Overlay::Credentials(sheet) => {
+                let (act, dismissed) = credentials_state::draw_credentials_overlay(
+                    ctx,
+                    sheet,
+                    &self.credentials_vault,
+                );
+                credentials_action = act;
                 close = dismissed;
             }
             Overlay::DefaultApp => {
@@ -1158,6 +1172,9 @@ impl MeridianApp {
         if let Some(action) = downloaded_assets_action {
             self.perform_downloaded_assets_action(ctx, action);
         }
+        if let Some(action) = credentials_action {
+            self.perform_credentials_action(ctx, action);
+        }
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
         }
@@ -1223,6 +1240,7 @@ impl MeridianApp {
             Overlay::ShareMenu(_) => "share-menu",
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
+            Overlay::Credentials(_) => "credentials",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
     }

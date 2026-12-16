@@ -1352,6 +1352,14 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened no Downloaded assets sheet"
                 );
             }
+            "open-credentials" => {
+                let mut at = Window::crosswalk();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("credentials"),
+                    "{verb} opened no Credentials sheet"
+                );
+            }
             "share-protocol" => {
                 let mut at = Window::own_protocol();
                 at.graph_to_canvas();

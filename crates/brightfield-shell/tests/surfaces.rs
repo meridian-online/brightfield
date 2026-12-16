@@ -1563,6 +1563,14 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          rung, so its scrim and width are the layer's; what it has is no baseline of its own",
     ),
     (
+        "bf-overlay-credentials",
+        "the Credentials sheet, opened by `open-credentials` (unbound), Preferences \
+         Manage…, the app menu, or the missing-secret banner and secret pickers. It has \
+         no dedicated keystroke for an OverlayCase to press. Its behaviour is \
+         credentials_sheet.rs's. It is shown through ModalLayer on the default rung, so \
+         its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
+    (
         "bf-overlay-rename-chart",
         "the Rename chart name field, opened by ⇧F2. It opens only over a draft \
          or a saved chart or dashboard file of a Protocol folder, other than the \

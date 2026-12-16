@@ -773,7 +773,14 @@ fn all_entry_points_open_downloaded_assets_sheet() {
         "Preferences shows Downloaded assets summary and Manage… button; drew: {:?}",
         win.frame_text
     );
-    let manage_rect = win.rect_of("Manage\u{2026}");
+    let assets_heading = win.rect_of("Downloaded assets");
+    let manage_rect = win
+        .frame_rects
+        .iter()
+        .filter(|(rect, text)| text == "Manage\u{2026}" && rect.top() >= assets_heading.top() - 2.0)
+        .min_by(|(a, _), (b, _)| a.top().total_cmp(&b.top()))
+        .map(|(rect, _)| *rect)
+        .expect("Manage… button below Downloaded assets");
     win.click(manage_rect.center());
     assert_eq!(
         win.app.open_overlay(),

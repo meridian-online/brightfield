@@ -74,6 +74,7 @@ mod column_header_band;
 mod column_record_prune;
 mod committed_brush_move;
 mod console;
+mod credentials_sheet;
 mod crosswalk_chart;
 mod dashboard_names_charts;
 mod data_file;

@@ -1,0 +1,424 @@
+//! Window-side state, Keychain vault integration, and action handlers for the Credentials sheet
+//! ([`crate::credentials_sheet`]).
+//!
+//! Opening or refreshing the sheet reads only non-secret metadata (`credentials.json`, process
+//! environment variable presence, and declared `.env` key names) and never calls
+//! [`crate::secrets::SecretStore::get`] until the user explicitly clicks Reveal on a field while
+//! editing (`credentials_sheet_manages_single_and_grouped_entries_and_explicit_bindings`).
+//! Mutating credentials or Protocol bindings never modifies any open Protocol's `arcform.yaml`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use meridian_egui::{ModalChrome, ModalLayer};
+
+use crate::credentials_sheet::{
+    CredentialsAction, CredentialsSheet, DeleteConfirmation, ProtocolSecretRow,
+    ProtocolSecretStatus, ProtocolSecretsContext,
+};
+use crate::secrets::{
+    default_index_path, default_secret_store, dotenv_defined_keys, CredentialUpdate,
+    CredentialsVault, MemorySecretStore,
+};
+
+use super::{display_name, MeridianApp, Overlay};
+
+/// Load Brightfield's production credentials vault (`credentials.json` + macOS Keychain).
+///
+/// Fails closed on a corrupt or unreadable `credentials.json`: returns an in-memory vault (with
+/// no disk path so it cannot overwrite the unreadable file) alongside the error message for the
+/// Credentials sheet to surface.
+#[must_use]
+pub fn load_production_credentials_vault() -> (CredentialsVault, Option<String>) {
+    let store = default_secret_store();
+    let Some(path) = default_index_path() else {
+        return (
+            CredentialsVault::in_memory(store),
+            Some("Could not locate Brightfield's config directory for credentials.json.".into()),
+        );
+    };
+    match CredentialsVault::load(path, Arc::clone(&store)) {
+        Ok(vault) => (vault, None),
+        Err(err) => (CredentialsVault::in_memory(store), Some(err.to_string())),
+    }
+}
+
+/// Build an isolated in-memory vault for headless windows and test harnesses so tests never touch
+/// the developer's macOS Keychain or config directory.
+pub(super) fn default_headless_vault() -> CredentialsVault {
+    CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()))
+}
+
+/// Draw the Credentials modal out-of-line so `MeridianApp::overlay_ui`'s stack frame stays
+/// compact in debug builds.
+#[inline(never)]
+pub(super) fn draw_credentials_overlay(
+    ctx: &egui::Context,
+    sheet: &mut CredentialsSheet,
+    vault: &CredentialsVault,
+) -> (Option<CredentialsAction>, bool) {
+    let chrome = ModalChrome::new()
+        .title(crate::credentials_sheet::TITLE)
+        .esc_hint("close");
+    let shown = ModalLayer::show(ctx, "bf-overlay-credentials", &chrome, |ui| {
+        crate::credentials_sheet::body(ui, sheet, vault)
+    });
+    (shown.inner, shown.dismissed)
+}
+
+/// Inspect the Protocol at `dir` and build its **This Protocol** rows without reading any secret
+/// values from Keychain or storing `.env` values in UI state.
+fn build_protocol_context(dir: &Path, vault: &CredentialsVault) -> ProtocolSecretsContext {
+    let manifest = match arc::spec::Manifest::load(dir) {
+        Ok(m) => m,
+        Err(err) => {
+            return ProtocolSecretsContext {
+                protocol_dir: dir.to_path_buf(),
+                protocol_name: display_name(dir),
+                rows: Vec::new(),
+                manifest_error: Some(err.to_string()),
+            };
+        }
+    };
+    let declared = match arc::spec::required_secrets(&manifest) {
+        Ok(list) => list,
+        Err(err) => {
+            return ProtocolSecretsContext {
+                protocol_dir: dir.to_path_buf(),
+                protocol_name: manifest.name,
+                rows: Vec::new(),
+                manifest_error: Some(err.to_string()),
+            };
+        }
+    };
+    let bindings = vault.bindings_for_protocol(dir);
+    let dotenv_keys = dotenv_defined_keys(dir, &manifest.dotenv);
+
+    let rows = declared
+        .into_iter()
+        .map(|secret| {
+            let env_present = std::env::var_os(&secret.env_var)
+                .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+            let bound = bindings
+                .and_then(|map| map.get(&secret.env_var))
+                .and_then(|binding| {
+                    let entry = vault.entry(&binding.entry_id)?;
+                    // Confirm the referenced slot still exists on the entry.
+                    entry.item_id_for_slot(binding.slot.as_deref())?;
+                    Some((entry, binding.slot.clone()))
+                });
+
+            let status = if let Some((entry, slot)) = bound {
+                ProtocolSecretStatus::Keychain {
+                    entry_id: entry.id.clone(),
+                    label: entry.label.clone(),
+                    slot,
+                    env_overrides: env_present,
+                }
+            } else if env_present {
+                ProtocolSecretStatus::Environment
+            } else if dotenv_keys.contains(&secret.env_var) {
+                ProtocolSecretStatus::Dotenv
+            } else {
+                ProtocolSecretStatus::Missing
+            };
+
+            ProtocolSecretRow {
+                env_var: secret.env_var,
+                required: secret.required,
+                consumers: secret.consumers,
+                status,
+            }
+        })
+        .collect();
+
+    ProtocolSecretsContext {
+        protocol_dir: dir.to_path_buf(),
+        protocol_name: manifest.name,
+        rows,
+        manifest_error: None,
+    }
+}
+
+impl MeridianApp {
+    /// Inject a custom [`CredentialsVault`] (production Keychain vault in `main.rs`, or a
+    /// [`MemorySecretStore`]-backed vault in tests).
+    #[must_use]
+    pub fn with_credentials_vault(mut self, vault: CredentialsVault) -> Self {
+        self.credentials_vault = vault;
+        self.credentials_load_error = None;
+        self
+    }
+
+    /// Record a startup load error for `credentials.json` so the Credentials sheet surfaces it
+    /// rather than hiding a failed load as an empty vault.
+    #[must_use]
+    pub fn with_credentials_load_error(mut self, error: Option<String>) -> Self {
+        self.credentials_load_error = error;
+        self
+    }
+
+    /// Borrow this window's [`CredentialsVault`].
+    #[must_use]
+    pub fn credentials_vault(&self) -> &CredentialsVault {
+        &self.credentials_vault
+    }
+
+    /// Open the Credentials sheet modal, populating **This Protocol** from the currently held
+    /// Protocol (if any) without reading Keychain values.
+    pub fn open_credentials(&mut self, ctx: &egui::Context) {
+        let protocol = self
+            .held_protocol_dir()
+            .map(|dir| build_protocol_context(&dir, &self.credentials_vault));
+        let mut sheet = CredentialsSheet::opening(protocol);
+        if let Some(err) = &self.credentials_load_error {
+            sheet.error = Some(err.clone());
+        }
+        self.overlay = Some(Overlay::Credentials(Box::new(sheet)));
+        ctx.request_repaint();
+    }
+
+    /// Open the Credentials sheet with the **Add secret** form active and pre-seeded with
+    /// `suggested_env` (for operator form pickers and missing-secret banners).
+    pub fn open_credentials_adding_single(
+        &mut self,
+        ctx: &egui::Context,
+        suggested_env: Option<String>,
+    ) {
+        self.open_credentials(ctx);
+        let bind_to = suggested_env
+            .as_ref()
+            .and_then(|env| self.held_protocol_dir().map(|dir| (dir, env.clone())));
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.begin_add_single(suggested_env, bind_to);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Borrow the open Credentials sheet, when it is active.
+    #[must_use]
+    pub fn credentials_sheet(&self) -> Option<&CredentialsSheet> {
+        match &self.overlay {
+            Some(Overlay::Credentials(sheet)) => Some(sheet),
+            _ => None,
+        }
+    }
+
+    /// Mutably borrow the open Credentials sheet, when it is active.
+    pub fn credentials_sheet_mut(&mut self) -> Option<&mut CredentialsSheet> {
+        match &mut self.overlay {
+            Some(Overlay::Credentials(sheet)) => Some(sheet),
+            _ => None,
+        }
+    }
+
+    /// Refresh the **This Protocol** snapshot on an open Credentials sheet after a mutation or
+    /// document swap.
+    pub(super) fn refresh_credentials_protocol_context(&mut self) {
+        if !matches!(self.overlay, Some(Overlay::Credentials(_))) {
+            return;
+        }
+        let protocol = self
+            .held_protocol_dir()
+            .map(|dir| build_protocol_context(&dir, &self.credentials_vault));
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.protocol = protocol;
+        }
+    }
+
+    /// Execute one [`CredentialsAction`] raised by the Credentials sheet against
+    /// [`Self::credentials_vault`], leaving open `arcform.yaml` files untouched.
+    pub fn perform_credentials_action(&mut self, ctx: &egui::Context, action: CredentialsAction) {
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.error = None;
+        }
+        match action {
+            CredentialsAction::AddSingle {
+                label,
+                suggested_env,
+                value,
+                bind_to,
+            } => match self
+                .credentials_vault
+                .add_single(label, suggested_env, value.as_str())
+            {
+                Ok(entry) => {
+                    if let Some((dir, env_var)) = bind_to {
+                        if let Err(err) = self
+                            .credentials_vault
+                            .bind_protocol_var(&dir, env_var, &entry.id, None)
+                        {
+                            self.set_credentials_error(err.to_string());
+                        }
+                    }
+                    if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                        sheet.clear_editor();
+                    }
+                    self.refresh_credentials_protocol_context();
+                }
+                Err(err) => self.set_credentials_error(err.to_string()),
+            },
+            CredentialsAction::AddGroup {
+                label,
+                template,
+                slot_values,
+            } => {
+                use zeroize::Zeroize as _;
+                let mut raw_map: BTreeMap<String, String> = slot_values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+                    .collect();
+                let res = self.credentials_vault.add_group(label, template, &raw_map);
+                for val in raw_map.values_mut() {
+                    val.zeroize();
+                }
+                match res {
+                    Ok(_) => {
+                        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                            sheet.clear_editor();
+                        }
+                        self.refresh_credentials_protocol_context();
+                    }
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::Update { entry_id, update } => {
+                match self.credentials_vault.update(&entry_id, update) {
+                    Ok(_) => {
+                        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                            sheet.clear_editor();
+                        }
+                        self.refresh_credentials_protocol_context();
+                    }
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::Rename { entry_id, label } => {
+                let update = CredentialUpdate {
+                    label: Some(label),
+                    ..CredentialUpdate::default()
+                };
+                match self.credentials_vault.update(&entry_id, update) {
+                    Ok(_) => {
+                        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                            sheet.clear_editor();
+                        }
+                        self.refresh_credentials_protocol_context();
+                    }
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::RequestDelete { entry_id } => {
+                let bound = self.credentials_vault.protocols_binding_entry(&entry_id);
+                if bound.is_empty() {
+                    if let Err(err) = self.credentials_vault.delete(&entry_id) {
+                        self.set_credentials_error(err.to_string());
+                    } else {
+                        self.clear_deleted_entry_ui_state(&entry_id);
+                        self.refresh_credentials_protocol_context();
+                    }
+                } else {
+                    let label = self
+                        .credentials_vault
+                        .entry(&entry_id)
+                        .map_or_else(|| entry_id.clone(), |e| e.label.clone());
+                    if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                        sheet.clear_editor();
+                        sheet.confirm_delete = Some(DeleteConfirmation {
+                            entry_id,
+                            label,
+                            bound_protocols: bound,
+                        });
+                    }
+                }
+            }
+            CredentialsAction::ConfirmDelete { entry_id } => {
+                match self.credentials_vault.delete(&entry_id) {
+                    Ok(_) => {
+                        self.clear_deleted_entry_ui_state(&entry_id);
+                        self.refresh_credentials_protocol_context();
+                    }
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::RevealSecret { entry_id, slot } => {
+                match self
+                    .credentials_vault
+                    .read_secret_value(&entry_id, slot.as_deref())
+                {
+                    Ok(Some(value)) => {
+                        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                            sheet.apply_revealed_value(&entry_id, slot.as_deref(), value);
+                        }
+                    }
+                    Ok(None) => {
+                        self.set_credentials_error(
+                            "No stored value was found in Keychain for this credential.".into(),
+                        );
+                    }
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::BindProtocolVar {
+                protocol_dir,
+                env_var,
+                entry_id,
+                slot,
+            } => {
+                match self.credentials_vault.bind_protocol_var(
+                    &protocol_dir,
+                    env_var,
+                    entry_id,
+                    slot,
+                ) {
+                    Ok(()) => self.refresh_credentials_protocol_context(),
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+            CredentialsAction::UnbindProtocolVar {
+                protocol_dir,
+                env_var,
+            } => {
+                match self
+                    .credentials_vault
+                    .unbind_protocol_var(&protocol_dir, &env_var)
+                {
+                    Ok(_) => self.refresh_credentials_protocol_context(),
+                    Err(err) => self.set_credentials_error(err.to_string()),
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn set_credentials_error(&mut self, msg: String) {
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.error = Some(msg);
+        }
+    }
+
+    fn clear_deleted_entry_ui_state(&mut self, entry_id: &str) {
+        if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            sheet.expanded_groups.remove(entry_id);
+            if sheet
+                .confirm_delete
+                .as_ref()
+                .is_some_and(|c| c.entry_id == entry_id)
+            {
+                sheet.confirm_delete = None;
+            }
+            let editing_deleted = match &sheet.editor {
+                Some(
+                    crate::credentials_sheet::CredentialEditor::EditSingle { entry_id: id, .. }
+                    | crate::credentials_sheet::CredentialEditor::EditGroup { entry_id: id, .. }
+                    | crate::credentials_sheet::CredentialEditor::Rename { entry_id: id, .. },
+                ) => id == entry_id,
+                _ => false,
+            };
+            if editing_deleted {
+                sheet.clear_editor();
+            }
+        }
+    }
+}

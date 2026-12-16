@@ -250,6 +250,10 @@ impl MeridianApp {
         if self.open_queue.take_downloaded_assets() {
             self.open_downloaded_assets(&ctx);
         }
+        // The app menu's Credentials…, below Downloaded Assets….
+        if self.open_queue.take_credentials() {
+            self.open_credentials(&ctx);
+        }
         self.raise_default_app_question();
         self.poll_default_app();
         // Before anything is laid out: a fetch that finished since the last

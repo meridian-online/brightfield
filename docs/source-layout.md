@@ -59,6 +59,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
 | `column_profiles.rs` | Column profiles: a table's columns as the inspector and the grid's header band read them, and the worker read behind each. |
 | `columns_pane.rs` | The grid's column views: the list and charts layouts, the list beside the rows on a wide pane, and the same views over a step's preview. |
+| `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |

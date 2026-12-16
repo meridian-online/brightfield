@@ -81,6 +81,8 @@
 //!   records it leaves beside the spec, read back newest first.
 //! - [`secrets`] — the local credential vault, macOS Keychain [`secrets::SecretStore`]
 //!   backend, non-secret `credentials.json` index, and explicit per-Protocol bindings.
+//! - [`credentials_sheet`] — the Credentials sheet UI for **This Protocol** bindings and
+//!   machine-wide saved credentials.
 //! - [`open_queue`] — the window's ways in as one queue of requests, and where each path goes:
 //!   a Protocol opened where it is, or a new one made of the data.
 //! - [`beyond_edition`] — the first step of a Protocol this edition cannot run, and why: what
@@ -142,6 +144,7 @@ pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
 pub mod column_rows;
+pub mod credentials_sheet;
 pub mod dashboard;
 pub mod dashboard_file;
 pub mod data_file;

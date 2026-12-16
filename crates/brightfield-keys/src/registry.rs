@@ -840,6 +840,21 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Manage downloaded assets: operator packs, cached datasets and runtime artefacts",
             scores: None,
         },
+        // Credentials: manage saved Keychain secrets and explicit per-Protocol bindings. Unbound;
+        // reached from the command palettes, Preferences and the app menu.
+        VerbEntry {
+            longname: "open-credentials",
+            label: "Credentials",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Manage saved secrets and per-Protocol credential bindings",
+            scores: None,
+        },
         // Quit, asking the close question first over a draft. Global, as Cmd+Q is in every Mac
         // app. On the Mac the app menu's Quit item takes the chord before the window does and
         // reaches the window's same handler; the binding is the route where no menu takes it.
@@ -2968,6 +2983,7 @@ mod tests {
             "new-protocol",
             "open-preferences",
             "open-downloaded-assets",
+            "open-credentials",
             "quit",
             "toggle-presentation",
             "save-spec",
