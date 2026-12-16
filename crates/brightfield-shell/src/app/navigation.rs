@@ -204,13 +204,12 @@ impl ChartDoc {
             // it — `no marks rendered successfully`, which names the mechanism
             // and leaves the reader to guess the cause. This replaces it,
             // because this is the frame that knows the gesture was a pan.
-            self.interaction_fault = Some(ChartFault {
-                title: FRAME_OFF_THE_DATA.to_string(),
-                detail: "Nothing to draw in this range. The rows on screen are the \
-                         ones from before the gesture; the axes are where the gesture \
-                         left them. Reset the frame to bring the two back together."
-                    .to_string(),
-            });
+            self.interaction_fault = Some(ChartFault::new(
+                FRAME_OFF_THE_DATA,
+                "Nothing to draw in this range. The rows on screen are the \
+                 ones from before the gesture; the axes are where the gesture \
+                 left them. Reset the frame to bring the two back together.",
+            ));
         }
         applied
     }

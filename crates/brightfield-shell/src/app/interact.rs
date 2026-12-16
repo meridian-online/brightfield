@@ -330,11 +330,7 @@ impl ChartDoc {
                 true
             }
             Err(e) => {
-                eprintln!("warning: interaction re-composite failed: {e}");
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e.to_string()));
                 false
             }
         }
@@ -367,15 +363,33 @@ impl ChartDoc {
         if self.composed.mark_faults.is_empty() {
             return None;
         }
+        // Each fault was written to the log as the composition made it; the
+        // banner says the first, and how many more marks did not run.
+        let faults = &self.composed.mark_faults;
+        let first = &faults[0];
+        let mut said = if first.own {
+            first.to_string()
+        } else {
+            format!(
+                "mark {} did not run: {}",
+                first.mark,
+                super::banner_error(&first.message)
+            )
+        };
+        match faults.len() - 1 {
+            0 => {}
+            1 => said.push_str(" (1 more mark did not run)"),
+            more => said.push_str(&format!(" ({more} more marks did not run)")),
+        }
         Some(ChartFault {
             title: ENGINE_REFUSED.to_string(),
-            detail: self
-                .composed
-                .mark_faults
+            detail: faults
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n"),
+            said,
+            log: None,
         })
     }
 

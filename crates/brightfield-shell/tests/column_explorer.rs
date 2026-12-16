@@ -1467,9 +1467,17 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
     assert!(body.contains("no_such_column"), "{body}");
     assert!(!body.contains('\n'), "the body is more than a line: {body}");
     assert!(
-        body.chars().count() <= 240,
+        body.chars().count() <= 260,
         "{} characters",
         body.chars().count()
+    );
+    // Every mark over the where failed: the banner says the first, and how
+    // many more did not run.
+    let failed = win.app.chart_doc().composed.mark_faults.len();
+    assert!(failed >= 2, "fixture check: {failed} marks failed");
+    assert!(
+        body.ends_with(&format!("({} more marks did not run)", failed - 1)),
+        "{body}"
     );
     let rail = win.app.region_rect(INSPECTOR_RAIL).expect("the rail drew");
     let bottom = win
@@ -1821,32 +1829,54 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
     use brightfield_workbench::persist::GridScale;
     let path = rebin_file("waiting", 100);
     let mut win = rebin_window(&path);
+    // What asks for frames in a window with no card open: the file
+    // watcher's poll, which a loaded machine can see fall due.
+    let causes = |win: &Window| -> Vec<String> {
+        if win.repaint_asked {
+            win.ctx
+                .repaint_causes()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    let mut idle: Vec<String> = Vec::new();
+    for _ in 0..60 {
+        win.run(vec![Vec::new()]);
+        idle.extend(causes(&win));
+    }
     win.app.explorer_rebins().hold(true);
     toggle_card(&mut win, "skewed");
     toggle_card(&mut win, "pos");
     pick_scale(&mut win, "pos", GridScale::Log);
-    // The window settles once what moved has stopped moving.
+    // The window settles once what moved has stopped moving: no frame asks
+    // for another but for what an idle window asks.
     let mut frames = 0;
     loop {
         win.run(vec![Vec::new()]);
-        if !win.repaint_asked {
+        if causes(&win).iter().all(|cause| idle.contains(cause)) {
             break;
         }
         frames += 1;
         assert!(
             frames < 600,
             "the window never stopped asking for frames: {:?}",
-            win.ctx.repaint_causes()
+            causes(&win)
         );
     }
     assert!(win.app.explorer_rebins().is_reading());
     assert_eq!(win.app.explorer_rebins().started(), 1);
     for frame in 0..10 {
         win.run(vec![Vec::new()]);
+        let asked: Vec<String> = causes(&win)
+            .into_iter()
+            .filter(|cause| !idle.contains(cause))
+            .collect();
         assert!(
-            !win.repaint_asked,
-            "frame {frame} asked for another: {:?}",
-            win.ctx.repaint_causes()
+            asked.is_empty(),
+            "frame {frame} asked for another: {asked:?}"
         );
         for column in ["skewed", "pos"] {
             assert_eq!(

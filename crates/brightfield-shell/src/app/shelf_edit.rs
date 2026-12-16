@@ -559,10 +559,7 @@ impl ChartDoc {
         if !self.live.as_ref().is_some_and(LiveDashboard::names_charts) {
             return false;
         }
-        self.interaction_fault = Some(ChartFault {
-            title: NAMED_CHARTS_REFUSAL.to_string(),
-            detail: String::new(),
-        });
+        self.interaction_fault = Some(ChartFault::new(NAMED_CHARTS_REFUSAL, String::new()));
         true
     }
 
@@ -599,10 +596,7 @@ impl ChartDoc {
         let clean_before = spec.clone();
         let edit = edit(path);
         if let Err(reason) = edit::apply(&mut spec, &edit) {
-            self.interaction_fault = Some(ChartFault {
-                title: refused.to_string(),
-                detail: reason.reason().to_string(),
-            });
+            self.interaction_fault = Some(ChartFault::new(refused, reason.reason().to_string()));
             return false;
         }
         // A pick of the state already showing writes the value the spec holds,
@@ -626,10 +620,7 @@ impl ChartDoc {
                 true
             }
             Err(e) => {
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 false
             }
         }
@@ -763,10 +754,7 @@ impl ChartDoc {
             Ok(edits) => edits,
             Err(refusal) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
         };
@@ -810,10 +798,7 @@ impl ChartDoc {
             Ok(edits) => edits,
             Err(refusal) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
         };
@@ -929,10 +914,7 @@ impl ChartDoc {
             }
             Err(e) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 false
             }
         }
@@ -1261,10 +1243,7 @@ impl ChartDoc {
             Ok(Some(written)) => written,
             Ok(None) => return false,
             Err(refusal) => {
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 return false;
             }
         };
@@ -1317,10 +1296,7 @@ impl ChartDoc {
                 true
             }
             Err(e) => {
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 false
             }
         }
@@ -1355,10 +1331,7 @@ impl ChartDoc {
             Ok(None) => self.drop_shelf_preview(),
             Err(refusal) => {
                 self.drop_shelf_preview();
-                self.interaction_fault = Some(ChartFault {
-                    title: SHELF_REFUSED.to_string(),
-                    detail: refusal.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::new(SHELF_REFUSED, refusal.to_string()));
                 false
             }
         }
@@ -1808,10 +1781,7 @@ impl ChartDoc {
             }
             Err(e) => {
                 self.shelf_undo.push(before, edit);
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e,
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 None
             }
         }

@@ -293,10 +293,11 @@ pub(super) fn compose_from_results(
                 // mark the engine refused and why. See [`Composed::mark_faults`].
                 eprintln!("warning: skipping mark {i}: {e}");
                 let keys = session.map(Session::geometry_keys);
+                let own = unkeyed_outline_fault(marks[i], keys, &e.to_string());
                 mark_faults.push(MarkFault {
                     mark: i,
-                    message: unkeyed_outline_fault(marks[i], keys, &e.to_string())
-                        .unwrap_or_else(|| e.to_string()),
+                    own: own.is_some(),
+                    message: own.unwrap_or_else(|| e.to_string()),
                 });
                 None
             }

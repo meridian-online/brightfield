@@ -390,6 +390,9 @@ pub struct MarkFault {
     /// does not expose, DuckDB's binder names the column and lists the ones
     /// that exist, which is the whole of what an author needs.
     pub message: String,
+    /// Whether `message` is Brightfield's own sentence in place of the
+    /// engine's, which a banner says whole.
+    pub own: bool,
 }
 
 impl std::fmt::Display for MarkFault {

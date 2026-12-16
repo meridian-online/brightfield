@@ -709,11 +709,10 @@ impl ChartDoc {
     }
 
     /// Leave the chart as it is drawn and say why a version was not drawn.
+    /// `why` can carry the engine's or the parser's words after
+    /// Brightfield's, so the banner says its first line and the log the rest.
     fn refuse_version(&mut self, why: String) {
-        self.interaction_fault = Some(ChartFault {
-            title: VERSION_REFUSED.to_string(),
-            detail: why,
-        });
+        self.interaction_fault = Some(ChartFault::engine(VERSION_REFUSED, why));
     }
 
     /// **Draw the chart as it was before the Versions panel's cursor moved**:

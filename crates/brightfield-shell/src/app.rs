@@ -117,9 +117,69 @@ const ENGINE_REFUSED: &str = "The chart is missing data the engine refused to qu
 pub struct ChartFault {
     /// What happened, in the reader's terms — the banner's title.
     pub title: String,
-    /// The supporting line: the engine's own words where they help, the
-    /// gesture's where they help more.
+    /// The supporting text, whole: the engine's own words where they help,
+    /// the gesture's where they help more.
     pub detail: String,
+    /// What the banner says under the title: `detail` where it is
+    /// Brightfield's own words, kept whole, and the first line of the
+    /// engine's words ([`banner_error`]) where it is theirs.
+    pub said: String,
+    /// The engine's whole text, written to the log once, when its banner is
+    /// raised. `None` where `detail` is Brightfield's own words, or was
+    /// written to the log where it was made.
+    pub log: Option<String>,
+}
+
+impl ChartFault {
+    /// A fault in Brightfield's own words: the banner says `detail` whole.
+    #[must_use]
+    pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Self {
+            title: title.into(),
+            said: detail.clone(),
+            detail,
+            log: None,
+        }
+    }
+
+    /// A fault in the engine's words: the banner says the first line of
+    /// `error`, and the log takes it whole as the banner is raised.
+    #[must_use]
+    pub fn engine(title: impl Into<String>, error: impl Into<String>) -> Self {
+        let detail = error.into();
+        Self {
+            title: title.into(),
+            said: banner_error(&detail),
+            log: Some(detail.clone()),
+            detail,
+        }
+    }
+}
+
+/// The most characters of an engine's error a banner's body says.
+pub const BANNER_ERROR_CHARS: usize = 200;
+
+/// **An engine's error as a banner's body says it**: its first line, cut to
+/// [`BANNER_ERROR_CHARS`] characters. A DuckDB error runs on past its first
+/// line (the bindings it would take, the statement with its place marked),
+/// and a banner drawn from all of it ran from the top of the window to below
+/// its foot, over the rail, taking the clicks meant for the rail's rows. The
+/// whole text stays where the window keeps it: the log, and for a node's rows
+/// also that node's pane. Brightfield's own sentences are not passed through
+/// this: they are said whole.
+#[must_use]
+pub fn banner_error(error: &str) -> String {
+    let line = error
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() <= BANNER_ERROR_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(BANNER_ERROR_CHARS - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
 }
 
 /// How a document's picture was chosen, when **one chart kind** chose the whole
@@ -1345,11 +1405,7 @@ impl ChartDoc {
                 true
             }
             Err(e) => {
-                eprintln!("warning: reflow re-composite failed: {e}");
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e.to_string()));
                 false
             }
         }
@@ -2037,6 +2093,35 @@ mod tests {
     use brightfield_spec::layout::{PlotAxis, ScaleType};
     use brightfield_sql::ir::ScalarValue;
     use brightfield_workbench::channel::ShelfChannel;
+
+    #[test]
+    fn a_banner_says_an_errors_first_line_cut_short() {
+        let error = "\nBinder Error: Referenced column \"x\" not found\n\
+                     Candidate bindings: \"y\"\n\nLINE 1: SELECT ...";
+        assert_eq!(
+            banner_error(error),
+            "Binder Error: Referenced column \"x\" not found"
+        );
+        let long = "e".repeat(BANNER_ERROR_CHARS * 3);
+        let said = banner_error(&long);
+        assert_eq!(said.chars().count(), BANNER_ERROR_CHARS);
+        assert!(said.ends_with('\u{2026}'), "{said}");
+        assert_eq!(banner_error("short"), "short");
+    }
+
+    #[test]
+    fn a_fault_in_brightfields_words_is_said_whole_and_the_engines_cut() {
+        let own = "x\n".repeat(150);
+        let fault = ChartFault::new("t", own.clone());
+        assert_eq!(
+            (fault.said.as_str(), fault.log.as_ref()),
+            (own.as_str(), None)
+        );
+        let engine = ChartFault::engine("t", "first\nsecond");
+        assert_eq!(engine.said, "first");
+        assert_eq!(engine.detail, "first\nsecond");
+        assert_eq!(engine.log.as_deref(), Some("first\nsecond"));
+    }
 
     /// A brushable spec with a slider-backed param — both live seams in one
     /// fixture.

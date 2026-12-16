@@ -793,7 +793,7 @@ impl MeridianApp {
                         Severity::Error,
                         "Could not open these rows in the grid",
                     )
-                    .body(super::notices::banner_error(&e)),
+                    .body(crate::app::banner_error(&e)),
                 );
                 ctx.request_repaint();
                 false
