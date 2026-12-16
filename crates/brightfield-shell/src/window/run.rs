@@ -295,9 +295,9 @@ impl MeridianApp {
             return;
         };
         // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
-        // log or tile reload state, without reading Keychain when no bindings exist. Fail closed
-        // if resolving bound secrets errors so the previous log survives, `last_run` reports a
-        // failed attempt, and the run never starts silently without bound credentials.
+        // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
+        // resolving bound secrets errors so the previous log survives, `last_run` reports a
+        // failed attempt, and the run does not start without bound credentials.
         let bound_secrets = if self.credentials_load_error.is_none()
             && self.credentials_vault.bindings_for_protocol(&dir).is_some()
         {
