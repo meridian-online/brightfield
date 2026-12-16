@@ -145,6 +145,7 @@ impl MeridianApp {
             return;
         };
         if self.charts.doc.column_facts().is_empty() {
+            self.explorer.rows_refused = false;
             return;
         }
         // The rows the grid reads: the file's own table under the window's

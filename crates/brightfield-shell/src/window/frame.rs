@@ -1472,6 +1472,7 @@ impl MeridianApp {
                         .map(|step| (step, preview_source.as_ref())),
                     unheld: unheld.is_some() || grid_unheld.is_some(),
                     held: &held_table,
+                    draws: !inspector_collapsed && rail_tab == RightRailTab::Columns,
                 },
             );
             self.explorer.describe(explorer_table);

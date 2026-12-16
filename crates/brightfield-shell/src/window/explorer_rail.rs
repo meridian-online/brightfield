@@ -85,8 +85,10 @@ pub(super) enum ExplorerTable {
     Held(Option<AssetId>),
     /// An unrun step's preview, by the step.
     Preview(String),
-    /// The rows of the statement on the statement form.
-    Typed(String),
+    /// The rows of the statement on the statement form, by the answer read
+    /// of them: another statement's answer is another table, while typing
+    /// that has not yet been answered is the same one.
+    Typed(usize),
     /// The rows of an operation being made, by the step it would be.
     Making(String),
     /// No table.
@@ -101,6 +103,8 @@ pub(super) enum ExplorerFeed {
         facts: Rc<ColumnBandFacts>,
         notice: Option<&'static str>,
     },
+    /// A count of the columns a hidden tab would list, known without a read.
+    Counted(usize),
     /// The columns are being read.
     Reading(String),
     /// Nothing to list, and why.
@@ -112,6 +116,7 @@ impl ExplorerFeed {
     pub(super) fn columns(&self) -> Option<usize> {
         match self {
             Self::Columns { profiles, .. } => Some(profiles.len()),
+            Self::Counted(n) => Some(*n),
             Self::Reading(_) | Self::Empty { .. } => None,
         }
     }
@@ -161,9 +166,9 @@ pub(super) struct ExplorerRail {
 impl ExplorerRail {
     /// **Choose the tab for what the canvas holds.** A canvas that moved to
     /// another node or view puts the tab on Columns when it shows a table's
-    /// grid and on Inspector otherwise; a pick of another node on the spine,
-    /// with the canvas where it was, puts it on Inspector, where that node's
-    /// details are. Otherwise the tab the reader chose stands. While an
+    /// grid and on Inspector otherwise; a pick of a node other than the one
+    /// the canvas shows, with the canvas where it was, puts it on Inspector,
+    /// where that node's details are. Otherwise the tab the reader chose stands. While an
     /// operation is asked the ask's tab stands, and the canvas is looked at
     /// again once the ask ends.
     pub(super) fn follow(&mut self, now: TabSeen, asking: bool) {
@@ -172,7 +177,14 @@ impl ExplorerRail {
         }
         match &self.seen {
             Some(seen) if seen.canvas == now.canvas && seen.grid == now.grid => {
-                if seen.selected != now.selected && now.selected.is_some() {
+                // A pick of the node the canvas already shows, as a landing
+                // on its grid makes a frame late, picks nothing new to show.
+                let picked_another = seen.selected != now.selected
+                    && now
+                        .selected
+                        .as_ref()
+                        .is_some_and(|picked| now.canvas.node() != Some(picked));
+                if picked_another {
                     self.tab = RightRailTab::Inspector;
                 }
             }
@@ -222,6 +234,9 @@ pub(super) struct FeedInputs<'a> {
     pub(super) unheld: bool,
     /// The profiles of the table the window holds.
     pub(super) held: &'a Arc<[ColumnProfile]>,
+    /// Whether the rail is open on its Columns tab this frame. A hidden tab
+    /// starts no read and builds no facts: it counts what is already known.
+    pub(super) draws: bool,
 }
 
 impl MeridianApp {
@@ -229,7 +244,9 @@ impl MeridianApp {
     /// shows a table's grid (alone or in a split), and the spine's selection.
     pub(super) fn tab_seen_now(&self) -> TabSeen {
         let grid = !self.graph_on_canvas()
+            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
             && (self.canvas_holds.view() == Some(NodeView::Grid)
+                || self.model_behind_grid()
                 || self.split_partner().is_some()
                 || self.standalone_split_open());
         TabSeen {
@@ -307,19 +324,48 @@ impl MeridianApp {
         let statement = matches!(self.overlay, Some(Overlay::Statement(_)))
             && (inputs.typed.is_some() || self.typed_where_in_grid.is_some());
         if statement {
-            let table = ExplorerTable::Typed(inputs.typed.unwrap_or_default().to_owned());
+            // An answer not yet in leaves the explorer on the last answer's
+            // table, so typing does not forget the reader's cards.
+            let unanswered = match &self.explorer.table {
+                Some(ExplorerTable::Typed(answer)) => ExplorerTable::Typed(*answer),
+                _ => ExplorerTable::Typed(0),
+            };
             let feed = match &self.typed_profile_in_grid {
-                Some(TypedProfile::Read(facts, profiles)) => ExplorerFeed::Columns {
-                    profiles: Arc::clone(profiles),
-                    facts: Rc::new(ColumnBandFacts::new(facts)),
-                    notice: None,
-                },
+                Some(profile @ TypedProfile::Read(facts, profiles)) => {
+                    let table = ExplorerTable::Typed(Arc::as_ptr(facts).cast::<u8>() as usize);
+                    if !inputs.draws {
+                        return (table, ExplorerFeed::Counted(profiles.len()));
+                    }
+                    // The band's own facts for these rows: a column the loaded
+                    // table also has keeps its type and invalid rate, as the
+                    // grid's header band draws it.
+                    let band = crate::data_grid::PreviewStatistics::of(
+                        profile,
+                        &self.charts.doc.column_facts(),
+                    );
+                    let facts = match band {
+                        crate::data_grid::PreviewStatistics::Read(facts) => facts,
+                        _ => Rc::new(ColumnBandFacts::default()),
+                    };
+                    return (
+                        table,
+                        ExplorerFeed::Columns {
+                            profiles: Arc::clone(profiles),
+                            facts,
+                            notice: None,
+                        },
+                    );
+                }
                 Some(TypedProfile::Failed(why)) => ExplorerFeed::empty(NOT_PROFILED_TITLE, why),
-                Some(TypedProfile::Reading | TypedProfile::Stopped) | None => {
+                Some(TypedProfile::Stopped) => ExplorerFeed::empty(
+                    NOT_PROFILED_TITLE,
+                    crate::data_grid::PREVIEW_STATISTICS_STOPPED,
+                ),
+                Some(TypedProfile::Reading) | None => {
                     ExplorerFeed::Reading(STATEMENT_READING.to_owned())
                 }
             };
-            return (table, feed);
+            return (unanswered, feed);
         }
         if let Some((step, source)) = inputs.preview {
             let table = ExplorerTable::Preview(step.to_owned());
@@ -329,6 +375,18 @@ impl MeridianApp {
                     ExplorerFeed::empty(NOT_PROFILED_TITLE, PREVIEW_REQUIRES_DATA_FILE),
                 );
             };
+            // Only a tab that is drawn asks for the read: the profiles keep one
+            // read at a time, and a hidden tab's ask would stop or delay one
+            // someone can see.
+            if !inputs.draws {
+                let count = match self.charts.column_profiles.peek_profiles(key) {
+                    Some(PreviewProfilesRead::Read(read)) => {
+                        ExplorerFeed::Counted(read.profiles.len())
+                    }
+                    _ => ExplorerFeed::Reading(crate::inspector::reading_line(step)),
+                };
+                return (table, count);
+            }
             let read = self.charts.column_profiles.read_profiles(
                 key.clone(),
                 source,
@@ -456,6 +514,12 @@ pub(super) fn draw_columns_tab(
                 said: notice.map(str::to_owned),
             }
         }
+        // Only a tab that is not drawn is fed a bare count; were one drawn,
+        // it would be the rail's ground alone.
+        ExplorerFeed::Counted(_) => ColumnsTabDrawn {
+            explorer: None,
+            said: None,
+        },
         ExplorerFeed::Reading(line) => {
             ui.painter()
                 .with_clip_rect(body)
@@ -582,6 +646,20 @@ mod tests {
         rail.follow(graph(Some("a")), false);
         assert_eq!(rail.tab, RightRailTab::Columns);
         rail.follow(graph(Some("b")), false);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+    }
+
+    #[test]
+    fn a_pick_of_the_node_on_the_canvas_keeps_columns() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(grid("a"), false);
+        let mut landed = grid("a");
+        landed.selected = Some("a".to_owned());
+        rail.follow(landed, false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+        let mut other = grid("a");
+        other.selected = Some("b".to_owned());
+        rail.follow(other, false);
         assert_eq!(rail.tab, RightRailTab::Inspector);
     }
 

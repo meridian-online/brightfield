@@ -66,6 +66,9 @@ pub struct RowDrawn {
     pub rect: egui::Rect,
     /// The glyph's slot.
     pub glyph_rect: egui::Rect,
+    /// The FineType label the glyph and the share were chosen by, when the
+    /// column has one.
+    pub label: Option<String>,
     /// The name's slot.
     pub name_rect: egui::Rect,
     /// The picture's slot.
@@ -653,6 +656,7 @@ fn draw_row(
         id,
         rect,
         glyph_rect: s.glyph,
+        label: column.label.clone(),
         name_rect: s.name,
         visual_rect: s.visual,
         summary_rect: s.summary,

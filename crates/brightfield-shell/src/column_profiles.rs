@@ -423,6 +423,19 @@ impl ColumnProfiles {
             .then_some(ProfileRead::Reading)
     }
 
+    /// Where the full preview profile under `key` stands, without starting a
+    /// read: what is kept for it, or that a read of it is under way; `None`
+    /// when there is no such answer.
+    pub(crate) fn peek_profiles(&mut self, key: &ProfileKey) -> Option<PreviewProfilesRead> {
+        if let Some(entry) = self.peek_entry(key) {
+            return Some(entry.as_preview_read());
+        }
+        self.reading
+            .as_ref()
+            .is_some_and(|r| r.key == *key)
+            .then_some(PreviewProfilesRead::Reading)
+    }
+
     /// Shared read driver for both inspector facts and preview table profiles.
     fn read_entry(
         &mut self,
