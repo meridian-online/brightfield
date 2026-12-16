@@ -243,6 +243,11 @@ fn escape_closes_the_operation_section() {
         "Esc left open the rail the key opened"
     );
     open_rail(&mut win);
+    on_inspector(&mut win);
+    assert!(
+        !win.app.inspector_sections().is_empty(),
+        "the Inspector drew no section, so the check below proves nothing"
+    );
     assert!(
         !win.app
             .inspector_sections()
@@ -448,6 +453,14 @@ fn collapse_rail(win: &mut Window) {
     );
 }
 
+/// Put the rail on its Inspector tab, whose sections these tests read: a
+/// grid opens it on Columns.
+fn on_inspector(win: &mut Window) {
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
+}
+
 /// Open the rail by its collapse control, when it is collapsed.
 fn open_rail(win: &mut Window) {
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
@@ -469,7 +482,9 @@ fn open_rail(win: &mut Window) {
 fn escape_puts_the_rail_back_on_the_pane_it_was_on() {
     let mut win = Window::housing(Some(runner()));
     open_rail(&mut win);
+    on_inspector(&mut win);
     let before = win.app.inspector_sections().to_vec();
+    assert!(!before.is_empty(), "the Inspector drew no section");
     assert!(!before.iter().any(|(s, _)| *s == Section::Operation));
 
     win.press_cell(2, HOUSE_AGE);
@@ -507,8 +522,13 @@ fn a_grid_with_no_table_in_view_leaves_the_rail_alone() {
 }
 
 fn no_panel_for_a_grid_with_no_table(win: &mut Window) {
+    on_inspector(win);
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();
+    assert!(
+        collapsed || !pane.is_empty(),
+        "an open Inspector drew no section, so the checks below prove nothing"
+    );
 
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");

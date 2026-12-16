@@ -525,21 +525,22 @@ fn assert_put_back(win: &OpWindow, section: brightfield_shell::inspector::Sectio
         "the rail stayed open: {:?}",
         win.said()
     );
-    assert_tab_and_section_put_back(win, section);
-}
-
-/// That an ask that kept a step put back the tab and `section`. Keeping a
-/// step grows the Protocol, and a Protocol that grows takes its rails'
-/// defaults (`apply_rail_defaults_for_growth`), which open a one-step
-/// Protocol's shut rails once it has more steps, so the collapse is the
-/// growth rule's and is not asserted here.
-fn assert_tab_and_section_put_back(win: &OpWindow, section: brightfield_shell::inspector::Section) {
-    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_tab_put_back(win);
     assert_eq!(
         win.app.inspector_section_set(section),
         None,
         "{section:?} was left as the ask set it"
     );
+}
+
+/// That an ask put back the tab. Keeping a step grows the Protocol, and a
+/// Protocol that grows takes its rails' defaults
+/// (`apply_rail_defaults_for_growth`), which open a one-step Protocol's shut
+/// rails once it has more steps and forget every section's setting, so after
+/// a kept step neither the collapse nor the sections are the restore's to
+/// decide; the asks that keep no step check both through [`assert_put_back`].
+fn assert_tab_put_back(win: &OpWindow) {
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
 }
 
 /// **A foot field applied with Enter puts the rail back** as Esc does: shut,
@@ -701,7 +702,7 @@ fn an_operation_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
         assert!(win.app.making().is_none(), "keep {keep}: the form closed");
         // Dedupe keeps its step before its form opens, so the Protocol has
         // grown however the form ends.
-        assert_tab_and_section_put_back(&win, Section::Operation);
+        assert_tab_put_back(&win);
     }
 }
 
@@ -747,7 +748,7 @@ fn the_check_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
         );
         if keep {
             assert_eq!(win.kept().len(), 1, "the check was kept");
-            assert_tab_and_section_put_back(&win, Section::Operation);
+            assert_tab_put_back(&win);
         } else {
             assert_put_back(&win, Section::Operation);
         }
@@ -855,9 +856,13 @@ fn a_spine_pick_that_leaves_the_grid_shows_the_picked_nodes_details() {
 
 /// **A hidden Columns tab starts no read.** Over an unrun step's grid laid
 /// out as rows, too narrow for the side list, only the Columns tab reads the
-/// step's preview profile. Shut, the rail reads nothing; on Inspector, it
-/// reads only the one profile the Inspector describes the step's table by;
-/// open on Columns, the tab counts the preview's columns.
+/// step's preview profile: with the rail shut it reads nothing, and open on
+/// Columns it counts the preview's columns.
+///
+/// The tab behind Inspector is not checked here: the Inspector reads the same
+/// preview profile for the table it describes, and the profiles keep one
+/// read per key, so a read the explorer asked for there would be the
+/// Inspector's and no count could tell them apart.
 #[test]
 fn a_hidden_columns_tab_starts_no_read() {
     let mut win = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter)
@@ -883,18 +888,10 @@ fn a_hidden_columns_tab_starts_no_read() {
         "the shut rail read a profile"
     );
 
-    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    win.app.set_right_rail_tab(RightRailTab::Columns);
     win.app.open_queue().ask_verb("toggle-inspector-rail");
     win.settle();
     assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
-    win.settle_reads();
-    let on_inspector = win.app.column_profiles_started();
-    assert!(
-        on_inspector <= started + 1,
-        "the Inspector tab read more than its table's profile"
-    );
-
-    win.app.set_right_rail_tab(RightRailTab::Columns);
     let mut label = String::new();
     for _ in 0..600 {
         win.run(Vec::new());
@@ -1031,4 +1028,42 @@ fn a_new_statement_answer_forgets_the_open_cards() {
         "the new answer kept the last one's cards: {:?}",
         win.app.column_explorer_state().open
     );
+}
+
+/// **Another document opened during an ask takes its own rail**: the record
+/// of how the rail stood before the ask belongs to the document it was made
+/// on, so when the ask ends over the new one the rail stays at the new
+/// document's defaults, open on its grid's Columns, and not shut as the last
+/// document's reader had it.
+#[test]
+fn a_document_opened_mid_ask_takes_its_own_rail() {
+    let mut win = OpWindow::on_copy_of("california_housing_sample.csv");
+    win.cursor_on("house_age");
+    shut_on_columns(&mut win);
+    win.palette("filter-rows-at-cursor");
+    assert!(win.app.chart_doc().foot_asking().is_some());
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
+    let other = scenes::scratch()
+        .join("input")
+        .join(format!("explorer-mid-ask-{}.csv", std::process::id()));
+    std::fs::write(&other, "alpha,beta\n1,2\n3,4\n").expect("the file writes");
+    win.app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(
+            other.clone(),
+        ));
+    win.settle();
+    win.settle();
+    let _ = std::fs::remove_file(&other);
+    // The field's asking survives the swap, so it is ended here: its end
+    // must find no record to put back.
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(win.app.chart_doc().foot_asking().is_none());
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the last document's record shut the new document's rail"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
 }

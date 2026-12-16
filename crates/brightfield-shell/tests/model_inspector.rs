@@ -1115,6 +1115,68 @@ fn closing_the_retype_picker_puts_the_rail_back() {
     }
 }
 
+/// **An ask that ends while Retype's picker is open leaves the rail open** on
+/// Inspector with the Column section open; closing the picker then puts the
+/// rail back, shut, on Columns. The overlapping ask is the check form, which
+/// opens over the model's rows and leaves the picker standing.
+#[test]
+fn an_ask_ending_under_an_open_retype_leaves_the_rail_open() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.toggle_inspector();
+    }
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+
+    assert!(win.app.start_check_form(&ctx), "the check form opened");
+    win.frame(Vec::new());
+    assert!(win.app.making_check().is_some());
+    assert!(
+        win.app.inspector_retype().picker().is_some(),
+        "the check form closed the picker, so the asks do not overlap"
+    );
+    win.app.drop_check_form(&ctx);
+    for _ in 0..3 {
+        win.frame(Vec::new());
+    }
+    assert!(win.app.inspector_retype().picker().is_some());
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the check form's end shut the rail under the open picker"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    assert_eq!(win.app.inspector_section_set(Section::Column), Some(true));
+
+    let other = win
+        .app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .map(|c| c.column.clone())
+        .find(|c| c != "name")
+        .expect("customers has another tiled column");
+    win.app.chart_doc_mut().select_column(&other);
+    for _ in 0..3 {
+        win.frame(Vec::new());
+    }
+    assert!(win.app.inspector_retype().picker().is_none());
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_eq!(win.app.inspector_section_set(Section::Column), None);
+}
+
 /// **Retype chosen from a menu shows its picker, or opens nothing.** With the inspector rail shut
 /// and the Column section closed, it opens both, so the picker is drawn; with no column selected
 /// it opens no picker.

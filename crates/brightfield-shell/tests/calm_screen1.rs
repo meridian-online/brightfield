@@ -966,6 +966,25 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         badge.label
     );
 
+    // The explorer's figures for the parent table, to tell the failed
+    // table's apart from below.
+    let figures = |app: &MeridianApp| -> Vec<(String, String, String)> {
+        app.column_explorer_drawn()
+            .map(|drawn| {
+                drawn
+                    .rows
+                    .iter()
+                    .map(|row| (row.column.clone(), row.summary.clone(), row.share.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let parent_figures = figures(&app);
+    assert!(
+        !parent_figures.is_empty(),
+        "the explorer drew no rows over the parent table"
+    );
+
     // 3. Clicking the quarantine badge switches Grid directly to clean_readings__failed.
     draw(&mut app, click_at(badge.rect.center()));
     settle(&mut app);
@@ -1007,6 +1026,20 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
     assert_eq!(
         app.right_rail_labels().first().cloned(),
         Some(format!("Columns ({})", explorer.matched)),
+    );
+    // Its figures are the failed table's, not the parent's: the failed rows
+    // are kept with where they came from, so it lists columns the parent
+    // does not, and none of its rows repeats one of the parent's.
+    let failed_figures = figures(&app);
+    assert!(
+        failed_figures
+            .iter()
+            .any(|(column, _, _)| parent_figures.iter().all(|(c, _, _)| c != column))
+            && failed_figures
+                .iter()
+                .all(|row| !parent_figures.contains(row)),
+        "the explorer drew the parent's figures over the failed table: \
+         parent {parent_figures:?}, failed {failed_figures:?}"
     );
     // Back link appears on the quarantine table's header.
     let back = app
