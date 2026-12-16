@@ -1191,7 +1191,7 @@ fn time_first_brush(
 /// Mirrors [`measure_materialised_spill_arm`] step for step (same plain DuckDB
 /// profiling without semantic classification, same `Dashboard::of`, same
 /// `reload_str` + `present`, same default parallelism, and same first brush)
-/// so the only variable between the two arms is the storage choice.
+/// so the comparison isolates the storage choice.
 ///
 /// # Errors
 ///
@@ -1295,8 +1295,8 @@ pub fn measure_materialised_spill_arm(
         // DuckDB's CSV reader double-buffers ~30.5 MiB blocks (~61 MiB per
         // active thread); on high-core hosts default parallelism can exhaust a
         // 512 MiB memory limit on reader buffers before spilling engages. Cap
-        // `threads` and disable `preserve_insertion_order` ONLY during the
-        // `CREATE TABLE` copy, then restore both immediately so profiling,
+        // `threads` and disable `preserve_insertion_order` for the duration of
+        // the `CREATE TABLE` copy, then restore both immediately so profiling,
         // composition, and first brush run under the same default parallelism
         // as `measure_read_in_place_arm`.
         let copy_threads = (memory_limit_mib / 128).clamp(1, 4);
