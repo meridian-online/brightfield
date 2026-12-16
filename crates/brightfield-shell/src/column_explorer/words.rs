@@ -20,8 +20,8 @@ pub const EMPTY_LABEL: &str = "(empty)";
 pub const NULL_LABEL: &str = "NULL";
 
 /// `text` with the receipt's long dash for a missing bound or quantile
-/// written as [`ALL_VALID`]'s plain dash, as the explorer writes every
-/// missing figure.
+/// written as [`ALL_VALID`]'s plain dash
+/// (`a_missing_bound_or_quantile_reads_as_a_plain_dash`).
 pub fn plain_dashes(text: &str) -> String {
     text.replace('\u{2014}', ALL_VALID)
 }
