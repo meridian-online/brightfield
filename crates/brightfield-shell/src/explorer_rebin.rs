@@ -24,7 +24,8 @@
 //! condition, the column, the scale, and the counts and extremes of the
 //! column's linear profile, so rows that changed under the same session are
 //! read again. The data file is looked at only for a card that asks, and at
-//! most once each [`STAMP_POLL`], the file watcher's own cadence. At most
+//! most once each [`STAMP_POLL`], the file watcher's own cadence
+//! (`a_data_file_is_looked_at_only_for_a_card_and_once_a_poll`). At most
 //! [`KEPT`] answers are kept, those no card looked up on the last frame going
 //! first, oldest first; answers every card on screen still shows are all kept,
 //! however many, so none is read twice. A failure is kept like an answer, so
@@ -37,8 +38,9 @@
 //! cards are each answered in turn rather than stopping each other. A card
 //! waiting behind the read under way reads as waiting, and the window is asked
 //! for another frame only when that frame can start a read
-//! ([`ExplorerRebins::can_start`]); the worker wakes the window when its
-//! answer lands. A hidden Columns tab draws no card, so it starts nothing and
+//! ([`ExplorerRebins::can_start`],
+//! `a_card_waiting_behind_a_read_waits_and_asks_for_no_frame`); the worker
+//! wakes the window when its answer lands. A hidden Columns tab draws no card, so it starts nothing and
 //! stops what it started. A window closing starts no read, says so on each
 //! card still waiting, and interrupts the read under way, so a close never
 //! waits on one.
