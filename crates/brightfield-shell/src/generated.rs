@@ -666,7 +666,7 @@ pub fn parse_check_step(
     })
 }
 
-/// Declared `step.extensions` across `load_extensions` and every step in
+/// Declared `step.extensions` across `load_extensions` and the steps in
 /// `steps` whose name appears in `chain` (matched ASCII case-insensitively),
 /// deduplicated in order.
 #[must_use]

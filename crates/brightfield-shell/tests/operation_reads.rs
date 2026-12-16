@@ -542,7 +542,7 @@ print(json.dumps({'notes': []}), flush=True)\n";
 /// `DraftReads` streams `"Installing <ext>…"` via `status()`, surfaces a
 /// structured `arc extensions ensure` refusal calmly in `refusal()`, and
 /// recovers cleanly on a subsequent edit that drops the extension. Untrusted
-/// Protocols and `Edition::Managed` never invoke `arc extensions ensure`.
+/// Protocols and `Edition::Managed` refuse without invoking `arc extensions ensure`.
 #[cfg(unix)]
 #[test]
 fn draft_reads_streams_ensure_status_surfaces_refusals_and_guards_untrusted_and_managed() {

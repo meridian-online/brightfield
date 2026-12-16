@@ -18,7 +18,9 @@
 //!   `BRIGHTFIELD_RUN_AS_ARC extensions ensure --json` children on trusted
 //!   Studio Protocols (`protocol_trusted && edition.allows(Capability::ExtensionInstall)`),
 //!   deduplicating concurrent installs per `(runner, dir, extension)` and
-//!   killing a child only when its last waiter cancels via [`PreviewStop`].
+//!   killing a child only when its last waiter cancels via [`PreviewStop`]
+//!   (`concurrent_requests_deduplicate_and_partial_cancel_keeps_install_running`,
+//!   `cancelling_all_waiters_kills_child_cleanly`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -118,9 +120,9 @@ pub fn resolve_pin(pins: &ExtensionPins, name: &str) -> Option<String> {
     resolve_pin_for(pins, name, version, platform)
 }
 
-/// Preview extension mode for `edition`: managed editions always restrict
-/// previews to [`Extensions::BuiltIn`], while full editions follow the linked
-/// DuckDB library ([`Extensions::linked`]).
+/// Preview extension mode for `edition`: managed editions restrict previews to
+/// [`Extensions::BuiltIn`], while full editions follow the linked DuckDB
+/// library ([`Extensions::linked`]).
 #[must_use]
 pub fn preview_mode(edition: Edition) -> Extensions {
     if edition.allows(Capability::ExtensionInstall) {
@@ -363,8 +365,8 @@ impl EnsureJob {
 /// installs per `(runner, protocol_dir, extension)`.
 ///
 /// Each in-flight install tracks active waiters so stopping one waiter's
-/// [`PreviewStop`] cancels only that waiter and kills the child process only
-/// when the last waiter cancels.
+/// [`PreviewStop`] cancels that waiter and kills the child process only when
+/// the last waiter cancels (`cancelling_all_waiters_kills_child_cleanly`).
 #[derive(Clone, Default)]
 pub struct ExtensionEnsureCoordinator {
     in_flight: Arc<Mutex<BTreeMap<JobKey, Arc<EnsureJob>>>>,
