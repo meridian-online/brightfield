@@ -172,9 +172,7 @@ impl MeridianApp {
             .held_protocol_dir()
             .map(|dir| build_protocol_context(&dir, &self.credentials_vault));
         let mut sheet = CredentialsSheet::opening(protocol);
-        if let Some(err) = &self.credentials_load_error {
-            sheet.error = Some(err.clone());
-        }
+        sheet.load_error.clone_from(&self.credentials_load_error);
         self.overlay = Some(Overlay::Credentials(Box::new(sheet)));
         ctx.request_repaint();
     }
@@ -187,6 +185,9 @@ impl MeridianApp {
         suggested_env: Option<String>,
     ) {
         self.open_credentials(ctx);
+        if self.credentials_load_error.is_some() {
+            return;
+        }
         let bind_to = suggested_env
             .as_ref()
             .and_then(|env| self.held_protocol_dir().map(|dir| (dir, env.clone())));
@@ -230,6 +231,14 @@ impl MeridianApp {
     /// Execute one [`CredentialsAction`] raised by the Credentials sheet against
     /// [`Self::credentials_vault`], leaving open `arcform.yaml` files untouched.
     pub fn perform_credentials_action(&mut self, ctx: &egui::Context, action: CredentialsAction) {
+        if let Some(load_err) = self.credentials_load_error.clone() {
+            if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+                sheet.load_error = Some(load_err);
+                sheet.error = Some(crate::credentials_sheet::DEGRADED_VAULT_REASON.to_string());
+            }
+            ctx.request_repaint();
+            return;
+        }
         if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
             sheet.error = None;
         }

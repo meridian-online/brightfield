@@ -726,3 +726,50 @@ steps:
     }
     assert!(saw_manifest, "archive must contain arcform.yaml");
 }
+
+#[test]
+fn degraded_vault_keeps_load_error_visible_and_refuses_mutations() {
+    let store = Arc::new(MemorySecretStore::new());
+    let vault = CredentialsVault::in_memory(Arc::clone(&store) as _);
+    let mut win = TestWindow::open(vault, None, None);
+    win.app = win
+        .app
+        .with_credentials_load_error(Some("corrupt credentials.json at line 1".into()));
+
+    win.app.open_credentials(&win.ctx);
+    win.frame();
+    assert!(
+        win.shows("Credentials index could not be loaded")
+            && win.shows("corrupt credentials.json at line 1"),
+        "degraded vault must show persistent load error banner; drew: {:?}",
+        win.frame_text
+    );
+
+    // Attempting to add a secret while degraded must refuse, write zero Keychain items, and keep
+    // the startup load error visible on screen.
+    win.app.perform_credentials_action(
+        &win.ctx,
+        CredentialsAction::AddSingle {
+            label: "Orphaned".into(),
+            suggested_env: None,
+            value: Zeroizing::new("secret-must-not-write".into()),
+            bind_to: None,
+        },
+    );
+    win.frame();
+    assert_eq!(
+        store.len(),
+        0,
+        "degraded vault must never write orphaned Keychain items"
+    );
+    assert!(
+        win.app.credentials_vault().entries().is_empty(),
+        "degraded vault must not mutate entries"
+    );
+    assert!(
+        win.shows("Credentials index could not be loaded")
+            && win.shows("corrupt credentials.json at line 1"),
+        "startup load error must stay visible after a refused action; drew: {:?}",
+        win.frame_text
+    );
+}

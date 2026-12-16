@@ -452,12 +452,8 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     let manifest = arc::spec::Manifest::load(&canonical_dir).map_err(|e| e.to_string())?;
 
     let mut credentials = classify_credentials(&canonical_dir, &manifest.dotenv);
-    let declared_secrets = arc::spec::required_secrets(&manifest)
-        .map_err(|e| format!("could not read manifest secrets: {e}"))?;
-    for secret in declared_secrets {
-        credentials.push(Credential::KeychainDeclared {
-            env_var: secret.env_var,
-        });
+    for env_var in collect_declared_secret_vars(&manifest) {
+        credentials.push(Credential::KeychainDeclared { env_var });
     }
     let mut builder = PlanBuilder::new();
     let mut produced = Produced::new();
@@ -2026,6 +2022,51 @@ fn classify_credentials(canonical_dir: &Path, dotenvs: &[String]) -> Vec<Credent
             out.push(Credential::Refused(dotenv.clone()));
         } else {
             out.push(Credential::Stays(dotenv.clone()));
+        }
+    }
+    out
+}
+
+/// Collect declared secret environment-variable names from `manifest` for the Share dialog notice.
+///
+/// Uses `arc::spec::required_secrets` when every operator step resolves cleanly; if an unknown or
+/// unrecognised operator prevents full operator discovery, falls back to top-level `secrets:` and
+/// step/hook `secrets:` declarations so Share still builds a plan
+/// (`unknown_operator_does_not_block_share_plan_or_lose_declared_secrets`).
+fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
+    if let Ok(declared) = arc::spec::required_secrets(manifest) {
+        return declared.into_iter().map(|s| s.env_var).collect();
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |var: &str| {
+        if seen.insert(var.to_string()) {
+            out.push(var.to_string());
+        }
+    };
+    for service in manifest.secrets.values() {
+        for var in service.env.values() {
+            push(var);
+        }
+    }
+    let all_steps = manifest
+        .steps
+        .iter()
+        .chain(&manifest.hooks.on_init)
+        .chain(&manifest.hooks.on_success)
+        .chain(&manifest.hooks.on_failure)
+        .chain(&manifest.hooks.on_exit);
+    for step in all_steps {
+        if step_sql_file(step).is_some() {
+            continue;
+        }
+        for var in &step.secrets {
+            push(var);
+        }
+    }
+    for conn in manifest.connections.values() {
+        for var in conn.credentials.values() {
+            push(var);
         }
     }
     out
@@ -5074,5 +5115,51 @@ mod tests {
             archive_top_name("", Path::new("/tmp/Ventes été 2026")),
             "Ventes été 2026"
         );
+    }
+
+    #[test]
+    fn unknown_operator_does_not_block_share_plan_or_lose_declared_secrets() {
+        let mut manifest: arc::spec::Manifest = serde_yaml::from_str(
+            "\
+name: future_op
+engine: duckdb
+secrets:
+  api:
+    type: bearer
+    env:
+      token: FUTURE_TOKEN
+steps:
+  - name: mystery
+    op: future_custom_op@99
+    with:
+      out: build/out.parquet
+  - name: notify_step
+    command: echo ok
+    secrets:
+      - HOOK_TOKEN
+",
+        )
+        .expect("deserialise manifest");
+        assert!(
+            arc::spec::required_secrets(&manifest).is_err(),
+            "test must exercise the fallback when required_secrets returns Err"
+        );
+        let vars = collect_declared_secret_vars(&manifest);
+        assert_eq!(vars, vec!["FUTURE_TOKEN", "HOOK_TOKEN"]);
+        // Also confirm a valid manifest goes through plan() cleanly.
+        manifest.steps.retain(|s| s.op.is_none());
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join(MANIFEST_FILENAME),
+            serde_yaml::to_string(&manifest).expect("serialise"),
+        )
+        .expect("write manifest");
+        let share_plan = plan(dir.path()).expect("share plan");
+        assert_eq!(share_plan.blocker(), None);
+        assert!(share_plan
+            .credentials
+            .contains(&Credential::KeychainDeclared {
+                env_var: "FUTURE_TOKEN".to_string(),
+            }));
     }
 }

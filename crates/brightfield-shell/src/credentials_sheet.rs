@@ -41,6 +41,10 @@ pub const MANAGE_LABEL: &str = "Manage credentials";
 /// Button label inside Preferences' Credentials section.
 pub const PREFERENCES_MANAGE_LABEL: &str = "Manage\u{2026}";
 
+/// Reason shown on mutating controls when `credentials.json` failed to load at startup.
+pub const DEGRADED_VAULT_REASON: &str =
+    "Fix or remove the unreadable credentials.json before changing saved credentials.";
+
 /// How one declared environment variable of the open Protocol is currently supplied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolSecretStatus {
@@ -420,6 +424,9 @@ impl fmt::Debug for CredentialsAction {
 pub struct CredentialsSheet {
     /// Declared secrets of the currently open Protocol, when one is open.
     pub protocol: Option<ProtocolSecretsContext>,
+    /// Persistent startup load error when `credentials.json` could not be read or parsed; kept
+    /// separate from per-action errors so it stays visible while the vault is read-only.
+    pub load_error: Option<String>,
     /// Last vault or validation error displayed inline (never silently hidden).
     pub error: Option<String>,
     /// Grouped entry IDs whose slot-name lists are expanded.
@@ -662,6 +669,19 @@ pub fn body(
     let secondary = chrome::colour(sem.text.secondary);
     let mut action: Option<CredentialsAction> = None;
 
+    if let Some(load_err) = sheet.load_error.clone() {
+        Callout::new(
+            CalloutTone::Warning,
+            "Credentials index could not be loaded",
+        )
+        .body(&format!(
+            "{load_err} Changes are disabled so existing Keychain items and your index file are \
+             not lost."
+        ))
+        .show(ui);
+        ui.add_space(t.section_gap);
+    }
+
     if let Some(err) = sheet.error.clone() {
         Callout::new(CalloutTone::Warning, "Could not update credentials")
             .body(&err)
@@ -810,21 +830,30 @@ fn draw_this_protocol_section(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = t.control_gap;
-                    if row.status.is_bound()
-                        && button(ui, Button::new("Unbind").weight(Weight::Quiet).dense()).clicked
-                    {
-                        sheet.binding_picker_for = None;
-                        *action = Some(CredentialsAction::UnbindProtocolVar {
-                            protocol_dir: proto.protocol_dir.clone(),
-                            env_var: row.env_var.clone(),
-                        });
+                    let degraded = sheet.load_error.is_some();
+                    if row.status.is_bound() {
+                        let mut unbind_btn = Button::new("Unbind").weight(Weight::Quiet).dense();
+                        if degraded {
+                            unbind_btn = unbind_btn.unavailable(DEGRADED_VAULT_REASON);
+                        }
+                        if button(ui, unbind_btn).clicked {
+                            sheet.binding_picker_for = None;
+                            *action = Some(CredentialsAction::UnbindProtocolVar {
+                                protocol_dir: proto.protocol_dir.clone(),
+                                env_var: row.env_var.clone(),
+                            });
+                        }
                     }
                     let pick_label = if row.status.is_bound() {
                         "Change"
                     } else {
                         "Bind"
                     };
-                    if button(ui, Button::new(pick_label).dense()).clicked {
+                    let mut pick_btn = Button::new(pick_label).dense();
+                    if degraded {
+                        pick_btn = pick_btn.unavailable(DEGRADED_VAULT_REASON);
+                    }
+                    if button(ui, pick_btn).clicked {
                         if sheet.binding_picker_for.as_deref() == Some(row.env_var.as_str()) {
                             sheet.binding_picker_for = None;
                         } else {
@@ -909,10 +938,17 @@ fn draw_saved_credentials_section(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = t.control_gap;
-            if button(ui, Button::new("Add credential set").dense()).clicked {
+            let degraded = sheet.load_error.is_some();
+            let mut add_group_btn = Button::new("Add credential set").dense();
+            let mut add_single_btn = Button::new("Add secret").dense();
+            if degraded {
+                add_group_btn = add_group_btn.unavailable(DEGRADED_VAULT_REASON);
+                add_single_btn = add_single_btn.unavailable(DEGRADED_VAULT_REASON);
+            }
+            if button(ui, add_group_btn).clicked {
                 sheet.begin_add_group(GroupTemplate::S3R2);
             }
-            if button(ui, Button::new("Add secret").dense()).clicked {
+            if button(ui, add_single_btn).clicked {
                 sheet.begin_add_single(None, None);
             }
         });
@@ -995,15 +1031,24 @@ fn draw_saved_credentials_section(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = t.control_gap;
-                    if button(ui, Button::new("Delete").weight(Weight::Quiet).dense()).clicked {
+                    let degraded = sheet.load_error.is_some();
+                    let mut delete_btn = Button::new("Delete").weight(Weight::Quiet).dense();
+                    let mut rename_btn = Button::new("Rename").weight(Weight::Quiet).dense();
+                    let mut edit_btn = Button::new("Edit").dense();
+                    if degraded {
+                        delete_btn = delete_btn.unavailable(DEGRADED_VAULT_REASON);
+                        rename_btn = rename_btn.unavailable(DEGRADED_VAULT_REASON);
+                        edit_btn = edit_btn.unavailable(DEGRADED_VAULT_REASON);
+                    }
+                    if button(ui, delete_btn).clicked {
                         *action = Some(CredentialsAction::RequestDelete {
                             entry_id: entry.id.clone(),
                         });
                     }
-                    if button(ui, Button::new("Rename").weight(Weight::Quiet).dense()).clicked {
+                    if button(ui, rename_btn).clicked {
                         sheet.begin_rename(entry);
                     }
-                    if button(ui, Button::new("Edit").dense()).clicked {
+                    if button(ui, edit_btn).clicked {
                         sheet.begin_edit(entry);
                     }
                     if matches!(entry.kind, CredentialKind::Group { .. }) {
@@ -1123,10 +1168,9 @@ fn draw_active_editor(
                         *action = Some(CredentialsAction::AddSingle {
                             label: label.trim().to_string(),
                             suggested_env: env_opt,
-                            value: std::mem::replace(value, Zeroizing::new(String::new())),
+                            value: value.clone(),
                             bind_to: bind_to.clone(),
                         });
-                        close_editor = true;
                     }
                 }
                 if button(ui, Button::new("Cancel").weight(Weight::Quiet).dense()).clicked {
@@ -1232,34 +1276,17 @@ fn draw_active_editor(
                     if label.trim().is_empty() {
                         local_error = Some("Enter a label for this credential set.".to_string());
                     } else {
-                        let mut map = BTreeMap::new();
-                        let mut bad_slot = None;
-                        for slot in slots.iter_mut() {
-                            if slot.value.trim().is_empty() {
-                                continue;
+                        match collect_valid_group_slots(slots) {
+                            Ok(map) => {
+                                *action = Some(CredentialsAction::AddGroup {
+                                    label: label.trim().to_string(),
+                                    template: *template,
+                                    slot_values: map,
+                                });
                             }
-                            let name = slot.name.trim();
-                            if !is_valid_slot_name(name) {
-                                bad_slot = Some(name.to_string());
-                                break;
+                            Err(msg) => {
+                                local_error = Some(msg);
                             }
-                            map.insert(
-                                name.to_string(),
-                                std::mem::replace(&mut slot.value, Zeroizing::new(String::new())),
-                            );
-                        }
-                        if let Some(name) = bad_slot {
-                            local_error = Some(format!("Invalid slot name '{name}'."));
-                        } else if map.is_empty() {
-                            local_error =
-                                Some("Enter at least one non-empty slot value.".to_string());
-                        } else {
-                            *action = Some(CredentialsAction::AddGroup {
-                                label: label.trim().to_string(),
-                                template: *template,
-                                slot_values: map,
-                            });
-                            close_editor = true;
                         }
                     }
                 }
@@ -1338,7 +1365,7 @@ fn draw_active_editor(
                         ));
                     } else {
                         let single_value = if *value_loaded && !value.trim().is_empty() {
-                            Some(std::mem::replace(value, Zeroizing::new(String::new())))
+                            Some(value.clone())
                         } else {
                             None
                         };
@@ -1352,7 +1379,6 @@ fn draw_active_editor(
                                 group_slots: BTreeMap::new(),
                             },
                         });
-                        close_editor = true;
                     }
                 }
                 if button(ui, Button::new("Cancel").weight(Weight::Quiet).dense()).clicked {
@@ -1469,19 +1495,13 @@ fn draw_active_editor(
                         local_error = Some("Credential label must not be empty.".to_string());
                     } else {
                         let mut group_slots = BTreeMap::new();
-                        for slot in slots.iter_mut() {
+                        for slot in slots.iter() {
                             if slot.removed {
                                 if slot.existing {
                                     group_slots.insert(slot.name.clone(), None);
                                 }
                             } else if !slot.value.trim().is_empty() {
-                                group_slots.insert(
-                                    slot.name.clone(),
-                                    Some(std::mem::replace(
-                                        &mut slot.value,
-                                        Zeroizing::new(String::new()),
-                                    )),
-                                );
+                                group_slots.insert(slot.name.clone(), Some(slot.value.clone()));
                             }
                         }
                         *action = Some(CredentialsAction::Update {
@@ -1493,7 +1513,6 @@ fn draw_active_editor(
                                 group_slots,
                             },
                         });
-                        close_editor = true;
                     }
                 }
                 if button(ui, Button::new("Cancel").weight(Weight::Quiet).dense()).clicked {
@@ -1514,7 +1533,6 @@ fn draw_active_editor(
                             entry_id: entry_id.clone(),
                             label: label.trim().to_string(),
                         });
-                        close_editor = true;
                     }
                 }
                 if button(ui, Button::new("Cancel").weight(Weight::Quiet).dense()).clicked {
@@ -1530,6 +1548,35 @@ fn draw_active_editor(
     if close_editor {
         sheet.editor = None;
     }
+}
+
+/// Validate every non-empty slot draft (name syntax and uniqueness) before cloning values into the
+/// map so a validation error leaves the user's typed values intact.
+fn collect_valid_group_slots(
+    slots: &[SlotDraft],
+) -> Result<BTreeMap<String, Zeroizing<String>>, String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut non_empty = Vec::new();
+    for slot in slots {
+        if slot.value.trim().is_empty() {
+            continue;
+        }
+        let name = slot.name.trim();
+        if !is_valid_slot_name(name) {
+            return Err(format!("Invalid slot name '{name}'."));
+        }
+        if !seen.insert(name) {
+            return Err(format!("Duplicate slot name '{name}'."));
+        }
+        non_empty.push((name, &slot.value));
+    }
+    if non_empty.is_empty() {
+        return Err("Enter at least one non-empty slot value.".to_string());
+    }
+    Ok(non_empty
+        .into_iter()
+        .map(|(name, val)| (name.to_string(), val.clone()))
+        .collect())
 }
 
 #[cfg(test)]
@@ -1614,5 +1661,48 @@ mod tests {
             "Environment"
         );
         assert_eq!(ProtocolSecretStatus::Missing.display_label(), "Missing");
+    }
+
+    #[test]
+    fn collect_valid_group_slots_rejects_invalid_and_duplicate_names_without_clearing_drafts() {
+        let drafts = vec![
+            SlotDraft {
+                name: "key_id".into(),
+                value: Zeroizing::new("AKIA123".into()),
+                revealed: false,
+                existing: false,
+                removed: false,
+            },
+            SlotDraft {
+                name: "bad slot".into(),
+                value: Zeroizing::new("secret-val".into()),
+                revealed: false,
+                existing: false,
+                removed: false,
+            },
+        ];
+        let err = collect_valid_group_slots(&drafts).expect_err("invalid slot name must fail");
+        assert!(err.contains("bad slot"), "{err}");
+        assert_eq!(drafts[0].value.as_str(), "AKIA123");
+        assert_eq!(drafts[1].value.as_str(), "secret-val");
+
+        let dup_drafts = vec![
+            SlotDraft {
+                name: "key_id".into(),
+                value: Zeroizing::new("AKIA123".into()),
+                revealed: false,
+                existing: false,
+                removed: false,
+            },
+            SlotDraft {
+                name: "key_id".into(),
+                value: Zeroizing::new("AKIA456".into()),
+                revealed: false,
+                existing: false,
+                removed: false,
+            },
+        ];
+        let dup_err = collect_valid_group_slots(&dup_drafts).expect_err("duplicate slot must fail");
+        assert!(dup_err.contains("Duplicate slot name"), "{dup_err}");
     }
 }
