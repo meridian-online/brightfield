@@ -703,6 +703,10 @@ fn both_halves_of_a_coordinate_pair_are_drawn_and_share_one_plot() {
     // The fixture is one step, so the inspector opened collapsed to its stub
     // — the caret reopens it on the pane the selection above already set.
     win.reopen_if_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    // The Inspector tab is the one these facts are on; over a grid the rail
+    // opens on Columns.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     let after = win.drawn_text();
     assert!(
         after.iter().any(|t| t == "DRAWN WITH"),
@@ -868,6 +872,10 @@ fn clicking_a_tile_selects_the_column_that_plot_draws_and_the_inspector_shows_it
     // — reopened here so its empty state is legible below, the way a reader
     // who clicked the caret first would see it.
     win.reopen_if_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    // The Inspector tab is the one these facts are on; over a grid the rail
+    // opens on Columns.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
 
     assert!(
         win.app.chart_doc().selected_column().is_none(),
@@ -1059,6 +1067,10 @@ fn a_labelled_column_sends_its_leaf_to_the_rail_and_its_whole_label_to_the_inspe
     // — reopened here to read the whole label off the open pane rather than
     // off the stub, which draws the selection's name and not its label.
     win.reopen_if_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    // The Inspector tab is the one these facts are on; over a grid the rail
+    // opens on Columns.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     let drawn = win.drawn_text();
     assert!(
         drawn.iter().any(|t| t == LABEL),
@@ -1108,6 +1120,8 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
         // focused editor to reach — reopened here so both windows this
         // function reads from are the same shape.
         win.reopen_if_collapsed(INSPECTOR_RAIL);
+        win.app
+            .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
         let rect = win
             .app
             .region_rect(INSPECTOR_RAIL)

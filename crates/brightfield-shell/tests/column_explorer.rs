@@ -313,16 +313,68 @@ fn no_table_on_the_canvas_says_so() {
     );
 }
 
-/// **Another document forgets the last one's open cards and filter**.
+/// Open `column`'s card, give it a scale other than its default, and type a
+/// filter that keeps it: everything a change of table must forget.
+fn dirty_the_explorer(win: &mut Window, column: &str) {
+    use brightfield_shell::column_explorer::CardParts;
+    let drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+    let at = drawn
+        .rows
+        .iter()
+        .find(|row| row.column == column)
+        .unwrap_or_else(|| panic!("no row for {column}"))
+        .name_rect
+        .center();
+    win.click(at);
+    let drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+    let card = drawn
+        .cards
+        .iter()
+        .find(|card| card.column == column)
+        .expect("the card opened");
+    let CardParts::Numeric(numeric) = &card.parts else {
+        panic!("{column} is numeric: {:?}", card.parts);
+    };
+    let other = numeric
+        .switch
+        .iter()
+        .find(|(scale, _)| *scale != numeric.chosen)
+        .expect("a scale other than the one shown")
+        .1
+        .center();
+    win.click(other);
+    let filter = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.filter_rect)
+        .expect("the filter box drew");
+    win.click(filter.center());
+    win.type_text(&column[..2]);
+    let state = win.app.column_explorer_state();
+    assert!(state.open.contains(column), "the card is open");
+    assert!(state.scale.contains_key(column), "a scale was chosen");
+    assert_eq!(state.filter, &column[..2], "the filter was typed");
+}
+
+/// Whether the explorer holds nothing a table change must forget.
+fn assert_forgotten(win: &Window) {
+    let state = win.app.column_explorer_state();
+    assert!(state.open.is_empty(), "cards stayed open: {:?}", state.open);
+    assert!(state.scale.is_empty(), "scales stayed: {:?}", state.scale);
+    assert!(
+        state.filter.is_empty(),
+        "the filter stayed: {:?}",
+        state.filter
+    );
+}
+
+/// **Another document forgets the last one's open cards, scales and
+/// filter.**
 #[test]
 fn a_document_swap_clears_the_explorer() {
     let mut win = scenes::data_file();
     win.press("cmd-alt-g");
-    let at = win.app.column_explorer_drawn().expect("drawn").rows[0]
-        .name_rect
-        .center();
-    win.click(at);
-    assert!(!win.app.column_explorer_state().open.is_empty());
+    dirty_the_explorer(&mut win, "median_income");
 
     let other = scenes::scratch()
         .join("input")
@@ -330,8 +382,20 @@ fn a_document_swap_clears_the_explorer() {
     std::fs::write(&other, "alpha,beta,gamma\n1,2,x\n3,4,y\n").expect("the file writes");
     win.open_path(&other);
     win.settle();
-    assert!(win.app.column_explorer_state().open.is_empty());
-    assert!(win.app.column_explorer_state().filter.is_empty());
+    assert_forgotten(&win);
+    let _ = std::fs::remove_file(&other);
+}
+
+/// **Another table on the canvas, within one document, forgets the last
+/// table's open cards, scales and filter.**
+#[test]
+fn a_change_of_table_clears_the_explorer() {
+    let mut win = scenes::two_tables("explorer-table-change", &[]);
+    scenes::click_grid_under(&mut win, "prices");
+    dirty_the_explorer(&mut win, "price");
+    scenes::click_grid_under(&mut win, "price_bands");
+    assert_eq!(rows(&win), vec!["band".to_string(), "total".to_string()]);
+    assert_forgotten(&win);
 }
 
 /// **An ask puts the rail on Inspector, open, and Esc puts it back** on
@@ -428,5 +492,543 @@ fn the_collapsed_stub_names_the_live_tab() {
         !in_stub(&win).iter().any(|t| t == "Columns"),
         "{:?}",
         in_stub(&win)
+    );
+}
+
+/// Put an operations window's rail on Columns and shut it, as a reader who
+/// had the explorer open and then put the rail away left it.
+fn shut_on_columns(win: &mut OpWindow) {
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+    }
+    win.settle();
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+}
+
+/// That an ask has the rail open on Inspector with `section` open.
+fn assert_asking_on(win: &OpWindow, section: brightfield_shell::inspector::Section) {
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail opened"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    assert_eq!(win.app.inspector_section_set(section), Some(true));
+}
+
+/// That the rail stands as [`shut_on_columns`] left it, `section` at its
+/// default.
+fn assert_put_back(win: &OpWindow, section: brightfield_shell::inspector::Section) {
+    assert!(
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail stayed open: {:?}",
+        win.said()
+    );
+    assert_tab_and_section_put_back(win, section);
+}
+
+/// That an ask that kept a step put back the tab and `section`. Keeping a
+/// step grows the Protocol, and a Protocol that grows takes its rails'
+/// defaults (`apply_rail_defaults_for_growth`), which open a one-step
+/// Protocol's shut rails once it has more steps, so the collapse is the
+/// growth rule's and is not asserted here.
+fn assert_tab_and_section_put_back(win: &OpWindow, section: brightfield_shell::inspector::Section) {
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_eq!(
+        win.app.inspector_section_set(section),
+        None,
+        "{section:?} was left as the ask set it"
+    );
+}
+
+/// **A foot field applied with Enter puts the rail back** as Esc does: shut,
+/// on Columns, with the Operation section at the reader's setting.
+#[test]
+fn enter_applying_a_foot_field_puts_the_rail_back() {
+    use brightfield_shell::inspector::Section;
+    let mut win = OpWindow::on_copy_of("california_housing_sample.csv");
+    win.cursor_on("house_age");
+    shut_on_columns(&mut win);
+    win.palette("filter-rows-at-cursor");
+    assert_asking_on(&win, Section::Operation);
+    win.type_text(">");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(
+        win.app.chart_doc().foot_asking().is_none(),
+        "the field closed"
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .grid_view()
+            .condition
+            .as_deref()
+            .is_some_and(|c| c.starts_with("house_age >")),
+        "Enter applied the field: {:?}",
+        win.app.chart_doc().grid_view().condition
+    );
+    assert_put_back(&win, Section::Operation);
+}
+
+/// **An ask begun during another puts the rail back as the reader left it**,
+/// not as the first ask had it.
+#[test]
+fn a_second_ask_puts_the_readers_rail_back() {
+    use brightfield_shell::grid_foot::FootField;
+    use brightfield_shell::inspector::Section;
+    let mut win = OpWindow::on_copy_of("california_housing_sample.csv");
+    win.cursor_on("house_age");
+    shut_on_columns(&mut win);
+    win.palette("filter-rows-at-cursor");
+    assert_asking_on(&win, Section::Operation);
+    // The palette's chord, since the field takes a bare Space as typing.
+    win.key_with(
+        egui::Key::P,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("palette"),
+        "the chord opened it"
+    );
+    win.settle();
+    win.type_text("sort-rows-at-cursor");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().foot_asking().map(|(field, _)| field),
+        Some(FootField::OrderBy),
+        "the second ask took over"
+    );
+    win.key(egui::Key::Escape);
+    assert!(win.app.chart_doc().foot_asking().is_none());
+    assert_put_back(&win, Section::Operation);
+}
+
+/// **A dashboard with no grid beside it puts the rail on Inspector**, and
+/// the rows split beside it put it back on Columns.
+#[test]
+fn a_dashboard_alone_puts_the_rail_on_inspector() {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    win.press("cmd-alt-c");
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Columns,
+        "the dashboard opens split, its rows beside it"
+    );
+    win.press("cmd-\\");
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Dashboard { .. }
+        ),
+        "{:?}",
+        win.app.canvas_holds()
+    );
+    assert!(win.app.split_partner().is_none(), "the rows' pane closed");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    win.press("cmd-\\");
+    assert!(win.app.split_partner().is_some(), "the rows' pane opened");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+}
+
+/// **A chart alone on the canvas puts the rail on Inspector.**
+#[test]
+fn a_chart_alone_puts_the_rail_on_inspector() {
+    let win = scenes::live_chart("crossfilter.yaml");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+}
+
+/// **An operation's form opens the rail on Inspector; keeping it and
+/// dropping it each put the rail back.**
+#[test]
+fn an_operation_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
+    use brightfield_shell::inspector::Section;
+    for keep in [true, false] {
+        let mut win = OpWindow::on_copy_prepared("with_nulls.csv", |dir| {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("with_nulls.csv"))
+                .expect("the fixture's copy opens");
+            writeln!(file, "Alameda,28,1,1.5").expect("the row is written");
+        });
+        win.cursor_on("house_age");
+        shut_on_columns(&mut win);
+        for _ in 0..600 {
+            win.press("shift-u");
+            let pending = win
+                .app
+                .operation_said()
+                .is_some_and(|said| said.starts_with("Reading arc's description"));
+            if !pending {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            win.run(Vec::new());
+        }
+        win.settle_reads();
+        assert!(
+            win.app.making().is_some_and(|m| m.form().is_some()),
+            "the kept step opened in its form: {:?}",
+            win.said()
+        );
+        assert_asking_on(&win, Section::Operation);
+        if keep {
+            win.app
+                .chart_doc_mut()
+                .making_mut()
+                .expect("a draft")
+                .draft
+                .set("key", "city".to_string());
+            win.settle_reads();
+            win.app
+                .chart_doc_mut()
+                .making_mut()
+                .expect("a draft")
+                .draft
+                .set("order_by", "house_age desc".to_string());
+            win.settle_reads();
+            win.key(egui::Key::Enter);
+        } else {
+            win.key(egui::Key::Escape);
+        }
+        win.settle();
+        assert!(win.app.making().is_none(), "keep {keep}: the form closed");
+        // Dedupe keeps its step before its form opens, so the Protocol has
+        // grown however the form ends.
+        assert_tab_and_section_put_back(&win, Section::Operation);
+    }
+}
+
+/// **`add-check`'s form opens the rail on Inspector; keeping the check and
+/// dropping it each put the rail back.**
+#[test]
+fn the_check_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
+    use brightfield_shell::inspector::Section;
+    for keep in [true, false] {
+        let mut win = OpWindow::on_copy_of("california_housing_sample.csv");
+        let table = win.table();
+        win.cursor_on("house_age");
+        shut_on_columns(&mut win);
+        win.press("shift-c");
+        assert!(
+            win.app
+                .finish_check_reads(std::time::Duration::from_secs(10)),
+            "the check's preview was read"
+        );
+        win.settle();
+        assert!(win.app.making_check().is_some(), "shift-c opened the form");
+        assert_asking_on(&win, Section::Operation);
+        if keep {
+            {
+                let draft = &mut win.app.making_check_mut().expect("the form").draft;
+                draft.sql = format!("SELECT * FROM {table} WHERE house_age < 0");
+                draft.risk = "a negative age breaks the cohorts".to_string();
+            }
+            win.settle();
+            assert!(win
+                .app
+                .finish_check_reads(std::time::Duration::from_secs(10)));
+            win.settle();
+            win.key_with(egui::Key::Enter, egui::Modifiers::COMMAND);
+        } else {
+            win.key(egui::Key::Escape);
+        }
+        win.settle();
+        assert!(
+            win.app.making_check().is_none(),
+            "keep {keep}: the form closed: {:?}",
+            win.said()
+        );
+        if keep {
+            assert_eq!(win.kept().len(), 1, "the check was kept");
+            assert_tab_and_section_put_back(&win, Section::Operation);
+        } else {
+            assert_put_back(&win, Section::Operation);
+        }
+    }
+}
+
+/// **The by-example form opens the rail on Inspector; keeping its column and
+/// dropping it each put the rail back.**
+#[test]
+fn the_by_example_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
+    use brightfield_shell::inspector::Section;
+    for keep in [true, false] {
+        let mut win = OpWindow::on_copy_of("with_nulls.csv");
+        win.cursor_on("house_age");
+        shut_on_columns(&mut win);
+        win.press("shift-b");
+        assert!(win.app.making_by_example().is_some(), "shift-b opened it");
+        assert_asking_on(&win, Section::Operation);
+        if keep {
+            {
+                let making = win.app.making_by_example_mut().expect("the form");
+                making.rows[0].target = "56".to_string();
+                making.resynthesize();
+            }
+            win.settle();
+            assert!(win
+                .app
+                .finish_by_example_reads(std::time::Duration::from_secs(30)));
+            win.settle();
+            win.click_text("Keep column");
+        } else {
+            win.key(egui::Key::Escape);
+        }
+        win.settle();
+        assert!(
+            win.app.making_by_example().is_none(),
+            "keep {keep}: the form closed: {:?}",
+            win.said()
+        );
+        if keep {
+            assert_eq!(win.kept().len(), 1, "the column was kept");
+        }
+        assert_put_back(&win, Section::Operation);
+    }
+}
+
+/// Click the spine row of `role` labelled `label`.
+fn click_spine_row(win: &mut Window, role: brightfield_shell::protocol::SpineRole, label: &str) {
+    let at = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|row| row.role == role && row.label == label)
+        .unwrap_or_else(|| panic!("no {role:?} row labelled {label:?}"))
+        .rect
+        .center();
+    win.click(at);
+}
+
+/// **Landing on a grid leaves the rail on Columns over the frames after**,
+/// as the spine's selection settles on the node the grid shows, and so do a
+/// pick of that node's own row and of its columns' rows; **a pick on the
+/// spine of a node the canvas does not show, with the grid still up, shows
+/// that node's details** on Inspector.
+///
+/// The spine's `j`/`k` and fold are fed only while the graph holds the
+/// canvas, so over a grid the pick is a click; the source file's row is a
+/// node with no grid of its own, so its click leaves the canvas where it is.
+#[test]
+fn a_spine_pick_that_leaves_the_grid_shows_the_picked_nodes_details() {
+    use brightfield_shell::protocol::SpineRole;
+    let mut win = scenes::two_tables("explorer-pick", &[]);
+    scenes::click_grid_under(&mut win, "prices");
+    for _ in 0..10 {
+        win.run(vec![Vec::new()]);
+    }
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    let canvas = win.app.canvas_holds().clone();
+
+    click_spine_row(&mut win, SpineRole::Asset, "prices");
+    assert_eq!(win.app.canvas_holds(), &canvas);
+    assert_eq!(
+        win.app.protocol_model().selected().map(String::as_str),
+        Some("asset.prices.prices")
+    );
+    click_spine_row(&mut win, SpineRole::Column, "beds");
+    assert_eq!(win.app.canvas_holds(), &canvas);
+    for _ in 0..10 {
+        win.run(vec![Vec::new()]);
+    }
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Columns,
+        "a pick of what the grid shows left Columns"
+    );
+
+    click_spine_row(&mut win, SpineRole::Asset, "./prices.csv");
+    assert_eq!(win.app.canvas_holds(), &canvas, "the pick moved the canvas");
+    assert_eq!(
+        win.app.protocol_model().selected().map(String::as_str),
+        Some("file.prices../prices.csv")
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+}
+
+/// **A hidden Columns tab starts no read.** Over an unrun step's grid laid
+/// out as rows, too narrow for the side list, only the Columns tab reads the
+/// step's preview profile. Shut, the rail reads nothing; on Inspector, it
+/// reads only the one profile the Inspector describes the step's table by;
+/// open on Columns, the tab counts the preview's columns.
+#[test]
+fn a_hidden_columns_tab_starts_no_read() {
+    let mut win = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter)
+        .with_width(1000.0);
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+        win.settle();
+    }
+    win.app
+        .set_grid_layout(brightfield_shell::app::GridLayout::Rows);
+    let started = win.app.column_profiles_started();
+    win.show_grid_of("old");
+    assert_eq!(
+        win.app.grid_layout(),
+        brightfield_shell::app::GridLayout::Rows
+    );
+    for _ in 0..20 {
+        win.run(Vec::new());
+    }
+    assert_eq!(
+        win.app.column_profiles_started(),
+        started,
+        "the shut rail read a profile"
+    );
+
+    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    win.app.open_queue().ask_verb("toggle-inspector-rail");
+    win.settle();
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    win.settle_reads();
+    let on_inspector = win.app.column_profiles_started();
+    assert!(
+        on_inspector <= started + 1,
+        "the Inspector tab read more than its table's profile"
+    );
+
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    let mut label = String::new();
+    for _ in 0..600 {
+        win.run(Vec::new());
+        label = win
+            .app
+            .right_rail_labels()
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        if label != "Columns" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        label.starts_with("Columns (") && label != "Columns (0)",
+        "the Columns tab did not count the preview's columns: {label}"
+    );
+}
+
+/// **A typed statement's columns keep the loaded table's types in the
+/// Columns tab, as they do in the band**: a column's FineType label and its
+/// count of values not valid are the ones the loaded table gives it, since a
+/// statement's own profile carries no type check.
+///
+/// The engine here types no column, so the loaded table's facts are given a
+/// label and failures for `house_age`, as a typed table would carry.
+#[test]
+fn a_typed_statement_keeps_the_loaded_types_in_the_column_explorer() {
+    const LABEL: &str = "representation.numeric.integer_number";
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    let table = win.table.clone().expect("the data file's table");
+    let mut facts: Vec<_> = win
+        .app
+        .chart_doc()
+        .column_facts()
+        .columns()
+        .cloned()
+        .collect();
+    let age = facts
+        .iter_mut()
+        .find(|f| f.column == "house_age")
+        .expect("house_age has facts");
+    age.label = Some(LABEL.to_owned());
+    age.leaf = "integer_number".to_owned();
+    age.invalid = 3;
+    win.app.chart_doc_mut().set_column_facts(&facts);
+    win.settle();
+    let age_row = |win: &Window| {
+        win.app
+            .column_explorer_drawn()
+            .expect("the explorer drew")
+            .rows
+            .iter()
+            .find(|row| row.column == "house_age")
+            .map(|row| (row.label.clone(), row.share.clone()))
+            .expect("a row for house_age")
+    };
+    let (label, share) = age_row(&win);
+    assert_eq!(label.as_deref(), Some(LABEL), "the table's label is drawn");
+    assert_ne!(share, "-", "the table's failures are drawn");
+
+    win.key(egui::Key::Space);
+    win.type_text(&format!("select * from {table} where house_age > 28"));
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    assert!(
+        win.app.typed_statement().is_some(),
+        "the statement form is open"
+    );
+    let (label, share) = age_row(&win);
+    assert_eq!(
+        label.as_deref(),
+        Some(LABEL),
+        "the statement's house_age lost the table's label"
+    );
+    assert_ne!(
+        share, "-",
+        "the statement's house_age lost the table's failures"
+    );
+}
+
+/// **Another statement's answer is another table**: it forgets the open
+/// cards, while typing that has brought no new answer yet leaves them.
+#[test]
+fn a_new_statement_answer_forgets_the_open_cards() {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    let table = win.table.clone().expect("the data file's table");
+    win.key(egui::Key::Space);
+    win.type_text(&format!("select * from {table} where house_age > 28"));
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    let at = win
+        .app
+        .column_explorer_drawn()
+        .expect("the explorer drew the statement's rows")
+        .rows
+        .iter()
+        .find(|row| row.column == "house_age")
+        .expect("a row for house_age")
+        .name_rect
+        .center();
+    win.click(at);
+    assert!(
+        win.app.typed_statement().is_some(),
+        "the click closed the statement form"
+    );
+    assert!(win.app.column_explorer_state().open.contains("house_age"));
+
+    win.type_text(" and house_age < 40");
+    assert!(
+        win.app
+            .typed_statement()
+            .is_some_and(|text| text.ends_with("house_age < 40")),
+        "the typing did not reach the statement: {:?}",
+        win.app.typed_statement()
+    );
+    assert!(
+        win.app.column_explorer_state().open.contains("house_age"),
+        "typing forgot the card before an answer came"
+    );
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    assert!(
+        win.app.column_explorer_state().open.is_empty(),
+        "the new answer kept the last one's cards: {:?}",
+        win.app.column_explorer_state().open
     );
 }

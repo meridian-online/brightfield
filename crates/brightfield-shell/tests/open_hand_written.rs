@@ -1178,6 +1178,10 @@ fn a_held_table_offers_no_column_format() {
     win.show_grid_of("orders");
     assert_eq!(win.held_table().as_deref(), Some("orders"));
     win.app.chart_doc_mut().select_column("amount");
+    // The format drop-down is the Inspector tab's; a grid opens the rail on
+    // Columns, where no drop-down draws whatever the table.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app
@@ -1185,6 +1189,14 @@ fn a_held_table_offers_no_column_format() {
             .selected_column()
             .is_some_and(|c| c.column == "amount"),
         "amount is selected"
+    );
+    assert!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, _)| *section == brightfield_shell::inspector::Section::Column),
+        "the Inspector drew the column's section: {:?}",
+        win.app.inspector_sections()
     );
     assert_eq!(win.app.inspector_format().get(), None);
 }

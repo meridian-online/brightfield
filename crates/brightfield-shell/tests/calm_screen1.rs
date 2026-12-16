@@ -982,6 +982,32 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         }
         other => panic!("expected Grid view of clean_readings__failed, got {other:?}"),
     }
+    // The rail's Columns tab describes the quarantine table: its columns, as
+    // the grid's header band states them.
+    assert_eq!(
+        app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Columns
+    );
+    let band = app.chart_doc().grid_band_facts();
+    let explorer = app
+        .column_explorer_drawn()
+        .expect("the Columns tab drew the explorer");
+    let listed: Vec<&str> = explorer
+        .rows
+        .iter()
+        .map(|row| row.column.as_str())
+        .collect();
+    assert!(!listed.is_empty());
+    for column in &listed {
+        assert!(
+            band.get(column).is_some(),
+            "the explorer lists {column}, which the band does not: {listed:?}"
+        );
+    }
+    assert_eq!(
+        app.right_rail_labels().first().cloned(),
+        Some(format!("Columns ({})", explorer.matched)),
+    );
     // Back link appears on the quarantine table's header.
     let back = app
         .quarantine_badge_drawn()

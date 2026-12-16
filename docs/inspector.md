@@ -4,16 +4,16 @@ The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Ins
 
 ## Its tabs
 
-The strip names both tabs, and the collapsed stub names the one that is shown. `Columns (N)` counts the columns the explorer lists; with no table to describe it reads `Columns`.
+The strip names both tabs, and the collapsed stub names the one that is shown. `Columns (N)` counts the columns the explorer lists; with no table to describe, or while the count is not yet known, it reads `Columns`.
 
 Which tab is shown (`window/explorer_rail.rs`):
 
-- A canvas that moves to a table's grid, alone or in a split, shows Columns; a canvas that moves to anything else shows Inspector.
+- A canvas that moves to a table's grid, alone or in a split, shows Columns; a canvas that moves to anything else shows Inspector. Rows the model pane opened in the grid are a grid; the model pane itself on the canvas is not.
 - A tab the reader picks stays until the canvas moves to another node or view.
-- A pick of another node that leaves the canvas where it was shows Inspector, where that node's details are.
-- A foot field, an operation form, `add-check`, by-example or Retype opening the rail shows Inspector. Esc, Keep and Cancel put back the tab, the collapse and the section as they stood.
+- A pick of a node other than the one the canvas shows, with the canvas where it was, shows Inspector, where that node's details are; a spine cursor move with a grid up is such a pick. The selection that settles on the node a grid shows, a frame after the grid opens, is not.
+- A foot field, an operation form, `add-check`, by-example or Retype opening the rail shows Inspector. However the ask ends (Esc, Enter on a foot field, Keep or Cancel on a form, a type chosen or the picker closed for Retype), the tab, the collapse and each section the ask opened go back as the reader left them. An ask begun while another is open changes nothing that is put back: the rail returns to how it stood before the first. A step kept from a form grows the Protocol, and a grown Protocol then takes its rails' defaults, as it does however the step was kept, so the collapse may be the default's rather than the reader's.
 
-The Columns tab describes exactly what the grid's header band describes: the held table's profiles, a moved-to node's and the quarantine table's included; under an applied `where`, the rows it keeps, holding the last answer while a new read runs with a quiet line saying so; an unrun step's preview, with a line saying it is a preview; and the rows of a statement on the statement form. A `where` whose rows cannot be profiled leaves the whole table's figures, under `Showing whole-table profiles (filter preview limit)`. With no table on the canvas, the tab draws an empty state saying so. Its reads are the grid's own, made on workers, so the rail reads nothing on the UI thread.
+The Columns tab describes exactly what the grid's header band describes: the held table's profiles, a moved-to node's and the quarantine table's included; under an applied `where`, the rows it keeps, holding the last answer while a new read runs with a quiet line saying so; an unrun step's preview, with a line saying it is a preview; and the rows of a statement on the statement form, each column keeping the loaded table's type and share of values not valid, as the band does. A new answer to the statement forgets the open cards, the filter and the scales; typing that has not yet brought one leaves them. A `where` whose rows cannot be profiled leaves the whole table's figures, under `Showing whole-table profiles (filter preview limit)`. With no table on the canvas, the tab draws an empty state saying so. Its reads are the grid's own, made on workers, so the rail reads nothing on the UI thread. A Columns tab that is not drawn, behind Inspector or in a shut rail, starts no read of its own: it counts the columns of a read already made, and says plain `Columns` otherwise.
 
 A click on a row, or Enter on a focused one, opens its card and selects its column, as a click on the column did in the list under the spine, and the rail stays on Columns. Adopting a document, reloading it or changing the canvas's table forgets the open cards, the filter and each card's scale; the sort is the grid's, kept with the document.
 
