@@ -732,4 +732,73 @@ else:\n\
         .current()
         .unwrap_or_else(|| panic!("recovery edit refused: {:?}", reads.refusal()));
     assert_eq!(recovered.page.rows[0][0].full(), "2");
+    drop(reads);
+
+    // 4. When the initial warm open fails with a transient extension refusal
+    //    (e.g. an upstream step declares `fts` while offline), the draft keeps
+    //    `Warm::Closed` rather than sticking in `Warm::Refused` for every edit.
+    let retry_count = dir.path().join("initial_retry_count.txt");
+    let retry_script = format!(
+        "#!/usr/bin/env python3\n\
+import json, os, sys\n\
+args = sys.argv[1:]\n\
+if args[:2] == ['operation', 'record']:\n\
+\x20   step_name = args[args.index('--name') + 1]\n\
+\x20   os.makedirs('models', exist_ok=True)\n\
+\x20   model_path = f'models/{{step_name}}.sql'\n\
+\x20   with open(model_path, 'w') as f:\n\
+\x20       f.write(f'CREATE OR REPLACE TABLE \"{{step_name}}\" AS SELECT count(*) AS n FROM items;\\n')\n\
+\x20   with open('arcform.yaml', 'a') as f:\n\
+\x20       f.write(f'  - name: {{step_name}}\\n    sql: {{model_path}}\\n')\n\
+\x20   print(json.dumps({{'notes': []}}), flush=True)\n\
+elif args[:2] == ['extensions', 'ensure']:\n\
+\x20   n = 1\n\
+\x20   if os.path.exists({cnt:?}):\n\
+\x20       n = int(open({cnt:?}).read().strip()) + 1\n\
+\x20   open({cnt:?}, 'w').write(str(n))\n\
+\x20   msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
+\x20   print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':msg}}), flush=True)\n\
+\x20   print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
+\x20   sys.exit(1)\n\
+else:\n\
+\x20   sys.exit(2)\n",
+        cnt = retry_count.to_string_lossy(),
+    );
+    let retry_stub = write_stub_arc(dir.path(), "stub-retry", &retry_script);
+    let upstream_ext_src = TypedSource {
+        data: dir.path().join("items.csv"),
+        reader: FileReader::Csv,
+        root_table: "items".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(retry_stub),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: vec!["fts".into()],
+        extensions: brightfield_shell::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: brightfield_shell::edition::Edition::Full,
+            coordinator: brightfield_shell::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        },
+    };
+    let mut initial_fail_reads =
+        DraftReads::start(upstream_ext_src, vec!["items".to_string()], || {});
+    initial_fail_reads.edit("step_a", make_req("plain"));
+    settle(&mut initial_fail_reads);
+    let first_refusal = initial_fail_reads
+        .refusal()
+        .expect("first edit refuses while offline")
+        .to_string();
+    initial_fail_reads.edit("step_b", make_req("plain"));
+    settle(&mut initial_fail_reads);
+    let second_refusal = initial_fail_reads
+        .refusal()
+        .expect("second edit retries while still offline")
+        .to_string();
+    assert_ne!(
+        first_refusal, second_refusal,
+        "draft must retry after initial extension refusal instead of sticking in Warm::Refused"
+    );
 }

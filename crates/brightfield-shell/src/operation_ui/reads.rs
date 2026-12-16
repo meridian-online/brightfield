@@ -209,12 +209,26 @@ impl DraftReads {
                 dropped: &dropped,
                 hooks: &worker_hooks,
             };
-            let Some(mut warm) =
+            let Some(initial_open) =
                 open_warm_with_ensure(&worker_ctx, &initial_exts, &dropped, &mut |msg| {
                     emit_status(0, Some(msg.to_owned()))
                 })
             else {
                 return;
+            };
+            let mut warm = match initial_open {
+                OpenWarm::Open(preview) => Warm::Open(preview),
+                OpenWarm::Unread(why) => Warm::Unread(why),
+                // Keep transient extension refusals (e.g. offline install
+                // failure) as `Warm::Closed` so subsequent edits retry once the
+                // analyst reconnects or installs the extension.
+                OpenWarm::Refused {
+                    transient: true, ..
+                } => Warm::Closed,
+                OpenWarm::Refused {
+                    why,
+                    transient: false,
+                } => Warm::Refused(why),
             };
             if dropped.is_stopped() {
                 return;
@@ -425,6 +439,12 @@ struct DraftWorkerCtx<'a> {
     hooks: &'a PreviewHooks,
 }
 
+enum OpenWarm {
+    Open(Box<WarmPreview>),
+    Unread(String),
+    Refused { why: String, transient: bool },
+}
+
 /// Open the warm connection over `worker.source` and `worker.upstream_of`,
 /// pre-loading `extensions` (and auto-installing missing extensions via `arc`
 /// on trusted Studio Protocols, releasing the preview gate during install).
@@ -434,7 +454,7 @@ fn open_warm_with_ensure(
     extensions: &[PreviewExtensionRequest],
     stop: &PreviewStop,
     on_status: &mut dyn FnMut(&str),
-) -> Option<Warm> {
+) -> Option<OpenWarm> {
     let source = worker.source;
     let (root, upstream) = source.read_over(source.chain_reading(worker.upstream_of));
     let ctx = source.ensure_context();
@@ -458,12 +478,21 @@ fn open_warm_with_ensure(
         },
     )?;
     Some(match result {
-        Ok(warm) => Warm::Open(Box::new(warm)),
+        Ok(warm) => OpenWarm::Open(Box::new(warm)),
         Err(PreviewRefusal::Superseded) => return None,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
-            Warm::Unread(why.to_string())
+            OpenWarm::Unread(why.to_string())
         }
-        Err(why) => Warm::Refused(why.to_string()),
+        Err(why @ (PreviewRefusal::ExtensionsMissing(_) | PreviewRefusal::ExtensionRefused(_))) => {
+            OpenWarm::Refused {
+                why: why.to_string(),
+                transient: true,
+            }
+        }
+        Err(why) => OpenWarm::Refused {
+            why: why.to_string(),
+            transient: false,
+        },
     })
 }
 
@@ -678,13 +707,12 @@ fn read(
             {
                 *warm = Warm::Closed;
                 match open_warm_with_ensure(worker, &required_extensions, &ask.stop, on_status)? {
-                    Warm::Open(reopened) => *warm = Warm::Open(reopened),
-                    Warm::Unread(why) => {
+                    OpenWarm::Open(reopened) => *warm = Warm::Open(reopened),
+                    OpenWarm::Unread(why) => {
                         *warm = Warm::Unread(why.clone());
                         return answer(empty(), 0, 0, Vec::new(), Some(why));
                     }
-                    Warm::Refused(why) => return Some(Err(why)),
-                    Warm::Closed => return None,
+                    OpenWarm::Refused { why, .. } => return Some(Err(why)),
                 }
             }
             match warm {
@@ -749,13 +777,12 @@ fn read(
     {
         *warm = Warm::Closed;
         match open_warm_with_ensure(worker, &required_extensions, &ask.stop, on_status)? {
-            Warm::Open(reopened) => *warm = Warm::Open(reopened),
-            Warm::Unread(why) => {
+            OpenWarm::Open(reopened) => *warm = Warm::Open(reopened),
+            OpenWarm::Unread(why) => {
                 *warm = Warm::Unread(why.clone());
                 return answer(empty(), 0, 0, Vec::new(), Some(why));
             }
-            Warm::Refused(why) => return Some(Err(why)),
-            Warm::Closed => return None,
+            OpenWarm::Refused { why, .. } => return Some(Err(why)),
         }
     }
 

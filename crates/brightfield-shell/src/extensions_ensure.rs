@@ -17,9 +17,12 @@
 //! - [`ExtensionEnsureCoordinator`] spawns cancellable
 //!   `BRIGHTFIELD_RUN_AS_ARC extensions ensure --json` children on trusted
 //!   Studio Protocols (`protocol_trusted && edition.allows(Capability::ExtensionInstall)`),
-//!   deduplicating concurrent installs per `(runner, dir, extension)` and
-//!   killing a child only when its last waiter cancels via [`PreviewStop`]
+//!   deduplicating concurrent installs per `(runner, dir, extension)`, keeping an
+//!   install alive across a short grace window (`CANCEL_GRACE`) when its last
+//!   waiter cancels via [`PreviewStop`] so a follow-up edit can reattach, and
+//!   killing the child if no waiter reattaches before that window elapses
 //!   (`concurrent_requests_deduplicate_and_partial_cancel_keeps_install_running`,
+//!   `reattaching_within_grace_window_reuses_in_flight_install`,
 //!   `cancelling_all_waiters_kills_child_cleanly`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -928,8 +931,44 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
     requests: &[PreviewExtensionRequest],
     stop: &PreviewStop,
     on_status: &mut dyn FnMut(&str),
+    attempt: impl FnMut(PreviewExtensions<'_>) -> Result<T, PreviewRefusal>,
+) -> Option<Result<T, PreviewRefusal>> {
+    run_inside_gate_with_ensure_flag(
+        hooks,
+        coordinator,
+        ctx,
+        requests,
+        stop,
+        None,
+        on_status,
+        attempt,
+    )
+}
+
+/// Like [`run_inside_gate_with_ensure`], setting `ensuring` to `true` while
+/// waiting inside `coordinator.ensure_extensions` so callers such as
+/// `PreviewReads` can detect an in-progress install even before the child emits
+/// its first status line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_inside_gate_with_ensure_flag<T>(
+    hooks: &crate::data_grid::PreviewHooks,
+    coordinator: &ExtensionEnsureCoordinator,
+    ctx: &EnsureContext<'_>,
+    requests: &[PreviewExtensionRequest],
+    stop: &PreviewStop,
+    ensuring: Option<&std::sync::atomic::AtomicBool>,
+    on_status: &mut dyn FnMut(&str),
     mut attempt: impl FnMut(PreviewExtensions<'_>) -> Result<T, PreviewRefusal>,
 ) -> Option<Result<T, PreviewRefusal>> {
+    struct EnsuringGuard<'a>(Option<&'a std::sync::atomic::AtomicBool>);
+    impl Drop for EnsuringGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(flag) = self.0 {
+                flag.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
     let preview_exts = PreviewExtensions {
         requests,
         vetted: vetted_policy(),
@@ -941,7 +980,13 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
             if stop.is_stopped() {
                 return Some(Err(PreviewRefusal::Superseded));
             }
-            match coordinator.ensure_extensions(ctx, &missing, stop, on_status) {
+            if let Some(flag) = ensuring {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            let _guard = EnsuringGuard(ensuring);
+            let ensured = coordinator.ensure_extensions(ctx, &missing, stop, on_status);
+            drop(_guard);
+            match ensured {
                 Ok(()) => {
                     if stop.is_stopped() {
                         return Some(Err(PreviewRefusal::Superseded));

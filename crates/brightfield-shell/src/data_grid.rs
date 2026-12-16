@@ -2378,17 +2378,22 @@ pub(crate) fn join_preview_workers(workers: impl IntoIterator<Item = std::thread
 /// a worker reading waits for that worker before its own read begins, and
 /// shows its reading state meanwhile.
 ///
+struct InFlightPreview {
+    key: PreviewKey,
+    stop: brightfield_engine::PreviewStop,
+    answer: std::sync::mpsc::Receiver<PreviewWorkerMsg>,
+    status: Option<String>,
+    /// True while the worker is blocked outside the preview gate inside
+    /// `arc extensions ensure` (even before the child emits its first status line).
+    ensuring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// A worker that ended without an answer (it panicked) is not kept: the visit
 /// that asked shows why, and the next visit reads again.
 #[derive(Default)]
 pub(crate) struct PreviewReads {
     kept: Vec<(PreviewKey, PreviewRead)>,
-    in_flight: Option<(
-        PreviewKey,
-        brightfield_engine::PreviewStop,
-        std::sync::mpsc::Receiver<PreviewWorkerMsg>,
-        Option<String>,
-    )>,
+    in_flight: Option<InFlightPreview>,
     queued: Option<(PreviewKey, PreviewRequest)>,
     /// A read the worker under way ended without an answer for, handed to the
     /// visit that asked for it once and then forgotten.
@@ -2560,11 +2565,11 @@ impl PreviewReads {
     /// lost only when `visited` is the step it was reading; then start the
     /// request waiting behind it.
     fn poll(&mut self, ctx: &egui::Context, visited: Option<&PreviewKey>) {
-        if let Some((key, _, answer, status)) = &mut self.in_flight {
+        if let Some(in_flight) = &mut self.in_flight {
             loop {
-                match answer.try_recv() {
+                match in_flight.answer.try_recv() {
                     Ok(PreviewWorkerMsg::Status(msg)) => {
-                        *status = Some(msg);
+                        in_flight.status = Some(msg);
                     }
                     Ok(PreviewWorkerMsg::Done(read)) => {
                         let is_passing = matches!(
@@ -2572,7 +2577,7 @@ impl PreviewReads {
                             Err(brightfield_engine::PreviewRefusal::ExtensionsMissing(_)
                                 | brightfield_engine::PreviewRefusal::ExtensionRefused(_))
                         );
-                        let key = key.clone();
+                        let key = in_flight.key.clone();
                         self.in_flight = None;
                         let read = std::sync::Arc::new(read);
                         if is_passing {
@@ -2584,7 +2589,7 @@ impl PreviewReads {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        let key = key.clone();
+                        let key = in_flight.key.clone();
                         self.lost = (visited == Some(&key)).then_some(key);
                         self.in_flight = None;
                         break;
@@ -2601,8 +2606,8 @@ impl PreviewReads {
 
     /// Signal any in-flight preview read to stop without waiting for it.
     pub(crate) fn stop(&mut self) {
-        if let Some((_, stop, _, _)) = self.in_flight.take() {
-            stop.stop();
+        if let Some(in_flight) = self.in_flight.take() {
+            in_flight.stop.stop();
         }
         self.queued = None;
     }
@@ -2627,6 +2632,8 @@ impl PreviewReads {
         let limit = key.limit;
         let wake = ctx.clone();
         let hooks = self.hooks.clone();
+        let ensuring = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_ensuring = std::sync::Arc::clone(&ensuring);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
             let mut on_status = |msg: &str| {
@@ -2641,7 +2648,14 @@ impl PreviewReads {
                     .read_inside_until(|| stopped.is_stopped(), || None::<PreviewAnswer>)
                     .flatten()
             } else {
-                read_preview(&asked, limit, &stopped, &hooks, &mut on_status)
+                read_preview(
+                    &asked,
+                    limit,
+                    &stopped,
+                    &hooks,
+                    &worker_ensuring,
+                    &mut on_status,
+                )
             };
             // A worker told to fail drops its sender unsent, which is what a
             // panic leaves the receiver with.
@@ -2651,13 +2665,22 @@ impl PreviewReads {
             wake.request_repaint();
         });
         self.workers.push(worker);
-        self.in_flight = Some((key, stop, answer, None));
+        self.in_flight = Some(InFlightPreview {
+            key,
+            stop,
+            answer,
+            status: None,
+            ensuring,
+        });
         self.started += 1;
     }
 
     /// Where the read of `request` under `key` stands: kept, being read, or
-    /// waiting behind the read under way. Only when no read is under way is
-    /// one started for it.
+    /// waiting behind the read under way. When the read under way is waiting on
+    /// `arc extensions ensure` for a different step, visiting a new step stops
+    /// waiting on that install and starts the new step immediately so other
+    /// steps do not stall behind a slow download
+    /// (`visiting_another_step_while_extension_install_blocks_previews_immediately`).
     fn shown(
         &mut self,
         key: &PreviewKey,
@@ -2688,10 +2711,24 @@ impl PreviewReads {
         let status = match &self.in_flight {
             // The step on screen is the one being read: a request queued
             // before the visit came back to it is no longer wanted.
-            Some((reading, _, _, status)) if reading == key => {
-                let s = status.clone();
+            Some(in_flight) if in_flight.key == *key => {
+                let s = in_flight.status.clone();
                 self.queued = None;
                 s
+            }
+            // Do not let an unbounded extension install for another step stall
+            // the step the analyst just navigated to; the coordinator's cancel
+            // grace keeps the install alive if they return shortly.
+            Some(in_flight)
+                if in_flight.status.is_some()
+                    || in_flight.ensuring.load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                if let Some(old) = self.in_flight.take() {
+                    old.stop.stop();
+                }
+                self.queued = None;
+                self.start(key.clone(), request, ctx);
+                None
             }
             Some(_) => {
                 self.queued = Some((key.clone(), request.clone()));
@@ -3029,6 +3066,7 @@ fn read_preview(
     limit: u64,
     stop: &brightfield_engine::PreviewStop,
     hooks: &PreviewHooks,
+    ensuring: &std::sync::atomic::AtomicBool,
     on_status: &mut dyn FnMut(&str),
 ) -> Option<Result<GridPage, brightfield_engine::PreviewRefusal>> {
     let Some(reader) = brightfield_engine::FileReader::for_path(&request.data) else {
@@ -3043,12 +3081,13 @@ fn read_preview(
         protocol_trusted: request.extension_config.protocol_trusted,
         edition: request.extension_config.edition,
     };
-    let batches = crate::extensions_ensure::run_inside_gate_with_ensure(
+    let batches = crate::extensions_ensure::run_inside_gate_with_ensure_flag(
         hooks,
         &request.extension_config.coordinator,
         &ctx,
         &request.extensions,
         stop,
+        Some(ensuring),
         on_status,
         |preview_exts| {
             brightfield_engine::preview_first_page_stoppable(
@@ -5020,5 +5059,142 @@ mod tests {
                 "DuckDB extension fts attempt 2 offline.".to_owned()
             ))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn visiting_another_step_while_extension_install_blocks_previews_immediately() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let stub_path = dir.path().join("stub-arc");
+        // Intentionally blocks without even printing a status line until
+        // `release` exists, verifying `in_flight.ensuring` unblocks step B
+        // even when `arc` hangs before stdout output.
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import os, sys, time\n\
+             open({started:?}, 'w').close()\n\
+             deadline = time.time() + 15\n\
+             while not os.path.exists({gate:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.02)\n\
+             sys.exit(1)\n",
+            started = started.to_string_lossy(),
+            gate = release.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let hooks = PreviewHooks::isolated();
+        let mut reads = PreviewReads::default();
+        reads.hooks = hooks.clone();
+
+        let ext_config = crate::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: crate::edition::Edition::Full,
+            coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        };
+        let req_a = PreviewRequest {
+            step: "needs_fts".to_owned(),
+            data: csv.clone(),
+            root_table: "items".to_owned(),
+            chain: vec![(
+                "needs_fts".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "SELECT stem('running', 'english') AS s FROM items".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: vec![brightfield_engine::PreviewExtensionRequest {
+                name: "fts".to_owned(),
+                pin_sha256: None,
+            }],
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: ext_config.clone(),
+        };
+        let req_b = PreviewRequest {
+            step: "plain_step".to_owned(),
+            data: csv,
+            root_table: "items".to_owned(),
+            chain: vec![(
+                "plain_step".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "SELECT count(*) AS n FROM items".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: ext_config,
+        };
+        let key_a = PreviewKey::of(&req_a, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let key_b = PreviewKey::of(&req_b, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let ctx = egui::Context::default();
+
+        // Start step A and wait until the stub `arc` is actively blocked.
+        let _ = reads.shown(&key_a, &req_a, &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "step A stub never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Now visit step B without releasing step A's stub: step B must finish
+        // and return its rows immediately.
+        let mut page_b = None;
+        while std::time::Instant::now() < deadline {
+            if let PreviewShown::Read(read) = reads.shown(&key_b, &req_b, &ctx) {
+                page_b = Some(
+                    read.as_ref()
+                        .as_ref()
+                        .expect("step B preview must succeed")
+                        .clone(),
+                );
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let page = page_b.expect("step B stalled behind step A's extension install");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0][0].full(), "2");
+
+        std::fs::write(&release, "go").expect("release stub");
     }
 }
