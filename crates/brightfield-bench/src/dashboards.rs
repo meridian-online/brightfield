@@ -1084,8 +1084,9 @@ fn build_crossfilter_driver(
 }
 
 /// Build `step_count` strictly distinct, non-empty proper subsets of `values`
-/// so toggle-only crossfilter benchmarks never repeat a predicate and time the
-/// engine's SQL cache instead of DuckDB.
+/// so toggle-only crossfilter benchmarks avoid repeating a predicate and timing
+/// the engine's SQL cache instead of DuckDB
+/// (`toggle_subsets_stay_distinct_and_refuse_too_few_categories`).
 ///
 /// Fails loudly when `values` cannot yield `step_count` distinct non-empty
 /// proper subsets (singletons first, then pairs, then bitmask subsets).
