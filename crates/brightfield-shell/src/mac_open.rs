@@ -19,10 +19,11 @@
 //! draft. The quit event's handler is replaced with one that asks the window to quit on its queue
 //! ([`OpenQueue::ask_quit`]), and so is the menu item's action once the menu exists
 //! ([`route_menu_quit`]). The window then asks, and closes itself once answered, which ends the
-//! app as closing its one window always has. The same call adds Preferences… on Cmd+, and
-//! Downloaded Assets… below it to the app menu, which ask the window to open Preferences or
-//! Downloaded assets on its queue ([`OpenQueue::ask_preferences`],
-//! [`OpenQueue::ask_downloaded_assets`]).
+//! app as closing its one window always has. The same call adds Preferences… on Cmd+,,
+//! Downloaded Assets… below it, and Credentials… below that to the app menu, which ask the
+//! window to open Preferences, Downloaded assets, or Credentials on its queue
+//! ([`OpenQueue::ask_preferences`], [`OpenQueue::ask_downloaded_assets`],
+//! [`OpenQueue::ask_credentials`]).
 //!
 //! **Becoming the default app comes here too**, since it is the crate's other Objective-C call:
 //! [`ask_default_app`] asks the workspace to make the app the default for a content type, which

@@ -1195,6 +1195,8 @@ pub fn dotenv_defined_keys(protocol_dir: &Path, dotenv_paths: &[String]) -> BTre
                     || (val.starts_with('\'') && val.ends_with('\'')))
             {
                 &val[1..val.len() - 1]
+            } else if val.starts_with('#') {
+                ""
             } else {
                 val.split(" #").next().unwrap_or(val).trim()
             };
@@ -1509,7 +1511,7 @@ mod tests {
         std::fs::write(root.path().join("outside.env"), "OUTSIDE_SECRET=nope\n").unwrap();
         std::fs::write(
             proto.join(".env"),
-            "# comment\nPLAIN=abc\nexport QUOTED=\"xyz\"\nEMPTY=\nCLEARED=was_set\n",
+            "# comment\nPLAIN=abc\nexport QUOTED=\"xyz\"\nEMPTY=\nCOMMENT_ONLY= # fill me in\nHASH_ONLY=#comment\nCLEARED=was_set\n",
         )
         .unwrap();
         std::fs::write(proto.join(".env.local"), "CLEARED=\nEXTRA='123'\n").unwrap();
@@ -1526,6 +1528,8 @@ mod tests {
         assert!(keys.contains("QUOTED"));
         assert!(keys.contains("EXTRA"));
         assert!(!keys.contains("EMPTY"));
+        assert!(!keys.contains("COMMENT_ONLY"));
+        assert!(!keys.contains("HASH_ONLY"));
         assert!(!keys.contains("CLEARED"));
         assert!(!keys.contains("OUTSIDE_SECRET"));
     }

@@ -35,7 +35,7 @@ use crate::secrets::{
 /// Modal title for the Credentials sheet.
 pub const TITLE: &str = "Credentials";
 
-/// Button label used on the missing-secret canvas banner and Run missing-secrets sheet.
+/// Button label for secondary controls that open the Credentials sheet.
 pub const MANAGE_LABEL: &str = "Manage credentials";
 
 /// Button label inside Preferences' Credentials section.

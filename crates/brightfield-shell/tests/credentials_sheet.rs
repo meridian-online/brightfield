@@ -8,9 +8,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use brightfield_shell::credentials_sheet::{
-    CredentialsAction, MANAGE_LABEL, PREFERENCES_MANAGE_LABEL, TITLE,
-};
+use brightfield_shell::credentials_sheet::{CredentialsAction, PREFERENCES_MANAGE_LABEL, TITLE};
 use brightfield_shell::design::Mode;
 use brightfield_shell::secrets::{
     CredentialUpdate, CredentialsVault, GroupTemplate, MemorySecretStore,
@@ -293,8 +291,7 @@ fn credentials_sheet_opens_from_all_entry_points() {
     win.escape();
     assert_eq!(win.app.open_overlay(), None);
 
-    // 4 & 5. Banner / Run sheet and SecretPicker programmatic hooks.
-    assert_eq!(MANAGE_LABEL, "Manage credentials");
+    // 4. Programmatic sheet entry hooks (plain open and Add-secret pre-seeded open).
     win.app.open_credentials(&win.ctx);
     win.frame();
     assert_eq!(win.app.open_overlay(), Some("credentials"));
@@ -593,7 +590,7 @@ fn share_dialog_lists_declared_secrets_as_staying_in_keychain() {
     );
     write_file(
         &proto_dir.join(".env"),
-        format!("MY_API_TOKEN={dotenv_secret}\n").as_bytes(),
+        format!("DOTENV_ONLY_SECRET={dotenv_secret}\n").as_bytes(),
     );
     let manifest = "\
 name: shared_secrets
@@ -609,7 +606,7 @@ steps:
   - name: sales
     sql: models/01_sales.sql
   - name: ping
-    command: echo ready
+    command: test -n \"$MY_API_TOKEN\" && echo ready
     secrets:
       - MY_API_TOKEN
 ";

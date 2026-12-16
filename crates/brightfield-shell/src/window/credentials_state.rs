@@ -178,7 +178,7 @@ impl MeridianApp {
     }
 
     /// Open the Credentials sheet with the **Add secret** form active and pre-seeded with
-    /// `suggested_env` (for operator form pickers and missing-secret banners).
+    /// `suggested_env` (binding to the currently open Protocol on save when one is held).
     pub fn open_credentials_adding_single(
         &mut self,
         ctx: &egui::Context,

@@ -1565,10 +1565,10 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
     (
         "bf-overlay-credentials",
         "the Credentials sheet, opened by `open-credentials` (unbound), Preferences \
-         Manage…, the app menu, or the missing-secret banner and secret pickers. It has \
-         no dedicated keystroke for an OverlayCase to press. Its behaviour is \
-         credentials_sheet.rs's. It is shown through ModalLayer on the default rung, so \
-         its scrim and width are the layer's; what it has is no baseline of its own",
+         Manage…, or the app menu (`OpenQueue::ask_credentials`). It has no dedicated \
+         keystroke for an OverlayCase to press. Its behaviour is credentials_sheet.rs's. \
+         It is shown through ModalLayer on the default rung, so its scrim and width are \
+         the layer's; what it has is no baseline of its own",
     ),
     (
         "bf-overlay-rename-chart",

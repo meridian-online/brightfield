@@ -309,11 +309,48 @@ impl MeridianApp {
             }
             self.protocol.doc.model.begin_run_log();
         }
+        // Resolve any explicit Keychain bindings recorded for this Protocol without reading
+        // Keychain when no bindings exist. Fail closed if resolving bound secrets errors so the
+        // run does not proceed silently without credentials the explorer explicitly bound.
+        let bound_secrets = if self.credentials_load_error.is_none()
+            && self.credentials_vault.bindings_for_protocol(&dir).is_some()
+        {
+            match arc::spec::Manifest::load(&dir).map_err(|e| e.to_string()) {
+                Ok(manifest) => match self
+                    .credentials_vault
+                    .resolve_bound_secrets_for_run(&dir, &manifest)
+                {
+                    Ok(secrets) => secrets,
+                    Err(err) => {
+                        self.notifications.raise(
+                            Notification::new(
+                                NotificationId::new("run-protocol"),
+                                Severity::Error,
+                                "Could not read bound credentials for this run",
+                            )
+                            .body(err.to_string()),
+                        );
+                        ctx.request_repaint();
+                        return;
+                    }
+                },
+                Err(_) => std::collections::BTreeMap::new(),
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
+        let run = if bound_secrets.is_empty() {
+            crate::run::Run::begin(runner, &dir, move || wake.request_repaint())
+        } else {
+            crate::run::Run::begin_with_secrets(runner, &dir, bound_secrets, move || {
+                wake.request_repaint();
+            })
+        };
         self.running.push(PendingRun {
-            run: crate::run::Run::begin(runner, &dir, move || wake.request_repaint()),
+            run,
             protocol,
             fetching,
             shipped: false,
