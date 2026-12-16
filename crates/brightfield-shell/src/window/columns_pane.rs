@@ -1123,8 +1123,6 @@ pub(super) fn draw_charts_columns_pane(
     picked_sort
 }
 
-/// Draw an unrun step's column list or chart rows from its preview profile
-/// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
 /// Outcomes returned by [`draw_preview_columns_pane`].
 pub(super) struct PreviewColumnsOutcome {
     pub(super) panes: CanvasPanes,
@@ -1142,6 +1140,8 @@ pub(super) struct PreviewColumnsInput<'a> {
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
 }
 
+/// Draw an unrun step's column list or chart rows from its preview profile
+/// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
 pub(super) fn draw_preview_columns_pane(
     ui: &mut egui::Ui,
     frame: GridPaneFrame<'_, '_>,
