@@ -323,6 +323,7 @@ struct JobKey {
 
 struct EnsureJobState {
     waiters: usize,
+    reap_gen: u64,
     cancelled: bool,
     status: Option<String>,
     status_seq: u64,
@@ -340,6 +341,7 @@ impl EnsureJob {
         Self {
             state: Mutex::new(EnsureJobState {
                 waiters: 1,
+                reap_gen: 0,
                 cancelled: false,
                 status: None,
                 status_seq: 0,
@@ -365,8 +367,10 @@ impl EnsureJob {
 /// installs per `(runner, protocol_dir, extension)`.
 ///
 /// Each in-flight install tracks active waiters so stopping one waiter's
-/// [`PreviewStop`] cancels that waiter and kills the child process only when
-/// the last waiter cancels (`cancelling_all_waiters_kills_child_cleanly`).
+/// [`PreviewStop`] cancels that waiter and keeps the install alive across a
+/// short edit handoff window (`reattaching_within_grace_window_reuses_in_flight_install`),
+/// killing the child process once the grace window elapses with no waiters
+/// (`cancelling_all_waiters_kills_child_cleanly`).
 #[derive(Clone, Default)]
 pub struct ExtensionEnsureCoordinator {
     in_flight: Arc<Mutex<BTreeMap<JobKey, Arc<EnsureJob>>>>,
@@ -407,6 +411,11 @@ fn neutral_dir() -> PathBuf {
 /// Poll cadence while waiting on a [`Condvar`] so a [`PreviewStop`] signal
 /// cancels within ~10 ms (matching `Watchdog` in `brightfield-engine`).
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Grace period an in-flight `arc extensions ensure` child stays alive after
+/// its last waiter cancels so a rapid follow-up edit on the same form or query
+/// line reattaches to the running install instead of restarting the download.
+const CANCEL_GRACE: Duration = Duration::from_millis(500);
 
 impl ExtensionEnsureCoordinator {
     /// Construct an isolated coordinator (for tests).
@@ -582,7 +591,7 @@ impl ExtensionEnsureCoordinator {
             }
             if stopped_now {
                 // Consistent lock order: `in_flight` -> `job.state` -> `job.child`.
-                let mut map = self
+                let map = self
                     .in_flight
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -593,18 +602,65 @@ impl ExtensionEnsureCoordinator {
                 if state.outcome.is_none() {
                     state.waiters = state.waiters.saturating_sub(1);
                     if state.waiters == 0 {
-                        state.cancelled = true;
-                        if map.get(&key).is_some_and(|j| Arc::ptr_eq(j, &job)) {
-                            map.remove(&key);
-                        }
-                        job.kill_child();
-                        job.condvar.notify_all();
+                        state.reap_gen = state.reap_gen.wrapping_add(1);
+                        let expected_gen = state.reap_gen;
+                        drop(state);
+                        drop(map);
+                        spawn_cancel_reaper(
+                            Arc::clone(&self.in_flight),
+                            key.clone(),
+                            Arc::clone(&job),
+                            expected_gen,
+                        );
                     }
                 }
                 return Err(EnsureError::Cancelled);
             }
         }
     }
+}
+
+fn spawn_cancel_reaper(
+    in_flight: Arc<Mutex<BTreeMap<JobKey, Arc<EnsureJob>>>>,
+    key: JobKey,
+    job: Arc<EnsureJob>,
+    expected_gen: u64,
+) {
+    let _ = std::thread::Builder::new()
+        .name(format!("ext-ensure-reap-{}", key.extension))
+        .spawn(move || {
+            let deadline = std::time::Instant::now() + CANCEL_GRACE;
+            loop {
+                {
+                    let mut map = in_flight
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut state = job
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if state.outcome.is_some()
+                        || state.waiters > 0
+                        || state.reap_gen != expected_gen
+                    {
+                        return;
+                    }
+                    let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        state.cancelled = true;
+                        if map.get(&key).is_some_and(|j| Arc::ptr_eq(j, &job)) {
+                            map.remove(&key);
+                        }
+                        job.kill_child();
+                        job.condvar.notify_all();
+                        return;
+                    };
+                    drop(state);
+                    drop(map);
+                    std::thread::sleep(left.min(STOP_POLL_INTERVAL));
+                }
+            }
+        });
 }
 
 fn spawn_ensure_worker(
@@ -1482,6 +1538,98 @@ mod tests {
         assert_eq!(
             *statuses.lock().unwrap(),
             vec!["Installing webbed\u{2026}".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reattaching_within_grace_window_reuses_in_flight_install() {
+        let dir = TempDir::new("grace-reattach");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let invocations = dir.path().join("invocations.log");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, time\n\
+             with open({inv:?}, 'a') as f:\n\
+             \x20   f.write('1\\n')\n\
+             print(json.dumps({{'event':'installing','extension':'webbed','source':'community'}}), flush=True)\n\
+             open({started:?}, 'w').close()\n\
+             deadline = time.time() + 10\n\
+             while not os.path.exists({release:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.01)\n\
+             print(json.dumps({{'event':'ready','extension':'webbed','source':'community','status':'installed','pinned':False}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':True}}), flush=True)\n",
+            inv = invocations.to_string_lossy(),
+            started = started.to_string_lossy(),
+            release = release.to_string_lossy(),
+        );
+        let runner = write_stub_script(dir.path(), "stub-arc", &script);
+        let coord = ExtensionEnsureCoordinator::new();
+        let stop1 = PreviewStop::default();
+        let stop2 = PreviewStop::default();
+
+        let c1 = coord.clone();
+        let r1 = runner.clone();
+        let d1 = dir.path().to_path_buf();
+        let s1 = stop1.clone();
+        let t1 = std::thread::spawn(move || {
+            let ctx = EnsureContext {
+                runner: Some(&r1),
+                protocol_dir: Some(&d1),
+                protocol_trusted: true,
+                edition: Edition::Full,
+            };
+            c1.ensure_extensions(&ctx, &["webbed".to_string()], &s1, &mut |_| {})
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "stub never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Cancel the first waiter (simulating a quick form edit), then
+        // immediately join with a second waiter within the grace window.
+        stop1.stop();
+        assert_eq!(t1.join().unwrap(), Err(EnsureError::Cancelled));
+
+        let statuses2: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let c2 = coord.clone();
+        let r2 = runner.clone();
+        let d2 = dir.path().to_path_buf();
+        let s2 = stop2.clone();
+        let st2 = Arc::clone(&statuses2);
+        let t2 = std::thread::spawn(move || {
+            let ctx = EnsureContext {
+                runner: Some(&r2),
+                protocol_dir: Some(&d2),
+                protocol_trusted: true,
+                edition: Edition::Full,
+            };
+            c2.ensure_extensions(&ctx, &["webbed".to_string()], &s2, &mut |msg| {
+                st2.lock().unwrap().push(msg.to_string());
+            })
+        });
+
+        // Wait briefly past half the grace window to confirm the reaper did
+        // not kill the child after waiter 2 attached.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&release, "go").expect("release stub");
+        assert_eq!(t2.join().unwrap(), Ok(()));
+        assert_eq!(
+            *statuses2.lock().unwrap(),
+            vec!["Installing webbed\u{2026}".to_string()]
+        );
+        let lines: Vec<String> = std::fs::read_to_string(&invocations)
+            .expect("read invocations")
+            .lines()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "second waiter must reuse the same arc child instead of spawning a second one"
         );
     }
 }

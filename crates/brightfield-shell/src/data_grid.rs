@@ -2393,6 +2393,10 @@ pub(crate) struct PreviewReads {
     /// A read the worker under way ended without an answer for, handed to the
     /// visit that asked for it once and then forgotten.
     lost: Option<PreviewKey>,
+    /// A transient extension refusal handed to the visit that asked for it once
+    /// and not kept in `kept`, so a fresh visit retries after the analyst goes
+    /// online or installs the extension.
+    passing: Option<(PreviewKey, PreviewRead)>,
     started: usize,
     hooks: PreviewHooks,
     /// Each worker started and not yet seen to finish, so dropping the preview
@@ -2563,9 +2567,19 @@ impl PreviewReads {
                         *status = Some(msg);
                     }
                     Ok(PreviewWorkerMsg::Done(read)) => {
+                        let is_passing = matches!(
+                            &read,
+                            Err(brightfield_engine::PreviewRefusal::ExtensionsMissing(_)
+                                | brightfield_engine::PreviewRefusal::ExtensionRefused(_))
+                        );
                         let key = key.clone();
                         self.in_flight = None;
-                        self.keep(key, std::sync::Arc::new(read));
+                        let read = std::sync::Arc::new(read);
+                        if is_passing {
+                            self.passing = (visited == Some(&key)).then_some((key, read));
+                        } else {
+                            self.keep(key, read);
+                        }
                         break;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return,
@@ -2659,6 +2673,14 @@ impl PreviewReads {
                     "the preview's read stopped without an answer".to_string(),
                 ),
             )));
+        }
+        // A transient extension refusal is likewise handed to the current visit
+        // once (held by `DataGridItem::show_preview` for the rest of that visit)
+        // and not kept in `kept`, so the next visit retries cleanly.
+        if let Some((passing_key, read)) = self.passing.take() {
+            if passing_key == *key {
+                return PreviewShown::Read(read);
+            }
         }
         if let Some((_, read)) = self.kept.iter().find(|(k, _)| k == key) {
             return PreviewShown::Read(read.clone());
@@ -4850,21 +4872,25 @@ mod tests {
         let csv = dir.path().join("items.csv");
         std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
         let release = dir.path().join("release.flag");
+        let count_file = dir.path().join("count.txt");
         let stub_path = dir.path().join("stub-arc");
-        let refusal_msg =
-            "DuckDB extension fts is not installed and offline mode forbids downloads.";
         let script = format!(
             "#!/usr/bin/env python3\n\
              import json, os, sys, time\n\
+             n = 1\n\
+             if os.path.exists({count:?}):\n\
+             \x20   n = int(open({count:?}).read().strip()) + 1\n\
+             open({count:?}, 'w').write(str(n))\n\
              print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
              deadline = time.time() + 10\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.01)\n\
-             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':{msg:?}}}), flush=True)\n\
+             msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
+             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':msg}}), flush=True)\n\
              print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
              sys.exit(1)\n",
+            count = count_file.to_string_lossy(),
             gate = release.to_string_lossy(),
-            msg = refusal_msg,
         );
         std::fs::write(&stub_path, script).expect("write stub");
         let mut perms = std::fs::metadata(&stub_path)
@@ -4963,7 +4989,35 @@ mod tests {
         assert_eq!(
             preview.refusal(),
             Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
-                refusal_msg.to_owned()
+                "DuckDB extension fts attempt 1 offline.".to_owned()
+            ))
+        );
+
+        // A fresh visit to the same key must retry instead of returning a
+        // permanently cached refusal.
+        let mut second_preview = None;
+        while std::time::Instant::now() < deadline {
+            let shown = reads.shown(&key, &request, &ctx);
+            let preview = GridPreview {
+                request: request.clone(),
+                key: key.clone(),
+                shown,
+                said: false,
+                typed: false,
+                draft: None,
+                statistics: None,
+            };
+            if !preview.is_reading() {
+                second_preview = Some(preview);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let second = second_preview.expect("second visit never settled");
+        assert_eq!(
+            second.refusal(),
+            Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
+                "DuckDB extension fts attempt 2 offline.".to_owned()
             ))
         );
     }

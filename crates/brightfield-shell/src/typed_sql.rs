@@ -1699,4 +1699,120 @@ mod tests {
             other => panic!("expected ReadDelimited, got {other:?}"),
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn typed_reads_releases_preview_gate_during_extension_ensure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let count_file = dir.path().join("count.txt");
+        let stub_path = dir.path().join("stub-arc");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, sys, time\n\
+             args = sys.argv[1:]\n\
+             if args[:2] == ['extensions', 'ensure']:\n\
+             \x20   n = 1\n\
+             \x20   if os.path.exists({count:?}):\n\
+             \x20       n = int(open({count:?}).read().strip()) + 1\n\
+             \x20   open({count:?}, 'w').write(str(n))\n\
+             \x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+             \x20   open({started:?}, 'w').close()\n\
+             \x20   deadline = time.time() + 10\n\
+             \x20   while not os.path.exists({release:?}) and time.time() < deadline:\n\
+             \x20       time.sleep(0.01)\n\
+             \x20   print(json.dumps({{'event':'ready','extension':'fts','source':'core','status':'installed','pinned':False}}), flush=True)\n\
+             \x20   print(json.dumps({{'event':'done','ok':True}}), flush=True)\n\
+             \x20   sys.exit(0)\n\
+             sys.exit(2)\n",
+            count = count_file.to_string_lossy(),
+            started = started.to_string_lossy(),
+            release = release.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let source = TypedSource {
+            data: csv,
+            reader: FileReader::Csv,
+            root_table: "items".to_owned(),
+            steps: Vec::new(),
+            order: None,
+            runner: Some(Runner::at(&stub_path)),
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: vec!["fts".to_owned()],
+            extensions: PreviewExtensionConfig {
+                protocol_trusted: true,
+                edition: crate::edition::Edition::Full,
+                coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+                ..Default::default()
+            },
+        };
+        let hooks = PreviewHooks::isolated();
+        let sibling = hooks.beside_the_grid();
+        let mut reads = TypedReads::new(source, TYPED_PAUSE, || {}).with_hooks(hooks.clone());
+        reads.edit("SELECT count(*) FROM items", Instant::now());
+        reads.read_now();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "stub never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // While `on_warm` is running `arc extensions ensure`, the preview gate
+        // must be free for sibling readers.
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "typed_sql::on_warm must release preview gate during ensure"
+        );
+        assert_eq!(sibling.read_inside_until(|| false, || 77_u32), Some(77));
+
+        std::fs::write(&release, "go").expect("release stub");
+        while reads.reading() {
+            reads.poll();
+            assert!(Instant::now() < deadline, "typed read never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The retry ran once with `allow_ensure = false` (stub invoked once)
+        // and surfaced the still-missing extension refusal cleanly.
+        assert_eq!(
+            std::fs::read_to_string(&count_file)
+                .expect("read count")
+                .trim(),
+            "1"
+        );
+        assert!(
+            reads.refusal().is_some_and(|r| r.contains("fts")),
+            "expected missing extension refusal after single retry, got: {:?}",
+            reads.refusal()
+        );
+    }
 }
