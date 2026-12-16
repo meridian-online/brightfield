@@ -123,16 +123,15 @@ pub fn resolve_pin(pins: &ExtensionPins, name: &str) -> Option<String> {
     resolve_pin_for(pins, name, version, platform)
 }
 
-/// Preview extension mode for `edition`: managed editions restrict previews to
-/// [`Extensions::BuiltIn`], while full editions follow the linked DuckDB
-/// library ([`Extensions::linked`]).
+/// Preview extension mode: follows the linked DuckDB library
+/// ([`Extensions::linked`]) rather than the edition switch, because "built in"
+/// is a fact about the linked library (`docs/managed-duckdb.md`). Whether
+/// `arc extensions ensure` may run is gated separately on
+/// `edition.allows(Capability::ExtensionInstall)` inside
+/// [`ExtensionEnsureCoordinator::ensure_extensions`].
 #[must_use]
-pub fn preview_mode(edition: Edition) -> Extensions {
-    if edition.allows(Capability::ExtensionInstall) {
-        Extensions::linked()
-    } else {
-        Extensions::BuiltIn
-    }
+pub fn preview_mode(_edition: Edition) -> Extensions {
+    Extensions::linked()
 }
 
 /// Extract extension targets named in standalone SQL `LOAD` statements,
@@ -940,6 +939,7 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
         requests,
         stop,
         None,
+        None,
         on_status,
         attempt,
     )
@@ -948,7 +948,9 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
 /// Like [`run_inside_gate_with_ensure`], setting `ensuring` to `true` while
 /// waiting inside `coordinator.ensure_extensions` so callers such as
 /// `PreviewReads` can detect an in-progress install even before the child emits
-/// its first status line.
+/// its first status line. If `detached` is `true` when `ensure_extensions`
+/// finishes, the post-install DuckDB retry is skipped (`None`) so a background
+/// download never competes for the preview gate once the user navigated away.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_inside_gate_with_ensure_flag<T>(
     hooks: &crate::data_grid::PreviewHooks,
@@ -957,6 +959,7 @@ pub(crate) fn run_inside_gate_with_ensure_flag<T>(
     requests: &[PreviewExtensionRequest],
     stop: &PreviewStop,
     ensuring: Option<&std::sync::atomic::AtomicBool>,
+    detached: Option<&std::sync::atomic::AtomicBool>,
     on_status: &mut dyn FnMut(&str),
     mut attempt: impl FnMut(PreviewExtensions<'_>) -> Result<T, PreviewRefusal>,
 ) -> Option<Result<T, PreviewRefusal>> {
@@ -990,6 +993,9 @@ pub(crate) fn run_inside_gate_with_ensure_flag<T>(
                 Ok(()) => {
                     if stop.is_stopped() {
                         return Some(Err(PreviewRefusal::Superseded));
+                    }
+                    if detached.is_some_and(|d| d.load(std::sync::atomic::Ordering::SeqCst)) {
+                        return None;
                     }
                     hooks.read_inside_until(|| stop.is_stopped(), || attempt(preview_exts))
                 }
@@ -1676,5 +1682,11 @@ mod tests {
             1,
             "second waiter must reuse the same arc child instead of spawning a second one"
         );
+    }
+
+    #[test]
+    fn preview_mode_follows_linked_duckdb_library() {
+        assert_eq!(preview_mode(Edition::Full), Extensions::linked());
+        assert_eq!(preview_mode(Edition::Managed), Extensions::linked());
     }
 }

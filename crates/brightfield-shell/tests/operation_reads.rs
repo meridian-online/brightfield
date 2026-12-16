@@ -734,13 +734,16 @@ else:\n\
     assert_eq!(recovered.page.rows[0][0].full(), "2");
     drop(reads);
 
-    // 4. When the initial warm open fails with a transient extension refusal
-    //    (e.g. an upstream step declares `fts` while offline), the draft keeps
-    //    `Warm::Closed` rather than sticking in `Warm::Refused` on later edits.
+    // 4. When the initial warm open blocks on an extension install, making
+    //    multiple edits keeps the warm-up `"Installing fts…"` status visible
+    //    until the initial open finishes, and a transient initial extension
+    //    refusal keeps `Warm::Closed` so later edits retry instead of sticking
+    //    in `Warm::Refused`.
     let retry_count = dir.path().join("initial_retry_count.txt");
+    let initial_release = dir.path().join("initial_release.flag");
     let retry_script = format!(
         "#!/usr/bin/env python3\n\
-import json, os, sys\n\
+import json, os, sys, time\n\
 args = sys.argv[1:]\n\
 if args[:2] == ['operation', 'record']:\n\
 \x20   step_name = args[args.index('--name') + 1]\n\
@@ -756,6 +759,11 @@ elif args[:2] == ['extensions', 'ensure']:\n\
 \x20   if os.path.exists({cnt:?}):\n\
 \x20       n = int(open({cnt:?}).read().strip()) + 1\n\
 \x20   open({cnt:?}, 'w').write(str(n))\n\
+\x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+\x20   if n == 1:\n\
+\x20       deadline = time.time() + 10\n\
+\x20       while not os.path.exists({rel:?}) and time.time() < deadline:\n\
+\x20           time.sleep(0.01)\n\
 \x20   msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
 \x20   print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':msg}}), flush=True)\n\
 \x20   print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
@@ -763,6 +771,7 @@ elif args[:2] == ['extensions', 'ensure']:\n\
 else:\n\
 \x20   sys.exit(2)\n",
         cnt = retry_count.to_string_lossy(),
+        rel = initial_release.to_string_lossy(),
     );
     let retry_stub = write_stub_arc(dir.path(), "stub-retry", &retry_script);
     let upstream_ext_src = TypedSource {
@@ -785,17 +794,41 @@ else:\n\
     };
     let mut initial_fail_reads =
         DraftReads::start(upstream_ext_src, vec!["items".to_string()], || {});
+    let warm_deadline = Instant::now() + Duration::from_secs(10);
+    while initial_fail_reads.status() != Some("Installing fts\u{2026}") {
+        initial_fail_reads.poll();
+        assert!(
+            Instant::now() < warm_deadline,
+            "initial warm open never streamed Installing fts status"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Making two edits while the initial warm open is blocked must keep the
+    // warm-up install status visible.
     initial_fail_reads.edit("step_a", make_req("plain"));
+    initial_fail_reads.edit("step_b", make_req("plain"));
+    initial_fail_reads.poll();
+    assert_eq!(
+        initial_fail_reads.status(),
+        Some("Installing fts\u{2026}"),
+        "initial warm-up status must remain visible across multiple edits"
+    );
+    std::fs::write(&initial_release, "go").expect("release initial open");
     settle(&mut initial_fail_reads);
+    assert_eq!(
+        initial_fail_reads.status(),
+        None,
+        "warm-up status clears once an answer arrives"
+    );
     let first_refusal = initial_fail_reads
         .refusal()
-        .expect("first edit refuses while offline")
+        .expect("first settled edit refuses while offline")
         .to_string();
-    initial_fail_reads.edit("step_b", make_req("plain"));
+    initial_fail_reads.edit("step_c", make_req("plain"));
     settle(&mut initial_fail_reads);
     let second_refusal = initial_fail_reads
         .refusal()
-        .expect("second edit retries while still offline")
+        .expect("next edit retries while still offline")
         .to_string();
     assert_ne!(
         first_refusal, second_refusal,

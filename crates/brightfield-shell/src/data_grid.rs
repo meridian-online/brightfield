@@ -2412,6 +2412,11 @@ struct InFlightPreview {
     /// True while the worker is blocked outside the preview gate inside
     /// `arc extensions ensure` (even before the child emits its first status line).
     ensuring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// True after this read was moved to [`PreviewReads::background`] because
+    /// the analyst navigated away during an install. If still `true` when
+    /// `ensure_extensions` finishes, the worker skips the post-install DuckDB
+    /// read so unvisited steps never compete for the preview gate.
+    detached: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl InFlightPreview {
@@ -2421,6 +2426,11 @@ impl InFlightPreview {
 
     fn active_status(&self) -> Option<String> {
         self.is_ensuring().then(|| self.status.clone()).flatten()
+    }
+
+    fn set_detached(&self, value: bool) {
+        self.detached
+            .store(value, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -2590,13 +2600,17 @@ impl PreviewReads {
                 );
                 let read = std::sync::Arc::new(read);
                 if is_passing {
-                    self.passing = (visited == Some(&key)).then_some((key, read));
+                    if visited == Some(&key) {
+                        self.passing = Some((key, read));
+                    }
                 } else {
                     self.keep(key, read);
                 }
             }
             None => {
-                self.lost = (visited == Some(&key)).then_some(key);
+                if visited == Some(&key) {
+                    self.lost = Some(key);
+                }
             }
         }
     }
@@ -2628,7 +2642,12 @@ impl PreviewReads {
             }
             if let Some(outcome) = completed {
                 let bg = self.background.remove(idx);
-                self.finish_worker(bg.key, outcome, visited);
+                // A detached background worker that skipped its post-install
+                // DuckDB read drops its sender unsent intentionally; do not
+                // treat that clean detachment as a lost/panicked read.
+                if outcome.is_some() || !bg.detached.load(std::sync::atomic::Ordering::SeqCst) {
+                    self.finish_worker(bg.key, outcome, visited);
+                }
             } else {
                 idx += 1;
             }
@@ -2688,6 +2707,8 @@ impl PreviewReads {
         let hooks = self.hooks.clone();
         let ensuring = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_ensuring = std::sync::Arc::clone(&ensuring);
+        let detached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_detached = std::sync::Arc::clone(&detached);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
             let mut on_status = |msg: &str| {
@@ -2708,6 +2729,7 @@ impl PreviewReads {
                     &stopped,
                     &hooks,
                     &worker_ensuring,
+                    &worker_detached,
                     &mut on_status,
                 )
             };
@@ -2725,6 +2747,7 @@ impl PreviewReads {
             answer,
             status: None,
             ensuring,
+            detached,
         });
         self.started += 1;
     }
@@ -2766,6 +2789,7 @@ impl PreviewReads {
         // Returning to a step whose install was moved to the background
         // reattaches to its live progress without restarting the download.
         if let Some(bg) = self.background.iter().find(|bg| bg.key == *key) {
+            bg.set_detached(false);
             self.queued = None;
             return PreviewShown::Reading(bg.active_status());
         }
@@ -2778,11 +2802,23 @@ impl PreviewReads {
                 s
             }
             // Do not let an unbounded extension install for another step stall
-            // the step the analyst just navigated to: move the installing read
-            // aside without stopping it so its download carries on, and start
-            // the newly visited step at once.
+            // the step the analyst just navigated to: detach the installing
+            // read into `background` (keeping at most one background holder per
+            // extension list so its download carries on without competing for
+            // the preview gate once it finishes), and start the newly visited
+            // step at once.
             Some(in_flight) if in_flight.is_ensuring() => {
                 if let Some(old) = self.in_flight.take() {
+                    old.set_detached(true);
+                    let mut i = 0;
+                    while i < self.background.len() {
+                        if self.background[i].key.extensions == old.key.extensions {
+                            let duplicate = self.background.remove(i);
+                            duplicate.stop.stop();
+                        } else {
+                            i += 1;
+                        }
+                    }
                     self.background.push(old);
                 }
                 self.queued = None;
@@ -3126,6 +3162,7 @@ fn read_preview(
     stop: &brightfield_engine::PreviewStop,
     hooks: &PreviewHooks,
     ensuring: &std::sync::atomic::AtomicBool,
+    detached: &std::sync::atomic::AtomicBool,
     on_status: &mut dyn FnMut(&str),
 ) -> Option<Result<GridPage, brightfield_engine::PreviewRefusal>> {
     let Some(reader) = brightfield_engine::FileReader::for_path(&request.data) else {
@@ -3147,6 +3184,7 @@ fn read_preview(
         &request.extensions,
         stop,
         Some(ensuring),
+        Some(detached),
         on_status,
         |preview_exts| {
             brightfield_engine::preview_first_page_stoppable(
