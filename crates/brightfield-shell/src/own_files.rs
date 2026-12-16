@@ -1651,8 +1651,8 @@ pub struct Reopened {
 /// Run the preview an open of the Protocol in `dir` makes ([`run_preview`]), carrying on past a
 /// step file in the Protocol's folder that the system refused to read, and past a step that reads
 /// a secret: the file is answered, and the open goes on over the tables the last run made, so a
-/// file whose permissions were changed, or a secret that Run asks for, does not keep the explorer (`an_own_files_protocol_reading_a_secret_still_reopens`)
-/// out of the whole Protocol.
+/// file whose permissions were changed, or a secret that Run asks for, does not keep the explorer
+/// out of the whole Protocol (`an_own_files_protocol_reading_a_secret_still_reopens`).
 ///
 /// # Errors
 ///
