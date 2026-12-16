@@ -379,13 +379,13 @@ impl MeridianApp {
                     };
                     // A filter of the loaded table keeps rows the window's
                     // session holds; any other statement's rows are a
-                    // preview's.
+                    // preview's. The condition is the one the grid previews,
+                    // set with these profiles from the same answer.
                     let condition = self
                         .typed_where_in_grid
                         .is_some()
-                        .then(|| self.typed.as_ref().and_then(|typed| typed.shown()))
-                        .flatten()
-                        .and_then(|answer| self.typed_where(answer));
+                        .then(|| self.charts.doc.typed_where_condition())
+                        .flatten();
                     let rebin = match condition {
                         Some(condition) => self.held_rebin(Some(condition)),
                         None => RebinFrom::Nowhere(NO_CONNECTION_STATEMENT),
@@ -514,14 +514,10 @@ impl MeridianApp {
                 None => return RebinFrom::Nowhere(NO_CONNECTION_HELD),
             },
         };
-        let stamp = std::fs::metadata(&data)
-            .ok()
-            .map(|meta| (meta.modified().ok(), meta.len()));
         RebinFrom::Session(SessionRows {
             serial: live.serial(),
             table: table.to_owned(),
             data,
-            stamp,
             condition: condition.map(str::to_owned),
         })
     }

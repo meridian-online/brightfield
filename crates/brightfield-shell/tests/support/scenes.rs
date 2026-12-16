@@ -150,6 +150,8 @@ pub struct Window {
     pub table: Option<String>,
     /// Every text the last frame drew, with the rect it landed in.
     pub drawn: Vec<(egui::Rect, String)>,
+    /// Whether the last frame asked for the next to be drawn at once.
+    pub repaint_asked: bool,
     /// The frame clock, at sixty frames a second, so a toast a test reads does
     /// not age out within it.
     time: f64,
@@ -194,6 +196,7 @@ impl Window {
             applied: Vec::new(),
             table: None,
             drawn: Vec::new(),
+            repaint_asked: false,
             time: 0.0,
         }
     }
@@ -230,6 +233,10 @@ impl Window {
             collect_placed_text(&clipped.shape, &mut self.drawn);
         }
         self.commands.extend(out.platform_output.commands);
+        self.repaint_asked = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|root| root.repaint_delay.is_zero());
         if let Some(root) = out.viewport_output.get(&egui::ViewportId::ROOT) {
             self.viewport_commands.extend(root.commands.iter().cloned());
         }

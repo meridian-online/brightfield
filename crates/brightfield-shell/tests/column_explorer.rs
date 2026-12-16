@@ -1136,13 +1136,17 @@ fn a_document_opened_mid_ask_takes_its_own_rail() {
 // -- Log and symlog pictures, read on a worker --------------------------------
 
 /// A data file of 100 rows: `skewed`, positive with one far value (skew over
-/// 3, so `auto` draws it on `log`); `pos`, 1 to 100; and `signed`, -1266 to
-/// 14472.
+/// 3, so `auto` draws it on `log`); `pos`, 1 to 100; `signed`, -1266 to
+/// 14472; and `zeroed`, as skewed as `skewed` but starting at 0.
 fn rebin_file(stem: &str, rows: u64) -> std::path::PathBuf {
-    let path = scenes::scratch()
-        .join("input")
-        .join(format!("explorer-rebin-{stem}-{}.csv", std::process::id()));
-    let mut text = String::from("skewed,pos,signed\n");
+    rebin_file_in(&scenes::scratch().join("input"), stem, rows)
+}
+
+/// [`rebin_file`] written in `dir`.
+fn rebin_file_in(dir: &std::path::Path, stem: &str, rows: u64) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).expect("the folder makes");
+    let path = dir.join(format!("explorer-rebin-{stem}-{}.csv", std::process::id()));
+    let mut text = String::from("skewed,pos,signed,zeroed\n");
     for i in 0..rows {
         let skewed = if i == rows - 1 { 1_000_000 } else { i + 1 };
         let signed = match i {
@@ -1150,7 +1154,7 @@ fn rebin_file(stem: &str, rows: u64) -> std::path::PathBuf {
             _ if i == rows - 1 => 14472,
             _ => -1000 + 150 * i as i64,
         };
-        text.push_str(&format!("{skewed},{},{signed}\n", i + 1));
+        text.push_str(&format!("{skewed},{},{signed},{}\n", i + 1, skewed - 1));
     }
     std::fs::write(&path, text).expect("the file writes");
     path
@@ -1448,25 +1452,44 @@ fn a_log_card_reads_the_rows_the_where_keeps() {
     assert_eq!(whole, Some(Ok(100)));
 }
 
-/// **An answer to the last document's card is dropped**: a read under way
-/// as another document opens is stopped, and the new document's card is
+/// **An answer to the last document's card is dropped**: what was kept is
+/// forgotten and a read under way is stopped as another document opens, even
+/// one whose table has the same name, and the new document's card is
 /// answered from its own rows.
 #[test]
 fn a_read_under_way_across_a_document_swap_is_dropped() {
     use brightfield_workbench::persist::GridScale;
-    let first = rebin_file("swap-first", 100);
+    let first = rebin_file("swap", 100);
     let mut win = rebin_window(&first);
-    win.app.explorer_rebins().hold(true);
     toggle_card(&mut win, "pos");
     pick_scale(&mut win, "pos", GridScale::Log);
+    await_picture(&mut win, "pos");
+    assert_eq!(win.app.explorer_rebins().kept().count(), 1);
+    win.app.explorer_rebins().hold(true);
+    toggle_card(&mut win, "signed");
+    pick_scale(&mut win, "signed", GridScale::Symlog);
     win.run(vec![Vec::new()]);
     assert!(
         win.app.explorer_rebins().is_reading(),
-        "the first read is under way"
+        "the second read is under way"
     );
 
-    let second = rebin_file("swap-second", 30);
+    // The same file name in another folder: a table of the same name.
+    let second = rebin_file_in(
+        &scenes::scratch().join("input").join("swap-other"),
+        "swap",
+        30,
+    );
     win.open_path(&second);
+    assert!(
+        !win.app.explorer_rebins().is_reading(),
+        "the swap stopped it"
+    );
+    assert_eq!(
+        win.app.explorer_rebins().kept().count(),
+        0,
+        "the swap forgot the last document's answers"
+    );
     win.settle();
     let second = win
         .app
@@ -1475,16 +1498,16 @@ fn a_read_under_way_across_a_document_swap_is_dropped() {
         .expect("the second file is the source")
         .data
         .clone();
-    assert!(
-        !win.app.explorer_rebins().is_reading(),
-        "the swap stopped it"
-    );
     win.app.explorer_rebins().hold(false);
     if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
         win.press("cmd-alt-g");
     }
-    toggle_card(&mut win, "pos");
-    pick_scale(&mut win, "pos", GridScale::Log);
+    if !win.app.column_explorer_state().open.contains("pos") {
+        toggle_card(&mut win, "pos");
+    }
+    if numeric_card(&win, "pos").chosen != GridScale::Log {
+        pick_scale(&mut win, "pos", GridScale::Log);
+    }
     await_picture(&mut win, "pos");
     let (rows, included) = kept_answer(&win, "pos", brightfield_engine::RebinScale::Log);
     assert_eq!(rows.data, second);
@@ -1577,6 +1600,239 @@ fn a_log_card_after_a_node_move_reads_that_nodes_rows() {
         Some(std::ffi::OsStr::new("prices.csv")),
         "the picture read the file the window opened, not the node's rows"
     );
+    // The rows binned are the ones the card's linear picture describes:
+    // `price_bands`' two totals, 7001 and 7002, not `prices`' three.
+    let (key, answer) = kept_rebin(&win, "total", brightfield_engine::RebinScale::Log);
+    let answer = answer.expect("the totals were read");
+    assert_eq!(
+        key.profile.1,
+        answer.included + answer.excluded_non_positive,
+        "the linear and the log picture cover different rows"
+    );
+    assert_eq!(
+        (key.profile.3.as_deref(), key.profile.4.as_deref()),
+        (Some("7001"), Some("7002"))
+    );
+    let (low, high) = (answer.edges[0], answer.edges[answer.edges.len() - 1]);
+    assert!(
+        (low - 7001.0).abs() < 1e-6 && (high - 7002.0).abs() < 1e-6,
+        "the log bins span another table's values: {low} to {high}"
+    );
+}
+
+/// The key and the whole answer kept for `column` on `scale`.
+fn kept_rebin(
+    win: &Window,
+    column: &str,
+    scale: brightfield_engine::RebinScale,
+) -> (
+    brightfield_shell::explorer_rebin::RebinKey,
+    Result<brightfield_engine::NumericRebin, String>,
+) {
+    win.app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == column && key.scale == scale)
+        .map(|(key, answer)| (key.clone(), answer.clone()))
+        .unwrap_or_else(|| panic!("no answer kept for {column}"))
+}
+
+/// The committed fixture whose `revenue` holds sterling amounts as text,
+/// accounting negatives among them.
+const TYPED_FORMATS: &str = include_str!("data/typed_formats.csv");
+
+/// A window on a copy of [`TYPED_FORMATS`] whose column record names
+/// `revenue` a currency amount and `downloads` a count, so the open casts
+/// `revenue`'s text to a decimal, with the rail on Columns.
+fn cast_window() -> Window {
+    use brightfield_shell::{column_record, data_file};
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("explorer-rebin-cast-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the folder makes");
+    let path = dir.join("typed_formats.csv");
+    std::fs::write(&path, TYPED_FORMATS).expect("the file writes");
+    let mut record = column_record::SourceRecord::default();
+    for (column, label) in [
+        ("revenue", "finance.currency.amount"),
+        ("downloads", "representation.numeric.integer_number"),
+    ] {
+        record.fields.insert(
+            column.to_owned(),
+            column_record::FieldRecord {
+                label: Some(label.to_owned()),
+                nominated: true,
+                ..column_record::FieldRecord::default()
+            },
+        );
+    }
+    let package = column_record::flat_record_path(&path).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("the record writes");
+    let options = data_file::OpenOptions {
+        type_source: None,
+        ..data_file::OpenOptions::default()
+    };
+    let boot = brightfield_shell::window::Boot::data_file_with(&path.to_string_lossy(), &options)
+        .expect("it opens");
+    let mut win = Window::open(boot);
+    if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-g");
+    }
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    win
+}
+
+/// **A column cast as the file opens is binned again as cast**: `revenue`,
+/// held as text and cast to a decimal, accounting negatives among it, puts
+/// in its symlog bins the rows its linear picture covers, over the whole
+/// table and under a `where`, whose profile is read through the open's
+/// casts.
+#[test]
+fn a_cast_columns_symlog_picture_covers_the_rows_its_linear_picture_does() {
+    use brightfield_engine::RebinScale;
+    use brightfield_workbench::persist::GridScale;
+    let mut win = cast_window();
+    toggle_card(&mut win, "revenue");
+    pick_scale(&mut win, "revenue", GridScale::Symlog);
+    await_picture(&mut win, "revenue");
+    let (key, answer) = kept_rebin(&win, "revenue", RebinScale::Symlog);
+    assert!(key.profile.0.starts_with("DECIMAL"), "{key:?}");
+    let answer = answer.expect("the cast column was read");
+    assert_eq!(key.profile.1, 200, "{key:?}");
+    assert_eq!(answer.bins.iter().sum::<u64>(), answer.included);
+    assert_eq!(answer.included, key.profile.1);
+    assert!(
+        (answer.edges[0] + 12.0).abs() < 1e-6,
+        "the accounting negatives were not read as numbers: {}",
+        answer.edges[0]
+    );
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("\"downloads\" > 100000".to_string()),
+            order: None,
+        });
+    await_rows(&mut win);
+    let started = std::time::Instant::now();
+    let (key, answer) = loop {
+        win.run(vec![Vec::new()]);
+        if let Some((key, answer)) = win
+            .app
+            .explorer_rebins()
+            .kept()
+            .find(|(key, _)| key.column == "revenue" && key.rows.condition.is_some())
+        {
+            break (key.clone(), answer.clone());
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the filtered rows' picture was never read"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let answer = answer.expect("the cast column was read under the where");
+    assert!(key.profile.1 > 0 && key.profile.1 < 200, "{key:?}");
+    assert_eq!(
+        answer.included, key.profile.1,
+        "the symlog picture and the profile read under the where differ"
+    );
+    assert!((answer.edges[0] + 12.0).abs() < 1e-6, "{}", answer.edges[0]);
+}
+
+/// **`auto` stays linear and asks for nothing** on a column whose skew is
+/// at most 3 (`pos`), or whose least value is not above zero (`zeroed`).
+#[test]
+fn auto_stays_linear_and_reads_nothing_below_the_skew_or_at_zero() {
+    use brightfield_shell::column_explorer::Picture;
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("auto-linear", 100);
+    let mut win = rebin_window(&path);
+    toggle_card(&mut win, "pos");
+    toggle_card(&mut win, "zeroed");
+    for _ in 0..5 {
+        win.run(vec![Vec::new()]);
+    }
+    for column in ["pos", "zeroed"] {
+        let card = numeric_card(&win, column);
+        assert_eq!(card.chosen, GridScale::Auto);
+        assert_eq!(
+            card.resolved,
+            brightfield_spec::layout::ScaleType::Linear,
+            "{column}"
+        );
+        assert_eq!(card.picture, Picture::Linear, "{column}");
+    }
+    assert!(win
+        .app
+        .column_explorer_drawn()
+        .expect("the explorer drew")
+        .rebins_wanted
+        .is_empty());
+    assert_eq!(win.app.explorer_rebins().started(), 0);
+    // `zeroed` is skewed enough: its least value alone keeps it linear.
+    toggle_card(&mut win, "skewed");
+    assert_eq!(
+        numeric_card(&win, "skewed").resolved,
+        brightfield_spec::layout::ScaleType::Log
+    );
+}
+
+/// **Cards waiting on a read ask for no frame**: with the first of two log
+/// cards' reads held, the second waits, and frame after frame asks nothing
+/// more; once the first lands, the second is read and answered.
+#[test]
+fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
+    use brightfield_shell::column_explorer::Picture;
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("waiting", 100);
+    let mut win = rebin_window(&path);
+    win.app.explorer_rebins().hold(true);
+    toggle_card(&mut win, "skewed");
+    toggle_card(&mut win, "pos");
+    pick_scale(&mut win, "pos", GridScale::Log);
+    // The window settles once what moved has stopped moving.
+    let mut frames = 0;
+    loop {
+        win.run(vec![Vec::new()]);
+        if !win.repaint_asked {
+            break;
+        }
+        frames += 1;
+        assert!(
+            frames < 600,
+            "the window never stopped asking for frames: {:?}",
+            win.ctx.repaint_causes()
+        );
+    }
+    assert!(win.app.explorer_rebins().is_reading());
+    assert_eq!(win.app.explorer_rebins().started(), 1);
+    for frame in 0..10 {
+        win.run(vec![Vec::new()]);
+        assert!(
+            !win.repaint_asked,
+            "frame {frame} asked for another: {:?}",
+            win.ctx.repaint_causes()
+        );
+        for column in ["skewed", "pos"] {
+            assert_eq!(
+                numeric_card(&win, column).note.as_deref(),
+                Some("Reading the column on a log scale\u{2026}"),
+                "{column}"
+            );
+        }
+    }
+    win.app.explorer_rebins().hold(false);
+    let skewed = await_picture(&mut win, "skewed");
+    let pos = await_picture(&mut win, "pos");
+    assert_eq!(
+        (skewed.picture, pos.picture),
+        (
+            Picture::Rebinned(brightfield_engine::RebinScale::Log),
+            Picture::Rebinned(brightfield_engine::RebinScale::Log)
+        )
+    );
+    assert_eq!(win.app.explorer_rebins().started(), 2);
 }
 
 /// **A statement's rows say why they stay linear, and a filter of the

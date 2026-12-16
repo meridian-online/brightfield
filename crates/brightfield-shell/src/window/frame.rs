@@ -2859,12 +2859,10 @@ impl MeridianApp {
                 self.explorer.labels = rail_labels.to_vec();
             }
             // A card that asked for a picture is answered from the next
-            // frame's head, which starts the read.
-            if columns_drawn
-                .as_ref()
-                .and_then(|tab| tab.explorer.as_ref())
-                .is_some_and(|explorer| !explorer.rebins_wanted.is_empty())
-            {
+            // frame's head, which starts the read; a card waiting behind the
+            // read under way is woken by its answer, so no frame is asked
+            // for it.
+            if self.explorer.rebins.can_start() {
                 ctx.request_repaint();
             }
             let explorer_action = columns_drawn.and_then(|tab| {

@@ -729,6 +729,16 @@ impl ChartDoc {
         self.grid_foot.typed.as_ref().map(|typed| &typed.statistics)
     }
 
+    /// The condition of the typed filter the grid previews, while it previews
+    /// one: set with the profile of the rows it keeps, from the same answer.
+    #[must_use]
+    pub(crate) fn typed_where_condition(&self) -> Option<&str> {
+        self.grid_foot
+            .typed
+            .as_ref()
+            .and_then(|typed| typed.view.condition.as_deref())
+    }
+
     /// Stop previewing a typed filter; the grid reads the applied view again.
     pub(crate) fn clear_typed_where(&mut self) {
         self.grid_foot.typed = None;

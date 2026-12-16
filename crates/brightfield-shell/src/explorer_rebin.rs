@@ -23,33 +23,50 @@
 //! the table, the data file as it stood (path, modified time and length), the
 //! condition, the column, the scale, and the counts and extremes of the
 //! column's linear profile, so rows that changed under the same session are
-//! read again. At most [`KEPT`] answers are kept, the oldest going first. A
-//! failure is kept like an answer, so it is said and not asked again until a
-//! card asks under another key.
+//! read again. The data file is looked at only for a card that asks, and at
+//! most once each [`STAMP_POLL`], the file watcher's own cadence. At most
+//! [`KEPT`] answers are kept, those no card looked up on the last frame going
+//! first, oldest first; answers every card on screen still shows are all kept,
+//! however many, so none is read twice. A failure is kept like an answer, so
+//! it is said and not asked again until a card asks under another key.
 //!
 //! **One read at a time, and only for a card that is drawn.** The cards drawn
 //! on a frame say which keys they looked up; a read whose key no card looked up
 //! is stopped (interrupted, and its answer dropped), and the next key looked up
 //! with no answer starts once the read under way has its answer, so two open
-//! cards are each answered in turn rather than stopping each other. A hidden
-//! Columns tab draws no card, so it starts nothing and stops what it started.
-//! A window closing starts no read, and a read under way is interrupted, so a
-//! close never waits on one.
+//! cards are each answered in turn rather than stopping each other. A card
+//! waiting behind the read under way reads as waiting, and the window is asked
+//! for another frame only when that frame can start a read
+//! ([`ExplorerRebins::can_start`]); the worker wakes the window when its
+//! answer lands. A hidden Columns tab draws no card, so it starts nothing and
+//! stops what it started. A window closing starts no read, says so on each
+//! card still waiting, and interrupts the read under way, so a close never
+//! waits on one.
+//!
+//! **A stop that sticks.** An interrupt sent before the read's statement
+//! starts is lost, so a stopped worker is interrupted again until it has
+//! gone; the explorer's teardown does this, bounded by the wait every
+//! preview worker is given, rather than waiting out a statement that was
+//! never stopped.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use brightfield_engine::{ColumnProfile, NumericRebin, RebinScale};
 
 use crate::column_explorer::RebinState;
 
-/// How many answers are kept, the oldest going first.
+/// How many answers are kept when no card on screen holds more.
 pub const KEPT: usize = 16;
+
+/// How long a data file's modified time and length are taken as they were
+/// last read: the file watcher's poll.
+pub const STAMP_POLL: std::time::Duration = crate::watch::WATCH_POLL;
 
 /// What a card says while a statement's rows are shown: they were read as a
 /// preview, on a connection that is not kept.
@@ -64,6 +81,15 @@ pub const NO_CONNECTION_PREVIEW: &str =
 /// model's join or a document with no session behind it.
 pub const NO_CONNECTION_HELD: &str = "the window holds no connection to these rows";
 
+/// What a card says when the session changed before its read could start.
+pub const ROWS_CHANGED: &str = "the window's rows changed before they could be read";
+
+/// What a card still waiting says while the window closes.
+pub const WINDOW_CLOSING: &str = "the window is closing";
+
+/// A data file's modified time and length, `None` when it cannot be read.
+pub type FileStamp = Option<(Option<SystemTime>, u64)>;
+
 /// The rows the window's session holds that a card's linear picture
 /// describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,9 +101,6 @@ pub struct SessionRows {
     pub table: String,
     /// The data file the session loaded.
     pub data: PathBuf,
-    /// Its modified time and length as it stands, `None` when it cannot be
-    /// read.
-    pub stamp: Option<(Option<SystemTime>, u64)>,
     /// The condition whose kept rows the picture describes, or `None` for
     /// the whole table.
     pub condition: Option<String>,
@@ -97,6 +120,8 @@ pub enum RebinFrom {
 pub struct RebinKey {
     /// The rows it was read from.
     pub rows: SessionRows,
+    /// The data file's modified time and length as the card looked it up.
+    pub stamp: FileStamp,
     /// The column.
     pub column: String,
     /// The scale its values were binned in.
@@ -107,11 +132,18 @@ pub struct RebinKey {
 }
 
 impl RebinKey {
-    /// The key for `profile`'s column of `rows` on `scale`.
+    /// The key for `profile`'s column of `rows`, whose data file stood as
+    /// `stamp`, on `scale`.
     #[must_use]
-    pub fn of(rows: &SessionRows, profile: &ColumnProfile, scale: RebinScale) -> Self {
+    pub fn of(
+        rows: &SessionRows,
+        stamp: FileStamp,
+        profile: &ColumnProfile,
+        scale: RebinScale,
+    ) -> Self {
         Self {
             rows: rows.clone(),
+            stamp,
             column: profile.name.clone(),
             scale,
             profile: (
@@ -146,6 +178,13 @@ impl Reading {
     }
 }
 
+/// A worker started and not yet seen to finish, with the handle that
+/// interrupts its read.
+struct Worker {
+    thread: std::thread::JoinHandle<()>,
+    interrupt: Option<Arc<duckdb::InterruptHandle>>,
+}
+
 /// The explorer's re-binned pictures: those kept, the read under way, and the
 /// keys the cards looked up on the frame being drawn.
 #[derive(Default)]
@@ -156,8 +195,14 @@ pub struct ExplorerRebins {
     looked: RefCell<Vec<RebinKey>>,
     /// The keys the cards looked up on the last frame that ended.
     wanted: Vec<RebinKey>,
+    /// Whether the window was closing as the last frame began.
+    closing: bool,
+    /// Each data file's stamp, and when it was read.
+    stamps: RefCell<Vec<(PathBuf, Instant, FileStamp)>>,
+    /// How many times a data file's stamp was read.
+    stamps_read: Cell<usize>,
     /// Each worker started and not yet seen to finish.
-    workers: Vec<std::thread::JoinHandle<()>>,
+    workers: Vec<Worker>,
     /// How many reads were started.
     started: usize,
     /// Holds a worker before it reads, for a test that needs one under way.
@@ -170,7 +215,19 @@ impl Drop for ExplorerRebins {
             reading.stop();
         }
         self.held.store(false, Ordering::SeqCst);
-        crate::data_grid::join_preview_workers(self.workers.drain(..));
+        // Every worker here was stopped. One whose interrupt landed before
+        // its statement began is still reading, so it is interrupted again
+        // until it has gone, and is not waited out.
+        let until = Instant::now() + crate::data_grid::PREVIEW_WORKERS_AWAITED;
+        while self.workers.iter().any(|w| !w.thread.is_finished()) && Instant::now() < until {
+            for worker in &self.workers {
+                if let Some(interrupt) = &worker.interrupt {
+                    interrupt.interrupt();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        crate::data_grid::join_preview_workers(self.workers.drain(..).map(|w| w.thread));
     }
 }
 
@@ -187,11 +244,13 @@ impl ExplorerRebins {
             RebinFrom::Session(rows) => rows,
             RebinFrom::Nowhere(why) => return RebinState::Failed(why),
         };
-        let key = RebinKey::of(rows, profile, scale);
+        let key = RebinKey::of(rows, self.stamp_of(&rows.data), profile, scale);
         let state = match self.kept.iter().find(|(kept, _)| *kept == key) {
             Some((_, Ok(rebin))) => RebinState::Ready(rebin),
             Some((_, Err(why))) => RebinState::Failed(why),
-            None if self.reading.as_ref().is_some_and(|r| r.key == key) => RebinState::Pending,
+            None if self.closing => RebinState::Failed(WINDOW_CLOSING),
+            // Under way, or waiting behind the read that is.
+            None if self.reading.is_some() => RebinState::Pending,
             None => RebinState::None,
         };
         let mut looked = self.looked.borrow_mut();
@@ -199,6 +258,25 @@ impl ExplorerRebins {
             looked.push(key);
         }
         state
+    }
+
+    /// The stamp of `data`, read again once [`STAMP_POLL`] has passed since
+    /// it was last read.
+    fn stamp_of(&self, data: &Path) -> FileStamp {
+        let mut stamps = self.stamps.borrow_mut();
+        let now = Instant::now();
+        if let Some((_, read, stamp)) = stamps.iter().find(|(path, _, _)| path == data) {
+            if now.duration_since(*read) < STAMP_POLL {
+                return *stamp;
+            }
+        }
+        self.stamps_read.set(self.stamps_read.get() + 1);
+        let stamp = std::fs::metadata(data)
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()));
+        stamps.retain(|(path, _, _)| path != data);
+        stamps.push((data.to_path_buf(), now, stamp));
+        stamp
     }
 
     /// **Before a frame draws**: keep the answer of the read under way if it
@@ -223,11 +301,34 @@ impl ExplorerRebins {
         self.looked.get_mut().clear();
     }
 
+    /// **Whether the next frame can start a read**: a card drawn this frame
+    /// looked up a key with no answer, and no read a card still looks up is
+    /// under way, while the window is not closing. Only then is the window
+    /// asked for another frame; a card waiting behind a read is woken by
+    /// that read's answer.
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        if self.closing {
+            return false;
+        }
+        let looked = self.looked.borrow();
+        let busy = self
+            .reading
+            .as_ref()
+            .is_some_and(|reading| looked.contains(&reading.key));
+        !busy && looked.iter().any(|key| !self.holds(key))
+    }
+
+    /// Whether an answer is kept under `key`.
+    fn holds(&self, key: &RebinKey) -> bool {
+        self.kept.iter().any(|(kept, _)| kept == key)
+    }
+
     /// **After a frame drew**: stop the read whose key no card looked up,
     /// and start one for the first key looked up with no answer, through
     /// `read_for`, unless the window is `closing`. `read_for` gives the read
     /// and the handle that interrupts it, or `None` when the rows can no
-    /// longer be read as the key says.
+    /// longer be read as the key says, which is kept as the key's answer.
     pub fn end_frame(
         &mut self,
         closing: bool,
@@ -235,6 +336,8 @@ impl ExplorerRebins {
         wake: Option<egui::Context>,
     ) {
         self.wanted = std::mem::take(self.looked.get_mut());
+        self.closing = closing;
+        self.workers.retain(|worker| !worker.thread.is_finished());
         if closing {
             self.stop_reading();
             return;
@@ -249,18 +352,13 @@ impl ExplorerRebins {
         if self.reading.is_some() {
             return;
         }
-        let Some(key) = self
-            .wanted
-            .iter()
-            .find(|key| !self.kept.iter().any(|(kept, _)| kept == *key))
-            .cloned()
-        else {
+        let Some(key) = self.wanted.iter().find(|key| !self.holds(key)).cloned() else {
             return;
         };
-        let Some((read, interrupt)) = read_for(&key) else {
-            return;
-        };
-        self.start(key, read, interrupt, wake);
+        match read_for(&key) {
+            Some((read, interrupt)) => self.start(key, read, interrupt, wake),
+            None => self.keep(key, Err(ROWS_CHANGED.to_owned())),
+        }
     }
 
     /// Start `read` for `key` on a worker that wakes `wake` when it ends.
@@ -300,11 +398,13 @@ impl ExplorerRebins {
                     let _ = send.send(answer);
                 }
             });
-        self.started += 1;
-        self.workers.retain(|worker| !worker.is_finished());
         match spawned {
-            Ok(worker) => {
-                self.workers.push(worker);
+            Ok(thread) => {
+                self.started += 1;
+                self.workers.push(Worker {
+                    thread,
+                    interrupt: interrupt.clone(),
+                });
                 self.reading = Some(Reading {
                     key,
                     answer,
@@ -316,12 +416,20 @@ impl ExplorerRebins {
         }
     }
 
-    /// Keep `answer` under `key`, letting the oldest go past [`KEPT`].
+    /// Keep `answer` under `key`. Past [`KEPT`], the oldest answer no card
+    /// looked up on the last frame goes; one a card did stays.
     fn keep(&mut self, key: RebinKey, answer: Result<NumericRebin, String>) {
         self.kept.retain(|(kept, _)| *kept != key);
         self.kept.push_back((key, answer));
         while self.kept.len() > KEPT {
-            self.kept.pop_front();
+            let Some(unwanted) = self
+                .kept
+                .iter()
+                .position(|(kept, _)| !self.wanted.contains(kept))
+            else {
+                break;
+            };
+            self.kept.remove(unwanted);
         }
     }
 
@@ -339,12 +447,19 @@ impl ExplorerRebins {
         self.kept.clear();
         self.wanted.clear();
         self.looked.get_mut().clear();
+        self.stamps.get_mut().clear();
     }
 
     /// How many reads were started.
     #[must_use]
     pub const fn started(&self) -> usize {
         self.started
+    }
+
+    /// How many times a data file's stamp was read.
+    #[must_use]
+    pub fn stamps_read(&self) -> usize {
+        self.stamps_read.get()
     }
 
     /// Whether a read is under way.
@@ -358,7 +473,8 @@ impl ExplorerRebins {
         self.kept.iter().map(|(key, answer)| (key, answer))
     }
 
-    /// Hold each worker before it reads, or let it go.
+    /// Hold each worker before it reads, or let it go: a test's hook.
+    #[doc(hidden)]
     pub fn hold(&self, held: bool) {
         self.held.store(held, Ordering::SeqCst);
     }
@@ -374,7 +490,6 @@ mod tests {
             serial,
             table: "t".to_owned(),
             data: PathBuf::from("t.csv"),
-            stamp: None,
             condition: None,
         }
     }
@@ -434,6 +549,29 @@ mod tests {
             None,
         );
         states
+    }
+
+    /// One frame as [`frame`], and whether it asked for the next.
+    fn frame_asking(
+        rebins: &mut ExplorerRebins,
+        from: &RebinFrom,
+        columns: &[&str],
+    ) -> (Vec<String>, bool) {
+        rebins.begin_frame();
+        let states: Vec<String> = columns
+            .iter()
+            .map(|c| format!("{:?}", rebins.state_of(from, &profile(c), RebinScale::Log)))
+            .collect();
+        let asks = rebins.can_start();
+        rebins.end_frame(
+            false,
+            |_| {
+                let read: RebinRead = Box::new(|| Ok(rebin(10)));
+                Some((read, None))
+            },
+            None,
+        );
+        (states, asks)
     }
 
     /// Frames until no read is under way.
@@ -583,6 +721,222 @@ mod tests {
         assert!(
             rebins.kept().all(|(key, _)| key.column != "c0"),
             "the oldest went first"
+        );
+    }
+
+    #[test]
+    fn a_card_waiting_behind_a_read_waits_and_asks_for_no_frame() {
+        let mut rebins = ExplorerRebins::default();
+        rebins.hold(true);
+        let from = RebinFrom::Session(rows(1));
+        let (states, asks) = frame_asking(&mut rebins, &from, &["x", "y"]);
+        assert_eq!(states, ["None", "None"]);
+        assert!(asks, "the next frame starts a read");
+        assert_eq!(rebins.started(), 1);
+        for _ in 0..10 {
+            let (states, asks) = frame_asking(&mut rebins, &from, &["x", "y"]);
+            assert_eq!(states, ["Pending", "Pending"], "y waits behind x");
+            assert!(!asks, "a frame asked for another while nothing can start");
+        }
+        assert_eq!(rebins.started(), 1);
+        rebins.hold(false);
+        let states = settle(&mut rebins, &from, &["x", "y"]);
+        assert!(states.iter().all(|s| s.starts_with("Ready")), "{states:?}");
+        assert_eq!(rebins.started(), 2);
+        let (_, asks) = frame_asking(&mut rebins, &from, &["x", "y"]);
+        assert!(!asks, "every card is answered");
+    }
+
+    #[test]
+    fn a_card_whose_rows_changed_before_its_read_says_why() {
+        let mut rebins = ExplorerRebins::default();
+        let from = RebinFrom::Session(rows(1));
+        for _ in 0..3 {
+            rebins.begin_frame();
+            let _ = rebins.state_of(&from, &profile("x"), RebinScale::Log);
+            rebins.end_frame(false, |_| None, None);
+        }
+        rebins.begin_frame();
+        let state = format!(
+            "{:?}",
+            rebins.state_of(&from, &profile("x"), RebinScale::Log)
+        );
+        assert_eq!(state, format!("Failed({ROWS_CHANGED:?})"));
+        assert!(
+            !rebins.can_start(),
+            "a card that will not be answered asks for no frame"
+        );
+        assert_eq!(rebins.started(), 0);
+    }
+
+    #[test]
+    fn a_card_waiting_as_the_window_closes_says_so() {
+        let mut rebins = ExplorerRebins::default();
+        let from = RebinFrom::Session(rows(1));
+        rebins.begin_frame();
+        let _ = rebins.state_of(&from, &profile("x"), RebinScale::Log);
+        rebins.end_frame(true, |_| panic!("a closing window starts no read"), None);
+        rebins.begin_frame();
+        let state = format!(
+            "{:?}",
+            rebins.state_of(&from, &profile("x"), RebinScale::Log)
+        );
+        assert_eq!(state, format!("Failed({WINDOW_CLOSING:?})"));
+        assert!(!rebins.can_start());
+    }
+
+    #[test]
+    fn more_cards_on_screen_than_kept_are_each_read_once() {
+        let mut rebins = ExplorerRebins::default();
+        let from = RebinFrom::Session(rows(1));
+        let names: Vec<String> = (0..KEPT + 4).map(|i| format!("c{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut ready = false;
+        for _ in 0..5000 {
+            let states = frame(&mut rebins, &from, &names, |_| Ok(rebin(10)));
+            if states.iter().all(|s| s.starts_with("Ready")) {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(ready, "not every card was answered");
+        for _ in 0..20 {
+            frame(&mut rebins, &from, &names, |_| Ok(rebin(10)));
+        }
+        assert_eq!(
+            rebins.started(),
+            KEPT + 4,
+            "an answer on screen was read twice"
+        );
+        assert_eq!(rebins.kept().count(), KEPT + 4);
+    }
+
+    #[test]
+    fn a_data_file_is_looked_at_only_for_a_card_and_once_a_poll() {
+        let dir = std::env::temp_dir().join(format!("bf-rebin-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let data = dir.join("t.csv");
+        std::fs::write(&data, "x\n1\n").expect("the file writes");
+        let mut rebins = ExplorerRebins::default();
+        let mut rows = rows(1);
+        rows.data.clone_from(&data);
+        let from = RebinFrom::Session(rows);
+        for _ in 0..5 {
+            frame(&mut rebins, &from, &[], |_| Ok(rebin(10)));
+            frame(
+                &mut rebins,
+                &RebinFrom::Nowhere(NO_CONNECTION_HELD),
+                &["x"],
+                |_| Ok(rebin(10)),
+            );
+        }
+        assert_eq!(rebins.stamps_read(), 0, "no card asked for the file");
+        let first = std::time::Instant::now();
+        let states = settle(&mut rebins, &from, &["x"]);
+        assert!(states[0].starts_with("Ready"), "{states:?}");
+        for _ in 0..20 {
+            frame(&mut rebins, &from, &["x"], |_| Ok(rebin(10)));
+        }
+        if first.elapsed() < STAMP_POLL {
+            assert_eq!(
+                rebins.stamps_read(),
+                1,
+                "the file was looked at every frame"
+            );
+        }
+
+        // The file rewritten: once the poll has passed, the card asks again.
+        std::fs::write(&data, "x\n1\n2\n").expect("the file writes again");
+        std::thread::sleep(STAMP_POLL);
+        let states = frame(&mut rebins, &from, &["x"], |_| Ok(rebin(10)));
+        assert_eq!(
+            states,
+            ["None"],
+            "the old answer was shown for the new file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_worker_wakes_the_window_when_its_answer_lands() {
+        let woken = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+        {
+            let woken = Arc::clone(&woken);
+            ctx.set_request_repaint_callback(move |_| woken.store(true, Ordering::SeqCst));
+        }
+        let mut rebins = ExplorerRebins::default();
+        rebins.hold(true);
+        let from = RebinFrom::Session(rows(1));
+        rebins.begin_frame();
+        let _ = rebins.state_of(&from, &profile("x"), RebinScale::Log);
+        rebins.end_frame(
+            false,
+            |_| {
+                let read: RebinRead = Box::new(|| Ok(rebin(10)));
+                Some((read, None))
+            },
+            Some(ctx.clone()),
+        );
+        assert!(rebins.is_reading());
+        woken.store(false, Ordering::SeqCst);
+        rebins.hold(false);
+        let started = std::time::Instant::now();
+        while !woken.load(Ordering::SeqCst) {
+            assert!(
+                started.elapsed().as_secs() < 30,
+                "the worker never woke the window"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// An interrupt sent before the read's statement starts is lost; the
+    /// teardown interrupts again until the worker has gone, rather than
+    /// waiting out the statement.
+    #[test]
+    fn teardown_does_not_wait_out_a_read_whose_interrupt_was_lost() {
+        let conn = duckdb::Connection::open_in_memory().expect("a connection");
+        let reader = conn.try_clone().expect("a second connection");
+        let interrupt = reader.interrupt_handle();
+        let entered = Arc::new(AtomicBool::new(false));
+        let mut rebins = ExplorerRebins::default();
+        let from = RebinFrom::Session(rows(1));
+        rebins.begin_frame();
+        let _ = rebins.state_of(&from, &profile("x"), RebinScale::Log);
+        let inside = Arc::clone(&entered);
+        rebins.end_frame(
+            false,
+            move |_| {
+                let read: RebinRead = Box::new(move || {
+                    inside.store(true, Ordering::SeqCst);
+                    // The stop lands while the worker is still on its way to
+                    // the statement.
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    reader
+                        .query_row(
+                            "SELECT sum(i * i % 7) FROM range(100000000000) t(i)",
+                            [],
+                            |row| row.get::<_, i128>(0),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    Ok(rebin(10))
+                });
+                Some((read, Some(interrupt)))
+            },
+            None,
+        );
+        assert!(rebins.is_reading());
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let dropped = std::time::Instant::now();
+        drop(rebins);
+        assert!(
+            dropped.elapsed() < std::time::Duration::from_secs(5),
+            "the teardown waited {:?} on a stopped read",
+            dropped.elapsed()
         );
     }
 }
