@@ -57,18 +57,27 @@ pub const HEAVY_1GIB_MIN_CSV_BYTES: u64 = 1024 * 1024 * 1024;
 /// (`512 * 1024 * 1024`) for the heavy materialised-spill comparison arm.
 pub const HEAVY_1GIB_MEMORY_LIMIT_MIB: u64 = 512;
 
-/// Empirical per-row CSV byte rate for [`heavy_dataset_select`] used with
-/// [`heavy_1gib_target_rows`] to confirm [`HEAVY_1GIB_ROWS`] exceeds 1 GiB.
+/// Empirical per-row CSV byte rate for [`heavy_dataset_select`], passed to
+/// [`heavy_1gib_target_rows`] to derive [`heavy_1gib_rows`].
 const ESTIMATED_HEAVY_CSV_BYTES_PER_ROW: f64 = 140.0;
 
-/// Empirical per-row Parquet byte rate for [`heavy_dataset_select`] used with
-/// [`heavy_1gib_target_rows`] to confirm [`HEAVY_1GIB_ROWS`] exceeds 64 MiB.
+/// Empirical per-row Parquet byte rate for [`heavy_dataset_select`], passed to
+/// [`heavy_1gib_target_rows`] to derive [`heavy_1gib_rows`].
 const ESTIMATED_HEAVY_PARQUET_BYTES_PER_ROW: f64 = 80.0;
 
-/// Deterministic row count for `benchmarks/.data/heavy-1gib.{csv,parquet}`
-/// chosen so the CSV is at least 1 GiB and the matching Parquet exceeds the
-/// 64 MiB [`data_file::MATERIALISE_UNDER_BYTES`] pre-check.
-pub const HEAVY_1GIB_ROWS: u64 = 8_000_000;
+/// Deterministic row count for `benchmarks/.data/heavy-1gib.{csv,parquet}`,
+/// derived by [`heavy_1gib_target_rows`] from the calibrated per-row byte
+/// rates so the CSV is at least 1 GiB (with 5% margin) and the matching
+/// Parquet exceeds twice the 64 MiB [`data_file::MATERIALISE_UNDER_BYTES`]
+/// pre-check.
+#[must_use]
+pub fn heavy_1gib_rows() -> u64 {
+    heavy_1gib_target_rows(
+        ESTIMATED_HEAVY_CSV_BYTES_PER_ROW,
+        ESTIMATED_HEAVY_PARQUET_BYTES_PER_ROW,
+    )
+    .expect("calibrated per-row byte rates are finite and positive")
+}
 
 /// Round a millisecond figure or ratio to 3 decimal places for stable JSON.
 fn round3(v: f64) -> f64 {
@@ -359,6 +368,10 @@ pub struct HeavySpillArmResult {
     pub spill_bytes_peak: u64,
     /// Configured `SET memory_limit = '<N>MiB'` limit (512 MiB in production).
     pub memory_limit_mib: u64,
+    /// Thread cap applied only during `CREATE TABLE ... AS SELECT` so CSV
+    /// reader buffers fit inside `memory_limit_mib` before baseline threads
+    /// are restored for profiling, composition, and first brush.
+    pub copy_threads: u64,
     /// DuckDB `IN_MEMORY_TABLE` accounting after composition, bytes.
     pub in_memory_table_bytes: Option<u64>,
     /// Row count matching the brush interval.
@@ -536,15 +549,18 @@ fn plain_profile_sql(path: &Path) -> Result<(Vec<String>, Vec<String>), String> 
 
 /// One timed bare DuckDB SQL floor sample on a raw `duckdb::Connection`.
 ///
-/// View DDL executes before the clock starts so view setup is excluded from
-/// the bare engine floor; every profile SQL statement is prepared and drained
-/// to completion inside the clock.
-fn time_duckdb_floor_once(ddl: &[String], stmts: &[String]) -> Result<f64, String> {
+/// Returns `(view_ddl_ms, floor_ms)`. View DDL executes on the already-open
+/// connection before the floor clock starts so connection setup and view setup
+/// are excluded from the bare engine floor; every profile SQL statement is
+/// prepared and drained to completion inside the floor clock.
+fn time_duckdb_floor_once(ddl: &[String], stmts: &[String]) -> Result<(f64, f64), String> {
     let conn = duckdb::Connection::open_in_memory().map_err(|e| format!("duckdb: {e}"))?;
+    let ddl_at = Instant::now();
     for sql in ddl {
         conn.execute_batch(sql)
             .map_err(|e| format!("floor view setup: {e}"))?;
     }
+    let view_ddl_ms = ddl_at.elapsed().as_secs_f64() * 1000.0;
     let at = Instant::now();
     for sql in stmts {
         let mut stmt = conn
@@ -557,13 +573,13 @@ fn time_duckdb_floor_once(ddl: &[String], stmts: &[String]) -> Result<f64, Strin
             .is_some()
         {}
     }
-    Ok(at.elapsed().as_secs_f64() * 1000.0)
+    let floor_ms = at.elapsed().as_secs_f64() * 1000.0;
+    Ok((view_ddl_ms, floor_ms))
 }
 
-/// One timed profile sample splitting view-DDL ingest, plain DuckDB column
-/// profiling, and incremental FineType semantic classification.
+/// One timed profile sample splitting plain DuckDB column profiling and
+/// incremental FineType semantic classification.
 struct ProfilePhaseSample {
-    ingest_view_ms: f64,
     column_profile_ms: f64,
     finetype_classify_ms: f64,
     profile_total_ms: f64,
@@ -574,7 +590,6 @@ fn time_profile_phases(path: &Path) -> Result<ProfilePhaseSample, String> {
     let parsed_plain = parse_spec(&spec, Format::Yaml).map_err(|e| format!("parse: {e}"))?;
     let analysis_plain = analyse_spec(&parsed_plain.spec).map_err(|e| format!("analysis: {e}"))?;
 
-    let load_at = Instant::now();
     let plain_load = Engine::new()
         .load_spec_with(
             parsed_plain.spec,
@@ -583,7 +598,6 @@ fn time_profile_phases(path: &Path) -> Result<ProfilePhaseSample, String> {
             &LoadOptions::default(),
         )
         .map_err(|e| format!("load: {e}"))?;
-    let ingest_view_ms = load_at.elapsed().as_secs_f64() * 1000.0;
 
     let prof_at = Instant::now();
     let plain_profiles = plain_load.session.profile_sources();
@@ -607,14 +621,12 @@ fn time_profile_phases(path: &Path) -> Result<ProfilePhaseSample, String> {
         }
         let finetype_classify_ms = (profile_total_ms - column_profile_ms).max(0.0);
         Ok(ProfilePhaseSample {
-            ingest_view_ms,
             column_profile_ms,
             finetype_classify_ms,
             profile_total_ms,
         })
     } else {
         Ok(ProfilePhaseSample {
-            ingest_view_ms,
             column_profile_ms,
             finetype_classify_ms: 0.0,
             profile_total_ms: column_profile_ms,
@@ -688,7 +700,8 @@ fn measure_file_inner(
     if repeats > 0 {
         let (floor_ddl, floor_stmts) = plain_profile_sql(path)?;
         for _ in 0..repeats {
-            floor_ms.push(time_duckdb_floor_once(&floor_ddl, &floor_stmts)?);
+            let (view_ddl_ms, floor_sample_ms) = time_duckdb_floor_once(&floor_ddl, &floor_stmts)?;
+            floor_ms.push(floor_sample_ms);
 
             let phase = time_profile_phases(path)?;
             profile_ms.push(phase.profile_total_ms);
@@ -704,7 +717,7 @@ fn measure_file_inner(
                 materialise_ms.push(trace.materialise_ms);
                 ingest_or_mat_ms.push(trace.materialise_ms);
             } else {
-                ingest_or_mat_ms.push(phase.ingest_view_ms);
+                ingest_or_mat_ms.push(view_ddl_ms);
             }
             tiles = opened.dashboard.tiles().len();
             composition_queries = opened.live.executes();
@@ -1023,13 +1036,8 @@ pub fn ensure_heavy_1gib(
         return Ok((csv_path, parquet_path));
     }
 
-    let target_rows = heavy_1gib_target_rows(
-        ESTIMATED_HEAVY_CSV_BYTES_PER_ROW,
-        ESTIMATED_HEAVY_PARQUET_BYTES_PER_ROW,
-    )?
-    .max(HEAVY_1GIB_ROWS);
     let (csv_path, parquet_path) =
-        write_heavy_dataset_rows(conn, data_dir, "heavy-1gib", target_rows)?;
+        write_heavy_dataset_rows(conn, data_dir, "heavy-1gib", heavy_1gib_rows())?;
     let csv_bytes = std::fs::metadata(&csv_path)
         .map_err(|e| format!("stat {}: {e}", csv_path.display()))?
         .len();
@@ -1180,48 +1188,67 @@ fn time_first_brush(
 
 /// Time the heavy `read_in_place` arm (`file:` view, no materialisation).
 ///
+/// Mirrors [`measure_materialised_spill_arm`] step for step (same plain DuckDB
+/// profiling without semantic classification, same `Dashboard::of`, same
+/// `reload_str` + `present`, same default parallelism, and same first brush)
+/// so the only variable between the two arms is the storage choice.
+///
 /// # Errors
 ///
-/// Returns an error if the file fails to open, is unexpectedly materialised, or
-/// the first brush fails non-vacuity checks.
+/// Returns an error if the file fails to open, has no drawable tiles, or the
+/// first brush fails non-vacuity checks.
 pub fn measure_read_in_place_arm(path: &Path) -> Result<HeavyArmResult, String> {
-    let chosen = path
-        .to_str()
-        .ok_or_else(|| format!("{}: path is not UTF-8", path.display()))?;
-    let opts = data_file::OpenOptions {
-        materialise_under_bytes: 0,
-        ..data_file::OpenOptions::default()
-    };
-    let at = Instant::now();
-    let (mut opened, trace) = data_file::open_traced(chosen, &opts)?;
-    let open_ms = round3(at.elapsed().as_secs_f64() * 1000.0);
-    if trace.materialised {
-        return Err(format!(
-            "{}: read_in_place arm unexpectedly materialised the source",
-            path.display()
-        ));
-    }
-    let columns = opened
-        .live
+    let open_start = Instant::now();
+    let source_spec = data_file::source_spec(path);
+    let mut live = pipeline::LiveDashboard::load_str_unsampled(&source_spec, None)?.sampled();
+
+    let columns = match live
         .coordinator()
         .session()
         .profile_sources()
         .into_iter()
         .find(|p| p.name == data_file::SOURCE)
-        .and_then(|p| match p.outcome {
-            ProfileOutcome::Profiled { columns, .. } => Some(columns),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            format!(
-                "{}: could not read column extents for brush",
+        .map(|p| p.outcome)
+    {
+        Some(ProfileOutcome::Profiled { columns, .. }) => columns,
+        Some(ProfileOutcome::Failed(reason)) => {
+            return Err(format!(
+                "{}: profile over file view failed: {reason}",
                 path.display()
-            )
-        })?;
+            ));
+        }
+        other => {
+            return Err(format!(
+                "{}: profile over file view failed: {other:?}",
+                path.display()
+            ));
+        }
+    };
 
-    let tiles = opened.dashboard.tiles().len();
+    let dashboard = Dashboard::of(path, &columns);
+    if dashboard.tiles().is_empty() {
+        return Err(format!("{}: dashboard chose no tiles", path.display()));
+    }
+    let tiles = dashboard.tiles().len();
+    let spec = dashboard.to_spec();
+    let parsed_dash =
+        parse_spec(&spec, Format::Yaml).map_err(|e| format!("parse dashboard spec: {e}"))?;
+    if parsed_dash.spec.data.contains_key(data_file::ROWS) {
+        let ddl = emit_sources(&parsed_dash.spec, None)
+            .map_err(|e| format!("emit derived view ddl: {e}"))?;
+        let session = live.coordinator().session_mut();
+        for stmt in ddl.statements {
+            session
+                .execute_uncached(&stmt.sql)
+                .map_err(|e| format!("setup derived file view: {e}"))?;
+        }
+    }
+    live.reload_str(&spec)?;
+    let _composed = live.present()?;
+    let open_ms = round3(open_start.elapsed().as_secs_f64() * 1000.0);
+
     let (first_brush_ms, unfiltered_rows, brushed_rows) =
-        time_first_brush(&mut opened.live, &opened.dashboard, &columns)?;
+        time_first_brush(&mut live, &dashboard, &columns)?;
 
     Ok(HeavyArmResult {
         open_ms,
@@ -1236,13 +1263,16 @@ pub fn measure_read_in_place_arm(path: &Path) -> Result<HeavyArmResult, String> 
 
 /// Time the heavy `materialised_spill` arm: bypasses `MATERIALISE_UNDER_BYTES`,
 /// sets `memory_limit = '<memory_limit_mib>MiB'` and `temp_directory = spill_dir`,
-/// copies the source into a session table (allowing DuckDB disk spill), runs
-/// profile + first compose + first brush, and reports spill telemetry.
+/// copies the source into a session table (allowing DuckDB disk spill), restores
+/// baseline `threads` and `preserve_insertion_order` immediately after the copy,
+/// then runs the exact same profile + first compose + first brush as
+/// [`measure_read_in_place_arm`].
 ///
 /// # Errors
 ///
 /// Returns an error if DuckDB fails to configure settings, create the session
-/// table, compose the dashboard, or execute a non-vacuous first brush.
+/// table, restore baseline settings, compose the dashboard, or execute a
+/// non-vacuous first brush.
 pub fn measure_materialised_spill_arm(
     path: &Path,
     spill_dir: &Path,
@@ -1264,13 +1294,22 @@ pub fn measure_materialised_spill_arm(
         let mat_table = format!("{}__bf_materialised", data_file::SOURCE);
         // DuckDB's CSV reader double-buffers ~30.5 MiB blocks (~61 MiB per
         // active thread); on high-core hosts default parallelism can exhaust a
-        // 512 MiB memory limit on reader buffers before spilling engages. Keep
-        // thread count bounded to the memory budget so DuckDB spills cleanly
-        // instead of aborting on buffer allocation.
-        let spill_threads = (memory_limit_mib / 128).clamp(1, 4);
+        // 512 MiB memory limit on reader buffers before spilling engages. Cap
+        // `threads` and disable `preserve_insertion_order` ONLY during the
+        // `CREATE TABLE` copy, then restore both immediately so profiling,
+        // composition, and first brush run under the same default parallelism
+        // as `measure_read_in_place_arm`.
+        let copy_threads = (memory_limit_mib / 128).clamp(1, 4);
         let mat_start = Instant::now();
         {
             let session = live.coordinator().session_mut();
+            let baseline_threads = session
+                .duckdb_setting("threads")
+                .map_err(|e| format!("read baseline threads: {e}"))?;
+            let baseline_preserve = session
+                .duckdb_setting("preserve_insertion_order")
+                .map_err(|e| format!("read baseline preserve_insertion_order: {e}"))?;
+
             session
                 .execute_uncached(&format!("SET temp_directory = '{escaped_spill}'"))
                 .map_err(|e| format!("set temp_directory: {e}"))?;
@@ -1278,8 +1317,8 @@ pub fn measure_materialised_spill_arm(
                 .execute_uncached(&format!("SET memory_limit = '{memory_limit_mib}MiB'"))
                 .map_err(|e| format!("set memory_limit: {e}"))?;
             session
-                .execute_uncached(&format!("SET threads = {spill_threads}"))
-                .map_err(|e| format!("set threads: {e}"))?;
+                .execute_uncached(&format!("SET threads = {copy_threads}"))
+                .map_err(|e| format!("set copy threads: {e}"))?;
             session
                 .execute_uncached("SET preserve_insertion_order = false")
                 .map_err(|e| format!("set preserve_insertion_order: {e}"))?;
@@ -1295,12 +1334,36 @@ pub fn measure_materialised_spill_arm(
                 .duckdb_setting("memory_limit")
                 .map_err(|e| format!("read memory_limit: {e}"))?;
 
-            session
+            let copy_res = session
                 .execute_uncached(&format!(
                     "CREATE TABLE \"{mat_table}\" AS SELECT * FROM \"{}\"",
                     data_file::SOURCE
                 ))
-                .map_err(|e| format!("materialise with spill: {e}"))?;
+                .map_err(|e| format!("materialise with spill: {e}"));
+
+            // Always restore baseline thread/order settings before proceeding
+            // or returning so post-copy work compares like with like.
+            let restore_threads = session
+                .execute_uncached(&format!("SET threads = {baseline_threads}"))
+                .map_err(|e| format!("restore threads: {e}"));
+            let restore_preserve = session
+                .execute_uncached(&format!(
+                    "SET preserve_insertion_order = {baseline_preserve}"
+                ))
+                .map_err(|e| format!("restore preserve_insertion_order: {e}"));
+            copy_res?;
+            restore_threads?;
+            restore_preserve?;
+
+            let restored_threads = session
+                .duckdb_setting("threads")
+                .map_err(|e| format!("verify restored threads: {e}"))?;
+            if restored_threads != baseline_threads {
+                return Err(format!(
+                    "expected threads to restore to {baseline_threads}, got {restored_threads}"
+                ));
+            }
+
             session
                 .execute_uncached(&format!(
                     "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM \"{mat_table}\"",
@@ -1331,17 +1394,28 @@ pub fn measure_materialised_spill_arm(
             &mut spill_bytes_peak,
         );
 
-        let columns = live
+        let columns = match live
             .coordinator()
             .session()
             .profile_sources()
             .into_iter()
             .find(|p| p.name == data_file::SOURCE)
-            .and_then(|p| match p.outcome {
-                ProfileOutcome::Profiled { columns, .. } => Some(columns),
-                _ => None,
-            })
-            .ok_or_else(|| format!("{}: profile over materialised table failed", path.display()))?;
+            .map(|p| p.outcome)
+        {
+            Some(ProfileOutcome::Profiled { columns, .. }) => columns,
+            Some(ProfileOutcome::Failed(reason)) => {
+                return Err(format!(
+                    "{}: profile over materialised table failed: {reason}",
+                    path.display()
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "{}: profile over materialised table failed: {other:?}",
+                    path.display()
+                ));
+            }
+        };
 
         let dashboard = Dashboard::of(path, &columns);
         if dashboard.tiles().is_empty() {
@@ -1408,6 +1482,7 @@ pub fn measure_materialised_spill_arm(
             spill_files_written,
             spill_bytes_peak,
             memory_limit_mib,
+            copy_threads,
             in_memory_table_bytes,
             brushed_rows,
             unfiltered_rows,
@@ -2090,12 +2165,12 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let conn = duckdb::Connection::open_in_memory().expect("duckdb");
 
-        // Build a CSV fixture (> 64 MiB on disk so it proves bypassing
-        // MATERIALISE_UNDER_BYTES) large enough to exceed an 80 MiB test
-        // memory_limit while leaving room for DuckDB's ~61 MiB double-buffered
-        // CSV reader allocation. Two numeric columns ensure the dashboard draws
-        // at least two crossfilterable sibling tiles.
-        let csv_path = dir.join("spill_fixture.csv");
+        // Compact Parquet fixture (~4 MiB on disk, ~90 MiB uncompressed in
+        // DuckDB memory across 200k rows with 16k-row groups so each Parquet
+        // decompression buffer stays ~8 MiB). Spills reliably under a tight
+        // 64 MiB limit while leaving headroom for default-thread profiling on
+        // high-core hosts and sitting far below the 512 MiB limit.
+        let parquet_path = dir.join("spill_fixture.parquet");
         let sql = format!(
             "COPY (
                 SELECT
@@ -2103,26 +2178,21 @@ mod tests {
                     (hash(i * 11 + 7) % 12)::DOUBLE AS measure_0,
                     ((hash(i * 17 + 3) % 1000) / 10.0)::DOUBLE AS measure_1,
                     (repeat('a', 420) || i::VARCHAR)::VARCHAR AS payload_0
-                FROM range(250000) AS r(i)
-            ) TO '{}' (FORMAT CSV, HEADER)",
-            csv_path.display()
+                FROM range(200000) AS r(i)
+            ) TO '{}' (FORMAT PARQUET, ROW_GROUP_SIZE 16384)",
+            parquet_path.display()
         );
         conn.execute_batch(&sql).expect("generate spill fixture");
 
-        // 1. Default 512 MiB limit: materialises the table without spilling on a
-        //    ~88 MiB fixture, bypassing MATERIALISE_UNDER_BYTES (64 MiB) since
-        //    the CSV on disk is > 64 MiB.
-        let csv_bytes = std::fs::metadata(&csv_path).expect("stat fixture").len();
-        assert!(
-            csv_bytes > data_file::MATERIALISE_UNDER_BYTES,
-            "spill fixture ({csv_bytes} bytes) must exceed MATERIALISE_UNDER_BYTES ({}) \
-             so this test proves the materialised arm bypasses the 64 MiB pre-check",
-            data_file::MATERIALISE_UNDER_BYTES
-        );
+        // 1. Default 512 MiB limit: creates the session table, restores
+        //    baseline threads after the copy, and stays comfortably in memory.
         let spill_generous = dir.join("spill-generous");
-        let generous =
-            measure_materialised_spill_arm(&csv_path, &spill_generous, HEAVY_1GIB_MEMORY_LIMIT_MIB)
-                .expect("generous spill arm");
+        let generous = measure_materialised_spill_arm(
+            &parquet_path,
+            &spill_generous,
+            HEAVY_1GIB_MEMORY_LIMIT_MIB,
+        )
+        .expect("generous spill arm");
         assert!(generous.materialised);
         assert_eq!(generous.memory_limit_mib, 512);
         assert!(generous.open_ms > 0.0);
@@ -2130,22 +2200,22 @@ mod tests {
         assert!(generous.brushed_rows > 0 && generous.brushed_rows < generous.unfiltered_rows);
         assert!(
             !generous.spill_files_written,
-            "a ~88 MiB fixture under 512 MiB limit should not spill"
+            "a ~90 MiB table under 512 MiB limit should not spill"
         );
 
-        // 2. Tight 80 MiB limit on the same fixture: proves temp_directory is
-        //    configured and spill telemetry actually detects written spill files.
+        // 2. Tight 64 MiB limit on the same fixture: proves temp_directory is
+        //    configured and spill telemetry detects written spill files.
         let spill_tight = dir.join("spill-tight");
-        let tight =
-            measure_materialised_spill_arm(&csv_path, &spill_tight, 80).expect("tight spill arm");
+        let tight = measure_materialised_spill_arm(&parquet_path, &spill_tight, 64)
+            .expect("tight spill arm");
         assert!(tight.materialised);
-        assert_eq!(tight.memory_limit_mib, 80);
+        assert_eq!(tight.memory_limit_mib, 64);
         assert!(tight.open_ms > 0.0);
         assert!(tight.first_brush_ms > 0.0);
         assert!(tight.brushed_rows > 0 && tight.brushed_rows < tight.unfiltered_rows);
         assert!(
             tight.spill_files_written,
-            "tight 80 MiB memory limit over a ~88 MiB table must trigger DuckDB spill"
+            "tight 64 MiB memory limit over a ~90 MiB table must trigger DuckDB spill"
         );
         assert!(
             tight.spill_bytes_peak > 0,
@@ -2252,16 +2322,17 @@ mod tests {
             "computed rows {computed_rows} * {parquet_bpr:.2} B/row <= 64 MiB"
         );
 
-        // Also check the shipped default row constant against the empirical sample.
-        let projected_csv = (HEAVY_1GIB_ROWS as f64 * csv_bpr) as u64;
-        let projected_parquet = (HEAVY_1GIB_ROWS as f64 * parquet_bpr) as u64;
+        // Also check the derived production row count against the empirical sample.
+        let prod_rows = heavy_1gib_rows();
+        let projected_csv = (prod_rows as f64 * csv_bpr) as u64;
+        let projected_parquet = (prod_rows as f64 * parquet_bpr) as u64;
         assert!(
             projected_csv >= HEAVY_1GIB_MIN_CSV_BYTES,
-            "HEAVY_1GIB_ROWS ({HEAVY_1GIB_ROWS}) projects {projected_csv} CSV bytes (< 1 GiB)"
+            "heavy_1gib_rows() ({prod_rows}) projects {projected_csv} CSV bytes (< 1 GiB)"
         );
         assert!(
             projected_parquet > data_file::MATERIALISE_UNDER_BYTES,
-            "HEAVY_1GIB_ROWS ({HEAVY_1GIB_ROWS}) projects {projected_parquet} Parquet bytes (<= 64 MiB)"
+            "heavy_1gib_rows() ({prod_rows}) projects {projected_parquet} Parquet bytes (<= 64 MiB)"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -1379,8 +1379,11 @@ fn open_scan_methodology() -> Vec<String> {
          (CSV >= 1 GiB, matching Parquet > 64 MiB) and compares `read_in_place` (`file:` view) \
          against `materialised_spill` (`CREATE TABLE` bypassing `MATERIALISE_UNDER_BYTES` with \
          `SET memory_limit = '512MiB'` matching `MATERIALISE_BUDGET_BYTES` and `SET \
-         temp_directory` pointed at `benchmarks/.data/spill`), timing both whole open and the \
-         first non-vacuous crossfilter brush without altering shipping thresholds."
+         temp_directory` pointed at `benchmarks/.data/spill`). Both arms run identical plain \
+         DuckDB profiling, dashboard composition, and first crossfilter brush at default \
+         parallelism (`copy_threads` and `preserve_insertion_order = false` apply only during \
+         the `CREATE TABLE` copy and are restored immediately after), without altering shipping \
+         thresholds."
             .to_string(),
     ]
 }
