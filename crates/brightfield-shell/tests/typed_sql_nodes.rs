@@ -9,7 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_engine::{
-    preview_row_count_stoppable, FileReader, PreviewBounds, PreviewOp, PreviewStop,
+    preview_row_count_stoppable, FileReader, PreviewBounds, PreviewExtensions, PreviewOp,
+    PreviewStop,
 };
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
@@ -93,6 +94,7 @@ fn rows_of(chain: &[(String, PreviewOp)]) -> u64 {
         "california_housing",
         chain,
         PreviewBounds::new(&stop),
+        PreviewExtensions::none(),
     )
     .expect("the chain previews")
 }

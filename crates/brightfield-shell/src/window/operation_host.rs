@@ -251,6 +251,7 @@ impl ByExampleSampleRead {
                     &chain,
                     crate::by_example::MAX_SAMPLE_ROWS as u64,
                     bounds,
+                    brightfield_engine::PreviewExtensions::none(),
                 ) {
                     Ok(batches) => {
                         let page = crate::data_grid::page_of(&batches, &source.shown);

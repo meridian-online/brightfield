@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use brightfield_engine::{
     preview_first_page, preview_first_page_stoppable, preview_first_page_with_limit,
     preview_first_page_within, preview_profile_stoppable, preview_row_count_stoppable, FileReader,
-    PreviewBounds, PreviewOp, PreviewRefusal, PreviewStop, RecordBatch, PREVIEW_FILE_LIMIT_BYTES,
+    PreviewBounds, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop, RecordBatch,
+    PREVIEW_FILE_LIMIT_BYTES,
 };
 use duckdb::arrow::array::{Array, Float64Array};
 
@@ -408,6 +409,7 @@ fn a_stopped_read_ends_as_superseded() {
                     deadline: Duration::from_secs(600),
                     stop: &stop,
                 },
+                PreviewExtensions::none(),
             )
         })
     };
@@ -435,6 +437,7 @@ fn the_rows_of_a_chain_are_counted() {
                 deadline: Duration::from_secs(60),
                 stop: &never,
             },
+            PreviewExtensions::none(),
         )
         .unwrap()
     };
@@ -463,6 +466,7 @@ fn a_steps_table_is_profiled_on_the_previews_own_connection() {
         &chain,
         "rich",
         PreviewBounds::new(&stop),
+        PreviewExtensions::none(),
     )
     .expect("the step's table is profiled");
     let counted = preview_row_count_stoppable(
@@ -471,6 +475,7 @@ fn a_steps_table_is_profiled_on_the_previews_own_connection() {
         ROOT,
         &chain,
         PreviewBounds::new(&stop),
+        PreviewExtensions::none(),
     )
     .expect("the step's rows are counted");
     assert_eq!(rows, counted, "the profile counts the step's rows");
@@ -507,6 +512,7 @@ fn a_profile_past_its_deadline_took_too_long() {
             deadline,
             stop: &stop,
         },
+        PreviewExtensions::none(),
     )
     .expect_err("one millisecond is too short to load and profile the file");
     assert_eq!(refused, PreviewRefusal::TookTooLong { deadline });
@@ -529,6 +535,7 @@ fn an_already_stopped_preview_returns_superseded_without_opening_duckdb() {
             &[],
             10,
             PreviewBounds::new(&stopped),
+            PreviewExtensions::none(),
         )
         .expect_err("stopped first-page read"),
         PreviewRefusal::Superseded
@@ -540,6 +547,7 @@ fn an_already_stopped_preview_returns_superseded_without_opening_duckdb() {
             ROOT,
             &[],
             PreviewBounds::new(&stopped),
+            PreviewExtensions::none(),
         )
         .expect_err("stopped row-count read"),
         PreviewRefusal::Superseded
@@ -552,6 +560,7 @@ fn an_already_stopped_preview_returns_superseded_without_opening_duckdb() {
             &[],
             ROOT,
             PreviewBounds::new(&stopped),
+            PreviewExtensions::none(),
         )
         .expect_err("stopped profile read"),
         PreviewRefusal::Superseded
@@ -564,6 +573,7 @@ fn an_already_stopped_preview_returns_superseded_without_opening_duckdb() {
             &[],
             PREVIEW_FILE_LIMIT_BYTES,
             &stopped,
+            PreviewExtensions::none(),
         )
         .expect_err("stopped warm open"),
         PreviewRefusal::Superseded
