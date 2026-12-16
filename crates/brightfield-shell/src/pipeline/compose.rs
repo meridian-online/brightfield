@@ -1257,6 +1257,8 @@ pub(super) fn compose_from_results(
         worst_tile_ms,
         worst_tile_id,
         per_tile,
+        duckdb_query_ms: 0.0,
+        compose_ms: 0.0,
     };
 
     let title = spec.meta.as_ref().and_then(|m| m.title.clone());

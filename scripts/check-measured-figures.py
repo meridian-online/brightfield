@@ -101,6 +101,19 @@ WHAT IS CHECKED
            passes cleanly.
          - Any `benchmarks/results/<name>.md` or `.json` path written in
            README.md must exist and share its stem with that record.
+    8. When the cited record carries `sampled_brush_ratios` (emitted on full
+       10^7 runs; omitted on older records and `--quick` runs):
+         - The record's `sampled_brush_ratios` object must carry numeric
+           `ratio_10m_vs_100k`, `ratio_10m_vs_1m`, `bound`,
+           `brush_10m_query_ms`, `brush_10m_compose_ms`, `zoom_10m_query_ms`,
+           and `zoom_10m_compose_ms`.
+         - Both `docs/interaction-speed.md` and `benchmarks/README.md` must
+           carry the pinned one-sentence 10^7 sampled-brush ratio and
+           query/compose split claim matching those values (rounded half-up to
+           one decimal place).
+         - When the cited record omits `sampled_brush_ratios`, existing
+           documents without that sentence pass, and any unbacked sampled-brush
+           ratio sentence is rejected.
 
 WHAT IS *NOT* CHECKED (stated so nobody reads this as more than it is)
     - It does not check that the named record is the NEWEST one. Figures stay
@@ -108,12 +121,14 @@ WHAT IS *NOT* CHECKED (stated so nobody reads this as more than it is)
       not automatically the one this document should quote. Choosing which run
       to publish is a judgement; keeping the digits equal to it is not, which
       is why only the second half is a gate.
-    - Of docs/interaction-speed.md's prose it checks one sentence, the
-      `<N> rows, on an <cpu>` opener at item 3. Every other sentence is
-      unchecked: "the cube is usually thousands of rows" is a claim about
-      typical data, and no gate can judge it.
-    - It reads only docs/interaction-speed.md and README.md. A latency figure
-      written into any other file is out of scope and unpinned.
+    - Of docs/interaction-speed.md's prose it checks the `<N> rows, on an
+      <cpu>` opener at item 3, and (when `sampled_brush_ratios` is present in
+      the cited record) the one-sentence 10^7 sampled-brush ratio claim at
+      item 8. Every other sentence is unchecked: "the cube is usually thousands
+      of rows" is a claim about typical data, and no gate can judge it.
+    - It reads only docs/interaction-speed.md, README.md, and (for item 8)
+      benchmarks/README.md. A latency figure written into any other file is out
+      of scope and unpinned.
     - It does not decide WHICH rows the page should publish. PUBLISHED_ROWS is a
       judgement written down, and item 6 only stops the document and that list
       moving apart. A row taken out of both is taken out of both.
@@ -146,6 +161,35 @@ from pathlib import Path
 
 DOC = Path("docs/interaction-speed.md")
 README = Path("README.md")
+BENCH_README = Path("benchmarks/README.md")
+
+SAMPLED_RATIO_REQUIRED_FIELDS = (
+    "ratio_10m_vs_100k",
+    "ratio_10m_vs_1m",
+    "bound",
+    "brush_10m_query_ms",
+    "brush_10m_compose_ms",
+    "zoom_10m_query_ms",
+    "zoom_10m_compose_ms",
+)
+
+SAMPLED_RATIO_MENTION = re.compile(
+    r"On\s+the\s+sampled\s+raw-scatter\s+path\s+\(`crossfilter-dots`\)",
+    re.DOTALL,
+)
+
+SAMPLED_RATIO_CLAIM = re.compile(
+    r"On\s+the\s+sampled\s+raw-scatter\s+path\s+\(`crossfilter-dots`\),?\s+"
+    r"a\s+(?:ten-million-row|10,000,000-row|10(?:\^7|⁷)-row)\s+brush\s+is\s+"
+    r"(?P<ratio_100k>\d+(?:\.\d+)?)x\s+the\s+(?:100,000|10\^5|10⁵)-row\s+median\s+"
+    r"and\s+(?P<ratio_1m>\d+(?:\.\d+)?)x\s+the\s+(?:1,000,000|10\^6|10⁶)-row\s+median\s+"
+    r"\(against\s+the\s+(?P<bound>\d+(?:\.\d+)?)x\s+bound\),\s+"
+    r"split\s+into\s+(?P<brush_q>\d+\.\d)\s*ms\s+DuckDB\s+query\s+"
+    r"and\s+(?P<brush_c>\d+\.\d)\s*ms\s+compose\s+"
+    r"\(settled\s+zoom:\s+(?P<zoom_q>\d+\.\d)\s*ms\s+DuckDB\s+query\s+"
+    r"and\s+(?P<zoom_c>\d+\.\d)\s*ms\s+compose\)\.",
+    re.DOTALL,
+)
 
 # Which record field each table row reads. The document's own columns are
 # `chart | gesture | with a cube | without`; a row names a benchmark scenario
@@ -575,6 +619,106 @@ def check_readme(
     return findings
 
 
+def check_sampled_brush_ratios(
+    root: Path,
+    record: dict,
+    record_path: Path,
+    doc_text: str,
+) -> list[str]:
+    """Pin the 10^7 sampled-brush ratio and query/compose split sentence when
+    the cited record carries `sampled_brush_ratios`, and reject unbacked claims
+    when it does not.
+    """
+    findings: list[str] = []
+    bench_readme_path = root / BENCH_README
+    bench_text = bench_readme_path.read_text() if bench_readme_path.is_file() else None
+    sbr = record.get("sampled_brush_ratios")
+
+    if sbr is None:
+        for source, text in ((DOC, doc_text), (BENCH_README, bench_text)):
+            if text is not None and SAMPLED_RATIO_MENTION.search(text):
+                findings.append(
+                    f"{source} states a sampled-brush 10^7 ratio claim, "
+                    f"but {record_path.name} carries no sampled_brush_ratios"
+                )
+        return findings
+
+    if not isinstance(sbr, dict):
+        return [f"{record_path.name}'s sampled_brush_ratios must be a JSON object"]
+
+    missing = [
+        field
+        for field in SAMPLED_RATIO_REQUIRED_FIELDS
+        if field not in sbr
+        or isinstance(sbr[field], bool)
+        or not isinstance(sbr[field], (int, float))
+    ]
+    if missing:
+        return [
+            f"{record_path.name}'s sampled_brush_ratios is missing required field(s): "
+            f"{', '.join(missing)}"
+        ]
+
+    want_r100k = one_dp(sbr["ratio_10m_vs_100k"])
+    want_r1m = one_dp(sbr["ratio_10m_vs_1m"])
+    want_bound = decimal.Decimal(str(sbr["bound"]))
+    want_bq = one_dp(sbr["brush_10m_query_ms"])
+    want_bc = one_dp(sbr["brush_10m_compose_ms"])
+    want_zq = one_dp(sbr["zoom_10m_query_ms"])
+    want_zc = one_dp(sbr["zoom_10m_compose_ms"])
+
+    for source, text in ((DOC, doc_text), (BENCH_README, bench_text)):
+        if text is None:
+            findings.append(
+                f"{source} is missing, so its 10^7 sampled-brush ratio sentence "
+                f"cannot be checked against {record_path.name}"
+            )
+            continue
+        match = SAMPLED_RATIO_CLAIM.search(text)
+        if not match:
+            findings.append(
+                f"{source} has no pinned 10^7 sampled-brush ratio and "
+                f"query/compose split sentence matching {record_path.name}"
+            )
+            continue
+        if match.group("ratio_100k") != want_r100k:
+            findings.append(
+                f"{source}: sampled-brush 10^7 vs 10^5 ratio says "
+                f"{match.group('ratio_100k')}x; {record_path.name} measured {want_r100k}x"
+            )
+        if match.group("ratio_1m") != want_r1m:
+            findings.append(
+                f"{source}: sampled-brush 10^7 vs 10^6 ratio says "
+                f"{match.group('ratio_1m')}x; {record_path.name} measured {want_r1m}x"
+            )
+        if decimal.Decimal(match.group("bound")) != want_bound:
+            findings.append(
+                f"{source}: sampled-brush ratio bound says {match.group('bound')}x; "
+                f"{record_path.name} records {want_bound}x"
+            )
+        if match.group("brush_q") != want_bq:
+            findings.append(
+                f"{source}: sampled-brush 10^7 DuckDB query says "
+                f"{match.group('brush_q')} ms; {record_path.name} measured {want_bq} ms"
+            )
+        if match.group("brush_c") != want_bc:
+            findings.append(
+                f"{source}: sampled-brush 10^7 compose says "
+                f"{match.group('brush_c')} ms; {record_path.name} measured {want_bc} ms"
+            )
+        if match.group("zoom_q") != want_zq:
+            findings.append(
+                f"{source}: sampled-zoom 10^7 DuckDB query says "
+                f"{match.group('zoom_q')} ms; {record_path.name} measured {want_zq} ms"
+            )
+        if match.group("zoom_c") != want_zc:
+            findings.append(
+                f"{source}: sampled-zoom 10^7 compose says "
+                f"{match.group('zoom_c')} ms; {record_path.name} measured {want_zc} ms"
+            )
+    return findings
+
+
 def check(root: Path, required: list[tuple[str, str]] | None = None) -> list[str]:
     doc = root / DOC
     if not doc.is_file():
@@ -661,6 +805,7 @@ def check(root: Path, required: list[tuple[str, str]] | None = None) -> list[str
     required_rows = PUBLISHED_ROWS if required is None else required
     findings.extend(row_set(seen, required_rows))
     findings.extend(check_readme(root, record_path, rows, known, preaggs, required_rows))
+    findings.extend(check_sampled_brush_ratios(root, record, record_path, text))
     return findings
 
 
@@ -769,6 +914,49 @@ README_FIXTURE = """# Brightfield
 - **Query optimisation** - automatic pre-aggregation. Interaction cost stops tracking row count *where a summary can be pre-computed*: 2.6 to 5.8 ms per gesture at ten million rows on an aggregating mark, against 80.6 to 91.2 ms without one (p50 to p95). [What makes an interaction fast](docs/interaction-speed.md) sets out when you get that and when you do not
 """
 
+BENCH_README_FIXTURE = """# Benchmarks
+
+Summary of measured baseline results.
+"""
+
+SAMPLED_RATIO_SENTENCE = (
+    "On the sampled raw-scatter path (`crossfilter-dots`), a ten-million-row brush is "
+    "3.0x the 100,000-row median and 1.8x the 1,000,000-row median (against the 10x bound), "
+    "split into 32.0 ms DuckDB query and 4.0 ms compose "
+    "(settled zoom: 26.0 ms DuckDB query and 4.0 ms compose)."
+)
+
+RECORD_FIXTURE_WITH_SAMPLED_RATIOS = {
+    **RECORD_FIXTURE,
+    "sampled_brush_ratios": {
+        "scenario": "crossfilter-dots",
+        "brush_100k_p50_ms": 12.0,
+        "brush_1m_p50_ms": 20.0,
+        "brush_10m_p50_ms": 36.0,
+        "ratio_10m_vs_100k": 3.0,
+        "ratio_10m_vs_1m": 1.8,
+        "bound": 10.0,
+        "within_bound": True,
+        "brush_100k_query_ms": 10.0,
+        "brush_100k_compose_ms": 2.0,
+        "brush_1m_query_ms": 18.0,
+        "brush_1m_compose_ms": 2.0,
+        "brush_10m_query_ms": 32.0,
+        "brush_10m_compose_ms": 4.0,
+        "zoom_100k_p50_ms": 10.0,
+        "zoom_1m_p50_ms": 16.0,
+        "zoom_10m_p50_ms": 30.0,
+        "zoom_ratio_10m_vs_100k": 3.0,
+        "zoom_ratio_10m_vs_1m": 1.875,
+        "zoom_100k_query_ms": 8.0,
+        "zoom_100k_compose_ms": 2.0,
+        "zoom_1m_query_ms": 14.0,
+        "zoom_1m_compose_ms": 2.0,
+        "zoom_10m_query_ms": 26.0,
+        "zoom_10m_compose_ms": 4.0,
+    },
+}
+
 # The Query optimisation bullet as README.md shipped it while
 # docs/interaction-speed.md already cited 2026-08-07-apple-m1-pro.json.
 SHIPPED_README = """# Brightfield
@@ -842,6 +1030,7 @@ def _stage(
     record: dict | str | Path,
     name: str = "fixture",
     readme: str | None = README_FIXTURE,
+    bench_readme: str | None = BENCH_README_FIXTURE,
 ) -> Path:
     root = tmp / "repo"
     (root / "docs").mkdir(parents=True, exist_ok=True)
@@ -849,6 +1038,8 @@ def _stage(
     (root / DOC).write_text(doc)
     if readme is not None:
         (root / README).write_text(readme)
+    if bench_readme is not None:
+        (root / "benchmarks" / "README.md").write_text(bench_readme)
     results = root / "benchmarks" / "results"
     if isinstance(record, Path):
         shutil.copyfile(record, results / f"{name}.json")
@@ -1368,6 +1559,116 @@ def self_test() -> int:
         # ...and README.md's shipped 2026-07-27 ranges read against the
         # 2026-08-07 record that docs/interaction-speed.md already cited.
         _shipped_readme_against_current_record(),
+        # Sampled brush 10^7 ratio + query/compose split checks (optional when
+        # the cited record has no `sampled_brush_ratios`, required and pinned in
+        # docs/interaction-speed.md and benchmarks/README.md when present).
+        (
+            "sampled_brush_ratios present and pinned in both docs",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            True,
+            None,
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+        ),
+        (
+            "sampled_brush_ratios wrong 10^7 vs 10^5 ratio in docs/interaction-speed.md",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE.replace("3.0x", "3.1x") + "\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            False,
+            "docs/interaction-speed.md: sampled-brush 10^7 vs 10^5 ratio says 3.1x; fixture.json measured 3.0x",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+        ),
+        (
+            "sampled_brush_ratios wrong 10^7 vs 10^6 ratio in benchmarks/README.md",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            False,
+            "benchmarks/README.md: sampled-brush 10^7 vs 10^6 ratio says 1.9x; fixture.json measured 1.8x",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE.replace("1.8x", "1.9x") + "\n",
+        ),
+        (
+            "sampled_brush_ratios missing query/compose split in record",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+            {
+                **RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+                "sampled_brush_ratios": {
+                    k: v
+                    for k, v in RECORD_FIXTURE_WITH_SAMPLED_RATIOS["sampled_brush_ratios"].items()
+                    if k != "brush_10m_compose_ms"
+                },
+            },
+            False,
+            "fixture.json's sampled_brush_ratios is missing required field(s): brush_10m_compose_ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+        ),
+        (
+            "sampled_brush_ratios missing query/compose split in docs/interaction-speed.md",
+            DOC_FIXTURE
+            + "\nOn the sampled raw-scatter path (`crossfilter-dots`), a ten-million-row brush is 3.0x the 100,000-row median and 1.8x the 1,000,000-row median (against the 10x bound).\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            False,
+            "docs/interaction-speed.md has no pinned 10^7 sampled-brush ratio and query/compose split sentence",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+        ),
+        (
+            "sampled_brush_ratios wrong brush query/compose split in docs/interaction-speed.md",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE.replace("32.0 ms DuckDB query", "31.9 ms DuckDB query") + "\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            False,
+            "docs/interaction-speed.md: sampled-brush 10^7 DuckDB query says 31.9 ms; fixture.json measured 32.0 ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+        ),
+        (
+            "sampled_brush_ratios wrong zoom compose split in benchmarks/README.md",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            False,
+            "benchmarks/README.md: sampled-zoom 10^7 compose says 4.2 ms; fixture.json measured 4.0 ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE.replace("and 4.0 ms compose)", "and 4.2 ms compose)") + "\n",
+        ),
+        (
+            "sampled_brush_ratios sentence missing from benchmarks/README.md when record has it",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+            RECORD_FIXTURE_WITH_SAMPLED_RATIOS,
+            False,
+            "benchmarks/README.md has no pinned 10^7 sampled-brush ratio and query/compose split sentence",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE,
+        ),
+        (
+            "sampled_brush_ratios sentence written when record omits sampled_brush_ratios",
+            DOC_FIXTURE + "\n" + SAMPLED_RATIO_SENTENCE + "\n",
+            RECORD_FIXTURE,
+            False,
+            "docs/interaction-speed.md states a sampled-brush 10^7 ratio claim, but fixture.json carries no sampled_brush_ratios",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE,
+            BENCH_README_FIXTURE,
+        ),
     ]
 
     failures = 0
@@ -1377,6 +1678,7 @@ def self_test() -> int:
         record_name = case[5] if len(case) > 5 else "fixture"
         required = case[6] if len(case) > 6 else FIXTURE_PUBLISHED_ROWS
         readme = case[7] if len(case) > 7 else README_FIXTURE
+        bench_readme = case[8] if len(case) > 8 else BENCH_README_FIXTURE
         if not should_pass and not expect:
             # Without this a must-fail case can be added with no expectation and
             # go on passing while the check it was written for has stopped
@@ -1392,7 +1694,14 @@ def self_test() -> int:
                 # Staging is inside the try because one case copies a committed
                 # record rather than writing a fixture, and a missing file there
                 # must be reported against that case rather than abort the run.
-                root = _stage(Path(tmp), doc, record, name=record_name, readme=readme)
+                root = _stage(
+                    Path(tmp),
+                    doc,
+                    record,
+                    name=record_name,
+                    readme=readme,
+                    bench_readme=bench_readme,
+                )
                 findings = check(root, required)
                 passed = not findings
                 detail = "; ".join(findings)
@@ -1475,6 +1784,7 @@ def _end_to_end_self_test() -> int:
             shutil.copytree(
                 root / "benchmarks" / "results", staged / "benchmarks" / "results"
             )
+            shutil.copyfile(root / BENCH_README, staged / BENCH_README)
             (staged / DOC).write_text(doc_text)
             if readme_text is not None:
                 (staged / README).write_text(readme_text)
