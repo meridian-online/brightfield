@@ -26,7 +26,7 @@ While the check runs, Run reads as under way and a second press is the same pres
 
 The window's own runs never run a step that reads a secret, and never read a Keychain value:
 
-- A node no run reached (`window/preview_run.rs`): a plain preview asks `arc secrets check --runnable --json` first, and a sample checks the steps the node stands on in the manifest, since a sample's fresh copy skips nothing. If any would read a secret, supplied or not, the pane says **Needs secrets - click Run** and offers Run.
+- A node no run reached (`window/preview_run.rs`): a plain preview asks `arc secrets check --runnable --json` first, and a sample checks the steps the node stands on in the manifest (by name, or by a file one of them writes), with the hooks and connections every run reads, since a sample's fresh copy skips nothing; a top-level secret no step or hook names, and the optional `notify` webhook, hold no sample back. If any would read a secret, supplied or not, the pane says **Needs secrets - click Run** and offers Run.
 - `own_files::run_preview`, behind a model edit, a load and a chart's preview, answers the same words as its refusal. Reopening an own-files Protocol carries on past it over the tables the last run made, as it does past a refused step file.
 - The model window's Run hands `arc` no secret, so it refuses a Protocol with a secret-bearing step that would run and says to run it from its Protocol window.
 
