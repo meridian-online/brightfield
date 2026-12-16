@@ -344,6 +344,8 @@ pub enum SortField {
     /// The column's lowest value, grouped by kind of column; a text column
     /// sorts by its most frequent value.
     Range,
+    /// How many distinct values the column holds.
+    Distinct,
 }
 
 impl<'de> Deserialize<'de> for SortField {
@@ -354,6 +356,7 @@ impl<'de> Deserialize<'de> for SortField {
             "valid" => Self::Valid,
             "median" => Self::Median,
             "range" => Self::Range,
+            "distinct" => Self::Distinct,
             _ => Self::Index,
         })
     }

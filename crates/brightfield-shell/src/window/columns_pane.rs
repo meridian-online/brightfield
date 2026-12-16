@@ -384,27 +384,7 @@ fn prepare_column_meta<'a>(
     facts: Option<&'a crate::one_step::ColumnFacts>,
     catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
 ) -> PreparedColumnMeta<'a> {
-    let coordinate = facts.is_some_and(|f| f.coordinate);
-    let glyph = match catalogue {
-        Some(_) => crate::type_glyph::glyph_for(
-            &profile.semantic,
-            &profile.type_name,
-            catalogue,
-            coordinate,
-        ),
-        None => {
-            let label = match &profile.semantic {
-                brightfield_engine::SemanticType::Labelled { label, .. } => Some(label.as_str()),
-                _ => None,
-            };
-            crate::type_glyph::glyph_for_resolved(
-                label,
-                facts.and_then(|f| f.icon.as_deref()),
-                &profile.type_name,
-                coordinate,
-            )
-        }
-    };
+    let glyph = crate::type_glyph::glyph_for_column(profile, facts, catalogue);
     PreparedColumnMeta {
         heading: facts.map(crate::one_step::ColumnFacts::header_name),
         glyph,

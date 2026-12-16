@@ -63,6 +63,7 @@ pub const fn heading_label(field: SortField) -> &'static str {
         SortField::Valid => "valid",
         SortField::Median => "median",
         SortField::Range => "range",
+        SortField::Distinct => "distinct",
     }
 }
 
@@ -73,6 +74,7 @@ pub(crate) fn heading_hover(field: SortField) -> &'static str {
         SortField::Valid => "Sort by valid share",
         SortField::Median => "Sort by median (top value for text)",
         SortField::Range => "Sort by range minimum (top value for text)",
+        SortField::Distinct => "Sort by distinct count",
     }
 }
 
@@ -82,7 +84,7 @@ fn field_weight(field: SortField) -> f32 {
         SortField::Name => 0.34,
         SortField::Valid => 0.16,
         SortField::Median => 0.19,
-        SortField::Range => 0.19,
+        SortField::Range | SortField::Distinct => 0.19,
     }
 }
 

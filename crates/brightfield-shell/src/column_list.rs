@@ -28,6 +28,8 @@ use crate::receipt::list_summary;
 use crate::text_ink;
 use crate::type_glyph::Glyph;
 
+pub use crate::column_explorer::{set_showing_examples, showing_examples};
+
 /// Height of a single column line in the column list, in logical points.
 pub const LINE_HEIGHT: f32 = 30.0;
 
@@ -40,18 +42,6 @@ pub const EXAMPLE_LABEL: &str = "example";
 /// switch in the sparkline column header, keeping narrow strips uncluttered.
 const EXAMPLE_SWITCH_FROM: f32 = 260.0;
 
-fn examples_id() -> egui::Id {
-    egui::Id::new("column-list-show-example")
-}
-
-/// Whether the column lists show each column's example value in place of its
-/// sparkline. One choice for the window, held for the session and never saved,
-/// as a list's open lines are.
-#[must_use]
-pub fn showing_examples(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(examples_id()).unwrap_or(false))
-}
-
 /// Whether a list whose heading strip is `heading` shows example values:
 /// the window's choice, where the strip has room for the switch that turns it
 /// off. A narrower list keeps its sparklines, so it never shows examples it
@@ -61,10 +51,6 @@ pub fn shows_examples_in(ctx: &egui::Context, heading: egui::Rect) -> bool {
     heading.width() >= EXAMPLE_SWITCH_FROM && showing_examples(ctx)
 }
 
-/// Set whether the column lists show example values in place of sparklines.
-pub fn set_showing_examples(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(examples_id(), on));
-}
 const LINE_FONT_SIZE: f32 = typography::UI_SIZE - 1.0;
 
 /// Per-column tile metadata indexed by column name for [`draw_column_list`].

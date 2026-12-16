@@ -57,6 +57,33 @@ pub fn glyph_for(
     glyph_for_resolved(label, icon_name, storage, coordinate)
 }
 
+/// The glyph a column of `profile` draws in a column list: off the catalogue
+/// when there is one, else off the icon the column's `facts` resolved, with
+/// the coordinate icon for one half of a coordinate pair either way.
+#[must_use]
+pub fn glyph_for_column(
+    profile: &brightfield_engine::ColumnProfile,
+    facts: Option<&crate::one_step::ColumnFacts>,
+    catalogue: Option<&SchemaCatalogue>,
+) -> Glyph {
+    let coordinate = facts.is_some_and(|f| f.coordinate);
+    match catalogue {
+        Some(_) => glyph_for(&profile.semantic, &profile.type_name, catalogue, coordinate),
+        None => {
+            let label = match &profile.semantic {
+                SemanticType::Labelled { label, .. } => Some(label.as_str()),
+                _ => None,
+            };
+            glyph_for_resolved(
+                label,
+                facts.and_then(|f| f.icon.as_deref()),
+                &profile.type_name,
+                coordinate,
+            )
+        }
+    }
+}
+
 /// Choose the column glyph when an already-resolved usable label and optional
 /// catalogue icon name are on hand.
 #[must_use]

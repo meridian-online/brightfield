@@ -12,6 +12,7 @@
 //! reverses the order inside each kind and the order of the kinds, never the
 //! source order of ties.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 
 use brightfield_engine::ColumnProfile;
@@ -82,22 +83,23 @@ fn range_key(column: &ColumnProfile) -> Option<Key> {
 }
 
 /// The share of the column's rows that hold a value valid for its FineType
-/// type (see [`crate::receipt::valid_values`]); `None` for no rows.
-fn valid_share(column: &ColumnProfile) -> Option<f64> {
+/// type when `invalid` of its values fail it; `None` for no rows.
+fn valid_share(column: &ColumnProfile, invalid: u64) -> Option<f64> {
     let rows = column.non_null + column.nulls;
-    (rows > 0).then(|| crate::receipt::valid_values(column) as f64 / rows as f64)
+    #[allow(clippy::cast_precision_loss)]
+    (rows > 0).then(|| column.non_null.saturating_sub(invalid) as f64 / rows as f64)
 }
 
 /// Orders by an optional key: a column with no key goes last either way, and
 /// the others are compared, reversed when `descending`.
 fn by_key<K>(
-    columns: &[ColumnProfile],
+    count: usize,
     descending: bool,
-    key: impl Fn(&ColumnProfile) -> Option<K>,
+    key: impl Fn(usize) -> Option<K>,
     compare: impl Fn(&K, &K) -> Ordering,
 ) -> Vec<usize> {
-    let keys: Vec<Option<K>> = columns.iter().map(key).collect();
-    let mut order: Vec<usize> = (0..columns.len()).collect();
+    let keys: Vec<Option<K>> = (0..count).map(key).collect();
+    let mut order: Vec<usize> = (0..count).collect();
     order.sort_by(|&a, &b| match (&keys[a], &keys[b]) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
@@ -115,27 +117,51 @@ fn by_key<K>(
 }
 
 /// The indices of `columns` in the order `sort` asks for. Ties keep source
-/// order, in both directions.
+/// order, in both directions. Valid counts a column's failed values as
+/// [`crate::receipt::invalid_values`] reads them off its profile.
 #[must_use]
-pub fn ordered(columns: &[ColumnProfile], sort: GridSort) -> Vec<usize> {
+pub fn ordered<P: Borrow<ColumnProfile>>(columns: &[P], sort: GridSort) -> Vec<usize> {
+    ordered_counting(columns, sort, |i| {
+        crate::receipt::invalid_values(columns[i].borrow())
+    })
+}
+
+/// [`ordered`], with the failed values of column `i` counted by `invalid(i)`
+/// rather than read off its profile: a profile measured over a filter's rows
+/// carries no type check, so its caller knows the count and the profile does
+/// not.
+#[must_use]
+pub fn ordered_counting<P: Borrow<ColumnProfile>>(
+    columns: &[P],
+    sort: GridSort,
+    invalid: impl Fn(usize) -> u64,
+) -> Vec<usize> {
     let descending = sort.descending;
+    let at = |i: usize| -> &ColumnProfile { columns[i].borrow() };
+    let count = columns.len();
     match sort.field {
         SortField::Index => {
-            let mut order: Vec<usize> = (0..columns.len()).collect();
+            let mut order: Vec<usize> = (0..count).collect();
             if descending {
                 order.reverse();
             }
             order
         }
         SortField::Name => by_key(
-            columns,
+            count,
             descending,
-            |c| Some(c.name.to_lowercase()),
+            |i| Some(at(i).name.to_lowercase()),
             |a, b| a.cmp(b),
         ),
-        SortField::Valid => by_key(columns, descending, valid_share, |a, b| a.total_cmp(b)),
-        SortField::Median => by_key(columns, descending, median_key, Key::compare),
-        SortField::Range => by_key(columns, descending, range_key, Key::compare),
+        SortField::Valid => by_key(
+            count,
+            descending,
+            |i| valid_share(at(i), invalid(i)),
+            |a, b| a.total_cmp(b),
+        ),
+        SortField::Median => by_key(count, descending, |i| median_key(at(i)), Key::compare),
+        SortField::Range => by_key(count, descending, |i| range_key(at(i)), Key::compare),
+        SortField::Distinct => by_key(count, descending, |i| Some(at(i).distinct), |a, b| a.cmp(b)),
     }
 }
 
@@ -347,6 +373,29 @@ mod tests {
         assert_eq!(names(&columns, &up), ["few", "half", "full", "empty"]);
         let down = ordered(&columns, sort(SortField::Valid, true));
         assert_eq!(names(&columns, &down), ["full", "half", "few", "empty"]);
+    }
+
+    #[test]
+    fn distinct_orders_by_distinct_count_with_ties_in_source_order() {
+        let mut many = column("many");
+        many.distinct = 900;
+        let mut few = column("few");
+        few.distinct = 2;
+        let mut also_few = column("also_few");
+        also_few.distinct = 2;
+        let columns = vec![many, few, also_few];
+        let up = ordered(&columns, sort(SortField::Distinct, false));
+        assert_eq!(names(&columns, &up), ["few", "also_few", "many"]);
+        let down = ordered(&columns, sort(SortField::Distinct, true));
+        assert_eq!(names(&columns, &down), ["many", "few", "also_few"]);
+    }
+
+    #[test]
+    fn valid_can_count_failures_the_caller_supplies() {
+        let columns = vec![column("clean"), column("failing")];
+        let invalid = [0, 4];
+        let up = ordered_counting(&columns, sort(SortField::Valid, false), |i| invalid[i]);
+        assert_eq!(names(&columns, &up), ["failing", "clean"]);
     }
 
     #[test]

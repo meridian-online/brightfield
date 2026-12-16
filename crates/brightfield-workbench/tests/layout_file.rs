@@ -982,6 +982,14 @@ fn an_unknown_word_in_sort_scale_or_layout_falls_back_to_default() {
         GridLayout::Rows
     );
 
+    assert_eq!(
+        serde_json::from_str::<SortField>("\"distinct\"").expect("distinct is a sort word"),
+        SortField::Distinct
+    );
+    assert_eq!(
+        serde_json::to_string(&SortField::Distinct).expect("sort field serialises"),
+        "\"distinct\""
+    );
     assert!(serde_json::from_str::<SortField>("123").is_err());
     assert!(serde_json::from_str::<GridScale>("123").is_err());
     assert!(serde_json::from_str::<GridLayout>("123").is_err());

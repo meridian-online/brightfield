@@ -1,0 +1,1765 @@
+//! **The column explorer**: one row per column of a table, painted from its
+//! profile, and a card under each row the reader opens.
+//!
+//! A closed row is about 25 points tall and carries the column's type glyph,
+//! its name, a small picture of its values, one summary figure and the share
+//! of its rows that are not valid. A click on a row, or Enter or Space on a
+//! focused one, opens its card beneath it, and several cards may stay open: a
+//! numeric card draws a step histogram with a rug, a quartile ladder, a scale
+//! switch and nine statistics; a temporal card its histogram, span and
+//! quantiles; a categorical card its top values with exact counts.
+//!
+//! Above the rows a header strip filters the columns by name or type, sorts
+//! them, and switches the closed rows to example values. Rows the scroll
+//! leaves off screen are neither laid out nor painted, so a table of hundreds
+//! of columns costs what the visible rows cost.
+//!
+//! The module is pure painting over [`ColumnProfile`] values and what the
+//! opened table knows of each column ([`ColumnBandFacts`]): it reads no
+//! database. A `log` or `symlog` picture needs the column binned again in the
+//! transformed space, which the caller reads on a worker; [`ExplorerInput`]
+//! says which of those are held, and [`ColumnExplorerDrawn::rebins_wanted`]
+//! says which the frame asked for.
+//!
+//! Everything a frame drew is returned as [`ColumnExplorerDrawn`], so a test
+//! reads the frame off the record rather than off a screenshot.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use brightfield_engine::semantic::SchemaCatalogue;
+use brightfield_engine::{ColumnProfile, NumericRebin, RebinScale, SemanticType};
+use brightfield_spec::layout::ScaleType;
+use brightfield_workbench::chrome;
+use brightfield_workbench::persist::{GridScale, GridSort, SortField};
+use meridian_design::colour::Rgba;
+use meridian_design::{control, radius, semantic, spacing, typography};
+
+use crate::column_header::ColumnBandFacts;
+use crate::design::Mode;
+use crate::representation::Representation;
+use crate::text_ink;
+use crate::type_glyph::Glyph;
+
+mod card;
+mod row;
+mod words;
+
+pub use card::{
+    CardDrawn, CardHeaderDrawn, CardParts, CategoryRowDrawn, CategoryValue, LadderDrawn,
+    NumericCardDrawn, Picture, TemporalCardDrawn,
+};
+pub use row::{RowDrawn, VisualKind};
+pub use words::{
+    compact_count, compact_number, is_known_sentinel, not_valid_share, value_label, ALL_VALID,
+    EMPTY_LABEL, NULL_LABEL,
+};
+
+/// A closed row's height, in points.
+pub const ROW_HEIGHT: f32 = 25.0;
+
+/// The narrowest the explorer is drawn: the right rail's minimum width.
+pub const MIN_WIDTH: f32 = 220.0;
+
+/// What the filter box shows while it is empty.
+pub const FILTER_HINT: &str = "Filter columns\u{2026}";
+
+/// What the list says when the filter leaves no column.
+pub const NO_MATCH: &str = "No columns match";
+
+/// The word of the switch that puts example values in the closed rows.
+pub const EXAMPLES_LABEL: &str = "Examples";
+
+/// The fields the sort control offers, in its order.
+pub const SORT_FIELDS: [SortField; 4] = [
+    SortField::Index,
+    SortField::Name,
+    SortField::Valid,
+    SortField::Distinct,
+];
+
+/// The left and right inset of every row, card and the header strip.
+const INSET_X: f32 = spacing::SPACE_4;
+
+/// The gap between two words of the sort control.
+const SORT_GAP: f32 = spacing::SPACE_4;
+
+/// The header strip's height: the filter row and the sort row with their
+/// insets.
+const HEADER_HEIGHT: f32 = spacing::SPACE_2
+    + control::HEIGHT_SM
+    + spacing::SPACE_2
+    + control::HEIGHT_XS
+    + spacing::SPACE_2;
+
+/// The face of a column's name in a row.
+fn name_font() -> egui::FontId {
+    egui::FontId::proportional(typography::UI_SIZE)
+}
+
+/// The face of a row's figures and of the header strip's words.
+fn figure_font() -> egui::FontId {
+    egui::FontId::proportional(typography::LABEL_SIZE)
+}
+
+fn examples_id() -> egui::Id {
+    egui::Id::new("column-list-show-example")
+}
+
+/// Whether the column lists show each column's example value in place of its
+/// sparkline. One choice for the window, held for the session and never saved,
+/// as a list's open lines are.
+#[must_use]
+pub fn showing_examples(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(examples_id()).unwrap_or(false))
+}
+
+/// Set whether the column lists show example values in place of sparklines.
+pub fn set_showing_examples(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(examples_id(), on));
+}
+
+// ---------------------------------------------------------------------------
+// What the explorer is given.
+// ---------------------------------------------------------------------------
+
+/// One column as the explorer draws it: its profile beside what the opened
+/// table knows of it.
+#[derive(Clone, Debug)]
+pub struct ExplorerColumn<'a> {
+    /// The column's profile: the whole table's, or the rows a filter keeps.
+    pub profile: &'a ColumnProfile,
+    /// Its 1-based position in the table.
+    pub source_index: usize,
+    /// The name the grid's header draws for it: the name, and its unit where
+    /// its representation names one.
+    pub heading: String,
+    /// Its type glyph.
+    pub glyph: Glyph,
+    /// Its DuckDB storage type.
+    pub storage: String,
+    /// The whole FineType label, when one was accepted for it.
+    pub label: Option<String>,
+    /// The label's leaf (`decimal_number`), when there is a label.
+    pub leaf: Option<String>,
+    /// The catalogue's title for the label (`Decimal Number`), when it has
+    /// one.
+    pub title: Option<String>,
+    /// How many of its values fail its FineType type, from the table's facts,
+    /// because a filtered profile carries no type check of its own. Never
+    /// more than the profile's non-null rows.
+    pub invalid: u64,
+    /// How its values are printed.
+    pub representation: Representation,
+}
+
+impl ExplorerColumn<'_> {
+    /// The column's name, as the table spells it.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.profile.name
+    }
+
+    /// Rows in the profile, null and not.
+    #[must_use]
+    pub fn rows(&self) -> u64 {
+        self.profile.non_null.saturating_add(self.profile.nulls)
+    }
+
+    /// Whether the filter box's `needle`, already lowercased, finds this
+    /// column: in its name, its FineType leaf or its title, ignoring case.
+    #[must_use]
+    pub fn matches(&self, needle: &str) -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        let has = |text: &str| text.to_lowercase().contains(needle);
+        has(&self.profile.name)
+            || self.leaf.as_deref().is_some_and(has)
+            || self.title.as_deref().is_some_and(has)
+    }
+
+    /// What hovering the glyph says: the whole FineType type, then the
+    /// storage type.
+    #[must_use]
+    pub fn type_hover(&self) -> String {
+        match (&self.title, &self.label) {
+            (Some(title), Some(label)) => format!("{title} ({label}) \u{b7} {}", self.storage),
+            (None, Some(label)) => format!("{label} \u{b7} {}", self.storage),
+            _ => self.storage.clone(),
+        }
+    }
+}
+
+/// The columns of `profiles`, in their order, joined to what `facts` knows of
+/// each by name; a column `facts` does not name draws from its profile alone.
+#[must_use]
+pub fn explorer_columns<'a>(
+    profiles: &'a [ColumnProfile],
+    facts: &ColumnBandFacts,
+    catalogue: Option<&SchemaCatalogue>,
+) -> Vec<ExplorerColumn<'a>> {
+    profiles
+        .iter()
+        .enumerate()
+        .map(|(i, profile)| {
+            let fact = facts.get(&profile.name);
+            let profile_label = match &profile.semantic {
+                SemanticType::Labelled { label, .. } => Some(label.clone()),
+                _ => None,
+            };
+            let label = fact.and_then(|f| f.label.clone()).or(profile_label);
+            let leaf = label
+                .as_deref()
+                .map(|l| l.rsplit('.').next().unwrap_or(l).to_owned());
+            ExplorerColumn {
+                profile,
+                source_index: i + 1,
+                heading: fact.map_or_else(
+                    || profile.name.clone(),
+                    crate::one_step::ColumnFacts::header_name,
+                ),
+                glyph: crate::type_glyph::glyph_for_column(profile, fact, catalogue),
+                storage: profile.type_name.clone(),
+                label,
+                leaf,
+                title: fact.and_then(|f| f.title.clone()),
+                invalid: fact.map_or(0, |f| f.invalid).min(profile.non_null),
+                representation: fact.map(|f| f.representation.clone()).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// Whether a column's values binned again on a `log` or `symlog` scale are
+/// held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RebinState<'a> {
+    /// Nobody has asked for them.
+    None,
+    /// A worker is reading them.
+    Pending,
+    /// They are here.
+    Ready(&'a NumericRebin),
+    /// The read failed, for this reason.
+    Failed(&'a str),
+}
+
+/// What one frame of the explorer draws from.
+pub struct ExplorerInput<'a, 'r> {
+    /// The table's columns, in table order.
+    pub columns: &'a [ExplorerColumn<'a>],
+    /// Light or dark.
+    pub mode: Mode,
+    /// Which re-binned pictures are held, by column name and scale.
+    pub rebin_of: &'a dyn Fn(&str, RebinScale) -> RebinState<'r>,
+}
+
+/// What the reader keeps of the explorer between frames: which cards are
+/// open, the filter, each card's scale, the sort and the scroll.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColumnExplorerState {
+    /// The columns whose cards are open, by name.
+    pub open: BTreeSet<String>,
+    /// The filter box's text.
+    pub filter: String,
+    /// Each open numeric card's scale choice, by column name; `auto` where
+    /// none was made.
+    pub scale: BTreeMap<String, GridScale>,
+    /// The order the rows are listed in.
+    pub sort: GridSort,
+    /// How far the rows are scrolled, in points.
+    pub scroll: f32,
+}
+
+impl ColumnExplorerState {
+    /// Forget what belonged to the table the explorer was over: its open
+    /// cards, their scales, the filter and the scroll. The sort is the
+    /// caller's to restore, since it is saved with the document.
+    pub fn table_changed(&mut self) {
+        self.open.clear();
+        self.scale.clear();
+        self.filter.clear();
+        self.scroll = 0.0;
+    }
+
+    /// The scale chosen for `column`'s card.
+    #[must_use]
+    pub fn scale_of(&self, column: &str) -> GridScale {
+        self.scale.get(column).copied().unwrap_or_default()
+    }
+}
+
+/// What the reader asked of the window through the explorer this frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExplorerAction {
+    /// A row was clicked, or toggled from the keyboard: the column it names
+    /// becomes the window's selected column.
+    SelectColumn(String),
+}
+
+/// Everything one frame of the explorer drew, in window space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnExplorerDrawn {
+    /// The explorer's whole rect.
+    pub rect: egui::Rect,
+    /// The filter box.
+    pub filter_rect: Option<egui::Rect>,
+    /// The sort control's words, each with the field it sorts by.
+    pub sort_words: Vec<(SortField, egui::Rect)>,
+    /// The `Examples` switch.
+    pub examples_switch: Option<egui::Rect>,
+    /// Whether the closed rows showed example values.
+    pub examples: bool,
+    /// Where the rows are listed.
+    pub list_rect: egui::Rect,
+    /// Where [`NO_MATCH`] was drawn, when the filter left no column.
+    pub no_match: Option<egui::Rect>,
+    /// How many columns the filter kept.
+    pub matched: usize,
+    /// The rows drawn this frame, top to bottom: only those on screen.
+    pub rows: Vec<RowDrawn>,
+    /// The open cards drawn this frame, top to bottom: only those on screen.
+    pub cards: Vec<CardDrawn>,
+    /// Every control the frame drew, with its name.
+    pub controls: Vec<chrome::NamedControl>,
+    /// The re-binned pictures the open cards need and nobody has asked for.
+    pub rebins_wanted: Vec<(String, RebinScale)>,
+    /// What the reader asked of the window.
+    pub action: Option<ExplorerAction>,
+    /// Whether the sort changed this frame, so the caller can save it.
+    pub sort_changed: bool,
+    /// The scroll the rows were drawn at.
+    pub scroll: f32,
+    /// The height of every kept row and open card together.
+    pub content_height: f32,
+}
+
+// ---------------------------------------------------------------------------
+// The palette.
+// ---------------------------------------------------------------------------
+
+/// Every colour the explorer paints, as tokens, resolved once per frame so
+/// the contrast test reads the pairs the painting uses.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Palette {
+    /// The rail's ground.
+    pub ground: Rgba,
+    /// Names, values and the active word of a control.
+    pub primary: Rgba,
+    /// Labels, summaries and the resting words of a control. The quietest
+    /// ink the explorer sets text in: the muted ink falls under 4.5:1 on
+    /// the rail's light ground.
+    pub secondary: Rgba,
+    /// The hairline between rows and under the strip.
+    pub hairline: Rgba,
+    /// A hovered or focused row's ground.
+    pub hover: Rgba,
+    /// The ground of a switch that is on.
+    pub control_on: Rgba,
+    /// The outline of a switch that is on.
+    pub control_border: Rgba,
+    pub numeric_fill: Rgba,
+    pub numeric_stroke: Rgba,
+    pub temporal_fill: Rgba,
+    pub temporal_stroke: Rgba,
+    pub categorical_fill: Rgba,
+    /// The leading value's share of a proportion bar.
+    pub lead_fill: Rgba,
+    pub sentinel_ink: Rgba,
+    pub sentinel_fill: Rgba,
+    pub other_hatch: Rgba,
+    pub numeric_wash: Rgba,
+    pub text_wash: Rgba,
+    pub temporal_wash: Rgba,
+}
+
+impl Palette {
+    /// The explorer's colours in `mode`.
+    pub(crate) fn of(mode: Mode) -> Self {
+        let dark = mode.is_dark();
+        let sem = semantic(dark);
+        let shade = sem.column_shading;
+        let ink = if dark {
+            meridian_design::chrome::INK_DARK
+        } else {
+            meridian_design::chrome::INK_LIGHT
+        };
+        Self {
+            ground: ink.page,
+            primary: sem.text.primary,
+            secondary: sem.text.secondary,
+            hairline: sem.rows.row_border,
+            hover: sem.rows.hover_background,
+            control_on: sem.rows.hover_background,
+            control_border: sem.borders.control,
+            numeric_fill: shade.numeric_bar_fill,
+            numeric_stroke: shade.numeric_bar_stroke,
+            temporal_fill: shade.temporal_bar_fill,
+            temporal_stroke: shade.temporal_accent,
+            categorical_fill: shade.categorical_bar_fill,
+            lead_fill: shade.text_accent,
+            sentinel_ink: shade.sentinel_ink,
+            sentinel_fill: shade.sentinel_fill,
+            other_hatch: shade.other_hatch,
+            numeric_wash: shade.numeric_wash,
+            text_wash: shade.text_wash,
+            temporal_wash: shade.temporal_wash,
+        }
+    }
+}
+
+/// A token as egui paints it.
+fn paint(c: Rgba) -> egui::Color32 {
+    chrome::colour(c)
+}
+
+// ---------------------------------------------------------------------------
+// The frame.
+// ---------------------------------------------------------------------------
+
+/// The indices into `columns` of those the filter keeps, in the sort's order.
+#[must_use]
+pub fn listed(columns: &[ExplorerColumn<'_>], state: &ColumnExplorerState) -> Vec<usize> {
+    let profiles: Vec<&ColumnProfile> = columns.iter().map(|c| c.profile).collect();
+    let needle = state.filter.trim().to_lowercase();
+    crate::column_order::ordered_counting(&profiles, state.sort, |i| columns[i].invalid)
+        .into_iter()
+        .filter(|&i| columns[i].matches(&needle))
+        .collect()
+}
+
+/// The words the sort control draws for `field`.
+#[must_use]
+pub const fn sort_word(field: SortField) -> &'static str {
+    match field {
+        SortField::Index => "Source",
+        SortField::Name => "Name",
+        SortField::Valid => "Valid",
+        SortField::Distinct => "Distinct",
+        SortField::Median => "Median",
+        SortField::Range => "Range",
+    }
+}
+
+/// What hovering a sort word says.
+const fn sort_hover(field: SortField) -> &'static str {
+    match field {
+        SortField::Index => "Sort columns in the table's order",
+        SortField::Name => "Sort columns by name",
+        SortField::Valid => "Sort columns by the share of valid rows",
+        SortField::Distinct => "Sort columns by distinct values",
+        SortField::Median => "Sort columns by median",
+        SortField::Range => "Sort columns by lowest value",
+    }
+}
+
+/// Draw the explorer into `area` and report what it drew.
+pub fn draw_column_explorer(
+    ui: &mut egui::Ui,
+    area: egui::Rect,
+    input: &ExplorerInput<'_, '_>,
+    state: &mut ColumnExplorerState,
+) -> ColumnExplorerDrawn {
+    let palette = Palette::of(input.mode);
+    let mut drawn = ColumnExplorerDrawn {
+        rect: area,
+        filter_rect: None,
+        sort_words: Vec::new(),
+        examples_switch: None,
+        examples: showing_examples(ui.ctx()),
+        list_rect: egui::Rect::NOTHING,
+        no_match: None,
+        matched: 0,
+        rows: Vec::new(),
+        cards: Vec::new(),
+        controls: Vec::new(),
+        rebins_wanted: Vec::new(),
+        action: None,
+        sort_changed: false,
+        scroll: state.scroll,
+        content_height: 0.0,
+    };
+    if area.width() <= 0.0 || area.height() <= 0.0 {
+        return drawn;
+    }
+    // The rail's own ground, painted here so every text the explorer sets
+    // sits on a ground the contrast test measures.
+    ui.painter()
+        .with_clip_rect(area.intersect(ui.clip_rect()))
+        .rect_filled(area, 0.0, paint(palette.ground));
+    let header = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), HEADER_HEIGHT));
+    let reset = draw_header(ui, header, state, &palette, &mut drawn);
+    if reset {
+        state.scroll = 0.0;
+    }
+    let list = egui::Rect::from_min_max(
+        egui::pos2(area.left(), header.bottom().min(area.bottom())),
+        area.max,
+    );
+    drawn.list_rect = list;
+    row::draw_list(ui, list, input, state, &palette, &mut drawn);
+    drawn
+}
+
+/// Draw the header strip: the filter box and the `Examples` switch on one
+/// row, the sort control on the next. Returns whether the filter or the sort
+/// changed, which puts the scroll back at the top.
+fn draw_header(
+    ui: &mut egui::Ui,
+    strip: egui::Rect,
+    state: &mut ColumnExplorerState,
+    palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
+) -> bool {
+    let painter = ui.painter().with_clip_rect(strip.intersect(ui.clip_rect()));
+    painter.line_segment(
+        [strip.left_bottom(), strip.right_bottom()],
+        egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
+    );
+    let inner = strip.shrink2(egui::vec2(INSET_X, 0.0));
+    let filter_row = egui::Rect::from_min_size(
+        egui::pos2(inner.left(), strip.top() + spacing::SPACE_2),
+        egui::vec2(inner.width(), control::HEIGHT_SM),
+    );
+    let sort_row = egui::Rect::from_min_size(
+        egui::pos2(inner.left(), filter_row.bottom() + spacing::SPACE_2),
+        egui::vec2(inner.width(), control::HEIGHT_XS),
+    );
+
+    // The `Examples` switch at the filter row's end, the box filling the rest.
+    let examples_w = painter
+        .layout_no_wrap(
+            EXAMPLES_LABEL.to_owned(),
+            figure_font(),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 2.0 * spacing::SPACE_2;
+    let switch = egui::Rect::from_min_max(
+        egui::pos2(filter_row.right() - examples_w, filter_row.top()),
+        filter_row.max,
+    );
+    let field = egui::Rect::from_min_max(
+        filter_row.min,
+        egui::pos2(
+            (switch.left() - spacing::SPACE_3).max(filter_row.left()),
+            filter_row.bottom(),
+        ),
+    );
+    let filter_changed = draw_filter(ui, field, state, drawn);
+    draw_examples_switch(ui, switch, palette, drawn);
+
+    let sort_changed = draw_sort(ui, sort_row, state, palette, drawn);
+    drawn.sort_changed = sort_changed;
+    filter_changed || sort_changed
+}
+
+/// The filter box. Returns whether its text changed.
+fn draw_filter(
+    ui: &mut egui::Ui,
+    field: egui::Rect,
+    state: &mut ColumnExplorerState,
+    drawn: &mut ColumnExplorerDrawn,
+) -> bool {
+    let visible = field.intersect(ui.clip_rect());
+    if visible.width() <= 0.0 || visible.height() <= 0.0 {
+        return false;
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("column-explorer-filter")
+            .max_rect(field)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let response = meridian_egui::text_field::text_field(
+        &mut child,
+        meridian_egui::text_field::TextField::new(&mut state.filter)
+            .placeholder(FILTER_HINT)
+            .dense(),
+    );
+    response
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, FILTER_HINT));
+    drawn.filter_rect = Some(visible);
+    drawn
+        .controls
+        .push(chrome::NamedControl::hovered(visible, FILTER_HINT));
+    response.changed
+}
+
+/// The `Examples` switch, filled while on. Clicking it flips
+/// [`showing_examples`] for the window.
+fn draw_examples_switch(
+    ui: &mut egui::Ui,
+    switch: egui::Rect,
+    palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
+) {
+    let on = showing_examples(ui.ctx());
+    let hit = switch.intersect(ui.clip_rect());
+    if hit.width() <= 0.0 || hit.height() <= 0.0 {
+        drawn.examples = on;
+        return;
+    }
+    let response = ui
+        .interact(
+            hit,
+            egui::Id::new("column-explorer-examples"),
+            egui::Sense::click(),
+        )
+        .on_hover_text(if on {
+            "Show each column's picture"
+        } else {
+            "Show one value from each column in place of its picture"
+        });
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, EXAMPLES_LABEL)
+    });
+    let on = if response.clicked() {
+        set_showing_examples(ui.ctx(), !on);
+        !on
+    } else {
+        on
+    };
+    let painter = ui.painter().with_clip_rect(hit);
+    if on {
+        painter.rect_filled(switch, radius::CONTROL, paint(palette.control_on));
+        painter.rect_stroke(
+            switch,
+            radius::CONTROL,
+            egui::Stroke::new(control::HAIRLINE, paint(palette.control_border)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let ink = if on {
+        palette.primary
+    } else {
+        palette.secondary
+    };
+    let galley = text_ink::fit(
+        &painter,
+        EXAMPLES_LABEL,
+        figure_font(),
+        switch.width(),
+        paint(ink),
+    );
+    painter.galley(switch.center() - galley.size() * 0.5, galley, paint(ink));
+    meridian_egui::widgets::focus_ring_for(ui, &response);
+    drawn.examples_switch = Some(hit);
+    drawn.examples = on;
+    drawn
+        .controls
+        .push(chrome::NamedControl::labelled(hit, EXAMPLES_LABEL));
+}
+
+/// The sort control: one word per field, the active one in primary ink with
+/// an arrow for its direction. Returns whether the sort changed.
+fn draw_sort(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    state: &mut ColumnExplorerState,
+    palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
+) -> bool {
+    let clip = row.intersect(ui.clip_rect());
+    let painter = ui.painter().with_clip_rect(clip);
+    let arrow = |descending: bool| if descending { "\u{2193}" } else { "\u{2191}" };
+    let mut x = row.left();
+    let mut picked = None;
+    for field in SORT_FIELDS {
+        let active = state.sort.field == field;
+        let word = if active {
+            format!("{} {}", sort_word(field), arrow(state.sort.descending))
+        } else {
+            sort_word(field).to_owned()
+        };
+        let galley_w = painter
+            .layout_no_wrap(word.clone(), figure_font(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x;
+        let room = (row.right() - x).max(0.0);
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, row.top()),
+            egui::vec2(galley_w.min(room), row.height()),
+        );
+        x = rect.right() + SORT_GAP;
+        let hit = rect.intersect(clip);
+        if hit.width() <= 0.0 || hit.height() <= 0.0 {
+            continue;
+        }
+        let response = ui
+            .interact(
+                hit,
+                egui::Id::new(("column-explorer-sort", sort_word(field))),
+                egui::Sense::click(),
+            )
+            .on_hover_text(sort_hover(field));
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, sort_word(field))
+        });
+        if response.clicked() {
+            picked = Some(field);
+        }
+        let ink = if active {
+            palette.primary
+        } else {
+            palette.secondary
+        };
+        let galley = text_ink::fit(&painter, &word, figure_font(), rect.width(), paint(ink));
+        painter.galley(
+            egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            paint(ink),
+        );
+        meridian_egui::widgets::focus_ring_for(ui, &response);
+        drawn.sort_words.push((field, hit));
+        drawn
+            .controls
+            .push(chrome::NamedControl::labelled(hit, sort_word(field)));
+    }
+    let Some(field) = picked else {
+        return false;
+    };
+    state.sort = crate::column_order::clicked(state.sort, field);
+    true
+}
+
+/// The scale a numeric card is drawn on, resolved from the reader's choice
+/// and the column's moments as the grid's columns resolve it.
+fn resolved_scale(column: &ExplorerColumn<'_>, chosen: GridScale) -> crate::grid_scale::Resolved {
+    crate::grid_scale::resolve(chosen, column.profile.moments.as_ref())
+}
+
+/// The transform a resolved scale bins the column again in, or `None` for
+/// linear.
+const fn rebin_scale(scale: ScaleType) -> Option<RebinScale> {
+    match scale {
+        ScaleType::Log => Some(RebinScale::Log),
+        ScaleType::Symlog => Some(RebinScale::Symlog),
+        ScaleType::Linear => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_engine::profile::{TemporalDistribution, TemporalQuantiles};
+    use brightfield_engine::profile::{BIN_RESOLUTION, DISPLAY_BINS};
+    use brightfield_engine::{ColumnMoments, Distribution, TopValue};
+
+    // -- Profiles -----------------------------------------------------------
+
+    fn bare(
+        name: &str,
+        type_name: &str,
+        non_null: u64,
+        nulls: u64,
+        distinct: u64,
+    ) -> ColumnProfile {
+        ColumnProfile {
+            name: name.to_owned(),
+            type_name: type_name.to_owned(),
+            non_null,
+            nulls,
+            distinct,
+            distinct_approximate: false,
+            min: None,
+            max: None,
+            semantic: SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+            top_values: Vec::new(),
+            example: None,
+        }
+    }
+
+    fn numeric(name: &str, min: f64, max: f64) -> ColumnProfile {
+        let mut p = bare(name, "DOUBLE", 100, 0, 80);
+        p.min = Some(format!("{min}"));
+        p.max = Some(format!("{max}"));
+        let span = max - min;
+        let at = |t: f64| t.mul_add(span, min);
+        let mut bins = vec![0u64; BIN_RESOLUTION];
+        for (i, b) in bins.iter_mut().enumerate() {
+            *b = (i % 7) as u64 + 1;
+        }
+        p.moments = Some(ColumnMoments {
+            mean: at(0.4),
+            median: at(0.5),
+            upper_quartile: Some(at(0.75)),
+            p5: Some(at(0.05)),
+            lower_quartile: Some(at(0.25)),
+            p95: Some(at(0.95)),
+            skew: Some(0.2),
+            sd: Some(span / 4.0),
+            distinct: 80,
+            min,
+            max,
+            distribution: Distribution::Bins(bins),
+        });
+        p.example = Some(format!("{}", at(0.5)));
+        p
+    }
+
+    fn constant_number(name: &str) -> ColumnProfile {
+        let mut p = numeric(name, 7.0, 7.0);
+        p.distinct = 1;
+        if let Some(m) = p.moments.as_mut() {
+            m.distinct = 1;
+            m.distribution = Distribution::Values(vec![(7.0, 100)]);
+        }
+        p
+    }
+
+    fn temporal(name: &str) -> ColumnProfile {
+        let mut p = bare(name, "DATE", 100, 0, 90);
+        p.min = Some("2021-01-01".to_owned());
+        p.max = Some("2024-03-15".to_owned());
+        let mut bins = [0u64; DISPLAY_BINS];
+        for (i, b) in bins.iter_mut().enumerate() {
+            *b = i as u64 % 5 + 1;
+        }
+        p.temporal = Some(TemporalQuantiles {
+            p5: "2021-02-01".to_owned(),
+            p25: "2022-01-01".to_owned(),
+            median: "2022-07-01".to_owned(),
+            p75: "2023-06-01".to_owned(),
+            p95: "2024-02-01".to_owned(),
+            distribution: Some(TemporalDistribution {
+                min_us: 1_609_459_200_000_000,
+                max_us: 1_710_460_800_000_000,
+                bins,
+            }),
+        });
+        p
+    }
+
+    fn text(
+        name: &str,
+        non_null: u64,
+        nulls: u64,
+        distinct: u64,
+        tops: &[(&str, u64)],
+    ) -> ColumnProfile {
+        let mut p = bare(name, "VARCHAR", non_null, nulls, distinct);
+        p.top_values = tops
+            .iter()
+            .map(|(v, n)| TopValue {
+                value: (*v).to_owned(),
+                count: *n,
+            })
+            .collect();
+        p.top = p.top_values.first().map(|t| t.value.clone());
+        p.example = p.top.clone();
+        p
+    }
+
+    fn column(profile: &ColumnProfile, index: usize) -> ExplorerColumn<'_> {
+        ExplorerColumn {
+            profile,
+            source_index: index + 1,
+            heading: profile.name.clone(),
+            glyph: crate::type_glyph::glyph_for(&profile.semantic, &profile.type_name, None, false),
+            storage: profile.type_name.clone(),
+            label: None,
+            leaf: None,
+            title: None,
+            invalid: 0,
+            representation: Representation::default(),
+        }
+    }
+
+    fn columns(profiles: &[ColumnProfile]) -> Vec<ExplorerColumn<'_>> {
+        profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| column(p, i))
+            .collect()
+    }
+
+    // -- Frames -------------------------------------------------------------
+
+    fn no_rebins(_: &str, _: RebinScale) -> RebinState<'static> {
+        RebinState::None
+    }
+
+    struct Bench {
+        ctx: egui::Context,
+        area: egui::Rect,
+        /// The texts the last frame painted, read inside that frame.
+        texts: std::cell::RefCell<Vec<text_ink::DrawnText>>,
+    }
+
+    impl Bench {
+        fn new(width: f32, height: f32) -> Self {
+            let ctx = egui::Context::default();
+            crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+            Self {
+                ctx,
+                area: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)),
+                texts: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn frame_with<'r>(
+            &self,
+            cols: &[ExplorerColumn<'_>],
+            state: &mut ColumnExplorerState,
+            rebin_of: &dyn Fn(&str, RebinScale) -> RebinState<'r>,
+            events: Vec<egui::Event>,
+        ) -> ColumnExplorerDrawn {
+            let input = ExplorerInput {
+                columns: cols,
+                mode: Mode::Light,
+                rebin_of,
+            };
+            let mut out = None;
+            let screen = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.area.width() + 40.0, self.area.height() + 40.0),
+            );
+            let _ = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    out = Some(draw_column_explorer(ui, self.area, &input, state));
+                    *self.texts.borrow_mut() = text_ink::frame_text(ui.ctx());
+                },
+            );
+            out.expect("drawn")
+        }
+
+        fn frame(
+            &self,
+            cols: &[ExplorerColumn<'_>],
+            state: &mut ColumnExplorerState,
+            events: Vec<egui::Event>,
+        ) -> ColumnExplorerDrawn {
+            self.frame_with(cols, state, &no_rebins, events)
+        }
+
+        /// Two frames: the first lays out, the second carries `events`.
+        fn settle(
+            &self,
+            cols: &[ExplorerColumn<'_>],
+            state: &mut ColumnExplorerState,
+            events: Vec<egui::Event>,
+        ) -> ColumnExplorerDrawn {
+            self.frame(cols, state, Vec::new());
+            self.frame(cols, state, events)
+        }
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    fn row<'d>(drawn: &'d ColumnExplorerDrawn, name: &str) -> &'d RowDrawn {
+        drawn
+            .rows
+            .iter()
+            .find(|r| r.column == name)
+            .unwrap_or_else(|| panic!("row {name} drawn"))
+    }
+
+    fn card<'d>(drawn: &'d ColumnExplorerDrawn, name: &str) -> &'d CardDrawn {
+        drawn
+            .cards
+            .iter()
+            .find(|c| c.column == name)
+            .unwrap_or_else(|| panic!("card {name} drawn"))
+    }
+
+    fn mixture() -> Vec<ColumnProfile> {
+        let mut missing = text("missing", 0, 10, 0, &[]);
+        missing.example = None;
+        let mut nested = bare("meta", "STRUCT(a INTEGER)", 100, 0, 0);
+        nested.example = None;
+        vec![
+            numeric("balance", -1300.0, 14_000.0),
+            temporal("opened"),
+            text("iata", 100, 0, 60, &[("\\N", 21), ("LHR", 3)]),
+            text("name", 7698, 0, 7680, &[("Springfield", 3)]),
+            text("status", 100, 0, 1, &[("active", 100)]),
+            constant_number("version"),
+            missing,
+            bare("empty", "VARCHAR", 0, 0, 0),
+            nested,
+            text("note", 100, 0, 40, &[("", 30), ("ok", 20)]),
+            text("flag", 60, 40, 3, &[("NULL", 40), ("Y", 15), ("N", 5)]),
+        ]
+    }
+
+    // -- Closed rows --------------------------------------------------------
+
+    #[test]
+    fn every_kind_of_column_draws_its_own_picture_and_figures() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 600.0);
+        let mut state = ColumnExplorerState::default();
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+
+        let expect = |name: &str, kind: VisualKind, summary: &str, share: &str| {
+            let r = row(&drawn, name);
+            assert_eq!(r.visual, kind, "{name}'s picture");
+            assert_eq!(r.summary, summary, "{name}'s summary");
+            assert_eq!(r.share, share, "{name}'s share not valid");
+        };
+        expect(
+            "balance",
+            VisualKind::NumericHistogram,
+            "-1.3k..14k",
+            ALL_VALID,
+        );
+        expect("iata", VisualKind::TopShare, "\\N 21%", ALL_VALID);
+        expect("name", VisualKind::Cardinality, "7.68K", ALL_VALID);
+        expect("status", VisualKind::Constant, "1 const", ALL_VALID);
+        expect("version", VisualKind::Constant, "1 const", ALL_VALID);
+        expect("missing", VisualKind::Words, "all null", "100%");
+        expect("empty", VisualKind::Words, "no rows", ALL_VALID);
+        expect("meta", VisualKind::Words, "STRUCT(a INTEGER)", ALL_VALID);
+        expect("note", VisualKind::TopShare, "(empty) 30%", ALL_VALID);
+        expect("flag", VisualKind::TopShare, "\"NULL\" 40%", "40%");
+
+        assert!(row(&drawn, "iata").sentinel, "\\N is tinted as a sentinel");
+        assert!(
+            row(&drawn, "note").sentinel,
+            "the empty string is a sentinel"
+        );
+        assert!(row(&drawn, "flag").sentinel, "a literal NULL is a sentinel");
+        assert!(!row(&drawn, "status").sentinel);
+
+        let opened = row(&drawn, "opened");
+        assert_eq!(opened.visual, VisualKind::TemporalHistogram);
+        assert!(
+            opened.summary == "2021-01-01..2024-03-15" || opened.summary == "3.2 years",
+            "a temporal summary is its fitted range or its span: {}",
+            opened.summary
+        );
+
+        // A picture or words in every row: no row leaves its visual and its
+        // summary both empty.
+        for r in &drawn.rows {
+            assert!(!r.summary.is_empty(), "{} says something", r.column);
+            assert!(
+                r.visual_marks > 0 || r.visual == VisualKind::Words,
+                "{} draws a mark",
+                r.column
+            );
+        }
+    }
+
+    #[test]
+    fn an_estimated_distinct_count_carries_a_tilde() {
+        let mut p = text("name", 7698, 0, 7680, &[("Springfield", 3)]);
+        p.distinct_approximate = true;
+        let profiles = vec![p];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 200.0);
+        let drawn = bench.settle(&cols, &mut ColumnExplorerState::default(), Vec::new());
+        assert_eq!(row(&drawn, "name").summary, "~7.68K");
+    }
+
+    #[test]
+    fn the_share_not_valid_counts_failed_values_from_the_table_s_facts() {
+        let profiles = vec![numeric("amount", 1.0, 9.0)];
+        let mut cols = columns(&profiles);
+        cols[0].invalid = 4;
+        let bench = Bench::new(348.0, 200.0);
+        let drawn = bench.settle(&cols, &mut ColumnExplorerState::default(), Vec::new());
+        assert_eq!(row(&drawn, "amount").share, "4%");
+    }
+
+    #[test]
+    fn examples_put_one_value_in_place_of_the_picture() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 600.0);
+        set_showing_examples(&bench.ctx, true);
+        let drawn = bench.settle(&cols, &mut ColumnExplorerState::default(), Vec::new());
+        assert!(drawn.examples);
+        let balance = row(&drawn, "balance");
+        assert_eq!(balance.visual, VisualKind::Example);
+        assert_eq!(balance.example.as_deref(), Some("6350"));
+        // A column with no example keeps what it says.
+        assert_eq!(row(&drawn, "missing").visual, VisualKind::Words);
+    }
+
+    #[test]
+    fn the_examples_switch_flips_the_window_s_choice() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 600.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        let switch = first.examples_switch.expect("the switch draws");
+        bench.frame(&cols, &mut state, click(switch.center()));
+        assert!(showing_examples(&bench.ctx));
+        assert!(bench.frame(&cols, &mut state, Vec::new()).examples);
+    }
+
+    // -- Cards --------------------------------------------------------------
+
+    #[test]
+    fn a_click_opens_a_card_and_selects_the_column_and_a_second_closes_it() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        let at = row(&first, "iata").name_rect.center();
+        let opened = bench.frame(&cols, &mut state, click(at));
+        assert!(state.open.contains("iata"));
+        assert_eq!(
+            opened.action,
+            Some(ExplorerAction::SelectColumn("iata".to_owned()))
+        );
+        let shown = bench.frame(&cols, &mut state, Vec::new());
+        let iata = card(&shown, "iata");
+        assert!(iata.rect.top() >= row(&shown, "iata").rect.bottom() - 0.5);
+        // Several cards may stay open.
+        let at = row(&shown, "balance").name_rect.center();
+        bench.frame(&cols, &mut state, click(at));
+        assert!(state.open.contains("iata") && state.open.contains("balance"));
+        let shown = bench.frame(&cols, &mut state, Vec::new());
+        let at = row(&shown, "iata").name_rect.center();
+        bench.frame(&cols, &mut state, click(at));
+        assert!(!state.open.contains("iata"));
+    }
+
+    #[test]
+    fn enter_on_a_focused_row_toggles_it() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 600.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        let id = row(&first, "name").id;
+        bench.ctx.memory_mut(|m| m.request_focus(id));
+        bench.frame(&cols, &mut state, Vec::new());
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drawn = bench.frame(&cols, &mut state, vec![key(true), key(false)]);
+        assert!(state.open.contains("name"));
+        assert_eq!(
+            drawn.action,
+            Some(ExplorerAction::SelectColumn("name".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_categorical_card_counts_every_row_once_and_tells_a_literal_null_from_a_missing_one() {
+        let profiles = vec![text(
+            "flag",
+            60,
+            40,
+            14,
+            &[
+                ("NULL", 20),
+                ("Y", 9),
+                ("N", 5),
+                ("\\N", 4),
+                ("a", 3),
+                ("b", 3),
+                ("c", 2),
+                ("d", 2),
+                ("e", 1),
+                ("f", 1),
+            ],
+        )];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("flag".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Categorical(rows) = &card(&drawn, "flag").parts else {
+            panic!("a text column opens a categorical card");
+        };
+        assert_eq!(rows.len(), 12, "ten values, Other and NULL");
+        let total: u64 = rows.iter().map(|r| r.count).sum();
+        assert_eq!(total, 100, "the rows sum to the row count");
+        assert_eq!(rows[0].value, CategoryValue::Value("NULL".to_owned()));
+        assert_eq!(rows[0].label, "\"NULL\"");
+        assert_eq!(rows[0].share, "20%");
+        let other = &rows[10];
+        assert_eq!(other.value, CategoryValue::Other { values: 4 });
+        assert_eq!(other.label, "Other (4 values)");
+        assert_eq!(other.count, 10);
+        let null = &rows[11];
+        assert_eq!(null.value, CategoryValue::Null);
+        assert_eq!(null.label, NULL_LABEL);
+        assert_eq!(null.count, 40);
+        assert_ne!(rows[0].label, null.label);
+        assert!(rows[3].sentinel, "\\N is tinted");
+        // Each value's bar is its share of the card's width.
+        let full = rows[0].rect.width();
+        assert!((rows[0].bar.width() - full * 0.2).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_numeric_card_draws_its_histogram_rug_ladder_switch_and_nine_statistics() {
+        let profiles = vec![numeric("balance", -1300.0, 14_000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("balance".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let c = card(&drawn, "balance");
+        assert!(c.header.distinct.contains("80"));
+        let CardParts::Numeric(n) = &c.parts else {
+            panic!("a numeric card");
+        };
+        assert_eq!(n.picture, Picture::Linear);
+        assert_eq!(n.bars.len(), DISPLAY_BINS);
+        let stat_labels: Vec<&str> = n.stats.iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            stat_labels,
+            ["min", "max", "p5", "p25", "median", "p75", "p95", "mean", "sd"]
+        );
+        let switch: Vec<GridScale> = n.switch.iter().map(|(s, _)| *s).collect();
+        assert_eq!(switch, GridScale::ALL);
+        assert!(n.zero_line.is_some(), "the range spans zero");
+        assert!(!n.gridlines.is_empty());
+        assert!(n.rug_ticks > 0);
+        // The ladder and the bars share one x mapping.
+        let h = n.histogram;
+        let x_of = |v: f64| h.left() + h.width() * ((v + 1300.0) / 15_300.0) as f32;
+        let median = x_of(6350.0);
+        assert!((n.ladder.median_x.expect("median") - median).abs() < 1.0);
+        assert!((n.zero_line.expect("zero") - x_of(0.0)).abs() < 1.0);
+        assert!(drawn.rebins_wanted.is_empty(), "linear needs no re-binning");
+    }
+
+    #[test]
+    fn a_log_card_asks_for_its_rebin_draws_linear_meanwhile_and_the_rebin_once_held() {
+        let profiles = vec![numeric("price", 1.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        state.scale.insert("price".to_owned(), GridScale::Log);
+
+        let wanting = bench.settle(&cols, &mut state, Vec::new());
+        assert_eq!(
+            wanting.rebins_wanted,
+            [("price".to_owned(), RebinScale::Log)]
+        );
+        let CardParts::Numeric(n) = &card(&wanting, "price").parts else {
+            panic!("numeric");
+        };
+        assert_eq!(n.picture, Picture::Linear);
+        assert!(n.note.as_deref().is_some_and(|t| t.contains("Reading")));
+
+        let pending = |_: &str, _: RebinScale| RebinState::Pending;
+        let drawn = bench.frame_with(&cols, &mut state, &pending, Vec::new());
+        assert!(
+            drawn.rebins_wanted.is_empty(),
+            "a pending read is not asked again"
+        );
+
+        let failed = |_: &str, _: RebinScale| RebinState::Failed("the file moved");
+        let drawn = bench.frame_with(&cols, &mut state, &failed, Vec::new());
+        let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+            panic!("numeric");
+        };
+        assert!(n
+            .note
+            .as_deref()
+            .is_some_and(|t| t.contains("the file moved")));
+
+        let mut edges = [0.0; DISPLAY_BINS + 1];
+        for (i, e) in edges.iter_mut().enumerate() {
+            *e = 10f64.powf(3.0 * i as f64 / DISPLAY_BINS as f64);
+        }
+        let rebin = NumericRebin {
+            scale: RebinScale::Log,
+            edges,
+            bins: [4; DISPLAY_BINS],
+            included: 96,
+            excluded_non_positive: 3,
+            t_min: 0.0,
+            t_max: 1000f64.ln(),
+        };
+        let ready = |_: &str, _: RebinScale| RebinState::Ready(&rebin);
+        let drawn = bench.frame_with(&cols, &mut state, &ready, Vec::new());
+        let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+            panic!("numeric");
+        };
+        assert_eq!(n.picture, Picture::Rebinned(RebinScale::Log));
+        assert!(
+            n.note.as_deref().is_some_and(|t| t.contains('3')),
+            "{:?}",
+            n.note
+        );
+        let median = profiles[0].moments.as_ref().expect("moments").median;
+        let want = n.histogram.left()
+            + n.histogram.width() * rebin.position_of(median).expect("positive") as f32;
+        assert!((n.ladder.median_x.expect("median") - want).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_scale_that_cannot_apply_says_so() {
+        let profiles = vec![numeric("balance", -5.0, 5.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("balance".to_owned());
+        state.scale.insert("balance".to_owned(), GridScale::Log);
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Numeric(n) = &card(&drawn, "balance").parts else {
+            panic!("numeric");
+        };
+        assert_eq!(n.note.as_deref(), Some("linear: has zeros or negatives"));
+        assert!(drawn.rebins_wanted.is_empty());
+    }
+
+    #[test]
+    fn clicking_a_scale_word_changes_that_card_s_scale() {
+        let profiles = vec![numeric("price", 1.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+            panic!("numeric");
+        };
+        let symlog = n.switch[3].1.center();
+        bench.frame(&cols, &mut state, click(symlog));
+        assert_eq!(state.scale_of("price"), GridScale::Symlog);
+        assert!(state.open.contains("price"), "the card stays open");
+    }
+
+    #[test]
+    fn a_temporal_card_states_its_span_and_quantiles() {
+        let profiles = vec![temporal("opened")];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("opened".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Temporal(t) = &card(&drawn, "opened").parts else {
+            panic!("temporal");
+        };
+        assert_eq!(t.bars.len(), DISPLAY_BINS);
+        assert_eq!(t.span, "3.2 years");
+        let labels: Vec<&str> = t.stats.iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            labels,
+            ["earliest", "latest", "p5", "p25", "median", "p75", "p95"]
+        );
+        assert_eq!(t.stats[0].1, "2021-01-01");
+    }
+
+    #[test]
+    fn columns_with_nothing_to_picture_open_onto_words() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 2000.0);
+        let mut state = ColumnExplorerState::default();
+        for name in ["missing", "empty", "meta"] {
+            state.open.insert(name.to_owned());
+        }
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        for name in ["missing", "empty", "meta"] {
+            assert!(
+                matches!(&card(&drawn, name).parts, CardParts::Words(w) if !w.is_empty()),
+                "{name} says why there is no picture"
+            );
+        }
+    }
+
+    // -- Header strip -------------------------------------------------------
+
+    fn many(n: usize) -> Vec<ColumnProfile> {
+        (0..n)
+            .map(|i| {
+                text(
+                    &format!("c{i:03}"),
+                    100,
+                    0,
+                    (i as u64 % 90) + 2,
+                    &[("x", 1)],
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sort_word_sorts_flips_and_puts_the_scroll_at_the_top() {
+        let mut profiles = many(60);
+        profiles.reverse();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 400.0);
+        let mut state = ColumnExplorerState {
+            scroll: 300.0,
+            ..ColumnExplorerState::default()
+        };
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        assert!(first.scroll > 0.0);
+        let name = first
+            .sort_words
+            .iter()
+            .find(|(f, _)| *f == SortField::Name)
+            .expect("Name")
+            .1;
+        let sorted = bench.frame(&cols, &mut state, click(name.center()));
+        assert!(sorted.sort_changed);
+        assert_eq!(state.scroll, 0.0);
+        assert_eq!(sorted.scroll, 0.0);
+        assert_eq!(state.sort.field, SortField::Name);
+        let shown = bench.frame(&cols, &mut state, Vec::new());
+        assert_eq!(shown.rows[0].column, "c000");
+
+        bench.frame(&cols, &mut state, click(name.center()));
+        assert!(state.sort.descending, "the active field flips");
+
+        let source = shown
+            .sort_words
+            .iter()
+            .find(|(f, _)| *f == SortField::Index)
+            .expect("Source")
+            .1;
+        bench.frame(&cols, &mut state, click(source.center()));
+        assert_eq!(state.sort, GridSort::default());
+        let back = bench.frame(&cols, &mut state, Vec::new());
+        assert_eq!(back.rows[0].column, "c059", "source order is the table's");
+    }
+
+    #[test]
+    fn the_distinct_sort_orders_by_distinct_values() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let state = ColumnExplorerState {
+            sort: GridSort {
+                field: SortField::Distinct,
+                descending: true,
+            },
+            ..ColumnExplorerState::default()
+        };
+        let order = listed(&cols, &state);
+        assert_eq!(cols[order[0]].name(), "name");
+    }
+
+    #[test]
+    fn typing_in_the_filter_narrows_the_list_and_puts_the_scroll_at_the_top() {
+        let profiles = many(60);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 400.0);
+        let mut state = ColumnExplorerState {
+            scroll: 300.0,
+            ..ColumnExplorerState::default()
+        };
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        let field = first.filter_rect.expect("filter box");
+        bench.frame(&cols, &mut state, click(field.center()));
+        let typed = bench.frame(&cols, &mut state, vec![egui::Event::Text("C05".to_owned())]);
+        assert_eq!(state.filter, "C05");
+        assert_eq!(state.scroll, 0.0);
+        assert_eq!(typed.scroll, 0.0);
+        let shown = bench.frame(&cols, &mut state, Vec::new());
+        assert_eq!(shown.matched, 10, "c050 to c059, ignoring case");
+    }
+
+    #[test]
+    fn the_filter_finds_a_type_leaf_or_title_and_says_when_nothing_matches() {
+        let profiles = mixture();
+        let mut cols = columns(&profiles);
+        cols[0].leaf = Some("decimal_number".to_owned());
+        cols[1].title = Some("Opening Date".to_owned());
+        let bench = Bench::new(348.0, 600.0);
+        let mut state = ColumnExplorerState {
+            filter: "DECIMAL".to_owned(),
+            ..ColumnExplorerState::default()
+        };
+        assert_eq!(listed(&cols, &state), [0]);
+        state.filter = "opening".to_owned();
+        assert_eq!(listed(&cols, &state), [1]);
+        state.filter = "zzz".to_owned();
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        assert_eq!(drawn.matched, 0);
+        assert!(drawn.rows.is_empty());
+        assert!(drawn.no_match.is_some(), "says {NO_MATCH}");
+    }
+
+    // -- Geometry -----------------------------------------------------------
+
+    fn overlaps(a: egui::Rect, b: egui::Rect) -> bool {
+        a.intersect(b).width() > 0.5 && a.intersect(b).height() > 0.5
+    }
+
+    #[test]
+    fn at_the_rail_s_narrowest_nothing_overlaps_or_clips_to_nothing() {
+        let mut profiles = mixture();
+        profiles.push(text(
+            "country",
+            100,
+            0,
+            40,
+            &[("United States of America", 20)],
+        ));
+        let cols = columns(&profiles);
+        let bench = Bench::new(MIN_WIDTH, 4000.0);
+        let mut state = ColumnExplorerState::default();
+        for p in &profiles {
+            state.open.insert(p.name.clone());
+        }
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+
+        let mut header: Vec<egui::Rect> = drawn.sort_words.iter().map(|(_, r)| *r).collect();
+        header.extend(drawn.filter_rect);
+        header.extend(drawn.examples_switch);
+        assert_eq!(
+            header.len(),
+            SORT_FIELDS.len() + 2,
+            "every header control drew"
+        );
+        for (i, a) in header.iter().enumerate() {
+            assert!(a.width() > 4.0, "a header control keeps its width");
+            assert!(a.right() <= drawn.rect.right() + 0.5, "inside the explorer");
+            for b in &header[i + 1..] {
+                assert!(!overlaps(*a, *b), "{a:?} overlaps {b:?}");
+            }
+        }
+        for r in &drawn.rows {
+            let slots = [
+                r.glyph_rect,
+                r.name_rect,
+                r.visual_rect,
+                r.summary_rect,
+                r.share_rect,
+            ];
+            for (i, a) in slots.iter().enumerate() {
+                assert!(a.width() > 4.0, "{}: a slot keeps its width", r.column);
+                for b in &slots[i + 1..] {
+                    assert!(!overlaps(*a, *b), "{}: {a:?} overlaps {b:?}", r.column);
+                }
+            }
+            assert!(
+                r.share_ink.width() <= r.share_rect.width() + 0.5,
+                "{}: the share is never clipped",
+                r.column
+            );
+        }
+        assert!(drawn.cards.len() >= 5, "cards drew at the narrowest width");
+        for c in &drawn.cards {
+            assert!(
+                c.content_bottom <= c.rect.bottom() + 0.5,
+                "{}: the card's parts fit the height it was laid out at ({} > {})",
+                c.column,
+                c.content_bottom,
+                c.rect.bottom()
+            );
+            for r in &drawn.rows {
+                assert!(
+                    !overlaps(c.rect, r.rect),
+                    "{} card overlaps row {}",
+                    c.column,
+                    r.column
+                );
+            }
+        }
+        let texts = bench.texts.borrow();
+        assert!(
+            texts.len() > 100,
+            "the frame's texts were read: {}",
+            texts.len()
+        );
+        let collisions = text_ink::collisions(&texts);
+        assert!(collisions.is_empty(), "texts collide: {collisions:#?}");
+        // A leading value too long for the summary gives way; its share does
+        // not.
+        assert!(
+            texts.iter().any(|t| !t.elided && t.text.ends_with(" 20%")),
+            "the share 20% is drawn whole"
+        );
+    }
+
+    #[test]
+    fn a_wide_table_lays_out_and_paints_only_the_rows_on_screen() {
+        let profiles = many(500);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 400.0);
+        let mut state = ColumnExplorerState {
+            scroll: 5000.0,
+            ..ColumnExplorerState::default()
+        };
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        assert_eq!(drawn.matched, 500);
+        let fits = (drawn.list_rect.height() / ROW_HEIGHT).ceil() as usize + 1;
+        assert!(
+            drawn.rows.len() <= fits,
+            "{} rows drawn where {fits} fit",
+            drawn.rows.len()
+        );
+        assert!(drawn
+            .rows
+            .iter()
+            .all(|r| r.rect.intersects(drawn.list_rect)));
+        assert!((drawn.content_height - 500.0 * ROW_HEIGHT).abs() < 1.0);
+        let first = &drawn.rows[0].column;
+        assert!(
+            first.as_str() > "c150",
+            "scrolled rows start part way: {first}"
+        );
+        let galleys = bench.texts.borrow().len();
+        assert!(galleys > fits, "the frame's texts were read: {galleys}");
+        assert!(
+            galleys < fits * 6 + 20,
+            "{galleys} texts painted for {fits} rows"
+        );
+    }
+
+    #[test]
+    fn every_control_has_a_name() {
+        let profiles = mixture();
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("balance".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        assert!(drawn.controls.iter().all(|c| !c.name.trim().is_empty()));
+        for word in [
+            "Source",
+            "Name",
+            "Valid",
+            "Distinct",
+            EXAMPLES_LABEL,
+            FILTER_HINT,
+        ] {
+            assert!(
+                drawn.controls.iter().any(|c| c.name == word),
+                "{word} is named"
+            );
+        }
+        for word in ["auto", "linear", "log", "symlog"] {
+            assert!(
+                drawn.controls.iter().any(|c| c.name == word),
+                "{word} is named"
+            );
+        }
+        assert!(
+            drawn.controls.iter().any(|c| c.name.contains("iata")),
+            "a row is named for its column"
+        );
+    }
+
+    // -- Ink ----------------------------------------------------------------
+
+    #[test]
+    fn every_text_clears_four_and_a_half_to_one_over_the_fills_it_sits_on() {
+        use meridian_design::validate::contrast;
+        for mode in [Mode::Light, Mode::Dark] {
+            let p = Palette::of(mode);
+            let grounds = [
+                ("ground", p.ground),
+                ("hover", p.hover),
+                ("numeric wash", p.numeric_wash),
+                ("text wash", p.text_wash),
+                ("temporal wash", p.temporal_wash),
+                ("categorical bar", p.categorical_fill),
+                ("sentinel fill", p.sentinel_fill),
+                ("other hatch", p.other_hatch),
+            ];
+            for (ink_name, ink) in [
+                ("primary", p.primary),
+                ("secondary", p.secondary),
+                ("sentinel", p.sentinel_ink),
+            ] {
+                for (ground_name, ground) in grounds {
+                    let ratio = contrast(ink, ground);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode:?}: {ink_name} on {ground_name} is {ratio:.2}:1"
+                    );
+                }
+            }
+        }
+    }
+
+    // -- State --------------------------------------------------------------
+
+    #[test]
+    fn a_new_table_forgets_cards_scales_filter_and_scroll_but_not_the_sort() {
+        let sort = GridSort {
+            field: SortField::Valid,
+            descending: true,
+        };
+        let mut state = ColumnExplorerState {
+            open: BTreeSet::from(["a".to_owned()]),
+            filter: "x".to_owned(),
+            scale: BTreeMap::from([("a".to_owned(), GridScale::Log)]),
+            sort,
+            scroll: 40.0,
+        };
+        state.table_changed();
+        assert_eq!(
+            state,
+            ColumnExplorerState {
+                sort,
+                ..ColumnExplorerState::default()
+            }
+        );
+    }
+
+    #[test]
+    fn explorer_columns_take_failures_and_the_unit_from_the_table_s_facts() {
+        let profiles = vec![numeric("revenue", 1.0, 9.0), temporal("opened")];
+        let facts = crate::one_step::ColumnFacts {
+            column: "revenue".to_owned(),
+            label: Some("finance.currency.amount".to_owned()),
+            leaf: "amount".to_owned(),
+            storage: "DOUBLE".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 100,
+            nulls: 0,
+            invalid: 500,
+            min: None,
+            max: None,
+            moments: None,
+            title: Some("Amount".to_owned()),
+            icon: None,
+            representation: Representation {
+                title_unit: Some("£".to_owned()),
+                ..Representation::default()
+            },
+        };
+        let band = ColumnBandFacts::new(&[facts]);
+        let cols = explorer_columns(&profiles, &band, None);
+        assert_eq!(cols[0].invalid, 100, "never more than the non-null rows");
+        assert_eq!(cols[0].leaf.as_deref(), Some("amount"));
+        assert_eq!(cols[0].title.as_deref(), Some("Amount"));
+        assert_eq!(cols[0].heading, "revenue \u{b7} £");
+        assert_eq!(cols[1].source_index, 2);
+        assert_eq!(cols[1].invalid, 0);
+        assert_eq!(cols[1].heading, "opened");
+    }
+}
