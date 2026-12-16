@@ -84,6 +84,10 @@ const ICON_MODEL: Icon = Icon("model");
 
 /// The verb that steps through the three views.
 pub const CYCLE_MODEL_VIEW: &str = "cycle-model-view";
+
+/// Why the model window's Run does not run a Protocol whose steps read a secret.
+pub const MODEL_RUN_NEEDS_SECRETS: &str = "A step of this Protocol reads a secret. Run it from \
+     its Protocol window, which asks for the secrets it is missing first.";
 /// The verbs that show one view each, in the order `v` steps through them.
 const SHOW_VIEW: [(&str, ModelView); 3] = [
     ("show-model-diagram", ModelView::Diagram),
@@ -1198,6 +1202,11 @@ impl ModelPane {
     /// Why the run was not started: an edit that does not read, a file or silver steps that could
     /// not be written.
     pub fn run_whole(&mut self) -> Result<crate::run::Finished, String> {
+        // The model window's run hands `arc` no secret, so a step that reads one waits for the
+        // Protocol window's Run, which asks for it.
+        if crate::secret_check::preview_needs_secrets(&self.runner, &self.protocol.dir) {
+            return Err(MODEL_RUN_NEEDS_SECRETS.to_string());
+        }
         self.settle_file_edit()?;
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;

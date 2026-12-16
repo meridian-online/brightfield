@@ -58,6 +58,9 @@ pub(super) struct GatedRun {
     /// the run is dropped unrun rather than restarting the cancelled download
     /// (`cancelling_sheet_download_drops_waiting_run_without_restarting_pull`).
     pub(super) cancelled_sheet_packs: Vec<String>,
+    /// Values the Secrets for this run sheet was given for this run only, handed to the run
+    /// when it starts and wiped when it is let go.
+    pub(super) once: super::secret_gate::OnceSecrets,
 }
 
 /// Where a held run stands.
@@ -124,14 +127,16 @@ fn may_need_packs(dir: &Path) -> bool {
 
 impl MeridianApp {
     /// Hold the run of the Protocol `protocol` in `dir` for its packs, or start it now when it
-    /// can need none. Answers `true`: a run is under way or held, as a second press finds it.
-    /// The caller has checked there is a runner.
-    pub(super) fn gate_run(
+    /// can need none, carrying `once`, the values given for this run only. Answers `true`: a run
+    /// is under way or held, as a second press finds it. [`Self::gate_run`] comes here once the
+    /// run's secrets are supplied.
+    pub(super) fn gate_run_for_packs(
         &mut self,
         ctx: &egui::Context,
         dir: PathBuf,
         protocol: String,
         kind: RunKind,
+        once: super::secret_gate::OnceSecrets,
     ) -> bool {
         if self.asset_runs.iter().any(|gated| gated.dir == dir) {
             return true;
@@ -140,7 +145,7 @@ impl MeridianApp {
             return false;
         };
         if !may_need_packs(&dir) {
-            self.launch_run(ctx, dir, protocol, kind);
+            self.launch_run(ctx, dir, protocol, kind, once);
             return true;
         }
         let fetching = super::fetch_urls_in(&dir);
@@ -153,6 +158,7 @@ impl MeridianApp {
             stage: Stage::Preflight(job),
             fetching,
             cancelled_sheet_packs: Vec::new(),
+            once,
         });
         ctx.request_repaint();
         true
@@ -204,7 +210,7 @@ impl MeridianApp {
                     Err(why) => {
                         eprintln!("the pack check of {} failed: {why}", gated.dir.display());
                         let gated = self.asset_runs.remove(at);
-                        self.launch_run(ctx, gated.dir, gated.protocol, gated.kind);
+                        self.launch_run(ctx, gated.dir, gated.protocol, gated.kind, gated.once);
                         return false;
                     }
                 };
@@ -248,7 +254,7 @@ impl MeridianApp {
                     Needed::Nothing => {
                         let gated = self.asset_runs.remove(at);
                         self.forget_missing_packs(&gated.dir);
-                        self.launch_run(ctx, gated.dir, gated.protocol, gated.kind);
+                        self.launch_run(ctx, gated.dir, gated.protocol, gated.kind, gated.once);
                         return false;
                     }
                     Needed::Download { packs, force } => {
@@ -325,7 +331,7 @@ impl MeridianApp {
                         if matches!(self.overlay, Some(Overlay::DownloadedAssets(_))) {
                             self.refresh_downloaded_assets(ctx);
                         }
-                        self.launch_run(ctx, gated.dir, gated.protocol, gated.kind);
+                        self.launch_run(ctx, gated.dir, gated.protocol, gated.kind, gated.once);
                     }
                     AssetTransferUpdate::Cancelled => {
                         self.release_waiting_preview();

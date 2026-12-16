@@ -29,6 +29,24 @@ pub(super) enum PreviewPane {
     Failed(String),
     /// A fetched source is not rows a sample can read; its URL.
     CannotSample(String),
+    /// A step the node stands on reads a secret, so no preview runs it: the analyst's Run does,
+    /// asking for the secrets first ([`crate::secret_check::NEEDS_SECRETS_PREVIEW`]).
+    NeedsSecrets,
+}
+
+/// Why a preview landed without a run to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// The run failed, or could not start, and says why.
+    Failed(String),
+    /// A step it would run reads a secret, so it did not run.
+    NeedsSecrets,
+}
+
+impl From<String> for Stopped {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
 }
 
 /// A finished preview's folder: the one whose database holds its run.
@@ -73,7 +91,7 @@ struct PreviewJob {
     dir: PathBuf,
     /// The URLs a sample reads, or `None` for a run in the Protocol's folder.
     sample: Option<Vec<String>>,
-    outcome: Receiver<Result<Landed, String>>,
+    outcome: Receiver<Result<Landed, Stopped>>,
 }
 
 /// The window's previews of nodes no run reached.
@@ -203,7 +221,7 @@ fn spawn(
     runner: Runner,
     dir: PathBuf,
     sample: Option<Upstream>,
-) -> Receiver<Result<Landed, String>> {
+) -> Receiver<Result<Landed, Stopped>> {
     let (tx, outcome) = mpsc::channel();
     let wake = ctx.clone();
     let spawned = std::thread::Builder::new()
@@ -222,6 +240,16 @@ fn spawn(
             // repaint, ensuring the woken frame sees the sent answer or a
             // disconnected channel rather than an empty one.
             let tx = tx;
+            // A preview never runs a step that reads a secret: no Keychain value is read and no
+            // authenticated call is made until the analyst presses Run.
+            let reads_secrets = match &sample {
+                Some(needs) => crate::secret_check::sample_needs_secrets(&dir, needs.steps()),
+                None => crate::secret_check::preview_needs_secrets(&runner, &dir),
+            };
+            if reads_secrets {
+                tx.send(Err(Stopped::NeedsSecrets)).ok();
+                return;
+            }
             let landed = if let Some(needs) = sample {
                 tempfile::Builder::new()
                     .prefix("brightfield-sample-")
@@ -255,12 +283,14 @@ fn spawn(
                 }
             };
             // A failed send is a window that closed or went to another document.
-            tx.send(landed).ok();
+            tx.send(landed.map_err(Stopped::Failed)).ok();
         });
     if let Err(e) = spawned {
         // Send failure is impossible here: `err_outcome` is still held locally.
         let (err_tx, err_outcome) = mpsc::channel();
-        let _ = err_tx.send(Err(format!("could not start the preview worker: {e}")));
+        let _ = err_tx.send(Err(Stopped::Failed(format!(
+            "could not start the preview worker: {e}"
+        ))));
         ctx.request_repaint();
         return err_outcome;
     }
@@ -353,9 +383,9 @@ impl MeridianApp {
         let result = match job.outcome.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err("The preview stopped without an answer".to_string())
-            }
+            Err(TryRecvError::Disconnected) => Err(Stopped::Failed(
+                "The preview stopped without an answer".to_string(),
+            )),
         };
         let Some(job) = self.node_preview.job.take() else {
             return;
@@ -383,9 +413,12 @@ impl MeridianApp {
                 self.node_preview.ran_for = Some(job.node);
                 self.unreached = None;
             }
-            Err(reason) if wanted => {
+            Err(Stopped::Failed(reason)) if wanted => {
                 eprintln!("the preview of {} did not finish: {reason}", job.node);
                 self.node_preview.shown = Some((job.node, PreviewPane::Failed(reason)));
+            }
+            Err(Stopped::NeedsSecrets) if wanted => {
+                self.node_preview.shown = Some((job.node, PreviewPane::NeedsSecrets));
             }
             // The canvas left the node: its wait is over, and a node that
             // waited for this run is asked for again.

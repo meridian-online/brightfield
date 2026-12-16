@@ -1269,23 +1269,32 @@ pub(crate) fn canvas_condition_frame(
 fn draw_inline_missing_packs_banner(
     ui: &mut egui::Ui,
     packs: &[crate::assets::PreflightPack],
+    secrets: &[String],
     refused: Option<&str>,
 ) -> Option<crate::asset_confirm::BannerAction> {
     canvas_condition_frame(ui, meridian_egui::CalloutTone::Info)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            crate::asset_confirm::banner_ui(ui, packs, refused)
+            crate::asset_confirm::banner_ui(ui, packs, secrets, refused)
         })
         .inner
 }
 
-/// Draw either the restricted-Protocol banner or the missing-packs banner inline at the top of
-/// `CentralPanel`, handing the remaining canvas rect to `body`. When neither banner is active,
-/// `body` draws directly into `ui` with no wrapper.
+/// Draw either the restricted-Protocol banner or the banner naming missing packs and secrets
+/// (one band for both) inline at the top of `CentralPanel`, handing the remaining canvas rect to
+/// `body`. When neither banner is active, `body` draws directly into `ui` with no wrapper.
+/// What the canvas banner names over a trusted Protocol: the large packs it lacks, the secrets
+/// nothing supplies, and why Run is greyed, when it is.
+pub(super) type CanvasNeeds = (
+    Vec<crate::assets::PreflightPack>,
+    Vec<String>,
+    Option<String>,
+);
+
 pub(super) fn with_canvas_banner(
     ui: &mut egui::Ui,
     restricted: Option<&Restricted>,
-    missing_packs: Option<&(Vec<crate::assets::PreflightPack>, Option<String>)>,
+    missing_packs: Option<&CanvasNeeds>,
     restricted_out: &mut InlineRestrictedResult,
     missing_out: &mut Option<crate::asset_confirm::BannerAction>,
     body: impl FnOnce(&mut egui::Ui),
@@ -1293,8 +1302,8 @@ pub(super) fn with_canvas_banner(
     let drew = if let Some(restricted) = restricted {
         *restricted_out = draw_inline_restricted_banner(ui, restricted);
         true
-    } else if let Some((packs, refused)) = missing_packs {
-        *missing_out = draw_inline_missing_packs_banner(ui, packs, refused.as_deref());
+    } else if let Some((packs, secrets, refused)) = missing_packs {
+        *missing_out = draw_inline_missing_packs_banner(ui, packs, secrets, refused.as_deref());
         true
     } else {
         false

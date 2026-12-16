@@ -75,6 +75,8 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/downloaded-assets.md` says how a Run waits for the downloaded asset packs its steps read, when the Download confirmation sheet asks and when a pack downloads without asking, the title band's download progress and Cancel, and the calm inline banner at the top of the canvas over a Protocol opened without a large pack it needs; read it before changing how a run starts, the preflight or download path, or the banner, sheet or progress.
 
+`docs/secrets.md` says how the window names missing secrets on open without reading the Keychain, how Run asks for the secrets of the steps that would run on Secrets for this run (bind saved, save new, use once, grouped credential sets), why previews defer on secret-bearing steps, how a form's secret picker writes names and records bindings, and the rulings behind them; read it before changing the secrets banner, the Run secret gate, preview deferral, or the pickers.
+
 `docs/share.md` says what Share hands over for each node, when a Protocol may travel and why; read it before changing Share, the Protocol archive Share writes, or a door link.
 
 `docs/bound-reports.md` says how bound Markdown reports work (frontmatter, inline value/table/chart bindings, `check:` guards, render-time provenance, offline Typst PDF export, the read-only Report node and worker preview, Publish tab export, and pre-Trust Share packaging) and the design rulings behind them; read it before changing bound-report integration, `brightfield-report`, `export-pdf`, `report_view`, or report packaging in `share_protocol`.

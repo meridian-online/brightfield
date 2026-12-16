@@ -99,6 +99,13 @@ impl Upstream {
         }
     }
 
+    /// The steps the node stands on; empty when nothing is known of the node, which then needs
+    /// every step.
+    #[must_use]
+    pub fn steps(&self) -> &BTreeSet<String> {
+        &self.steps
+    }
+
     /// Whether the node needs the step `step`, which writes `out`. Knowing
     /// nothing of the node, it needs every step.
     fn needs(&self, step: &str, out: Option<&str>) -> bool {

@@ -271,6 +271,10 @@ impl MeridianApp {
         self.poll_asset_runs(&ctx);
         self.poll_downloaded_assets(&ctx);
         self.check_assets_on_open(&ctx);
+        // The secrets the Protocol it holds needs and nothing supplies, read in-process for the
+        // canvas banner, and any held run waiting on its secrets check or sheet.
+        self.check_secrets_on_open();
+        self.poll_secret_runs(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
@@ -854,14 +858,20 @@ impl MeridianApp {
         // title band and ribbon and clear of the navigator and inspector rails.
         let canvas_restricted = (!door).then(|| self.restricted.clone()).flatten();
         let canvas_missing_packs = if !door && canvas_restricted.is_none() {
-            self.missing_packs_shown().map(|packs| {
+            let packs = self.missing_packs_shown().map(<[_]>::to_vec);
+            let secrets = self.missing_secrets_shown().map(<[_]>::to_vec);
+            (packs.is_some() || secrets.is_some()).then(|| {
                 let refused = match self.availability_of(RUN_PROTOCOL) {
                     Some(brightfield_keys::Availability::Missing(reason)) => {
                         Some(reason.to_string())
                     }
                     _ => None,
                 };
-                (packs.to_vec(), refused)
+                (
+                    packs.unwrap_or_default(),
+                    secrets.unwrap_or_default(),
+                    refused,
+                )
             })
         } else {
             None
@@ -1295,6 +1305,7 @@ impl MeridianApp {
                         Some(preview_run::PreviewPane::CannotSample(source)) => {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
+                        Some(preview_run::PreviewPane::NeedsSecrets) => UnheldGrid::NeedsSecrets,
                         // A Protocol Brightfield did not make holds a table
                         // only from a run of it, and only once trusted.
                         None if self
@@ -3030,6 +3041,12 @@ impl MeridianApp {
             }
             Some(crate::asset_confirm::BannerAction::ManageAssets) => {
                 self.open_downloaded_assets(&ctx);
+            }
+            Some(crate::asset_confirm::BannerAction::ConfigureAndRun) => {
+                self.run_protocol(&ctx);
+            }
+            Some(crate::asset_confirm::BannerAction::ManageCredentials) => {
+                self.open_credentials(&ctx);
             }
             None => {}
         }

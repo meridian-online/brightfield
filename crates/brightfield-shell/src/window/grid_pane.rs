@@ -795,6 +795,17 @@ pub(super) fn draw_unheld_pane(
             crate::node_preview::running_preview(label),
             says.body(),
         ),
+        // The preview waits for the analyst's Run, which the pane offers: the window's own run
+        // of the folder as it stands, asking for the missing secrets first.
+        UnheldGrid::NeedsSecrets => brightfield_workbench::subject::EmptyState::new(
+            icon,
+            crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string(),
+            says.body(),
+        )
+        .with_next(brightfield_workbench::subject::Affordance::open(
+            "Run",
+            RUN_IN_FULL_ACTION,
+        )),
         UnheldGrid::Failed(_) => brightfield_workbench::subject::EmptyState::new(
             icon,
             unheld_grid_headline(label),
@@ -839,6 +850,8 @@ pub(super) enum UnheldGrid {
     Running,
     /// A preview could not show the node, for this reason; a full run can.
     Failed(String),
+    /// A step the node stands on reads a secret, so no preview runs it; Run does.
+    NeedsSecrets,
     /// The node is a table of a Protocol Brightfield did not make, and no run
     /// of that Protocol has made it.
     NotRun,
@@ -887,6 +900,7 @@ impl UnheldGrid {
                  preview. Its rows show here when the run lands."
             }
             Self::Failed(why) => why,
+            Self::NeedsSecrets => crate::secret_check::NEEDS_SECRETS_PREVIEW_BODY,
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,

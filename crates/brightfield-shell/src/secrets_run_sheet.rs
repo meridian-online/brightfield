@@ -1,0 +1,545 @@
+//! **Secrets for this run**: the sheet a Run raises when a step it would execute reads a secret
+//! that nothing supplies.
+//!
+//! It lists each missing secret, the steps that read it, and three ways to supply it:
+//!
+//! - **Bind saved**: pick a saved credential, recorded as an explicit binding of this Protocol in
+//!   `credentials.json`, so later runs use it without asking.
+//! - **Save new**: type a value and a label; it is saved to the Keychain and bound.
+//! - **Use once**: type a value held in memory for this run only, handed to `arc` over stdin and
+//!   wiped once written.
+//!
+//! Secrets whose consumers share a `group_hint` (the key id, secret and account of one R2 bucket,
+//! say) are drawn together, and a saved credential set of that kind binds the group in one click
+//! (`run_gate_groups_sibling_slots_and_binds_a_saved_set_in_one_click`). **Continue & run** goes
+//! on once each secret has an answer; **Cancel** and Esc leave the Protocol unrun, touching
+//! neither the Keychain nor `credentials.json`.
+
+use std::path::PathBuf;
+
+use brightfield_workbench::chrome;
+use meridian_design::semantic;
+use meridian_egui::{button, Button, Callout, CalloutTone, MeridianUi as _, Weight};
+use zeroize::Zeroizing;
+
+use crate::credentials_sheet::{bind_candidates_for_row, ProtocolSecretRow, ProtocolSecretStatus};
+use crate::secret_check::CheckEntry;
+use crate::secrets::{CredentialKind, CredentialsVault, GroupTemplate};
+
+/// The sheet's title.
+pub const TITLE: &str = "Secrets for this run";
+
+/// The sheet's button that supplies the secrets and runs.
+pub const CONTINUE_AND_RUN: &str = "Continue & run";
+
+/// The canvas banner's button that runs, asking for the missing secrets first.
+pub const CONFIGURE_AND_RUN: &str = "Configure & run";
+
+/// Why **Continue & run** is greyed while a secret has no answer.
+pub const INCOMPLETE_REASON: &str = "Supply every secret first: bind a saved one, save a new \
+     one, or enter one for this run.";
+
+/// The longest the sheet's list grows before it scrolls, so the footer stays on a short window.
+const LIST_HEIGHT_BUDGET: f32 = 360.0;
+
+/// How one secret is supplied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Bind a saved credential.
+    Bind,
+    /// Save a new single secret to the Keychain and bind it.
+    SaveNew,
+    /// Use a value for this run only.
+    Once,
+}
+
+/// A saved credential picked for a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picked {
+    pub entry_id: String,
+    pub slot: Option<String>,
+    pub label: String,
+}
+
+/// One missing secret on the sheet. Values are zeroised when the row drops.
+pub struct SecretRow {
+    pub env_var: String,
+    /// Where it is read, as `arc` says it (`step:fetch`).
+    pub consumers: Vec<String>,
+    /// The slot its first consumer fills (`secret`, `api_key`).
+    pub slot: Option<String>,
+    pub group_hint: Option<String>,
+    pub mode: Mode,
+    pub picked: Option<Picked>,
+    /// The label a new saved secret takes.
+    pub label: String,
+    /// A typed value, for Save new or Use once.
+    pub value: Zeroizing<String>,
+    pub revealed: bool,
+}
+
+impl std::fmt::Debug for SecretRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretRow")
+            .field("env_var", &self.env_var)
+            .field("mode", &self.mode)
+            .field("picked", &self.picked)
+            .field("value", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SecretRow {
+    fn from_entry(entry: &CheckEntry) -> Self {
+        let first = entry.consumers.first();
+        Self {
+            env_var: entry.env_var.clone(),
+            consumers: entry
+                .consumers
+                .iter()
+                .map(|c| c.where_used.clone())
+                .collect(),
+            slot: first.map(|c| c.slot.clone()).filter(|s| !s.is_empty()),
+            group_hint: entry.consumers.iter().find_map(|c| c.group_hint.clone()),
+            mode: Mode::Bind,
+            picked: None,
+            label: entry.env_var.clone(),
+            value: Zeroizing::new(String::new()),
+            revealed: false,
+        }
+    }
+
+    /// Whether this row has an answer for the mode it is in.
+    #[must_use]
+    pub fn is_answered(&self) -> bool {
+        match self.mode {
+            Mode::Bind => self.picked.is_some(),
+            Mode::SaveNew => !self.value.trim().is_empty() && !self.label.trim().is_empty(),
+            Mode::Once => !self.value.trim().is_empty(),
+        }
+    }
+
+    /// The row as the Credentials sheet's binding chooser reads one.
+    fn as_protocol_row(&self) -> ProtocolSecretRow {
+        ProtocolSecretRow {
+            env_var: self.env_var.clone(),
+            required: true,
+            consumers: vec![arc::spec::SecretConsumer {
+                step_name: self.consumers.join(", "),
+                kind: "step".to_string(),
+                slot: self.slot.clone().unwrap_or_default(),
+                group_hint: self.group_hint.clone(),
+            }],
+            status: ProtocolSecretStatus::Missing,
+        }
+    }
+}
+
+/// Missing secrets drawn together: those sharing a `group_hint`, or one alone.
+#[derive(Debug)]
+pub struct SecretGroup {
+    /// The hint the rows share, when two or more do.
+    pub hint: Option<String>,
+    pub rows: Vec<SecretRow>,
+}
+
+/// What the sheet's buttons ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretsRunAction {
+    ContinueAndRun,
+    Cancel,
+    ManageCredentials,
+}
+
+/// The sheet's state.
+#[derive(Debug)]
+pub struct SecretsRunSheet {
+    pub protocol_dir: PathBuf,
+    pub groups: Vec<SecretGroup>,
+    /// Why the last Continue & run did not go on (a Keychain or index write that failed).
+    pub error: Option<String>,
+}
+
+impl SecretsRunSheet {
+    /// The sheet for a run of the Protocol in `dir` missing `missing`, grouping secrets whose
+    /// consumers share a hint, in the order `arc` reported them.
+    #[must_use]
+    pub fn new(protocol_dir: PathBuf, missing: &[&CheckEntry]) -> Self {
+        let mut groups: Vec<SecretGroup> = Vec::new();
+        for entry in missing {
+            let row = SecretRow::from_entry(entry);
+            let hint = row.group_hint.clone();
+            let shares = hint.is_some()
+                && missing
+                    .iter()
+                    .filter(|other| {
+                        other.consumers.iter().find_map(|c| c.group_hint.as_ref()) == hint.as_ref()
+                    })
+                    .count()
+                    > 1;
+            if shares {
+                if let Some(group) = groups.iter_mut().find(|g| g.hint == hint) {
+                    group.rows.push(row);
+                    continue;
+                }
+                groups.push(SecretGroup {
+                    hint,
+                    rows: vec![row],
+                });
+            } else {
+                groups.push(SecretGroup {
+                    hint: None,
+                    rows: vec![row],
+                });
+            }
+        }
+        Self {
+            protocol_dir,
+            groups,
+            error: None,
+        }
+    }
+
+    /// Every row, group by group.
+    pub fn rows(&self) -> impl Iterator<Item = &SecretRow> {
+        self.groups.iter().flat_map(|g| &g.rows)
+    }
+
+    /// The row for `env_var`, to answer it.
+    pub fn row_mut(&mut self, env_var: &str) -> Option<&mut SecretRow> {
+        self.groups
+            .iter_mut()
+            .flat_map(|g| &mut g.rows)
+            .find(|row| row.env_var == env_var)
+    }
+
+    /// The names of the secrets the sheet asks for, in its order.
+    #[must_use]
+    pub fn env_vars(&self) -> Vec<String> {
+        self.rows().map(|r| r.env_var.clone()).collect()
+    }
+
+    /// Whether every secret has an answer: what lets Continue & run go on.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.rows().all(SecretRow::is_answered)
+    }
+}
+
+/// The saved credential sets that can bind every row of `group` at once: a set of the group's
+/// kind holding a slot for each row.
+fn group_candidates<'a>(
+    vault: &'a CredentialsVault,
+    group: &SecretGroup,
+) -> Vec<(&'a str, &'a str, GroupTemplate)> {
+    let Some(hint) = group.hint.as_deref() else {
+        return Vec::new();
+    };
+    vault
+        .entries()
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            CredentialKind::Group { template, slots }
+                if *template != GroupTemplate::Custom
+                    && template.matches_group_hint(hint)
+                    && group.rows.iter().all(|row| {
+                        row.slot
+                            .as_ref()
+                            .is_some_and(|slot| slots.contains_key(slot))
+                    }) =>
+            {
+                Some((entry.id.as_str(), entry.label.as_str(), *template))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bind each row of `group` to the slot of the saved set `entry_id` it fills.
+fn bind_group(group: &mut SecretGroup, entry_id: &str, label: &str) {
+    for row in &mut group.rows {
+        row.mode = Mode::Bind;
+        row.picked = Some(Picked {
+            entry_id: entry_id.to_string(),
+            slot: row.slot.clone(),
+            label: format!("{label} ({})", row.slot.as_deref().unwrap_or_default()),
+        });
+    }
+}
+
+impl SecretsRunSheet {
+    /// Bind the rows of the group sharing `hint` to the saved set `entry_id`, as its one-click
+    /// button does. Answers whether a group took it.
+    pub fn bind_group_to(&mut self, vault: &CredentialsVault, hint: &str, entry_id: &str) -> bool {
+        let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|g| g.hint.as_deref() == Some(hint))
+        else {
+            return false;
+        };
+        let Some((id, label, _)) = group_candidates(vault, group)
+            .into_iter()
+            .find(|(id, _, _)| *id == entry_id)
+        else {
+            return false;
+        };
+        let (id, label) = (id.to_string(), label.to_string());
+        bind_group(group, &id, &label);
+        true
+    }
+}
+
+/// Draw the sheet's body.
+#[must_use]
+pub fn body(
+    ui: &mut egui::Ui,
+    sheet: &mut SecretsRunSheet,
+    vault: &CredentialsVault,
+) -> Option<SecretsRunAction> {
+    let t = ui.tokens();
+    let sem = semantic(ui.visuals().dark_mode);
+    let secondary = chrome::colour(sem.text.secondary);
+    let mut action = None;
+
+    ui.label(
+        "Steps this run executes read secrets nothing supplies yet. Values stay in your \
+         Keychain or in memory for this run; arcform.yaml keeps only their names.",
+    );
+    ui.add_space(t.section_gap);
+    if let Some(err) = sheet.error.clone() {
+        Callout::new(CalloutTone::Warning, "Could not save these secrets")
+            .body(&err)
+            .show(ui);
+        ui.add_space(t.section_gap);
+    }
+
+    egui::ScrollArea::vertical()
+        .max_height(LIST_HEIGHT_BUDGET)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (gi, group) in sheet.groups.iter_mut().enumerate() {
+                ui.push_id(("secret-group", gi), |ui| {
+                    if group.hint.is_some() {
+                        let sets = group_candidates(vault, group);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Credential set \u{b7} {}",
+                                    group.hint.as_deref().unwrap_or_default()
+                                ))
+                                .strong(),
+                            );
+                        });
+                        let mut chosen = None;
+                        ui.horizontal_wrapped(|ui| {
+                            for (id, label, template) in &sets {
+                                if button(
+                                    ui,
+                                    Button::new(&format!("Bind {label} ({})", template.label()))
+                                        .dense(),
+                                )
+                                .clicked
+                                {
+                                    chosen = Some(((*id).to_string(), (*label).to_string()));
+                                }
+                            }
+                        });
+                        if let Some((id, label)) = chosen {
+                            bind_group(group, &id, &label);
+                        }
+                        ui.add_space(t.space[1]);
+                    }
+                    for (ri, row) in group.rows.iter_mut().enumerate() {
+                        ui.push_id(ri, |ui| row_ui(ui, row, vault, secondary));
+                        ui.add_space(t.space[2]);
+                    }
+                });
+                ui.separator();
+            }
+        });
+
+    ui.add_space(t.section_gap);
+    let complete = sheet.is_complete();
+    ui.horizontal(|ui| {
+        if button(ui, Button::new("Cancel").weight(Weight::Quiet)).clicked {
+            action = Some(SecretsRunAction::Cancel);
+        }
+        if button(
+            ui,
+            Button::new(crate::credentials_sheet::MANAGE_LABEL).weight(Weight::Quiet),
+        )
+        .clicked
+        {
+            action = Some(SecretsRunAction::ManageCredentials);
+        }
+        let mut go = Button::new(CONTINUE_AND_RUN).weight(Weight::Primary);
+        if !complete {
+            go = go.unavailable(INCOMPLETE_REASON);
+        }
+        let drawn = button(ui, go);
+        if let (Some(anchor), false) = (drawn.pointed_unavailable, complete) {
+            let _ = meridian_egui::Popover::show_reason(
+                ui.ctx(),
+                "secrets-run-continue-reason",
+                anchor,
+                INCOMPLETE_REASON,
+                None,
+            );
+        }
+        if drawn.clicked && complete {
+            action = Some(SecretsRunAction::ContinueAndRun);
+        }
+    });
+    action
+}
+
+/// One secret's row: its name, where it is read, and the three ways to supply it.
+fn row_ui(
+    ui: &mut egui::Ui,
+    row: &mut SecretRow,
+    vault: &CredentialsVault,
+    secondary: egui::Color32,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(&row.env_var).monospace().strong());
+        if !row.consumers.is_empty() {
+            ui.label(
+                egui::RichText::new(row.consumers.join(", "))
+                    .small()
+                    .color(secondary),
+            );
+        }
+    });
+    ui.horizontal(|ui| {
+        for (mode, name) in [
+            (Mode::Bind, "Bind saved"),
+            (Mode::SaveNew, "Save new"),
+            (Mode::Once, "Use once"),
+        ] {
+            if ui.selectable_label(row.mode == mode, name).clicked() && row.mode != mode {
+                row.mode = mode;
+                row.value = Zeroizing::new(String::new());
+                row.revealed = false;
+            }
+        }
+    });
+    match row.mode {
+        Mode::Bind => {
+            let candidates = bind_candidates_for_row(vault.entries(), &row.as_protocol_row());
+            if candidates.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "No saved credentials yet. Save a new one, or use one for this run.",
+                    )
+                    .small()
+                    .color(secondary),
+                );
+            }
+            for cand in candidates.into_iter().take(8) {
+                let picked = row
+                    .picked
+                    .as_ref()
+                    .is_some_and(|p| p.entry_id == cand.entry_id && p.slot == cand.slot);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(picked, &cand.label).clicked() {
+                        row.picked = Some(Picked {
+                            entry_id: cand.entry_id.clone(),
+                            slot: cand.slot.clone(),
+                            label: cand.label.clone(),
+                        });
+                    }
+                    ui.label(egui::RichText::new(&cand.detail).small().color(secondary));
+                });
+            }
+        }
+        Mode::SaveNew => {
+            ui.horizontal(|ui| {
+                ui.label("Label");
+                ui.add(egui::TextEdit::singleline(&mut row.label).desired_width(200.0));
+            });
+            value_field(ui, row, "Value saved to your Keychain");
+        }
+        Mode::Once => value_field(ui, row, "Value for this run only"),
+    }
+}
+
+/// A masked value field with its Reveal switch.
+fn value_field(ui: &mut egui::Ui, row: &mut SecretRow, hint: &str) {
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut *row.value)
+                .password(!row.revealed)
+                .hint_text(hint)
+                .desired_width(240.0),
+        );
+        let label = if row.revealed { "Hide" } else { "Reveal" };
+        if button(ui, Button::new(label).weight(Weight::Quiet).dense()).clicked {
+            row.revealed = !row.revealed;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use crate::secret_check::CheckConsumer;
+    use crate::secrets::MemorySecretStore;
+
+    fn entry(env: &str, slot: &str, hint: Option<&str>) -> CheckEntry {
+        CheckEntry {
+            env_var: env.to_string(),
+            required: true,
+            sensitive: true,
+            present: false,
+            consumers: vec![CheckConsumer {
+                where_used: "step:fetch".to_string(),
+                slot: slot.to_string(),
+                group_hint: hint.map(str::to_string),
+            }],
+        }
+    }
+
+    #[test]
+    fn sibling_slots_sharing_a_hint_group_and_bind_in_one_click() {
+        let key = entry("R2_KEY", "key_id", Some("s3_r2"));
+        let secret = entry("R2_SECRET", "secret", Some("s3_r2"));
+        let alone = entry("TOKEN", "token", Some("http"));
+        let mut sheet = SecretsRunSheet::new(PathBuf::from("/p"), &[&key, &secret, &alone]);
+        assert_eq!(sheet.groups.len(), 2);
+        assert_eq!(sheet.groups[0].hint.as_deref(), Some("s3_r2"));
+        assert_eq!(sheet.groups[0].rows.len(), 2);
+        assert_eq!(
+            sheet.groups[1].hint, None,
+            "a hint no sibling shares draws alone"
+        );
+
+        let mut vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+        let set = vault
+            .add_group(
+                "Work R2",
+                GroupTemplate::S3R2,
+                &BTreeMap::from([
+                    ("key_id".to_string(), "AKIA-EXAMPLE-1".to_string()),
+                    ("secret".to_string(), "s3cr3t-example-1".to_string()),
+                ]),
+            )
+            .unwrap();
+        assert!(!sheet.is_complete());
+        assert!(sheet.bind_group_to(&vault, "s3_r2", &set.id));
+        let picked: Vec<_> = sheet.groups[0]
+            .rows
+            .iter()
+            .map(|r| r.picked.as_ref().unwrap().slot.clone().unwrap())
+            .collect();
+        assert_eq!(picked, vec!["key_id", "secret"]);
+        assert!(!sheet.is_complete(), "TOKEN still has no answer");
+        let token = sheet.row_mut("TOKEN").unwrap();
+        token.mode = Mode::Once;
+        token.value = Zeroizing::new("tok-123456".to_string());
+        assert!(sheet.is_complete());
+    }
+}
