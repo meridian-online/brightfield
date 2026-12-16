@@ -198,7 +198,7 @@ pub(super) fn draw_model_navigator_rail(
                 child.shrink_clip_rect(body);
                 let focused_model = spine.rows.iter().position(|r| r.role == SpineRole::Model);
                 let (marks, clicked_idx) =
-                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, mode);
+                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, None, mode);
                 protocol_doc.thin_marks = marks;
                 if let Some(idx) = clicked_idx {
                     rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);

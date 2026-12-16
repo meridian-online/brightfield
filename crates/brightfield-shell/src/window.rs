@@ -757,6 +757,9 @@ pub struct MeridianApp {
     report_view: crate::report_view::ReportViewState,
     /// Single-slot background worker rendering Report preview pages with chart PNG caching.
     report_worker: crate::report_view::ReportPreviewWorker,
+    /// Where the clickable failed-rows quarantine badge (or back link) drew in
+    /// the Grid pane header on the last frame. Cleared at the head of each frame.
+    quarantine_badge: Option<QuarantineBadgeDrawn>,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
@@ -1715,6 +1718,7 @@ impl MeridianApp {
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
+            quarantine_badge: None,
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
@@ -3217,13 +3221,19 @@ impl MeridianApp {
         for place in &self.protocol.doc.places_drawn {
             controls.push(chrome::NamedControl::labelled(place.rect, &place.label));
         }
-        for mark in self.protocol.doc.thin_marks.iter().filter(|m| m.visible) {
-            let label = format!(
-                "{} ({})",
-                mark.shown,
-                meridian_design::marks::word(mark.mark)
-            );
-            controls.push(chrome::NamedControl::hovered(mark.rect, label));
+        for mark in self
+            .protocol
+            .doc
+            .thin_marks
+            .iter()
+            .filter(|m| m.visible && m.kind != crate::protocol::ThinMarkKind::Pending)
+        {
+            controls.push(chrome::NamedControl::hovered(mark.rect, &mark.tooltip));
+        }
+        if let Some(badge) = &self.quarantine_badge {
+            if badge.rect.is_positive() {
+                controls.push(chrome::NamedControl::labelled(badge.rect, &badge.label));
+            }
         }
         for row in &self.protocol.doc.spine_drawn {
             // An interactive spine row senses a click on the whole row; an
@@ -3328,6 +3338,13 @@ impl MeridianApp {
         controls.extend(self.report_view.controls().iter().cloned());
         controls.extend(self.rail.controls.iter().cloned());
         controls
+    }
+
+    /// The clickable failed-rows quarantine badge (or back link) drawn in the
+    /// Grid pane header on the last frame, when one was drawn.
+    #[must_use]
+    pub fn quarantine_badge_drawn(&self) -> Option<&QuarantineBadgeDrawn> {
+        self.quarantine_badge.as_ref()
     }
 
     /// Number of rendered preview pages currently held for the active Report canvas.
@@ -3589,8 +3606,8 @@ use grid_pane::{
     draw_canvas_grid_pane, read_grid_view, GridChoices, GridContent, GridPaneFrame, GridViewState,
 };
 pub use grid_pane::{
-    unheld_grid_headline, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION, UNHELD_NEWER_BRIGHTFIELD,
-    UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
+    unheld_grid_headline, QuarantineBadgeDrawn, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
+    UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{
     clear_selection_egui_key, consume_token, grid_bindings, is_bare_tab, is_keyboard_event,
@@ -3904,7 +3921,7 @@ mod tests {
         let mut panes_out = None;
 
         let _ = ctx.run_ui(raw, |ui| {
-            let (panes, _, _) = draw_canvas_grid_pane(
+            let outcome = draw_canvas_grid_pane(
                 ui,
                 GridPaneFrame {
                     rect: ui.max_rect(),
@@ -3917,6 +3934,7 @@ mod tests {
                     has_preview: true,
                     preview_source: None,
                     offer_switches: true,
+                    quarantine: None,
                 },
                 canvas_panes::PaneContext {
                     ws: &ws,
@@ -3936,7 +3954,7 @@ mod tests {
                 },
                 &mut side_list_drawn,
             );
-            panes_out = Some(panes);
+            panes_out = Some(outcome.panes);
         });
 
         let panes = panes_out.expect("pane drawn");

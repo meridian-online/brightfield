@@ -4,7 +4,7 @@
 
 use brightfield_protocol::graph::AssetId;
 use brightfield_workbench::{chrome, Request, Subject};
-use meridian_design::{semantic, spacing};
+use meridian_design::{control, radius, semantic, spacing};
 use meridian_egui::{Severity, Toast};
 
 use crate::app::{ChartDoc, CHART};
@@ -121,6 +121,219 @@ fn record_grid_scale_switch(
     let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
     charts.doc.grid_scale_switch = drawn.map(|(record, _)| record);
     picked
+}
+
+/// Record of the clickable failed-rows quarantine badge (or back link)
+/// drawn in the Grid pane header on the last frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuarantineBadgeDrawn {
+    /// Exact label drawn inside the pill (for example `"353 failed rows"` or
+    /// `"← Back to airports"`).
+    pub label: String,
+    /// Target table name switched to when clicked.
+    pub target_table: String,
+    /// Failed-row count when showing the quarantine pill; `None` when showing
+    /// the back link from a quarantine table.
+    pub failed_rows: Option<u64>,
+    /// Screen rect of the clickable pill.
+    pub rect: egui::Rect,
+}
+
+/// What quarantine control the Grid pane header offers for the active table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuarantineHeaderControl {
+    /// Active table has a companion `<table>__failed` table with `> 0` rows.
+    FailedRows {
+        target_node: AssetId,
+        info: crate::spine::QuarantineBadgeInfo,
+    },
+    /// Active table is `<table>__failed` with a companion parent table `<table>`.
+    BackToTable {
+        target_node: AssetId,
+        parent_table: String,
+    },
+}
+
+impl QuarantineHeaderControl {
+    fn label(&self) -> String {
+        match self {
+            Self::FailedRows { info, .. } => info.label(),
+            Self::BackToTable { parent_table, .. } => format!("\u{2190} Back to {parent_table}"),
+        }
+    }
+
+    fn hover(&self) -> String {
+        match self {
+            Self::FailedRows { info, .. } => {
+                format!("Open {} ({})", info.table_name, info.label())
+            }
+            Self::BackToTable { parent_table, .. } => format!("Return to {parent_table} grid"),
+        }
+    }
+
+    fn target_table(&self) -> &str {
+        match self {
+            Self::FailedRows { info, .. } => &info.table_name,
+            Self::BackToTable { parent_table, .. } => parent_table,
+        }
+    }
+
+    fn target_node(&self) -> &AssetId {
+        match self {
+            Self::FailedRows { target_node, .. } | Self::BackToTable { target_node, .. } => {
+                target_node
+            }
+        }
+    }
+}
+
+/// Width (in logical points) needed to draw `control` in the Grid pane header,
+/// including its leading gap, or `0.0` when `control` is `None`.
+pub(super) fn quarantine_header_width(
+    ui: &egui::Ui,
+    control: Option<&QuarantineHeaderControl>,
+) -> f32 {
+    let Some(control) = control else {
+        return 0.0;
+    };
+    let label = control.label();
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label, ui_font(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x;
+    let diamond = match control {
+        QuarantineHeaderControl::FailedRows { .. } => 8.0 + spacing::SPACE_1,
+        QuarantineHeaderControl::BackToTable { .. } => 0.0,
+    };
+    (spacing::SPACE_2 * 2.0 + diamond + text_w + spacing::SPACE_3).ceil()
+}
+
+/// Draw the clickable failed-rows quarantine badge (or `← Back to <table>`
+/// link) at the leading end of `room`, right beside the `[Grid | Chart]`
+/// switcher. Returns the remaining room to the right of the badge, the drawn
+/// record, and the target node id if clicked this frame.
+pub(super) fn draw_quarantine_header_control(
+    ui: &mut egui::Ui,
+    room: egui::Rect,
+    control: Option<&QuarantineHeaderControl>,
+    mode: Mode,
+) -> (egui::Rect, Option<QuarantineBadgeDrawn>, Option<AssetId>) {
+    let Some(control) = control else {
+        return (room, None, None);
+    };
+    let label = control.label();
+    let font = ui_font();
+    let text_size = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font.clone(), egui::Color32::PLACEHOLDER)
+        .size();
+    let has_diamond = matches!(control, QuarantineHeaderControl::FailedRows { .. });
+    let diamond_w = if has_diamond {
+        8.0 + spacing::SPACE_1
+    } else {
+        0.0
+    };
+    let pill_w = (spacing::SPACE_2 * 2.0 + diamond_w + text_size.x).ceil();
+    let pill_h = control::HEIGHT_XS.min(room.height());
+    if pill_w > room.width() || pill_h <= 0.0 {
+        return (room, None, None);
+    }
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(room.left(), room.center().y - pill_h / 2.0),
+        egui::vec2(pill_w, pill_h),
+    );
+    if !ui.clip_rect().contains_rect(rect) {
+        return (room, None, None);
+    }
+    let response = ui
+        .interact(
+            rect,
+            egui::Id::new(("grid-quarantine-badge", control.target_table())),
+            egui::Sense::click(),
+        )
+        .on_hover_text(control.hover());
+    let sem = semantic(mode.is_dark());
+    let (bg, fg, border) = match control {
+        QuarantineHeaderControl::FailedRows { .. } => {
+            let warn = sem.role(meridian_design::Role::Warning);
+            let bg = if response.hovered() {
+                warn.background.hover
+            } else {
+                warn.background.base
+            };
+            (bg, warn.foreground.base, warn.border.base)
+        }
+        QuarantineHeaderControl::BackToTable { .. } => {
+            let neutral = sem.role(meridian_design::Role::Neutral);
+            let bg = if response.hovered() {
+                neutral.background.hover
+            } else {
+                neutral.background.base
+            };
+            (bg, neutral.foreground.base, neutral.border.base)
+        }
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        radius::CONTROL,
+        chrome::colour(bg),
+        egui::Stroke::new(1.0, chrome::colour(border)),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = rect.left() + spacing::SPACE_2;
+    let fg_colour = chrome::colour(fg);
+    if has_diamond {
+        let d = 3.5;
+        let c = egui::pos2(x + d, rect.center().y);
+        let pts = vec![
+            c - egui::vec2(0.0, d),
+            c + egui::vec2(d, 0.0),
+            c + egui::vec2(0.0, d),
+            c - egui::vec2(d, 0.0),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            pts,
+            fg_colour,
+            egui::Stroke::NONE,
+        ));
+        x += 8.0 + spacing::SPACE_1;
+    }
+    let galley = painter.layout_no_wrap(label.clone(), font, fg_colour);
+    painter.galley(
+        egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg_colour,
+    );
+    let rest = egui::Rect::from_min_max(
+        egui::pos2(
+            (rect.right() + spacing::SPACE_3).min(room.max.x),
+            room.top(),
+        ),
+        room.max,
+    );
+    let failed_rows = match control {
+        QuarantineHeaderControl::FailedRows { info, .. } => Some(info.failed_rows),
+        QuarantineHeaderControl::BackToTable { .. } => None,
+    };
+    let drawn = QuarantineBadgeDrawn {
+        label,
+        target_table: control.target_table().to_string(),
+        failed_rows,
+        rect,
+    };
+    let clicked = response.clicked().then(|| control.target_node().clone());
+    (rest, Some(drawn), clicked)
+}
+
+/// Outcomes reported by [`draw_canvas_grid_pane`] alongside the laid-out panes.
+pub(super) struct GridPaneOutcome {
+    pub(super) panes: CanvasPanes,
+    pub(super) picked_layout: Option<crate::app::GridLayout>,
+    pub(super) picked_sort: Option<crate::app::GridSort>,
+    pub(super) quarantine_badge: Option<QuarantineBadgeDrawn>,
+    pub(super) quarantine_clicked: Option<AssetId>,
 }
 
 /// Trailing header width (in logical points) reserved for the grid pane's
@@ -265,6 +478,8 @@ pub(super) struct GridContent<'a> {
     /// Whether the header band offers the layout switch, and a wide pane the
     /// column list beside its rows.
     pub(super) offer_switches: bool,
+    /// Optional failed-rows quarantine badge or back link for the Grid header.
+    pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
 }
 
 /// Draw the canvas as **one pane holding the table's grid**: the view a reader
@@ -308,17 +523,14 @@ pub(super) fn draw_canvas_grid_pane(
     context: PaneContext<'_>,
     view: GridViewState<'_>,
     side_list_drawn: &mut bool,
-) -> (
-    CanvasPanes,
-    Option<crate::app::GridLayout>,
-    Option<crate::app::GridSort>,
-) {
+) -> GridPaneOutcome {
     let GridPaneFrame { rect, title, head } = frame;
     let GridContent {
         table,
         has_preview,
         preview_source,
         offer_switches,
+        quarantine,
     } = content;
     let PaneContext {
         ws,
@@ -338,8 +550,17 @@ pub(super) fn draw_canvas_grid_pane(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    if offer_switches {
-        let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), false);
+    let badge_reserve = quarantine_header_width(ui, quarantine);
+    if offer_switches || badge_reserve > 0.0 {
+        let switches_reserve = if offer_switches {
+            f32::from(grid_trailing_reserve(ui, head.as_deref(), false))
+        } else {
+            0.0
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let reserve_pts = (switches_reserve + badge_reserve)
+            .clamp(0.0, f32::from(u16::MAX))
+            .ceil() as u16;
         subject = subject.with_trailing_reserve(reserve_pts);
     }
     let (body, header_drawn_right, size_note) =
@@ -465,6 +686,8 @@ pub(super) fn draw_canvas_grid_pane(
     };
     let header = pane_header_of(rect, body);
     let room = grid_trailing_room(header, header_drawn_right, size_note);
+    let (room, quarantine_badge, quarantine_clicked) =
+        draw_quarantine_header_control(ui, room, quarantine, mode);
     let picked = if offer_switches {
         draw_grid_header_switches(ui, charts, room, layout, None, mode).0
     } else {
@@ -483,8 +706,8 @@ pub(super) fn draw_canvas_grid_pane(
         // drawn over the title, the crumbs, the switcher or the layout switch.
         .filter(|text| band_note_fits(ui, rows_band, text))
         .map(|text| (band_note(ui, rows_band, &text, mode), text));
-    (
-        CanvasPanes {
+    GridPaneOutcome {
+        panes: CanvasPanes {
             panes: vec![CanvasPane {
                 name: "grid",
                 activity: crate::node_activity::NodeActivity::Grid,
@@ -498,9 +721,11 @@ pub(super) fn draw_canvas_grid_pane(
                 .flatten(),
             ..CanvasPanes::default()
         },
-        picked,
+        picked_layout: picked,
         picked_sort,
-    )
+        quarantine_badge,
+        quarantine_clicked,
+    }
 }
 
 /// A node the engine does not hold, as the canvas shows it.

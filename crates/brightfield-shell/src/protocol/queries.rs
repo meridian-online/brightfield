@@ -1157,6 +1157,61 @@ impl ProtocolModel {
         self.assets.get(node).and_then(|meta| meta.row_count)
     }
 
+    /// Whether `node` in the collapsed graph is a tabular asset (table or view).
+    #[must_use]
+    pub fn is_tabular_node(&self, node: &AssetId) -> bool {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .is_some_and(|n| n.kind.is_tabular())
+    }
+
+    /// The companion failed-rows quarantine table (`<table>__failed`) for
+    /// `table_node` when it exists in the collapsed graph and holds at least
+    /// one failed row (`row_count > 0`).
+    #[must_use]
+    pub fn quarantine_for_table(
+        &self,
+        table_node: &AssetId,
+    ) -> Option<(AssetId, crate::spine::QuarantineBadgeInfo)> {
+        let table = self.graph_collapsed.nodes.get(table_node)?;
+        if !table.kind.is_tabular() || table.label.ends_with("__failed") {
+            return None;
+        }
+        let wanted = format!("{}__failed", table.label);
+        self.graph_collapsed.nodes.iter().find_map(|(id, node)| {
+            if !node.kind.is_tabular() || !node.label.eq_ignore_ascii_case(&wanted) {
+                return None;
+            }
+            let failed_rows = self.node_row_count(id).filter(|&n| n > 0)?;
+            Some((
+                id.clone(),
+                crate::spine::QuarantineBadgeInfo {
+                    table_name: node.label.clone(),
+                    failed_rows,
+                },
+            ))
+        })
+    }
+
+    /// The parent table `<table>` for a failed-rows quarantine node
+    /// (`<table>__failed`), returning `(parent_asset_id, parent_label)`.
+    #[must_use]
+    pub fn parent_of_quarantine(&self, quarantine_node: &AssetId) -> Option<(AssetId, String)> {
+        let node = self.graph_collapsed.nodes.get(quarantine_node)?;
+        if !node.kind.is_tabular() {
+            return None;
+        }
+        let base = node.label.strip_suffix("__failed")?;
+        if base.is_empty() {
+            return None;
+        }
+        self.graph_collapsed.nodes.iter().find_map(|(id, parent)| {
+            (parent.kind.is_tabular() && parent.label.eq_ignore_ascii_case(base))
+                .then(|| (id.clone(), parent.label.clone()))
+        })
+    }
+
     /// Whether `node` is a tabular asset whose rows a non-preview run produced:
     /// its asset was materialised (or measured when skipped as current) by a
     /// recorded run, and its producing step is not a typed draft waiting to be

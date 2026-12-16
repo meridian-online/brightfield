@@ -560,3 +560,405 @@ fn going_home_from_chart_clears_encoding_named_controls() {
         "front door frame must not carry stale Encoding rows from the previous chart: {stale:?}"
     );
 }
+
+#[test]
+fn keep_as_filter_appends_pending_mark_on_thin_spine_and_turns_solid_on_save() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::{RowsView, SqlPredicate};
+    use brightfield_shell::protocol::{SpineRole, ThinMarkKind};
+    use brightfield_shell::startup::default_layout;
+    use brightfield_spec::analysis::ComponentPath;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-pending-")
+        .tempdir()
+        .expect("tempdir for pending draft mark test");
+    let data = tmp.path().join("california_housing_sample.csv");
+    std::fs::copy(data_path("california_housing_sample.csv"), &data).expect("copy csv fixture");
+    let history = tmp.path().join("history");
+    std::fs::create_dir_all(&history).expect("history dir");
+
+    let boot = Boot::data_file(data.to_str().expect("utf-8 fixture path")).expect("open csv");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner()))
+        .keeping_history(Some(brightfield_protocol::HistoryStore::At(history)));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let draw = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    let settle = |app: &mut MeridianApp| {
+        for _ in 0..4 {
+            draw(app, Vec::new());
+        }
+    };
+    settle(&mut app);
+
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending),
+        "fresh single-file open must have no pending mark on thin spine"
+    );
+    let initial_steps = app
+        .thin_marks()
+        .iter()
+        .filter(|m| m.kind == ThinMarkKind::Step)
+        .count();
+
+    // Publish an ephemeral brush selection on the live coordinator, then promote it via Shift+W.
+    let sel_name = brightfield_shell::dashboard::SELECTION.to_owned();
+    let hero = ComponentPath(app.chart_doc().composed.plots[0].path.clone());
+    assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+        name: sel_name,
+        contributor: hero,
+        predicate: SqlPredicate::Interval {
+            column: "\"house_age\"".to_owned(),
+            lo: brightfield_sql::ir::ScalarValue::Float(20.0),
+            hi: brightfield_sql::ir::ScalarValue::Float(40.0),
+            meta: None,
+        },
+    }));
+    settle(&mut app);
+
+    draw(
+        &mut app,
+        vec![
+            egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Event::Text("W".to_owned()),
+        ],
+    );
+    settle(&mut app);
+
+    // Thin spine immediately appends a dashed Pending mark with filter and Cmd+S tooltip.
+    let pending = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Pending)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "Shift+W should append a Pending mark on Thin spine; marks={:?}",
+                app.thin_marks()
+            )
+        });
+    assert!(
+        pending.tooltip.contains("house_age") && pending.tooltip.contains('\u{2318}'),
+        "pending mark tooltip must name the filter and Cmd+S, got {:?}",
+        pending.tooltip
+    );
+
+    // Expanding to List shows the pending draft row beneath the table.
+    app.open_queue().ask_verb("cycle-spine-width");
+    settle(&mut app);
+    assert_eq!(app.spine_width(), SpineWidth::List);
+    assert!(
+        app.spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::Pending),
+        "List spine should display the pending draft row while unrecorded"
+    );
+    // Cycle Graph -> Thin back to Thin.
+    app.open_queue().ask_verb("cycle-spine-width");
+    settle(&mut app);
+    assert_eq!(app.spine_width(), SpineWidth::Graph);
+    app.open_queue().ask_verb("cycle-spine-width");
+    settle(&mut app);
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+
+    // Clearing the filter removes the pending mark immediately.
+    app.chart_doc_mut().apply_grid_view(RowsView::default());
+    settle(&mut app);
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending),
+        "clearing the unrecorded filter must remove the pending mark immediately"
+    );
+
+    // Footer order by alone also appends a pending mark, and clearing removes it.
+    app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: None,
+        order: Some("\"house_age\" DESC".to_string()),
+    });
+    settle(&mut app);
+    let sort_pending = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Pending)
+        .cloned()
+        .expect("unrecorded order by should append a Pending mark on Thin spine");
+    assert!(
+        sort_pending.tooltip.contains("sort") && sort_pending.tooltip.contains('\u{2318}'),
+        "sort pending mark tooltip should describe the sort and Cmd+S, got {:?}",
+        sort_pending.tooltip
+    );
+
+    // Re-apply filter and save (Cmd+S): pending mark vanishes and becomes a solid recorded step.
+    app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("\"house_age\" >= 30".to_string()),
+        order: None,
+    });
+    settle(&mut app);
+    let saved = app
+        .save_protocol(&ctx)
+        .expect("window holds a Protocol to save");
+    assert!(saved.is_ok(), "save_protocol failed: {saved:?}");
+    settle(&mut app);
+
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending),
+        "after Cmd+S, no Pending mark should remain on the thin spine"
+    );
+    let after_steps = app
+        .thin_marks()
+        .iter()
+        .filter(|m| m.kind == ThinMarkKind::Step)
+        .count();
+    assert!(
+        after_steps > initial_steps,
+        "saving the filter should turn the pending mark into a solid recorded step ({after_steps} vs {initial_steps})"
+    );
+}
+
+#[test]
+fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_table() {
+    use crate::support::harness::click_at;
+    use brightfield_shell::own_files;
+    use brightfield_shell::protocol::ThinMarkKind;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-quarantine-")
+        .tempdir()
+        .expect("tempdir for quarantine badge test");
+    let protocols_dir = tmp.path().join("protocols");
+    std::fs::create_dir_all(&protocols_dir).expect("protocols dir");
+    let csv = tmp.path().join("clean_readings.csv");
+    let mut csv_text = String::from("day,reading\n");
+    for d in 1..=12u32 {
+        csv_text.push_str(&format!("2026-02-{d:02},{d}\n"));
+    }
+    std::fs::write(&csv, &csv_text).expect("write clean csv");
+
+    let run_bin = runner();
+    let mut own = own_files::create_in(&protocols_dir, &csv).expect("create own Protocol");
+    own_files::run_loads(&own, &run_bin).expect("run initial loads");
+    own_files::profile(&mut own).expect("profile initial table");
+    own_files::write_packages(&own).expect("write packages");
+    let model = brightfield_shell::discovery::sample_pass(
+        &brightfield_shell::discovery::StandIn,
+        &own,
+        None,
+    )
+    .expect("stand-in model");
+    own_files::write_silver(&own, &model).expect("write silver");
+    own_files::run_loads(&own, &run_bin).expect("run silver");
+
+    // Clean table (0 failed rows): no quarantine badge and no warning diamond on thin spine.
+    let mut app =
+        MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(run_bin.clone()));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let draw = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    let settle = |app: &mut MeridianApp| {
+        for _ in 0..4 {
+            draw(app, Vec::new());
+        }
+    };
+    app.adopt_own_protocol(&ctx, own.clone())
+        .expect("adopt clean own Protocol");
+    settle(&mut app);
+
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    assert_eq!(
+        app.quarantine_badge_drawn(),
+        None,
+        "a table with 0 failed rows must draw no quarantine badge"
+    );
+    assert!(
+        !app.thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Quarantine),
+        "a table with 0 failed rows must draw no warning diamond mark on thin spine"
+    );
+
+    // Now populate clean_readings__failed with 2 failed rows and re-run the Protocol.
+    let failed_sql = own.dir.join("models/02_failed_clean_readings.sql");
+    std::fs::write(
+        &failed_sql,
+        "CREATE OR REPLACE TABLE \"clean_readings__failed\" AS \
+         SELECT 'clean_readings.csv' AS \"__source_file\", NULL::VARCHAR AS \"__source_part\", \
+         13::BIGINT AS \"__source_row\", 'day' AS \"column\", '2026-02-30' AS \"value\" \
+         UNION ALL \
+         SELECT 'clean_readings.csv', NULL::VARCHAR, 14::BIGINT, 'reading', 'bad';\n",
+    )
+    .expect("write failed rows sql");
+    let run_out = brightfield_shell::run::arc_with_args(&run_bin, &own.dir, &["run"]);
+    assert!(
+        run_out.succeeded,
+        "arc run with failed rows failed:\n{}\n{}",
+        run_out.stdout, run_out.stderr
+    );
+
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(run_bin));
+    app.adopt_own_protocol(&ctx, own)
+        .expect("adopt Protocol with failed rows");
+    settle(&mut app);
+
+    assert_eq!(app.spine_width(), SpineWidth::Thin);
+    // 1. Thin spine draws a warning diamond mark for clean_readings__failed.
+    let warn_mark = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Quarantine)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected Quarantine warning mark on thin spine; marks={:?}",
+                app.thin_marks()
+            )
+        });
+    assert!(
+        warn_mark.tooltip.contains("clean_readings__failed")
+            && warn_mark.tooltip.contains("2 rows"),
+        "quarantine mark tooltip should name table and row count, got {:?}",
+        warn_mark.tooltip
+    );
+
+    // 2. Grid header draws clickable "2 failed rows" badge.
+    let badge = app
+        .quarantine_badge_drawn()
+        .cloned()
+        .expect("Grid header should draw clickable failed-rows badge");
+    assert_eq!(badge.failed_rows, Some(2));
+    assert_eq!(badge.target_table, "clean_readings__failed");
+    assert!(
+        badge.label.contains("2 failed rows"),
+        "badge label should read '2 failed rows', got {:?}",
+        badge.label
+    );
+
+    // 3. Clicking the quarantine badge switches Grid directly to clean_readings__failed.
+    draw(&mut app, click_at(badge.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings__failed"),
+                "clicking failed-rows badge should switch Grid to clean_readings__failed"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings__failed, got {other:?}"),
+    }
+    // Back link appears on the quarantine table's header.
+    let back = app
+        .quarantine_badge_drawn()
+        .cloned()
+        .expect("quarantine Grid header should draw Back to clean_readings link");
+    assert_eq!(back.failed_rows, None);
+    assert_eq!(back.target_table, "clean_readings");
+    assert!(
+        back.label.contains("Back to clean_readings"),
+        "back link should name parent table, got {:?}",
+        back.label
+    );
+
+    // 4. Switch to Chart view, then click the silver_clean_readings step mark
+    //    on the thin spine and verify it routes directly to clean_readings's Grid.
+    app.open_queue().ask_verb("show-chart");
+    settle(&mut app);
+    let silver_mark = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "silver_clean_readings")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected silver_clean_readings mark on thin spine; marks={:?}",
+                app.thin_marks()
+            )
+        });
+    draw(&mut app, click_at(silver_mark.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings"),
+                "clicking silver_clean_readings mark on thin spine should open clean_readings Grid"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings, got {other:?}"),
+    }
+
+    // 5. Clicking the quarantine diamond mark on the thin spine also routes directly to
+    //    clean_readings__failed Grid, and clicking Back link returns to clean_readings.
+    let warn_mark = app
+        .thin_marks()
+        .iter()
+        .find(|m| m.kind == ThinMarkKind::Quarantine)
+        .cloned()
+        .expect("quarantine mark on thin spine");
+    draw(&mut app, click_at(warn_mark.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings__failed"),
+                "clicking quarantine diamond mark on thin spine should open clean_readings__failed Grid"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings__failed, got {other:?}"),
+    }
+    let back = app
+        .quarantine_badge_drawn()
+        .cloned()
+        .expect("back link on quarantine table");
+    draw(&mut app, click_at(back.rect.center()));
+    settle(&mut app);
+    match app.canvas_holds() {
+        CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } => {
+            assert_eq!(
+                app.protocol_model().label_of(node),
+                Some("clean_readings"),
+                "clicking Back link should return Grid to clean_readings"
+            );
+        }
+        other => panic!("expected Grid view of clean_readings after Back link, got {other:?}"),
+    }
+}

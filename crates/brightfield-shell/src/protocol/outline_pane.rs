@@ -17,8 +17,9 @@ use super::nav::PUT_COLUMN_VERBS;
 use super::run_state::status_colour;
 use super::spine::{Spine, SpineMarker, SpineRole, SpineRow};
 use super::{
-    hash_graph, ui_font, GraphChipDrawn, OutlineChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
-    SpineRowDrawn, SpineTables, ThinMarkDrawn, ICON_OUTLINE, OUTLINE,
+    hash_graph, ui_font, with_pending_step, GraphChipDrawn, OutlineChipDrawn, ProtocolDoc,
+    RailGraphInput, SpineAsk, SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind,
+    ICON_OUTLINE, OUTLINE,
 };
 
 // ---------------------------------------------------------------------------
@@ -100,17 +101,52 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let focused = doc.model.selection_site();
+                let pending = doc.pending_step.clone();
                 let input = RailGraphInput {
                     graph: &graph,
                     statuses: &statuses,
                     marks: &marks,
                     override_hash: 0,
                 };
-                let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
+                let clicked = if let Some(pending) = &pending {
+                    let strip_h = control::binding(spacing::ROW_DENSE).row + spacing::SPACE_2;
+                    let avail = ui.available_rect_before_wrap();
+                    let dag_rect = egui::Rect::from_min_max(
+                        avail.min,
+                        egui::pos2(avail.max.x, (avail.max.y - strip_h).max(avail.min.y)),
+                    );
+                    let strip_rect = egui::Rect::from_min_max(
+                        egui::pos2(avail.min.x, dag_rect.max.y),
+                        avail.max,
+                    );
+                    let mut dag_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(dag_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    dag_ui.shrink_clip_rect(dag_rect);
+                    let clicked =
+                        doc.draw_rail_graph_over(&mut dag_ui, &input, focused.as_ref(), cx.mode);
+                    let mut strip_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(strip_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    strip_ui.shrink_clip_rect(strip_rect);
+                    draw_graph_pending_strip(&mut strip_ui, pending, cx.mode);
+                    clicked
+                } else {
+                    doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode)
+                };
                 if let Some(id) = clicked {
                     if doc.model.is_report_node(&id) {
                         doc.canvas_pick =
                             Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                    } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
+                        doc.canvas_pick = Some(crate::window::CanvasHolds::View {
+                            node: id.clone(),
+                            view: super::NodeView::Grid,
+                        });
                     }
                     doc.model.select_id(id);
                     cx.request_repaint();
@@ -119,6 +155,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             return;
         }
         let overridden = doc.spine_override.clone();
+        let picking = doc.spine_pick.clone();
         let spine = match &overridden {
             // The selected table's row is the one marked, and the model's step is a row to go
             // back by, so it is never the selected one here.
@@ -129,12 +166,17 @@ impl Item<ProtocolDoc> for OutlinePane {
                 }
                 spine
             }
-            None => doc.model.spine_with_joins(),
+            None => {
+                let spine = doc.model.spine_with_joins();
+                match (picking.is_none(), doc.pending_step.as_ref()) {
+                    (true, Some(pending)) => with_pending_step(spine, pending),
+                    _ => spine,
+                }
+            }
         };
         // While the spine picks a table for an operation, a row stands for a
         // table when it is the table's own asset row: under an override, the
         // row the model's table opens from.
-        let picking = doc.spine_pick.clone();
         let table_of = |row: &SpineRow| -> Option<String> {
             match &overridden {
                 Some(o) => o.tables.table(row).map(str::to_string),
@@ -314,7 +356,15 @@ impl Item<ProtocolDoc> for OutlinePane {
                         clicked = Some(id.clone());
                         pick = Some(crate::window::CanvasHolds::Report { node: id.clone() });
                     }
-                    (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
+                    (SpineRole::Asset, Some(id), _) => {
+                        clicked = Some(id.clone());
+                        if doc.model.has_views() && doc.model.is_tabular_node(id) {
+                            pick = Some(crate::window::CanvasHolds::View {
+                                node: id.clone(),
+                                view: super::NodeView::Grid,
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -632,6 +682,10 @@ pub(crate) fn spine_list_ui(
             let mut record = caption_row(ui, &row.label, mode);
             record.role = SpineRole::Unjoined;
             rows.push(record);
+            continue;
+        }
+        if row.role == SpineRole::Pending {
+            rows.push(pending_spine_row(ui, row, gutter, mode));
             continue;
         }
         let (record, clicks) = spine_row(
@@ -1158,16 +1212,23 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
 /// Draw the thin column of step marks (`meridian_egui::step_mark`) for the
 /// step rows in `spine` (`thin_shows_one_mark_per_step_with_the_focused_one_marked`),
 /// inside a vertical scroll area so tall Protocols scroll within the rail.
+///
+/// Failed-rows quarantine steps (`<table>__failed` with `row_count > 0`) draw
+/// as a warning-ink diamond mark, and an unrecorded grid-footer `pending`
+/// draft step draws as a dashed hollow accent circle connected by a dashed edge
+/// beneath its parent table's step.
 /// Returns the drawn marks and the index in `spine.rows` of any clicked step.
 pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
     focused_row: Option<usize>,
+    pending: Option<&crate::spine::PendingSpineStep>,
     mode: Mode,
 ) -> (Vec<ThinMarkDrawn>, Option<usize>) {
-    let _ = mode;
     let mut drawn = Vec::new();
     let mut clicked = None;
+    let mut pending_drawn = false;
+    let mut last_rect: Option<egui::Rect> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1177,34 +1238,367 @@ pub fn spine_thin_ui(
                 if !matches!(row.role, SpineRole::Step | SpineRole::Model) {
                     continue;
                 }
+                let asset_row = first_step_asset(spine, idx);
+                let quarantine = asset_row.and_then(|asset| {
+                    let rows = asset.row_count.filter(|&n| n > 0)?;
+                    asset
+                        .label
+                        .ends_with("__failed")
+                        .then(|| crate::spine::QuarantineBadgeInfo {
+                            table_name: asset.label.clone(),
+                            failed_rows: rows,
+                        })
+                });
                 let mark = row
                     .state
                     .map_or_else(|| marker_mark(row.marker), spine_state_mark);
                 let focused = focused_row == Some(idx);
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(spacing::SPACE_2);
-                        meridian_egui::step_mark(ui, mark, focused)
-                    })
-                    .inner;
-                let hover = format!("{} ({})", row.shown(), meridian_design::marks::word(mark));
-                let resp = resp.on_hover_text(hover);
+                let (resp, kind, shown, tooltip) = if let Some(q) = quarantine {
+                    let tip = q.thin_tooltip();
+                    let resp = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(spacing::SPACE_2);
+                            thin_quarantine_diamond(ui, focused, mode)
+                        })
+                        .inner
+                        .on_hover_text(tip.clone());
+                    (resp, ThinMarkKind::Quarantine, q.table_name, tip)
+                } else {
+                    let state_word = meridian_design::marks::word(mark);
+                    let tip = match asset_row {
+                        Some(asset) if asset.output.is_some() => format!(
+                            "{} \u{b7} {} \u{b7} {} ({state_word})",
+                            row.shown(),
+                            asset.shown(),
+                            asset.output.as_deref().unwrap_or_default()
+                        ),
+                        _ => format!("{} ({state_word})", row.shown()),
+                    };
+                    let resp = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(spacing::SPACE_2);
+                            meridian_egui::step_mark(ui, mark, focused)
+                        })
+                        .inner
+                        .on_hover_text(tip.clone());
+                    (resp, ThinMarkKind::Step, row.shown().to_string(), tip)
+                };
                 if resp.clicked() {
                     clicked = Some(idx);
                 }
                 let visible = ui.clip_rect().intersects(resp.rect);
+                last_rect = Some(resp.rect);
                 drawn.push(ThinMarkDrawn {
                     step: row.label.clone(),
-                    shown: row.shown().to_string(),
+                    shown,
                     mark,
+                    kind,
+                    tooltip,
                     focused,
                     rect: resp.rect,
                     visible,
                 });
+
+                if !pending_drawn {
+                    if let Some(p) = pending {
+                        if asset_row.is_some_and(|a| a.label.eq_ignore_ascii_case(&p.parent_table))
+                        {
+                            let mark_drawn = draw_thin_pending_mark(ui, last_rect, p, mode);
+                            last_rect = Some(mark_drawn.rect);
+                            drawn.push(mark_drawn);
+                            pending_drawn = true;
+                        }
+                    }
+                }
+            }
+            if !pending_drawn {
+                if let Some(p) = pending {
+                    drawn.push(draw_thin_pending_mark(ui, last_rect, p, mode));
+                }
             }
         });
     (drawn, clicked)
+}
+
+/// First asset row listed under step `step_idx` before the next step or model row.
+fn first_step_asset(spine: &Spine, step_idx: usize) -> Option<&SpineRow> {
+    for row in spine.rows.iter().skip(step_idx + 1) {
+        if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+            break;
+        }
+        if row.role == SpineRole::Asset {
+            return Some(row);
+        }
+    }
+    None
+}
+
+/// Paint a dashed vertical connector between two `y` coordinates along `x`.
+fn paint_dashed_vertical(
+    painter: &egui::Painter,
+    x: f32,
+    y_start: f32,
+    y_end: f32,
+    stroke: egui::Stroke,
+) {
+    if y_end <= y_start {
+        return;
+    }
+    let dash = 2.0;
+    let gap = 2.0;
+    let mut y = y_start;
+    while y < y_end {
+        let next = (y + dash).min(y_end);
+        painter.line_segment([egui::pos2(x, y), egui::pos2(x, next)], stroke);
+        y += dash + gap;
+    }
+}
+
+/// Paint a dashed hollow circle centred at `centre` with radius `r`.
+fn paint_dashed_circle(painter: &egui::Painter, centre: egui::Pos2, r: f32, stroke: egui::Stroke) {
+    const DASHES: usize = 6;
+    const SUB_STEPS: usize = 3;
+    let step_angle = std::f32::consts::TAU / DASHES as f32;
+    let dash_arc = step_angle * 0.56;
+    for i in 0..DASHES {
+        let start = -std::f32::consts::FRAC_PI_2 + i as f32 * step_angle;
+        let pts: Vec<egui::Pos2> = (0..=SUB_STEPS)
+            .map(|s| {
+                let a = start + dash_arc * (s as f32 / SUB_STEPS as f32);
+                centre + egui::vec2(a.cos() * r, a.sin() * r)
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, stroke));
+    }
+}
+
+/// Paint the warning-ink diamond mark for a failed-rows quarantine table in
+/// [`crate::spine::SpineWidth::Thin`], matching [`meridian_egui::step_mark`]'s cell size.
+fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui::Response {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(t.step_mark_cell), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let sem = semantic(mode.is_dark());
+        let painter = ui.painter();
+        if focused {
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
+            painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+        }
+        let d = t.step_mark_diamond_reach;
+        let c = rect.center();
+        let points = vec![
+            c - egui::vec2(0.0, d),
+            c + egui::vec2(d, 0.0),
+            c + egui::vec2(0.0, d),
+            c - egui::vec2(d, 0.0),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            chrome::colour(sem.marks.stale),
+            egui::Stroke::NONE,
+        ));
+    }
+    response
+}
+
+/// Paint the dashed pending draft mark and its dashed connector beneath the
+/// preceding mark in [`crate::spine::SpineWidth::Thin`].
+fn draw_thin_pending_mark(
+    ui: &mut egui::Ui,
+    prev_rect: Option<egui::Rect>,
+    pending: &crate::spine::PendingSpineStep,
+    mode: Mode,
+) -> ThinMarkDrawn {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let tip = pending.tooltip();
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(spacing::SPACE_2);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::Vec2::splat(t.step_mark_cell), egui::Sense::hover());
+            if ui.is_rect_visible(rect) {
+                let sem = semantic(mode.is_dark());
+                let painter = ui.painter();
+                if response.hovered() {
+                    painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+                }
+                let accent = chrome::colour(sem.borders.focus);
+                let r = t.step_mark / 2.0;
+                let centre = rect.center();
+                let connector_top =
+                    prev_rect.map_or(rect.top(), |prev| prev.center().y + r + t.step_mark_stroke);
+                let connector_bottom = centre.y - r - t.step_mark_stroke;
+                paint_dashed_vertical(
+                    painter,
+                    centre.x,
+                    connector_top,
+                    connector_bottom,
+                    egui::Stroke::new(1.25, accent),
+                );
+                paint_dashed_circle(
+                    painter,
+                    centre,
+                    r,
+                    egui::Stroke::new(t.step_mark_stroke, accent),
+                );
+            }
+            response
+        })
+        .inner
+        .on_hover_text(tip.clone());
+    let visible = ui.clip_rect().intersects(resp.rect);
+    ThinMarkDrawn {
+        step: "pending".to_string(),
+        shown: pending.summary.clone(),
+        mark: meridian_egui::StepMark::NotRun,
+        kind: ThinMarkKind::Pending,
+        tooltip: tip,
+        focused: false,
+        rect: resp.rect,
+        visible,
+    }
+}
+
+/// Paint a [`SpineRole::Pending`] draft row inside [`spine_list_ui`] (`SpineWidth::List`).
+fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, gutter: f32, mode: Mode) -> SpineRowDrawn {
+    use meridian_egui::MeridianUi;
+    let sem = semantic(mode.is_dark());
+    let b = control::binding(spacing::ROW_DENSE);
+    let t = ui.tokens();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let tooltip = row.marks.join("\n");
+    if !tooltip.is_empty() {
+        response.clone().on_hover_text(tooltip);
+    }
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+    }
+    let accent = chrome::colour(sem.borders.focus);
+    let through_stroke = egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle));
+    for &lane in &row.lanes.through {
+        let x =
+            rect.left() + b.pad_x + gutter + f32::from(lane) * t.gutter_lane + t.step_mark / 2.0;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            through_stroke,
+        );
+    }
+    let lane_idx = f32::from(row.lanes.node.unwrap_or(0));
+    let mark_x = rect.left() + b.pad_x + gutter + lane_idx * t.gutter_lane + t.step_mark / 2.0;
+    let mark_y = rect.center().y;
+    let r = t.step_mark / 2.0;
+    paint_dashed_vertical(
+        painter,
+        mark_x,
+        rect.top(),
+        mark_y - r - t.step_mark_stroke,
+        egui::Stroke::new(1.25, accent),
+    );
+    paint_dashed_circle(
+        painter,
+        egui::pos2(mark_x, mark_y),
+        r,
+        egui::Stroke::new(t.step_mark_stroke, accent),
+    );
+    let text_left = mark_x + r + spacing::SPACE_3;
+    let content = egui::Rect::from_min_max(
+        egui::pos2(text_left, rect.top()),
+        egui::pos2(rect.right() - b.pad_x, rect.bottom()),
+    );
+    let trailing = row.output.as_deref().unwrap_or("unsaved");
+    let ends = text_ink::row_ends(
+        painter,
+        content,
+        &text_ink::TwoEndedRow {
+            leading: row.shown(),
+            trailing,
+            font: ui_font(),
+            gap: spacing::SPACE_3,
+            leading_ink: chrome::colour(sem.text.secondary),
+            trailing_ink: accent,
+        },
+    );
+    SpineRowDrawn {
+        label: row.label.clone(),
+        kind: trailing.to_string(),
+        depth: row.depth,
+        marker: SpineMarker::Unrecorded,
+        mark: Some(meridian_egui::StepMark::NotRun),
+        duration: None,
+        fold_rect: None,
+        flag: None,
+        role: SpineRole::Pending,
+        rect,
+        name_rect: ends.leading,
+        kind_rect: Some(ends.trailing),
+        rug: None,
+        on_canvas: None,
+        washed: false,
+        chip: None,
+        control: false,
+        struck: false,
+        muted: false,
+    }
+}
+
+/// Paint a compact pending draft strip beneath the rail DAG in [`crate::spine::SpineWidth::Graph`].
+fn draw_graph_pending_strip(
+    ui: &mut egui::Ui,
+    pending: &crate::spine::PendingSpineStep,
+    mode: Mode,
+) {
+    use meridian_egui::MeridianUi;
+    let sem = semantic(mode.is_dark());
+    let b = control::binding(spacing::ROW_DENSE);
+    let t = ui.tokens();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let _ = response.on_hover_text(pending.tooltip());
+    let painter = ui.painter();
+    let accent = chrome::colour(sem.borders.focus);
+    painter.line_segment(
+        [rect.left_top(), rect.right_top()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.divider)),
+    );
+    let r = t.step_mark / 2.0;
+    let mark_x = rect.left() + b.pad_x + r;
+    let mark_y = rect.center().y;
+    paint_dashed_circle(
+        painter,
+        egui::pos2(mark_x, mark_y),
+        r,
+        egui::Stroke::new(t.step_mark_stroke, accent),
+    );
+    let content = egui::Rect::from_min_max(
+        egui::pos2(mark_x + r + spacing::SPACE_3, rect.top()),
+        egui::pos2(rect.right() - b.pad_x, rect.bottom()),
+    );
+    let _ = text_ink::row_ends(
+        painter,
+        content,
+        &text_ink::TwoEndedRow {
+            leading: &pending.summary,
+            trailing: "\u{2318}S",
+            font: ui_font(),
+            gap: spacing::SPACE_2,
+            leading_ink: chrome::colour(sem.text.secondary),
+            trailing_ink: accent,
+        },
+    );
 }
 
 /// The asset id a click on step row `step_idx` focuses: the first asset row

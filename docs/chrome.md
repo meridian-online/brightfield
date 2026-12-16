@@ -90,7 +90,7 @@ A band of its own under the title band, for the selected tab, the only band that
 ### The navigator rail: open places over the spine
 
 - **The spine stays on screen.** It has three widths, which ⇧⌘B (`cycle-spine-width`) cycles:
-  - **Thin:** a column of state marks, one per step, with the focused step marked. It is the rail's collapsed extent, so a hidden spine still shows every step's state. A click on a mark focuses its step. Raw single-file drops (`Boot::data_file`, `Boot::of_one_source` with no saved chart and no recorded steps) and multi-panel Protocol tile galleries start in Thin width.
+  - **Thin:** a column of state marks, one per step, with the focused step marked. It is the rail's collapsed extent, so a hidden spine still shows every step's state. A click on a mark focuses its step and routes tabular steps directly to their table's Grid. An unrecorded grid-footer filter or sort appends a dashed pending draft mark beneath its parent table (and a matching unsaved draft row in List and Graph widths) until Save (`⌘S`) turns it into a solid recorded step or clearing removes it. A companion failed-rows quarantine table (`<table>__failed` with rows) renders as a warning-ink diamond mark. Raw single-file drops (`Boot::data_file`, `Boot::of_one_source` with no saved chart and no recorded steps) and multi-panel Protocol tile galleries start in Thin width.
   - **List:** one row per step and table. Authored and saved Protocols (saved charts, agent-authored dashboards and charts, single-panel Protocols, and multi-step Protocols) open in List width. Each row carries the graph's edges in a gutter, a state mark (not run, running, ok, failed, stale) and what it produced (a row count for a table, a table count for a step). A step that ran also carries a timeline bar and its duration. A family of steps, such as six fetches, folds to one row.
   - **Graph:** the asset graph drawn in the rail, at a wider default.
 - **Picking a node in the spine makes it the focus,** and the activity switcher then acts on it.
@@ -102,7 +102,7 @@ A band of its own under the title band, for the selected tab, the only band that
 
 - **One pane by default.**
 - **The pane header names the node and the step that made it,** as `rank › ranking`. A dashboard has no step, so its crumbs are the table it reads and then itself. On a narrow header the general crumbs give way before the last one.
-- **The activity switcher follows the crumbs,** each activity with its key: Grid (⌥⌘G), Chart (⌥⌘C) and Model (⌥⌘M, `relate`). It is a segmented control, and an activity the node cannot take is greyed with the sentence its command declares.
+- **The activity switcher follows the crumbs,** each activity with its key: Grid (⌥⌘G), Chart (⌥⌘C) and Model (⌥⌘M, `relate`). It is a segmented control, and an activity the node cannot take is greyed with the sentence its command declares. When a table in Grid view has a companion failed-rows quarantine table with rows, a clickable `<N> failed rows` warning pill sits beside the switcher and switches directly to that table (where a `← Back to <table>` link returns to the parent table).
   - **Grid and Chart are the activities of a table or view.** Grid shows its rows, and Chart shows or starts a chart that reads it (`docs/charts-and-dashboards.md`). On a chart, Grid shows the rows it reads.
   - **The model step's activity is the model view.**
   - **Dashboards and Panels are nodes, not activities.** They sit later in the graph and open from the spine as places of their own.
