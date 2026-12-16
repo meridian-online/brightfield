@@ -342,8 +342,10 @@ pub struct Session {
     hidden_columns: BTreeSet<String>,
     /// See [`Session::set_geometry_keys`].
     geometry_keys: indexmap::IndexMap<String, GeometryKey>,
-    /// Accumulated per-mark query durations (ms) recorded across `execute_mark`
-    /// calls since the last `clear_mark_query_timings` / `take_mark_query_timings`.
+    /// Accumulated per-mark query durations (ms) recorded across chart mark
+    /// queries (`execute_mark` and reactive re-queries), excluding row-table
+    /// reads (`execute_step_rows`), since the last `clear_mark_query_timings` /
+    /// `take_mark_query_timings`.
     last_mark_query_ms: Vec<f64>,
 }
 

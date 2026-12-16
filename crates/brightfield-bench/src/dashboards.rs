@@ -158,7 +158,8 @@ impl From<&TileTiming> for TileTimingRecord {
 pub struct DuckDbFloor {
     pub serial_ms: f64,
     pub parallel_ms: f64,
-    pub queries: usize,
+    /// Exact SQL statements executed on raw DuckDB connections, in mark order.
+    pub executed_sql: Vec<String>,
 }
 
 /// Operation 1: dashboard open latency vs. throughput beside bare DuckDB SQL floor.
@@ -430,7 +431,7 @@ pub fn measure_duckdb_floor(
     Ok(DuckDbFloor {
         serial_ms,
         parallel_ms: parallel_result?,
-        queries: mark_sql.len(),
+        executed_sql: mark_sql,
     })
 }
 
@@ -565,7 +566,7 @@ fn methodology() -> Vec<String> {
         "Bare DuckDB SQL floor executes the exact brightfield-sql-emitted SQL for every mark on raw duckdb::Connection instances (both serially on one connection and in parallel across one connection per tile synchronised on a start barrier), draining all Arrow batches.".to_string(),
         "Every dashboard workload renders through VelloRenderer::frame_ink before timing and fails loudly if the target reads back blank. Every crossfilter run asserts that sibling tile row count strictly decreases under the active selection and at least one mark re-queries.".to_string(),
         "Shelf preview timing enables MeridianApp's background worker and measures bench_install_shelf_preview through bench_frames_until_settled so main_thread_stall_ms (longest frame) is separated from settle_ms (wall time until the preview lands). Synchronous ChartDoc::set_axis_row edits are timed through the same harness to surface main-thread blocking directly.".to_string(),
-        "Protocol-backed workloads copy the Protocol into an isolated temporary directory and invoke the embedded arc runner subprocess (BRIGHTFIELD_RUN_AS_ARC=1) when the Protocol has no network fetch steps, reporting arc_run_ms separately from dashboard_open_ms. Staged Protocols carrying http_fetch steps reuse their pre-built local database with zero network access.".to_string(),
+        "Protocol-backed workloads copy the Protocol into an isolated temporary directory and invoke the embedded arc runner subprocess (BRIGHTFIELD_RUN_AS_ARC=1) when neither arcform.yaml nor models/*.sql references http_fetch or http(s):// URLs, reporting arc_run_ms separately from dashboard_open_ms. Staged Protocols carrying network references reuse their pre-built local database with zero network access.".to_string(),
     ]
 }
 
@@ -582,9 +583,7 @@ fn run_protocol_workload(
             source_dir.display()
         ));
     }
-    let manifest_text = std::fs::read_to_string(&manifest_src)
-        .map_err(|e| format!("read {}: {e}", manifest_src.display()))?;
-    let uses_network_fetch = manifest_text.contains("http_fetch");
+    let uses_network_fetch = protocol_needs_network(source_dir)?;
     let has_prebuilt_db = dir_has_duckdb(&source_dir.join("build"));
 
     let staging = TempStaging::new(name)?;
@@ -598,8 +597,9 @@ fn run_protocol_workload(
         )
     } else if uses_network_fetch {
         return Err(format!(
-            "protocol `{name}` declares http_fetch steps and has no pre-built database under {}; \
-             stage a pre-run offline copy before running --suite dashboards",
+            "protocol `{name}` references network sources (http_fetch or http(s)://) and has no \
+             pre-built database under {}; stage a pre-run offline copy before running --suite \
+             dashboards",
             source_dir.join("build").display()
         ));
     } else {
@@ -667,6 +667,42 @@ fn dir_has_duckdb(dir: &Path) -> bool {
         let p = entry.path();
         p.is_file() && p.extension().is_some_and(|e| e == "duckdb")
     })
+}
+
+/// Inspect `arcform.yaml` and `models/*.sql` for network fetch operators or
+/// `http://`/`https://` source references so offline dashboard runs never issue
+/// network requests.
+fn protocol_needs_network(source_dir: &Path) -> Result<bool, String> {
+    let manifest_path = source_dir.join("arcform.yaml");
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+    if text_mentions_network(&manifest) {
+        return Ok(true);
+    }
+    let models_dir = source_dir.join("models");
+    if models_dir.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&models_dir)
+            .map_err(|e| format!("read {}: {e}", models_dir.display()))?
+            .map(|e| e.map(|entry| entry.path()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("read {}: {e}", models_dir.display()))?;
+        entries.sort();
+        for path in entries {
+            if path.extension().is_some_and(|ext| ext == "sql") {
+                let sql = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("read {}: {e}", path.display()))?;
+                if text_mentions_network(&sql) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn text_mentions_network(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("http_fetch") || lower.contains("https://") || lower.contains("http://")
 }
 
 fn copy_dir_filtered(src: &Path, dst: &Path, include_build: bool) -> Result<(), String> {
@@ -820,7 +856,7 @@ fn measure_spec_workload(input: SpecWorkloadInput<'_>) -> Result<DashboardWorklo
         tile_0_internal_ms: round3(timings.tile_0_internal_ms),
         worst_tile_ms: round3(timings.worst_tile_ms),
         worst_tile_id: timings.worst_tile_id.clone(),
-        queries: floor.queries,
+        queries: floor.executed_sql.len(),
         scans,
         arrow_held_bytes,
         frame_ink: probe.ink,
@@ -1015,7 +1051,7 @@ fn build_crossfilter_driver(
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT DISTINCT CAST({quoted_col} AS VARCHAR) FROM {quoted_table} \
-                     WHERE {quoted_col} IS NOT NULL ORDER BY 1 LIMIT 20"
+                     WHERE {quoted_col} IS NOT NULL ORDER BY 1 LIMIT 64"
                 ))
                 .map_err(|e| format!("distinct values query for `{name}`.{column}: {e}"))?;
             let values: Vec<String> = stmt
@@ -1023,23 +1059,17 @@ fn build_crossfilter_driver(
                 .map_err(|e| format!("distinct values map for `{name}`.{column}: {e}"))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("distinct values collect for `{name}`.{column}: {e}"))?;
-            if values.len() < 2 {
-                return Err(format!(
-                    "dashboard `{name}` toggle column `{column}` has fewer than 2 distinct values"
-                ));
-            }
-            (0..step_count)
-                .map(|i| {
-                    let val = values[i % values.len()].clone();
-                    Interaction::Select {
-                        name: binding.selection.clone(),
-                        contributor: binding.parent_plot.clone(),
-                        predicate: SqlPredicate::Point {
-                            column: column.clone(),
-                            values: vec![ScalarValue::Text(val)],
-                            meta: None,
-                        },
-                    }
+            let subsets = build_distinct_toggle_subsets(name, &column, &values, step_count)?;
+            subsets
+                .into_iter()
+                .map(|subset| Interaction::Select {
+                    name: binding.selection.clone(),
+                    contributor: binding.parent_plot.clone(),
+                    predicate: SqlPredicate::Point {
+                        column: column.clone(),
+                        values: subset.into_iter().map(ScalarValue::Text).collect(),
+                        meta: None,
+                    },
                 })
                 .collect()
         }
@@ -1051,6 +1081,73 @@ fn build_crossfilter_driver(
         sibling_mark_index,
         steps,
     })
+}
+
+/// Build `step_count` strictly distinct, non-empty proper subsets of `values`
+/// so toggle-only crossfilter benchmarks never repeat a predicate and time the
+/// engine's SQL cache instead of DuckDB.
+///
+/// Fails loudly when `values` cannot yield `step_count` distinct non-empty
+/// proper subsets (singletons first, then pairs, then bitmask subsets).
+fn build_distinct_toggle_subsets(
+    name: &str,
+    column: &str,
+    values: &[String],
+    step_count: usize,
+) -> Result<Vec<Vec<String>>, String> {
+    if values.len() < 2 {
+        return Err(format!(
+            "dashboard `{name}` toggle column `{column}` has {} distinct value(s); \
+             need at least 2 to filter sibling rows",
+            values.len()
+        ));
+    }
+    let n = values.len();
+    let max_proper_subsets: usize = if n >= 20 {
+        usize::MAX
+    } else {
+        (1usize << n) - 2
+    };
+    if step_count > max_proper_subsets {
+        return Err(format!(
+            "dashboard `{name}` toggle column `{column}` has only {n} distinct values \
+             ({max_proper_subsets} distinct non-empty proper subsets), which cannot serve \
+             {step_count} distinct crossfilter steps without repeating SQL and timing the cache"
+        ));
+    }
+
+    let mut out = Vec::with_capacity(step_count);
+    // Singletons first (canonical single-bar clicks).
+    for v in values {
+        if out.len() == step_count {
+            return Ok(out);
+        }
+        out.push(vec![v.clone()]);
+    }
+    // Pairs next, then higher-cardinality proper subsets (strictly < n).
+    let usable_bits = n.min(20);
+    let full_mask = (1usize << usable_bits) - 1;
+    for k in 2..usable_bits {
+        for mask in 1..full_mask {
+            if mask.count_ones() as usize != k {
+                continue;
+            }
+            let subset: Vec<String> = (0..usable_bits)
+                .filter(|&bit| (mask & (1usize << bit)) != 0)
+                .map(|bit| values[bit].clone())
+                .collect();
+            out.push(subset);
+            if out.len() == step_count {
+                return Ok(out);
+            }
+        }
+    }
+
+    Err(format!(
+        "dashboard `{name}` toggle column `{column}` produced only {} of {step_count} distinct \
+         subsets",
+        out.len()
+    ))
 }
 
 fn binding_column(b: &brightfield_spec::analysis::BrushableBinding) -> Option<String> {
@@ -1718,10 +1815,23 @@ mod tests {
             SPEC_MULTI_TILE.replace("__DATA_PARQUET__", parquet.to_str().expect("utf8 path"));
 
         let floor = measure_duckdb_floor(&spec_text, None).expect("duckdb floor succeeds");
+        let parsed = parse_spec(&spec_text, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, None)
+            .expect("load")
+            .session;
+        let expected_sql: Vec<String> = (0..collect_marks(&parsed.spec).len())
+            .map(|mi| session.emitted_sql_for_mark(mi).expect("emit sql"))
+            .collect();
+        assert_eq!(
+            floor.executed_sql, expected_sql,
+            "DuckDB floor must execute the exact SQL emitted by brightfield-sql for each mark"
+        );
         assert!(
-            floor.queries >= 5,
+            floor.executed_sql.len() >= 5,
             "expected >= 5 mark queries, got {}",
-            floor.queries
+            floor.executed_sql.len()
         );
         assert!(
             floor.serial_ms > 0.0,
@@ -1730,6 +1840,31 @@ mod tests {
         assert!(
             floor.parallel_ms > 0.0,
             "duckdb_floor_parallel_ms must be positive"
+        );
+    }
+
+    #[test]
+    fn toggle_subsets_stay_distinct_and_refuse_too_few_categories() {
+        let too_few: Vec<String> = ["a", "b", "c"].iter().map(|s| (*s).to_string()).collect();
+        // 3 categories only yield 2^3 - 2 = 6 non-empty proper subsets, so 20 steps must fail loudly.
+        assert!(
+            build_distinct_toggle_subsets("low-card", "species", &too_few, 20).is_err(),
+            "toggle driver must refuse to repeat predicates when distinct subsets < step_count"
+        );
+
+        let six: Vec<String> = (0..6).map(|i| format!("c{i}")).collect();
+        let subsets = build_distinct_toggle_subsets("six-card", "category", &six, 35)
+            .expect("6 categories yield 62 distinct proper subsets");
+        assert_eq!(subsets.len(), 35);
+        let unique: BTreeSet<Vec<String>> = subsets.iter().cloned().collect();
+        assert_eq!(
+            unique.len(),
+            35,
+            "every toggle crossfilter step must be distinct"
+        );
+        assert!(
+            subsets.iter().all(|s| !s.is_empty() && s.len() < six.len()),
+            "every subset must be non-empty and proper so sibling rows can reduce"
         );
     }
 

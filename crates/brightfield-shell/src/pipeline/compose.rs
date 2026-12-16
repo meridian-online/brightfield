@@ -410,6 +410,12 @@ pub(super) fn compose_from_results(
                     &channel_maps,
                     ink,
                 ));
+                per_tile.push(TileTiming {
+                    tile_id: plot.path.clone(),
+                    query_ms: 0.0,
+                    compose_ms: 0.0,
+                    total_ms: 0.0,
+                });
                 continue;
             }
             let plot_started = std::time::Instant::now();
@@ -667,6 +673,17 @@ pub(super) fn compose_from_results(
                     }
                 }
                 if chart_data.is_empty() {
+                    let query_ms: f64 = group
+                        .mark_indices
+                        .iter()
+                        .map(|&mi| mark_query_ms.get(mi).copied().unwrap_or(0.0))
+                        .sum();
+                    per_tile.push(TileTiming {
+                        tile_id: plot.path.clone(),
+                        query_ms,
+                        compose_ms: 0.0,
+                        total_ms: query_ms,
+                    });
                     continue;
                 }
             }

@@ -753,14 +753,8 @@ fn compose_with(
     session.set_sample(resolved_sample(&session, sample));
 
     // Execute every mark; assemble all its result chunks into one drawable batch.
-    let mark_count = collect_marks(&spec).len();
-    let mut results = Vec::with_capacity(mark_count);
-    let mut mark_query_ms = Vec::with_capacity(mark_count);
-    for mi in 0..mark_count {
-        let started = std::time::Instant::now();
-        results.push(session.execute_mark(mi));
-        mark_query_ms.push(started.elapsed().as_secs_f64() * 1000.0);
-    }
+    let results = session.execute_all();
+    let mark_query_ms = session.take_mark_query_timings(results.len());
     let facts = unsampled_facts(&mut session, results.len());
     // A one-shot compose never navigates, so nothing can have declined; read it
     // through the same helper anyway rather than hard-coding the empty answer.
