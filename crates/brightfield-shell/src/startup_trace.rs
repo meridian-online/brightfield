@@ -1,8 +1,8 @@
 //! Opt-in, zero-overhead-when-disabled startup timing probe.
 //!
-//! Activated only when [`STARTUP_TRACE_ENV`] (`BRIGHTFIELD_STARTUP_TRACE`) is set to a
-//! non-empty file path. When unset, [`StartupTrace::from_env`] returns `None`, touches no
-//! files, and allocates nothing.
+//! Activated when [`STARTUP_TRACE_ENV`] (`BRIGHTFIELD_STARTUP_TRACE`) is set to a
+//! non-empty file path. When unset, [`StartupTrace::from_env`] returns `None` and leaves the
+//! filesystem untouched (`startup_trace_is_noop_when_env_unset` in `tests/startup_trace.rs`).
 //!
 //! Used by `brightfield-bench --suite cold-launch` to measure monotonic startup milestones
 //! across both Full and Mac App Store `.app` bundles.
@@ -220,7 +220,9 @@ impl StartupTrace {
     /// - When `content_ready` is `true`, marks `content_ready_ms` (matching `first_frame_end_ms`
     ///   verbatim on `"welcome"`) and flushes JSON with `timed_out: false`.
     /// - Otherwise, when [`Self::has_timed_out`] fires, flushes partial milestones with
-    ///   `timed_out: true` so automated launch loops never hang indefinitely.
+    ///   `timed_out: true` so automated launch loops exit cleanly
+    ///   (`startup_trace_timeout_writes_partial_json_with_timed_out_true` in
+    ///   `tests/startup_trace.rs`).
     pub fn poll_frame_exit(&mut self, content_ready: bool) -> StartupExitDecision {
         if self.finished {
             return StartupExitDecision::Continue;
