@@ -65,6 +65,26 @@ fn managed_refuses_install_and_load_of_anything_else() {
             "This edition can't install the DuckDB extension h3",
         ),
         (
+            "SELECT 1 AS x; INSTALL AND LOAD h3 FROM community",
+            "This edition can't install the DuckDB extension h3",
+        ),
+        (
+            "SELECT 1 AS x; INSTALL AND LOAD spatial FROM community",
+            "This edition can't install the DuckDB extension spatial",
+        ),
+        (
+            "SELECT 1 AS x; INSTALL AND LOAD '/x.duckdb_extension'",
+            "This edition can't install the DuckDB extension /x.duckdb_extension",
+        ),
+        (
+            "SELECT 1 AS x; FORCE INSTALL AND LOAD spatial",
+            "This edition can't install the DuckDB extension spatial",
+        ),
+        (
+            "SELECT 1 AS x; FORCE INSTALL AND LOAD spatial FROM core",
+            "This edition can't install the DuckDB extension spatial",
+        ),
+        (
             "SELECT 1 AS x; LOAD h3",
             "This edition can't load the DuckDB extension h3",
         ),
@@ -115,6 +135,7 @@ fn managed_refuses_install_and_load_of_anything_else() {
     for sql in [
         "SELECT 1 AS x; SET autoinstall_known_extensions = true",
         "SELECT 1 AS x; INSTALL spatial; SET autoinstall_known_extensions = true",
+        "SELECT 1 AS x; INSTALL AND LOAD spatial",
         "SELECT $$'$$ AS x; RESET custom_extension_repository; SELECT $$'$$",
     ] {
         match load(&spec_with_query(sql), &built_in()) {
@@ -165,6 +186,14 @@ fn managed_refuses_install_and_load_of_anything_else() {
     .is_none());
     assert!(brightfield_engine::extensions::refused_when_built_in(
         "INSTALL spatial FROM core; LOAD spatial;"
+    )
+    .is_none());
+    assert!(
+        brightfield_engine::extensions::refused_when_built_in("INSTALL AND LOAD spatial;")
+            .is_none()
+    );
+    assert!(brightfield_engine::extensions::refused_when_built_in(
+        "INSTALL AND LOAD spatial FROM core;"
     )
     .is_none());
 }

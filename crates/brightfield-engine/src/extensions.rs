@@ -10,13 +10,14 @@
 //! which `managed_refuses_install_and_load_of_anything_else` in
 //! `tests/built_in_extensions.rs` holds.
 //!
-//! A standalone `INSTALL <name>` or `INSTALL <name> FROM core` of an extension
-//! in [`BUILT_IN`] is skipped rather than refused ([`skip_built_in_installs`]),
-//! matching the rule arc applies before running a Protocol's SQL step. Other
-//! installs (`FORCE INSTALL`, another repository, a `VERSION` clause, a path,
-//! or an extension outside [`BUILT_IN`]), `UPDATE EXTENSIONS`, and a `LOAD` of
-//! an extension outside [`BUILT_IN`] or from a file remain refused
-//! (`built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others`).
+//! A standalone `INSTALL [AND LOAD] <name>` or `INSTALL [AND LOAD] <name> FROM core`
+//! of an extension in [`BUILT_IN`] is skipped rather than refused
+//! ([`skip_built_in_installs`]; for `INSTALL AND LOAD`, only the `INSTALL ... AND `
+//! prefix is blanked so `LOAD` remains intact), matching the rule arc applies before
+//! running a Protocol's SQL step. Other installs (`FORCE INSTALL`, `FORCE INSTALL AND LOAD`,
+//! another repository, a `VERSION` clause, a path, or an extension outside [`BUILT_IN`]),
+//! `UPDATE EXTENSIONS`, and a `LOAD` of an extension outside [`BUILT_IN`] or from a file
+//! remain refused (`built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others`).
 //!
 //! Which one a session gets follows the DuckDB the engine links, as
 //! [`Extensions::linked`] says, because "built in" is a fact about that library
@@ -53,10 +54,11 @@ pub enum Extensions {
     /// loaded: the full edition, on duckdb-rs's bundled DuckDB.
     Installable,
     /// Compiled into the DuckDB the engine links. Nothing is installed,
-    /// automatic install and load are off, standalone `INSTALL <name>` and
-    /// `INSTALL <name> FROM core` of a built-in extension are skipped, and any
-    /// other install, `UPDATE EXTENSIONS`, or `LOAD` of anything but a
-    /// built-in extension is refused.
+    /// automatic install and load are off, standalone `INSTALL [AND LOAD] <name>`
+    /// and `INSTALL [AND LOAD] <name> FROM core` of a built-in extension are
+    /// skipped (leaving `LOAD` intact for `INSTALL AND LOAD`), and any other
+    /// install, `UPDATE EXTENSIONS`, or `LOAD` of anything but a built-in
+    /// extension is refused.
     BuiltIn,
 }
 
@@ -89,7 +91,7 @@ impl Extensions {
 /// What a statement does to an extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
-    /// `INSTALL`, or `FORCE INSTALL`.
+    /// `INSTALL`, `INSTALL AND LOAD`, `FORCE INSTALL`, or `FORCE INSTALL AND LOAD`.
     Install,
     /// `LOAD`.
     Load,
@@ -105,10 +107,14 @@ pub struct ExtensionStatement {
     /// The extension as the statement names it, without quotes: a name, or the
     /// path of a file. Empty for [`Verb::Update`].
     pub target: String,
-    /// Whether this statement is a standalone `INSTALL <name>` or
-    /// `INSTALL <name> FROM core` with no `FORCE`, no other repository, and no
-    /// trailing clauses such as `VERSION`.
+    /// Whether this statement is a standalone `INSTALL [AND LOAD] <name>` or
+    /// `INSTALL [AND LOAD] <name> FROM core` with no `FORCE`, no other repository,
+    /// and no trailing clauses such as `VERSION`.
     core_install: bool,
+    /// Whether this statement uses the combined `INSTALL AND LOAD` form, so
+    /// [`skip_built_in_installs`] blanks only the `INSTALL ... AND ` prefix
+    /// before `LOAD` rather than the whole statement.
+    and_load: bool,
 }
 
 impl ExtensionStatement {
@@ -124,9 +130,9 @@ impl ExtensionStatement {
     }
 
     /// Whether a session with [`Extensions::BuiltIn`] skips this statement
-    /// rather than refusing or running it: a standalone `INSTALL <name>` or
-    /// `INSTALL <name> FROM core` naming a built-in extension, matching arc's
-    /// skip rule.
+    /// rather than refusing or running it: a standalone `INSTALL [AND LOAD] <name>`
+    /// or `INSTALL [AND LOAD] <name> FROM core` naming a built-in extension,
+    /// matching arc's skip rule.
     #[must_use]
     pub fn skipped_when_built_in(&self) -> bool {
         self.verb == Verb::Install && self.core_install && self.names_a_built_in()
@@ -134,9 +140,10 @@ impl ExtensionStatement {
 
     /// Whether a session with [`Extensions::BuiltIn`] refuses it: any install
     /// that is not skipped (an extension outside [`BUILT_IN`], `FORCE INSTALL`,
-    /// another repository, a `VERSION` or other trailing clause, or a path),
-    /// an `UPDATE EXTENSIONS`, and a `LOAD` of a file or of an extension that
-    /// is not built in (`built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others`).
+    /// `FORCE INSTALL AND LOAD`, another repository, a `VERSION` or other
+    /// trailing clause, or a path), an `UPDATE EXTENSIONS`, and a `LOAD` of a
+    /// file or of an extension that is not built in
+    /// (`built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others`).
     /// A `LOAD` of a built-in extension is allowed because it is already loaded.
     #[must_use]
     pub fn refused_when_built_in(&self) -> bool {
@@ -177,25 +184,32 @@ pub fn refused_when_built_in(sql: &str) -> Option<ExtensionStatement> {
 }
 
 /// `sql` with each standalone `INSTALL <name>` and `INSTALL <name> FROM core`
-/// of an extension in [`BUILT_IN`] blanked out with ASCII spaces (preserving
-/// `\n` and `\r` so line numbers stay aligned), matching the skip rule arc
-/// applies before running a Protocol's SQL step.
+/// of an extension in [`BUILT_IN`] blanked out with ASCII spaces, and each
+/// standalone `INSTALL AND LOAD <name>` or `INSTALL AND LOAD <name> FROM core`
+/// of one rewritten by blanking only the `INSTALL ... AND ` prefix so `LOAD`
+/// remains intact (preserving `\n` and `\r` so line numbers stay aligned),
+/// matching the skip rule arc applies before running a Protocol's SQL step.
 ///
 /// Returns `sql` borrowed when no statement is skipped. Refused statements
-/// (`FORCE INSTALL`, other repositories, `VERSION` clauses, non-built-in
-/// extensions, paths, `UPDATE EXTENSIONS`, foreign `LOAD`s) are left untouched
-/// so [`refused_when_built_in`] and the DuckDB library continue to refuse them.
+/// (`FORCE INSTALL`, `FORCE INSTALL AND LOAD`, other repositories, `VERSION`
+/// clauses, non-built-in extensions, paths, `UPDATE EXTENSIONS`, foreign
+/// `LOAD`s) are left untouched so [`refused_when_built_in`] and the DuckDB
+/// library continue to refuse them.
 #[must_use]
 pub fn skip_built_in_installs(sql: &str) -> Cow<'_, str> {
     let ranges: Vec<(usize, usize)> = statement_spans(sql)
         .into_iter()
         .filter_map(|span| {
-            let stmt = parse(&span.text)?;
-            if stmt.skipped_when_built_in() {
-                Some((span.start, span.end))
-            } else {
-                None
+            let stmt = parse(&span.words)?;
+            if !stmt.skipped_when_built_in() {
+                return None;
             }
+            let blank_end = if stmt.and_load {
+                span.words.get(2)?.start
+            } else {
+                span.end
+            };
+            Some((span.start, blank_end))
         })
         .collect();
     if ranges.is_empty() {
@@ -209,8 +223,8 @@ pub fn skip_built_in_installs(sql: &str) -> Cow<'_, str> {
             }
         }
     }
-    // Only ASCII bytes outside `\n`/`\r` inside complete statement token spans
-    // (which start and end on UTF-8 char boundaries) were replaced with `b' '`.
+    // Only ASCII bytes outside `\n`/`\r` inside complete token ranges (which
+    // start and end on UTF-8 char boundaries) were replaced with `b' '`.
     Cow::Owned(String::from_utf8(bytes).expect("blanking statement spans preserves UTF-8"))
 }
 
@@ -223,47 +237,56 @@ pub fn skip_built_in_installs(sql: &str) -> Cow<'_, str> {
 pub fn statements(sql: &str) -> Vec<ExtensionStatement> {
     statement_spans(sql)
         .iter()
-        .filter_map(|span| parse(&span.text))
+        .filter_map(|span| parse(&span.words))
         .collect()
 }
 
-/// One statement cut out of `sql`, with its comment-stripped text and `[start, end)`
-/// byte span in the original `sql` (from the statement's first non-comment token
-/// through its terminating `;`, or the end of its last non-comment token if
-/// unterminated).
-struct StatementSpan {
+/// One token of a statement, with its byte start in the original SQL.
+struct WordSpan {
     text: String,
+    start: usize,
+}
+
+/// One statement cut out of `sql`, with its comment-free words (each carrying
+/// its original-SQL byte start) and `[start, end)` byte span in the original
+/// `sql` (from the statement's first non-comment token through its terminating
+/// `;`, or the end of its last non-comment token if unterminated).
+struct StatementSpan {
+    words: Vec<WordSpan>,
     start: usize,
     end: usize,
 }
 
 /// One statement's words, read as an extension statement if it is one.
-fn parse(statement: &str) -> Option<ExtensionStatement> {
-    let words = words(statement);
-    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or_default();
+fn parse(words: &[WordSpan]) -> Option<ExtensionStatement> {
+    let word = |i: usize| words.get(i).map(|w| w.text.as_str()).unwrap_or_default();
     let is_kw = |i: usize, keyword: &str| {
         let w = word(i);
         !is_quoted(w) && w.eq_ignore_ascii_case(keyword)
     };
-    let (verb, target, core_install) = if is_kw(0, "force") && is_kw(1, "install") {
-        (Verb::Install, word(2), false)
+    let (verb, target, core_install, and_load) = if is_kw(0, "force") && is_kw(1, "install") {
+        let and_load = is_kw(2, "and") && is_kw(3, "load");
+        let target = if and_load { word(4) } else { word(2) };
+        (Verb::Install, target, false, and_load)
     } else if is_kw(0, "install") {
-        let name = word(1);
-        let core_install = match words.len() {
-            2 => is_name_token(name) && !is_kw(1, "from"),
-            4 => {
-                is_name_token(name)
-                    && !is_kw(1, "from")
-                    && is_kw(2, "from")
-                    && is_core_repository(word(3))
-            }
-            _ => false,
+        let and_load = is_kw(1, "and") && is_kw(2, "load");
+        let name_idx = if and_load { 3 } else { 1 };
+        let name = word(name_idx);
+        let core_install = if words.len() == name_idx + 1 {
+            is_name_token(name) && !is_kw(name_idx, "from")
+        } else if words.len() == name_idx + 3 {
+            is_name_token(name)
+                && !is_kw(name_idx, "from")
+                && is_kw(name_idx + 1, "from")
+                && is_core_repository(word(name_idx + 2))
+        } else {
+            false
         };
-        (Verb::Install, name, core_install)
+        (Verb::Install, name, core_install, and_load)
     } else if is_kw(0, "load") {
-        (Verb::Load, word(1), false)
+        (Verb::Load, word(1), false, false)
     } else if is_kw(0, "update") && is_kw(1, "extensions") {
-        (Verb::Update, "", false)
+        (Verb::Update, "", false, false)
     } else {
         return None;
     };
@@ -271,6 +294,7 @@ fn parse(statement: &str) -> Option<ExtensionStatement> {
         verb,
         target: unquote(target).to_string(),
         core_install,
+        and_load,
     })
 }
 
@@ -317,44 +341,6 @@ fn unquote(word: &str) -> &str {
     word
 }
 
-/// A statement's words: split at whitespace outside quotes, with a quoted
-/// stretch kept as one word with its quotes. Doubled quotes inside a quoted
-/// stretch stay inside that word.
-fn words(statement: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut chars = statement.chars().peekable();
-    while let Some(c) = chars.next() {
-        if matches!(c, '\'' | '"' | '`') {
-            if !word.is_empty() {
-                out.push(std::mem::take(&mut word));
-            }
-            word.push(c);
-            while let Some(d) = chars.next() {
-                word.push(d);
-                if d == c {
-                    if chars.peek() == Some(&c) {
-                        word.push(chars.next().unwrap());
-                    } else {
-                        break;
-                    }
-                }
-            }
-            out.push(std::mem::take(&mut word));
-        } else if c.is_whitespace() {
-            if !word.is_empty() {
-                out.push(std::mem::take(&mut word));
-            }
-        } else {
-            word.push(c);
-        }
-    }
-    if !word.is_empty() {
-        out.push(word);
-    }
-    out
-}
-
 /// If `rest` starts with a PostgreSQL/DuckDB dollar-quote delimiter (`$$` or
 /// `$tag$` where `tag` starts with an ASCII letter or `_` followed by ASCII
 /// alphanumerics or `_`), returns that delimiter slice.
@@ -382,19 +368,34 @@ fn dollar_quote_tag(rest: &str) -> Option<&str> {
 }
 
 /// `sql` cut into statements at each `;` outside quotes, dollar-quoted strings,
-/// and `--` / `/* */` comments.
+/// and `--` / `/* */` comments, collecting each statement's words with their
+/// original-SQL byte starts.
 fn statement_spans(sql: &str) -> Vec<StatementSpan> {
     let mut out = Vec::new();
-    let mut current = String::new();
+    let mut words: Vec<WordSpan> = Vec::new();
+    let mut current_word = String::new();
+    let mut current_word_start: Option<usize> = None;
     let mut first_code: Option<usize> = None;
     let mut last_code_end: usize = 0;
     let bytes = sql.as_bytes();
     let mut i = 0;
 
+    let flush_word = |words: &mut Vec<WordSpan>,
+                      current_word: &mut String,
+                      current_word_start: &mut Option<usize>| {
+        if let Some(start) = current_word_start.take() {
+            words.push(WordSpan {
+                text: std::mem::take(current_word),
+                start,
+            });
+        }
+    };
+
     while i < bytes.len() {
         let b = bytes[i];
         match b {
             b'\'' | b'"' | b'`' => {
+                flush_word(&mut words, &mut current_word, &mut current_word_start);
                 first_code.get_or_insert(i);
                 let quote = b;
                 let is_escape_str = quote == b'\''
@@ -421,10 +422,14 @@ fn statement_spans(sql: &str) -> Vec<StatementSpan> {
                     }
                     i += 1;
                 }
-                current.push_str(&sql[start..i]);
+                words.push(WordSpan {
+                    text: sql[start..i].to_string(),
+                    start,
+                });
                 last_code_end = i;
             }
             b'$' if dollar_quote_tag(&sql[i..]).is_some() => {
+                flush_word(&mut words, &mut current_word, &mut current_word_start);
                 first_code.get_or_insert(i);
                 let tag = dollar_quote_tag(&sql[i..]).unwrap();
                 let start = i;
@@ -434,22 +439,24 @@ fn statement_spans(sql: &str) -> Vec<StatementSpan> {
                 } else {
                     i = bytes.len();
                 }
-                current.push_str(&sql[start..i]);
+                words.push(WordSpan {
+                    text: sql[start..i].to_string(),
+                    start,
+                });
                 last_code_end = i;
             }
             b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                flush_word(&mut words, &mut current_word, &mut current_word_start);
                 i += 2;
                 while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                 }
                 if i < bytes.len() {
-                    current.push('\n');
                     i += 1;
-                } else {
-                    current.push(' ');
                 }
             }
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                flush_word(&mut words, &mut current_word, &mut current_word_start);
                 i += 2;
                 let mut depth = 1usize;
                 while i < bytes.len() && depth > 0 {
@@ -463,14 +470,14 @@ fn statement_spans(sql: &str) -> Vec<StatementSpan> {
                         i += 1;
                     }
                 }
-                current.push(' ');
             }
             b';' => {
+                flush_word(&mut words, &mut current_word, &mut current_word_start);
                 let semi_end = i + 1;
-                let text = std::mem::take(&mut current);
+                let stmt_words = std::mem::take(&mut words);
                 if let Some(start) = first_code.take() {
                     out.push(StatementSpan {
-                        text,
+                        words: stmt_words,
                         start,
                         end: semi_end,
                     });
@@ -481,19 +488,23 @@ fn statement_spans(sql: &str) -> Vec<StatementSpan> {
             _ => {
                 let ch = sql[i..].chars().next().unwrap();
                 let next = i + ch.len_utf8();
-                if !ch.is_whitespace() {
+                if ch.is_whitespace() {
+                    flush_word(&mut words, &mut current_word, &mut current_word_start);
+                } else {
                     first_code.get_or_insert(i);
+                    current_word_start.get_or_insert(i);
+                    current_word.push(ch);
                     last_code_end = next;
                 }
-                current.push(ch);
                 i = next;
             }
         }
     }
 
+    flush_word(&mut words, &mut current_word, &mut current_word_start);
     if let Some(start) = first_code {
         out.push(StatementSpan {
-            text: current,
+            words,
             start,
             end: last_code_end,
         });
@@ -514,7 +525,16 @@ mod tests {
     #[test]
     fn each_form_is_read() {
         assert_eq!(one("INSTALL h3 FROM community").target, "h3");
+        let and_load = one("INSTALL AND LOAD h3 FROM community;");
+        assert_eq!(and_load.verb, Verb::Install);
+        assert_eq!(and_load.target, "h3");
+        let commented_and_load = one("INSTALL /* c */ AND /* d */ LOAD shellfs FROM query_farm;");
+        assert_eq!(commented_and_load.verb, Verb::Install);
+        assert_eq!(commented_and_load.target, "shellfs");
         assert_eq!(one("force install spatial").verb, Verb::Install);
+        let force_and_load = one("FORCE INSTALL AND LOAD spatial;");
+        assert_eq!(force_and_load.verb, Verb::Install);
+        assert_eq!(force_and_load.target, "spatial");
         assert_eq!(
             one("LOAD '/x y/h3.duckdb_extension'").target,
             "/x y/h3.duckdb_extension"
@@ -534,7 +554,8 @@ mod tests {
 
     #[test]
     fn built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others() {
-        // Standalone INSTALL and INSTALL ... FROM core of built-in extensions are skipped, not refused.
+        // Standalone INSTALL [AND LOAD] and INSTALL [AND LOAD] ... FROM core of built-in
+        // extensions are skipped, not refused.
         for allowed in [
             "LOAD excel; LOAD 'spatial'",
             "INSTALL spatial; LOAD spatial;",
@@ -542,6 +563,11 @@ mod tests {
             "INSTALL /* ext */ spatial FROM core;",
             "INSTALL \"spatial\"; INSTALL `sqlite`; INSTALL 'spatial' FROM core;",
             "LOAD excel; INSTALL excel",
+            "INSTALL AND LOAD spatial;",
+            "INSTALL AND LOAD spatial FROM core;",
+            "INSTALL AND LOAD SPATIAL FROM core;",
+            "INSTALL /* c */ AND /* d */ LOAD spatial FROM core;",
+            "INSTALL AND LOAD \"spatial\"; INSTALL AND LOAD `sqlite`; INSTALL AND LOAD 'spatial' FROM core;",
         ] {
             assert_eq!(refused_when_built_in(allowed), None, "{allowed:?}");
         }
@@ -550,9 +576,34 @@ mod tests {
         for (sql, verb, target) in [
             ("INSTALL h3", Verb::Install, "h3"),
             ("INSTALL h3 FROM core", Verb::Install, "h3"),
+            ("INSTALL AND LOAD h3", Verb::Install, "h3"),
+            ("INSTALL AND LOAD h3 FROM core", Verb::Install, "h3"),
+            ("INSTALL AND LOAD h3 FROM community", Verb::Install, "h3"),
+            (
+                "INSTALL /* c */ AND LOAD shellfs FROM query_farm",
+                Verb::Install,
+                "shellfs",
+            ),
+            ("INSTALL \"and\" FROM core", Verb::Install, "and"),
+            ("INSTALL AND LOAD;", Verb::Install, ""),
             ("INSTALL spatial FROM CORE", Verb::Install, "spatial"),
             ("INSTALL spatial FROM \"Core\"", Verb::Install, "spatial"),
             ("INSTALL spatial FROM community", Verb::Install, "spatial"),
+            (
+                "INSTALL AND LOAD spatial FROM CORE",
+                Verb::Install,
+                "spatial",
+            ),
+            (
+                "INSTALL AND LOAD spatial FROM community",
+                Verb::Install,
+                "spatial",
+            ),
+            (
+                "INSTALL AND LOAD spatial FROM 'core'",
+                Verb::Install,
+                "spatial",
+            ),
             (
                 "INSTALL spatial FROM core_nightly",
                 Verb::Install,
@@ -570,10 +621,36 @@ mod tests {
                 Verb::Install,
                 "spatial",
             ),
+            (
+                "INSTALL AND LOAD spatial VERSION 'v1.0.0'",
+                Verb::Install,
+                "spatial",
+            ),
+            (
+                "INSTALL AND LOAD spatial FROM core VERSION 'v1.0.0'",
+                Verb::Install,
+                "spatial",
+            ),
             ("FORCE INSTALL spatial", Verb::Install, "spatial"),
             ("FORCE INSTALL spatial FROM core", Verb::Install, "spatial"),
+            ("FORCE INSTALL AND LOAD spatial", Verb::Install, "spatial"),
+            (
+                "FORCE INSTALL AND LOAD spatial FROM core",
+                Verb::Install,
+                "spatial",
+            ),
+            (
+                "FORCE INSTALL AND LOAD h3 FROM community",
+                Verb::Install,
+                "h3",
+            ),
             (
                 "INSTALL '/tmp/spatial.duckdb_extension'",
+                Verb::Install,
+                "/tmp/spatial.duckdb_extension",
+            ),
+            (
+                "INSTALL AND LOAD '/tmp/spatial.duckdb_extension'",
                 Verb::Install,
                 "/tmp/spatial.duckdb_extension",
             ),
@@ -633,6 +710,42 @@ mod tests {
             skip_built_in_installs("SELECT E'\\\\'; INSTALL spatial;"),
             "SELECT E'\\\\';                 "
         );
+        // INSTALL AND LOAD <built-in> [FROM core] blanks only the `INSTALL ... AND ` prefix,
+        // leaving `LOAD ...` and line numbers intact.
+        assert_eq!(
+            skip_built_in_installs("INSTALL AND LOAD spatial; SELECT ST_Point(1, 2);\n"),
+            "            LOAD spatial; SELECT ST_Point(1, 2);\n"
+        );
+        assert_eq!(
+            skip_built_in_installs("INSTALL AND LOAD spatial FROM core;\nSELECT 1;\n"),
+            "            LOAD spatial FROM core;\nSELECT 1;\n"
+        );
+        assert_eq!(
+            skip_built_in_installs(
+                "-- setup\nINSTALL /* c1 */ AND /* c2 */ LOAD spatial FROM core; -- ok\nSELECT 1;\n"
+            ),
+            "-- setup\n                              LOAD spatial FROM core; -- ok\nSELECT 1;\n"
+        );
+        assert_eq!(
+            skip_built_in_installs("INSTALL /* café */ AND LOAD spatial;"),
+            "                        LOAD spatial;"
+        );
+        assert_eq!(
+            skip_built_in_installs("INSTALL -- c\nAND\nLOAD /* ext */ spatial;\n"),
+            "            \n   \nLOAD /* ext */ spatial;\n"
+        );
+        assert_eq!(
+            skip_built_in_installs(
+                "INSTALL AND LOAD 'spatial' FROM core; INSTALL AND LOAD \"sqlite\";"
+            ),
+            "            LOAD 'spatial' FROM core;             LOAD \"sqlite\";"
+        );
+        let untouched_and_load = "FORCE INSTALL AND LOAD spatial; INSTALL AND LOAD h3; \
+             INSTALL AND LOAD spatial FROM community; INSTALL AND LOAD spatial VERSION 'v1.0.0';";
+        assert!(matches!(
+            skip_built_in_installs(untouched_and_load),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
