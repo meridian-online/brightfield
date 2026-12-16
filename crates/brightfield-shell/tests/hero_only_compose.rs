@@ -2,10 +2,12 @@
 //!
 //! No surface draws a generated dashboard's column tiles: the grid draws
 //! rows, and the Columns tab draws each column from its profile. So a table
-//! opens with its hero composed and every tile skipped, however wide it is,
-//! and [`ChartDoc::composed_plots`] is the count that says so. An authored
-//! dashboard, and a saved version on show, still compose every plot, since
-//! each of their plots is drawn.
+//! opens with its hero composed and its tiles skipped, however wide it is,
+//! and [`ChartDoc::composed_plots`] is the count that says so
+//! (`a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`).
+//! An authored dashboard, and a saved version on show, still compose each of
+//! their plots, since each is drawn
+//! (`an_authored_dashboard_and_a_shown_version_compose_every_plot`).
 //!
 //! No GPU: `MeridianApp::headless` reserves the same boxes and paints no
 //! pixels.

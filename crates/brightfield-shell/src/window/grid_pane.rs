@@ -347,7 +347,7 @@ pub(super) struct GridContent<'a> {
 /// **No plot of the page is composed here.** The page's hero and its column
 /// tiles are drawn in no part of this pane, so each is skipped
 /// ([`crate::pipeline::hero_placements`] with no hero), and the session reads
-/// only the rows.
+/// the rows.
 pub(super) fn draw_canvas_grid_pane(
     ui: &mut egui::Ui,
     frame: GridPaneFrame<'_, '_>,

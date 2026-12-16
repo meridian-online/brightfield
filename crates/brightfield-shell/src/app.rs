@@ -1348,7 +1348,8 @@ impl ChartDoc {
         !self.tile_columns.is_empty() && self.drawn_over.is_none() && self.version_shown.is_none()
     }
 
-    /// Set which of the page's plots are composed (`None` composes them all).
+    /// Set which of the page's plots are composed; `None` composes each of
+    /// them.
     pub(crate) fn set_plot_placements(
         &mut self,
         placements: Option<Vec<crate::pipeline::PlotPlacement>>,

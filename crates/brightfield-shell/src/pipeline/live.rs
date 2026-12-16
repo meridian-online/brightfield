@@ -174,8 +174,8 @@ pub struct LiveDashboard {
     mark_cache_sample: Option<SampleRate>,
 }
 
-/// Per-plot placement instruction for a composition that draws only some of
-/// the page's plots: draw the hero at its spec rect, or skip composing and
+/// Per-plot placement instruction for a composition that draws some of the
+/// page's plots: draw the hero at its spec rect, or skip composing and
 /// querying a plot no surface draws while keeping `Composed::plots` indices
 /// aligned with tile columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,8 +188,9 @@ pub enum PlotPlacement {
 }
 
 /// Placements that compose a generated dashboard's hero alone, when
-/// `has_hero`, and skip each of its column tiles: no surface draws a tile, so
-/// none is queried or composed, whatever the table's width.
+/// `has_hero`, and skip each of its column tiles, whatever the table's width:
+/// `a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`
+/// reads the count composed.
 #[must_use]
 pub(crate) fn hero_placements(plot_len: usize, has_hero: bool) -> Vec<PlotPlacement> {
     let mut placements = vec![PlotPlacement::Skip; plot_len];

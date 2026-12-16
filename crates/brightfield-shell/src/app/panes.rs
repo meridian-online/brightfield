@@ -16,11 +16,11 @@ pub const MIN_CHART_EXTENT: f32 = 160.0;
 /// is moved up inside the second.
 ///
 /// The type is shaped for a page drawn at two origins, a first view at the
-/// page's own origin and a second moved up by [`Self::by`], and the canvas
-/// builds it only through [`Self::sole`], where both views are the hero
-/// pane's box and nothing is moved. What it still answers is the pointer: a
-/// point outside the hero pane is over no page ([`Self::moved_at`]), so a
-/// press beside the hero lands on nothing rather than at the page's origin.
+/// page's own origin and a second moved up by [`Self::by`]. The canvas builds
+/// it through [`Self::sole`], where both views are the hero pane's box and
+/// the page is not moved. What it still answers is the pointer: a point
+/// outside the hero pane is over no page ([`Self::moved_at`]), so a press
+/// beside the hero lands on no plot rather than at the page's origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneViews {
     /// The box the first view fills, in window-space logical points — the pane

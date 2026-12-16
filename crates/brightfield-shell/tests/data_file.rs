@@ -770,9 +770,9 @@ fn three_columns_csv() -> String {
 /// step it counts at, so its name always carries spaces — `observed by hour`,
 /// the ` by ` shape the unit test
 /// `a_derived_name_steps_aside_for_a_column_that_owns_it` pins.
-/// A `toggleX` click publishes that name into the shared selection, every
-/// other query over the table (the row count the status band and the grid
-/// read among them) interpolates it into a `WHERE`, and unquoted it is not a
+/// A `toggleX` click publishes that name into the shared selection, the
+/// other queries over the table (the row count the status band and the grid
+/// read among them) interpolate it into a `WHERE`, and unquoted it is not a
 /// column reference but a syntax error at `by`. So the count is read: a clause
 /// it could not parse leaves no narrowed count.
 ///
