@@ -309,6 +309,12 @@ struct Args {
     /// [`open_scan::measure`]'s `materialise` argument for why the harness can
     /// ask for it.
     open_scan_no_materialise: bool,
+    /// Opt-in real flat data files (`.csv`, `.tsv`, `.parquet`) to open and
+    /// profile in `--suite open-and-profile` (repeatable).
+    datasets: Vec<PathBuf>,
+    /// Run the deterministic 1 GiB CSV + matching Parquet read-in-place vs.
+    /// 512 MiB materialised-spill comparison inside `--suite open-and-profile`.
+    heavy_1gib: bool,
 }
 
 impl Args {
@@ -335,6 +341,8 @@ impl Args {
             crosswalk_parquet: None,
             open_scan: false,
             open_scan_no_materialise: false,
+            datasets: Vec::new(),
+            heavy_1gib: false,
         };
         let mut it = it.into_iter();
         while let Some(a) = it.next() {
@@ -385,6 +393,10 @@ impl Args {
                     args.open_scan = true;
                     args.open_scan_no_materialise = true;
                 }
+                "--dataset" => {
+                    args.datasets.push(PathBuf::from(val("--dataset")?));
+                }
+                "--heavy-1gib" => args.heavy_1gib = true,
                 "--skip-frames" => args.skip_frames = true,
                 "--skip-corpus" => args.skip_corpus = true,
                 "--quick" => {
@@ -407,6 +419,14 @@ impl Args {
         if matches!(args.suite, Some(Suite::ColdLaunch)) && args.app.is_none() {
             return Err("--suite cold-launch requires --app <path/to/Brightfield.app>".into());
         }
+        let open_suite_active = matches!(args.suite, Some(Suite::OpenAndProfile | Suite::All))
+            || (args.suite.is_none() && args.open_scan);
+        if (!args.datasets.is_empty() || args.heavy_1gib) && !open_suite_active {
+            return Err(
+                "--dataset and --heavy-1gib require --suite open-and-profile (or --open-scan / --suite all)"
+                    .into(),
+            );
+        }
         validate_iterations(args.iterations)?;
         validate_frame_steps(args.warmup_frames, args.measured_frames)?;
         Ok(args)
@@ -417,6 +437,14 @@ impl Args {
             cold_launch::QUICK_REPEATS
         } else {
             cold_launch::DEFAULT_REPEATS
+        })
+    }
+
+    fn open_scan_repeats(&self) -> usize {
+        self.repeats.unwrap_or(if self.quick {
+            open_scan::QUICK_REPEATS
+        } else {
+            OPEN_SCAN_REPEATS
         })
     }
 }
@@ -639,8 +667,8 @@ fn main() -> ExitCode {
                 "usage: brightfield-bench [--suite cold-launch|open-and-profile|scale-10m|all] \
                  [--app Brightfield.app] [--repeats N] [--rows N,N,..] [--iterations N] \
                  [--frames N] [--warmup-frames N] [--skip-frames] [--skip-corpus] [--quick] \
-                 [--open-scan] [--out-dir D] [--data-dir D] [--label NAME] \
-                 [--crosswalk-parquet FILE]"
+                 [--open-scan] [--dataset FILE]... [--heavy-1gib] [--out-dir D] [--data-dir D] \
+                 [--label NAME] [--crosswalk-parquet FILE]"
             );
             return ExitCode::from(2);
         }
@@ -1022,11 +1050,13 @@ fn run_scale_10m(
 /// off the plan rather than off the clock.
 const OPEN_SCAN_REPEATS: usize = 3;
 
-/// The file-open record: how many times opening a file reads it, and how long
-/// the wait is.
+/// The file-open record: how many times opening a file reads it, how long
+/// each phase takes against the bare DuckDB SQL floor, optional `--dataset`
+/// files, and optional 1 GiB CSV/Parquet spill comparisons.
 #[derive(Debug, Serialize)]
 struct OpenScanReport {
     schema: &'static str,
+    suite: &'static str,
     machine: MachineProfile,
     /// [`brightfield_engine::profile::SCANS_PER_SOURCE`] — the bound every
     /// row's scan count is held to, and the number
@@ -1047,15 +1077,21 @@ struct OpenScanReport {
     /// this decides whether it is kept. Each shape's `materialise_bytes` is
     /// what it actually spent against this.
     materialise_budget_bytes: u64,
-    /// Timed samples per quantity per shape.
+    /// Timed samples per quantity per shape/dataset.
     repeats: usize,
     methodology: Vec<String>,
     shapes: Vec<open_scan::Measured>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    datasets: Vec<open_scan::DatasetMeasured>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    heavy_1gib: Vec<open_scan::HeavyComparison>,
 }
 
 /// The open-suite schema tag, separate from the interaction baseline's because
-/// the two records share no fields.
-const OPEN_SCAN_SCHEMA: &str = "brightfield-bench/open-scan/1";
+/// the two records share no fields. v2 adds bare DuckDB SQL floor, overhead
+/// ratio, phase timings, optional `--dataset` rows, and optional 1 GiB
+/// CSV/Parquet read-in-place vs. 512 MiB materialised-spill comparisons.
+const OPEN_SCAN_SCHEMA: &str = "brightfield-bench/open-scan/2";
 
 /// The directory under `--out-dir` this suite's records go in.
 ///
@@ -1070,12 +1106,14 @@ const OPEN_SCAN_SCHEMA: &str = "brightfield-bench/open-scan/1";
 /// kind written to the top of `results/` reddens it.
 const OPEN_SCAN_SUBDIR: &str = "open-scan";
 
-/// Measure the shapes in [`open_scan::SHAPES`] and write the record.
+/// Measure the shapes in [`open_scan::SHAPES`], optional `--dataset` files,
+/// and optional `--heavy-1gib` spill comparisons, then write JSON and Markdown.
 fn run_open_scan(
     conn: &duckdb::Connection,
     machine: MachineProfile,
     args: &Args,
 ) -> Result<Vec<PathBuf>, String> {
+    let repeats = args.open_scan_repeats();
     let mut shapes = Vec::with_capacity(open_scan::SHAPES.len());
     for shape in open_scan::SHAPES {
         eprintln!(
@@ -1089,22 +1127,50 @@ fn run_open_scan(
             conn,
             &args.data_dir,
             shape,
-            OPEN_SCAN_REPEATS,
+            repeats,
             !args.open_scan_no_materialise,
         )?);
     }
+
+    let mut datasets = Vec::with_capacity(args.datasets.len());
+    for dataset_path in &args.datasets {
+        let label = dataset_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "dataset".to_string());
+        eprintln!("opening dataset {label} ...");
+        datasets.push(open_scan::measure_dataset(
+            dataset_path,
+            repeats,
+            !args.open_scan_no_materialise,
+        )?);
+    }
+
+    let heavy_1gib = if args.heavy_1gib {
+        open_scan::run_heavy_1gib(conn, &args.data_dir)?
+    } else {
+        Vec::new()
+    };
+
     print!("{}", open_scan::report(&shapes));
+    let extras = open_scan::report_extras(&datasets, &heavy_1gib);
+    if !extras.is_empty() {
+        print!("{extras}");
+    }
 
     let report = OpenScanReport {
         schema: OPEN_SCAN_SCHEMA,
+        suite: "open-and-profile",
         machine,
         scan_bound: brightfield_engine::profile::SCANS_PER_SOURCE,
         composition_file_read_bound: brightfield_shell::pipeline::COMPOSITION_FILE_READS,
         materialise_under_bytes: brightfield_shell::data_file::MATERIALISE_UNDER_BYTES,
         materialise_budget_bytes: brightfield_shell::data_file::MATERIALISE_BUDGET_BYTES,
-        repeats: OPEN_SCAN_REPEATS,
+        repeats,
         methodology: open_scan_methodology(),
         shapes,
+        datasets,
+        heavy_1gib,
     };
 
     let dir = args.out_dir.join(OPEN_SCAN_SUBDIR);
@@ -1120,10 +1186,133 @@ fn run_open_scan(
         .label
         .clone()
         .unwrap_or_else(|| slugify(&report.machine.cpu));
-    let path = dir.join(format!("{date}-{slug}")).with_extension("json");
+    let base = dir.join(format!("{date}-{slug}"));
+    let json_path = base.with_extension("json");
     let json = serde_json::to_string_pretty(&report).map_err(|e| format!("serialise: {e}"))?;
-    std::fs::write(&path, json + "\n").map_err(|e| format!("write json: {e}"))?;
-    Ok(vec![path])
+    std::fs::write(&json_path, json + "\n").map_err(|e| format!("write json: {e}"))?;
+
+    let md_path = base.with_extension("md");
+    std::fs::write(&md_path, render_open_scan_markdown(&report))
+        .map_err(|e| format!("write markdown: {e}"))?;
+    Ok(vec![json_path, md_path])
+}
+
+fn render_open_scan_markdown(report: &OpenScanReport) -> String {
+    use std::fmt::Write as _;
+
+    let fmt_ms = |v: Option<f64>| v.map_or_else(|| "?".to_string(), |x| format!("{x:.1}"));
+    let fmt_ratio = |v: Option<f64>| v.map_or_else(|| "?".to_string(), |x| format!("{x:.2}x"));
+
+    let mut md = String::new();
+    let _ = writeln!(md, "# Brightfield Open-and-Profile Benchmark\n");
+    let _ = writeln!(md, "- **Schema:** `{}`", report.schema);
+    let _ = writeln!(md, "- **Captured:** {}", report.machine.captured_at);
+    let _ = writeln!(
+        md,
+        "- **Machine:** {} ({} logical CPUs, {} GiB RAM) - {}",
+        report.machine.cpu,
+        report.machine.logical_cpus,
+        report.machine.memory_gib,
+        report.machine.os
+    );
+    let _ = writeln!(
+        md,
+        "- **Build:** {} ({}, commit `{}`, DuckDB {}, load 1m `{}`)",
+        report.machine.build_profile,
+        report.machine.rustc,
+        report.machine.commit,
+        report.machine.duckdb,
+        report.machine.load_average
+    );
+    let _ = writeln!(md, "- **Repeats:** {}\n", report.repeats);
+
+    let _ = writeln!(md, "## Shapes\n");
+    let _ = writeln!(
+        md,
+        "| Shape | Rows | Cols | Scans | DuckDB floor (ms) | Total open (ms) | Ratio | Ingest/mat (ms) | FineType (ms) | Profile (ms) | Compose (ms) |"
+    );
+    let _ = writeln!(
+        md,
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
+    for m in &report.shapes {
+        let scans = m
+            .scans
+            .map_or_else(|| "?".to_string(), |s| format!("{s}/{}", m.scan_bound));
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            m.shape.name,
+            m.shape.rows,
+            m.columns,
+            scans,
+            fmt_ms(m.duckdb_floor_ms),
+            fmt_ms(m.total_open_ms),
+            fmt_ratio(m.overhead_ratio),
+            fmt_ms(m.ingest_or_materialise_ms),
+            fmt_ms(m.finetype_classify_ms),
+            fmt_ms(m.column_profile_ms),
+            fmt_ms(m.first_compose_ms)
+        );
+    }
+
+    if !report.datasets.is_empty() {
+        let _ = writeln!(md, "\n## Datasets\n");
+        let _ = writeln!(
+            md,
+            "| Dataset | Format | Rows | Cols | Scans | DuckDB floor (ms) | Total open (ms) | Ratio | Ingest/mat (ms) | FineType (ms) | Profile (ms) | Compose (ms) |"
+        );
+        let _ = writeln!(
+            md,
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        );
+        for d in &report.datasets {
+            let scans = d
+                .scans
+                .map_or_else(|| "?".to_string(), |s| format!("{s}/{}", d.scan_bound));
+            let _ = writeln!(
+                md,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                d.name,
+                d.format,
+                d.rows,
+                d.columns,
+                scans,
+                fmt_ms(d.duckdb_floor_ms),
+                fmt_ms(d.total_open_ms),
+                fmt_ratio(d.overhead_ratio),
+                fmt_ms(d.ingest_or_materialise_ms),
+                fmt_ms(d.finetype_classify_ms),
+                fmt_ms(d.column_profile_ms),
+                fmt_ms(d.first_compose_ms)
+            );
+        }
+    }
+
+    if !report.heavy_1gib.is_empty() {
+        let _ = writeln!(md, "\n## Heavy 1 GiB Comparison (512 MiB Spill Limit)\n");
+        let _ = writeln!(
+            md,
+            "| Format | Bytes | Read-in-place open (ms) | Read-in-place first brush (ms) | Materialised open (ms) | Materialised first brush (ms) | Spill files written | Faster mode |"
+        );
+        let _ = writeln!(md, "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |");
+        for h in &report.heavy_1gib {
+            let _ = writeln!(
+                md,
+                "| {} | {} | {:.1} | {:.1} | {:.1} | {:.1} | {} | {} |",
+                h.format,
+                h.bytes,
+                h.read_in_place.open_ms,
+                h.read_in_place.first_brush_ms,
+                h.materialised_spill.open_ms,
+                h.materialised_spill.first_brush_ms,
+                if h.spill_files_written { "yes" } else { "no" },
+                h.faster_mode
+            );
+        }
+    }
+
+    md
 }
 
 /// What the open suite measured and what it did not, carried in the record so
@@ -1172,6 +1361,26 @@ fn open_scan_methodology() -> Vec<String> {
             .to_string(),
         "The page cache is warm after the first sample and is not dropped between them, so \
          these are warm-cache figures."
+            .to_string(),
+        "`duckdb_floor_ms` runs Brightfield's plain profile SQL directly on a raw \
+         `duckdb::Connection` over `read_csv`/`read_parquet` without FineType classification, \
+         view setup inside the clock, or dashboard composition. `overhead_ratio` is \
+         `total_open_ms / duckdb_floor_ms`."
+            .to_string(),
+        "Phase timings split open work into `ingest_or_materialise_ms` (copy duration when \
+         materialised, or view-DDL load otherwise), `finetype_classify_ms` (incremental delta \
+         when a FineType bundle is active, `0.0` otherwise), `column_profile_ms` (plain DuckDB \
+         profile pass), `first_compose_ms` (`LiveDashboard::present`), and `total_open_ms`."
+            .to_string(),
+        "`--dataset <path>` measures caller-supplied local CSV, TSV, or Parquet files through the \
+         same path while recording only the file basename (never an absolute host path)."
+            .to_string(),
+        "`--heavy-1gib` generates deterministic `benchmarks/.data/heavy-1gib.{csv,parquet}` \
+         (CSV >= 1 GiB, matching Parquet > 64 MiB) and compares `read_in_place` (`file:` view) \
+         against `materialised_spill` (`CREATE TABLE` bypassing `MATERIALISE_UNDER_BYTES` with \
+         `SET memory_limit = '512MiB'` matching `MATERIALISE_BUDGET_BYTES` and `SET \
+         temp_directory` pointed at `benchmarks/.data/spill`), timing both whole open and the \
+         first non-vacuous crossfilter brush without altering shipping thresholds."
             .to_string(),
     ]
 }
@@ -3060,6 +3269,33 @@ mod tests {
 
         let named_open = parse(&["--suite", "open-and-profile"]).expect("--suite open-and-profile");
         assert_eq!(named_open.suite, Some(Suite::OpenAndProfile));
+        assert_eq!(named_open.open_scan_repeats(), OPEN_SCAN_REPEATS);
+
+        let open_with_extras = parse(&[
+            "--suite",
+            "open-and-profile",
+            "--quick",
+            "--heavy-1gib",
+            "--dataset",
+            "first.csv",
+            "--dataset",
+            "second.parquet",
+        ])
+        .expect("open-and-profile with --dataset and --heavy-1gib");
+        assert_eq!(open_with_extras.suite, Some(Suite::OpenAndProfile));
+        assert_eq!(
+            open_with_extras.open_scan_repeats(),
+            open_scan::QUICK_REPEATS
+        );
+        assert!(open_with_extras.heavy_1gib);
+        assert_eq!(
+            open_with_extras.datasets,
+            vec![PathBuf::from("first.csv"), PathBuf::from("second.parquet")]
+        );
+
+        // `--dataset` and `--heavy-1gib` fail loudly when routed to an unrelated suite.
+        assert!(parse(&["--suite", "scale-10m", "--heavy-1gib"]).is_err());
+        assert!(parse(&["--dataset", "orphan.csv"]).is_err());
 
         assert!(parse(&["--suite", "nonexistent"]).is_err());
     }
