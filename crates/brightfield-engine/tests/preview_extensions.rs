@@ -184,7 +184,13 @@ fn run_isolated(
     prepare(host_home.as_deref(), dir.path());
 
     let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            test_name,
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD_ENV, dir.path())
         .env("HOME", dir.path())
         .output()
@@ -224,6 +230,7 @@ fn ensure_installed_in_child(ext: &str, install_sql: &str) {
 }
 
 #[test]
+#[ignore = "needs the network: installs fts from DuckDB core repository"]
 fn pre_lock_core_extension_fts_loads_and_runs_post_lock_model() {
     run_isolated(
         "pre_lock_core_extension_fts_loads_and_runs_post_lock_model",
@@ -315,6 +322,7 @@ fn pre_lock_core_extension_fts_loads_and_runs_post_lock_model() {
 }
 
 #[test]
+#[ignore = "needs the network: installs webbed from DuckDB community repository"]
 fn pre_lock_community_extension_webbed_loads_and_preserves_post_lock_isolation() {
     run_isolated(
         "pre_lock_community_extension_webbed_loads_and_preserves_post_lock_isolation",
@@ -427,6 +435,7 @@ fn pre_lock_community_extension_webbed_loads_and_preserves_post_lock_isolation()
 }
 
 #[test]
+#[ignore = "needs the network: installs textplot from Query.Farm repository"]
 fn pre_lock_query_farm_extension_loads_and_preserves_post_lock_isolation() {
     run_isolated(
         "pre_lock_query_farm_extension_loads_and_preserves_post_lock_isolation",
@@ -516,13 +525,8 @@ fn pre_lock_query_farm_extension_loads_and_preserves_post_lock_isolation() {
 fn unvetted_extensions_are_refused_never_missing() {
     run_isolated(
         "unvetted_extensions_are_refused_never_missing",
-        |host_home, child_home| {
-            if let Some(h) = host_home {
-                let _ = copy_cached_extension(h, child_home, "webbed", false);
-            }
-        },
+        |_, _| {},
         |home| {
-            ensure_installed_in_child("webbed", "INSTALL webbed FROM community;");
             // Drop an unsigned rogue file with no .info file (DuckDB reports
             // installed = true, install_mode = 'UNKNOWN', installed_from = '').
             let (version, platform) = duckdb_version_and_platform();
@@ -537,12 +541,10 @@ fn unvetted_extensions_are_refused_never_missing() {
             let csv = write_sample_csv(home);
             let stop = PreviewStop::default();
             let bounds = PreviewBounds::new(&stop);
-            // VettedPolicy intentionally omits `webbed` and `anofox_forecast`.
             let vetted = VettedPolicy::default();
 
             for name in [
                 "anofox_forecast",
-                "webbed",
                 "rogue_local",
                 "/tmp/evil.duckdb_extension",
                 "fts; DROP TABLE input",
@@ -569,6 +571,45 @@ fn unvetted_extensions_are_refused_never_missing() {
                     "expected ExtensionRefused for {name:?}, got {err:?}"
                 );
             }
+        },
+    );
+}
+
+#[test]
+#[ignore = "needs the network: installs webbed from DuckDB community repository to verify locally installed unvetted community refusal"]
+fn installed_unvetted_community_extension_is_refused_never_missing() {
+    run_isolated(
+        "installed_unvetted_community_extension_is_refused_never_missing",
+        |host_home, child_home| {
+            copy_if_cached(host_home, child_home, "webbed", false);
+        },
+        |home| {
+            ensure_installed_in_child("webbed", "INSTALL webbed FROM community;");
+            let csv = write_sample_csv(home);
+            let stop = PreviewStop::default();
+            let bounds = PreviewBounds::new(&stop);
+            // VettedPolicy intentionally omits `webbed` even though DuckDB
+            // reports it installed locally from `community`.
+            let vetted = VettedPolicy::default();
+            let requests = [req("webbed")];
+            let err = preview_first_page_stoppable(
+                &csv,
+                FileReader::Csv,
+                "input",
+                &[],
+                10,
+                bounds,
+                PreviewExtensions {
+                    requests: &requests,
+                    vetted: &vetted,
+                    mode: Extensions::Installable,
+                },
+            )
+            .expect_err("locally installed unvetted community extension must be refused");
+            assert!(
+                matches!(err, PreviewRefusal::ExtensionRefused(_)),
+                "expected ExtensionRefused for locally installed unvetted webbed, got {err:?}"
+            );
         },
     );
 }
@@ -738,6 +779,7 @@ fn query_farm_missing_or_tampered_repo_returns_extensions_missing_and_pin_mismat
 }
 
 #[test]
+#[ignore = "needs the network: installs webbed from DuckDB community repository"]
 fn pin_mismatch_on_community_extension_refuses_naming_arc_upgrade() {
     run_isolated(
         "pin_mismatch_on_community_extension_refuses_naming_arc_upgrade",
@@ -866,11 +908,8 @@ fn built_in_mode_refuses_non_built_in_and_loads_built_in_without_file_pin() {
 fn warm_preview_tracks_loaded_extensions_and_checks_subsets() {
     run_isolated(
         "warm_preview_tracks_loaded_extensions_and_checks_subsets",
-        |host_home, child_home| {
-            copy_if_cached(host_home, child_home, "fts", false);
-        },
+        |_, _| {},
         |home| {
-            ensure_installed_in_child("fts", "INSTALL fts FROM core;");
             let csv = write_sample_csv(home);
             let stop = PreviewStop::default();
             let vetted = standard_vetted();
@@ -885,7 +924,57 @@ fn warm_preview_tracks_loaded_extensions_and_checks_subsets() {
             .expect("plain warm open");
             assert!(plain.loaded_extensions().is_empty());
             assert!(plain.has_extensions(&[]));
-            assert!(!plain.has_extensions(&[req("fts")]));
+            assert!(!plain.has_extensions(&[req("parquet")]));
+
+            let requests = [req("parquet")];
+            let mut warm = WarmPreview::open_stoppable(
+                &csv,
+                FileReader::Csv,
+                "input",
+                &[],
+                PREVIEW_FILE_LIMIT_BYTES,
+                &stop,
+                PreviewExtensions {
+                    requests: &requests,
+                    vetted: &vetted,
+                    mode: Extensions::Installable,
+                },
+            )
+            .expect("warm open with statically linked parquet");
+            assert_eq!(
+                warm.loaded_extensions(),
+                &BTreeSet::from(["parquet".to_string()])
+            );
+            assert!(warm.has_extensions(&[]));
+            assert!(warm.has_extensions(&[req("parquet")]));
+            assert!(warm.has_extensions(&[req("PARQUET")]));
+            assert!(!warm.has_extensions(&[req("parquet"), req("fts")]));
+
+            let op = PreviewOp::Model(
+                "LOAD parquet;\nCREATE TABLE words AS SELECT word FROM input ORDER BY id;"
+                    .to_string(),
+            );
+            let page = warm
+                .read("words", Some("input"), &op, 10, &stop)
+                .expect("warm read runs post-lock model with preloaded extension");
+            assert_eq!(strings(&page.batches, "word"), ["running", "jumped"]);
+        },
+    );
+}
+
+#[test]
+#[ignore = "needs the network: installs fts from DuckDB core repository"]
+fn warm_preview_loads_external_core_extension_pre_lock() {
+    run_isolated(
+        "warm_preview_loads_external_core_extension_pre_lock",
+        |host_home, child_home| {
+            copy_if_cached(host_home, child_home, "fts", false);
+        },
+        |home| {
+            ensure_installed_in_child("fts", "INSTALL fts FROM core;");
+            let csv = write_sample_csv(home);
+            let stop = PreviewStop::default();
+            let vetted = standard_vetted();
 
             let requests = [req("fts")];
             let mut warm = WarmPreview::open_stoppable(
@@ -906,9 +995,7 @@ fn warm_preview_tracks_loaded_extensions_and_checks_subsets() {
                 warm.loaded_extensions(),
                 &BTreeSet::from(["fts".to_string()])
             );
-            assert!(warm.has_extensions(&[]));
             assert!(warm.has_extensions(&[req("fts")]));
-            assert!(warm.has_extensions(&[req("FTS")]));
             assert!(!warm.has_extensions(&[req("fts"), req("webbed")]));
 
             let op = PreviewOp::Model(

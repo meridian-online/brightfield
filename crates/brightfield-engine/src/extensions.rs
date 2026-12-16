@@ -132,11 +132,7 @@ impl ExtensionStatement {
     /// file, address, or an extension outside [`BUILT_IN`].
     #[must_use]
     pub fn names_a_built_in(&self) -> bool {
-        let is_path = self.target.contains(['.', '/', '\\']);
-        !is_path
-            && BUILT_IN
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(&self.target))
+        is_built_in(&self.target)
     }
 
     /// Whether a session with [`Extensions::BuiltIn`] skips this statement

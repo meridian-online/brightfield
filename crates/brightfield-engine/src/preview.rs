@@ -988,7 +988,7 @@ fn read_extension_repositories(
             }
             // A corrupt or unreadable repository JSON file fails closed as an
             // empty repository list so `query_farm` reports ExtensionsMissing
-            // and the shell bridge can heal it via `arc extensions ensure`.
+            // rather than trusting unverified repository metadata.
             Ok(Vec::new())
         }
     }
@@ -1146,6 +1146,42 @@ fn verify_extension_pin(name: &str, path: &Path, expected_pin: &str) -> Result<(
     Ok(())
 }
 
+fn classify_extension_name(
+    raw_name: &str,
+    vetted: &VettedPolicy,
+    catalog: &[CatalogExtension],
+) -> Result<(String, ClassifiedSource), PreviewRefusal> {
+    let lower = raw_name.to_ascii_lowercase();
+    if !is_plain_extension_name(&lower) {
+        return Err(PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension '{raw_name}' is not a plain extension name and is not on the vetted list."
+        )));
+    }
+    let source = if let Some((_, src)) = vetted
+        .entries
+        .iter()
+        .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&lower))
+    {
+        match src {
+            VettedSource::Community => ClassifiedSource::Community,
+            VettedSource::QueryFarm => ClassifiedSource::QueryFarm,
+        }
+    } else if STATIC_CORE_EXTENSIONS.contains(&lower.as_str())
+        || find_catalog_extension(catalog, &lower).is_some_and(|ext| {
+            ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED")
+                || !ext.installed
+                || ext.installed_from.eq_ignore_ascii_case("core")
+        })
+    {
+        ClassifiedSource::Core
+    } else {
+        return Err(PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension '{raw_name}' is not a DuckDB core extension and is not on the vetted list."
+        )));
+    };
+    Ok((lower, source))
+}
+
 /// Classify, verify, and load every extension requested in `extensions` on
 /// `conn` before any data file is read and before configuration is locked.
 fn load_preview_extensions(
@@ -1201,37 +1237,7 @@ fn load_preview_extensions(
     let mut classified: Vec<(String, ClassifiedSource, Option<&str>)> =
         Vec::with_capacity(extensions.requests.len());
     for req in extensions.requests {
-        let lower = req.name.to_ascii_lowercase();
-        if !is_plain_extension_name(&lower) {
-            return Err(PreviewRefusal::ExtensionRefused(format!(
-                "DuckDB extension '{}' is not a plain extension name and is not on the vetted list.",
-                req.name
-            )));
-        }
-        let source = if let Some((_, src)) = extensions
-            .vetted
-            .entries
-            .iter()
-            .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&lower))
-        {
-            match src {
-                VettedSource::Community => ClassifiedSource::Community,
-                VettedSource::QueryFarm => ClassifiedSource::QueryFarm,
-            }
-        } else if STATIC_CORE_EXTENSIONS.contains(&lower.as_str())
-            || find_catalog_extension(&catalog, &lower).is_some_and(|ext| {
-                ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED")
-                    || !ext.installed
-                    || ext.installed_from.eq_ignore_ascii_case("core")
-            })
-        {
-            ClassifiedSource::Core
-        } else {
-            return Err(PreviewRefusal::ExtensionRefused(format!(
-                "DuckDB extension '{}' is not a DuckDB core extension and is not on the vetted list.",
-                req.name
-            )));
-        };
+        let (lower, source) = classify_extension_name(&req.name, extensions.vetted, &catalog)?;
         classified.push((lower, source, req.pin_sha256.as_deref()));
     }
 
@@ -2917,5 +2923,75 @@ mod tests {
         assert_eq!(action, "replace");
         assert_eq!(qty_type, "BIGINT");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifier_refuses_locally_installed_unvetted_community_and_unknown_extensions() {
+        let vetted = VettedPolicy {
+            entries: vec![
+                ("webbed".to_string(), VettedSource::Community),
+                ("textplot".to_string(), VettedSource::QueryFarm),
+            ],
+            ..VettedPolicy::default()
+        };
+        let catalog = vec![
+            CatalogExtension {
+                name: "fts".to_string(),
+                aliases: vec![],
+                installed: false,
+                install_mode: "NOT_INSTALLED".to_string(),
+                installed_from: String::new(),
+                install_path: None,
+            },
+            CatalogExtension {
+                name: "sqlite_scanner".to_string(),
+                aliases: vec!["sqlite".to_string()],
+                installed: true,
+                install_mode: "REPOSITORY".to_string(),
+                installed_from: "core".to_string(),
+                install_path: Some(PathBuf::from("/tmp/sqlite_scanner.duckdb_extension")),
+            },
+            CatalogExtension {
+                name: "anofox_forecast".to_string(),
+                aliases: vec![],
+                installed: true,
+                install_mode: "REPOSITORY".to_string(),
+                installed_from: "community".to_string(),
+                install_path: Some(PathBuf::from("/tmp/anofox_forecast.duckdb_extension")),
+            },
+            CatalogExtension {
+                name: "rogue_local".to_string(),
+                aliases: vec![],
+                installed: true,
+                install_mode: "UNKNOWN".to_string(),
+                installed_from: String::new(),
+                install_path: Some(PathBuf::from("/tmp/rogue_local.duckdb_extension")),
+            },
+        ];
+
+        assert_eq!(
+            classify_extension_name("fts", &vetted, &catalog),
+            Ok(("fts".to_string(), ClassifiedSource::Core))
+        );
+        assert_eq!(
+            classify_extension_name("sqlite", &vetted, &catalog),
+            Ok(("sqlite".to_string(), ClassifiedSource::Core))
+        );
+        assert_eq!(
+            classify_extension_name("webbed", &vetted, &catalog),
+            Ok(("webbed".to_string(), ClassifiedSource::Community))
+        );
+        assert_eq!(
+            classify_extension_name("textplot", &vetted, &catalog),
+            Ok(("textplot".to_string(), ClassifiedSource::QueryFarm))
+        );
+        assert!(matches!(
+            classify_extension_name("anofox_forecast", &vetted, &catalog),
+            Err(PreviewRefusal::ExtensionRefused(_))
+        ));
+        assert!(matches!(
+            classify_extension_name("rogue_local", &vetted, &catalog),
+            Err(PreviewRefusal::ExtensionRefused(_))
+        ));
     }
 }

@@ -2936,7 +2936,7 @@ impl GridPreview {
             brightfield_engine::PreviewRefusal::ExtensionRefused(msg) => EmptyState::new(
                 ICON_DATA,
                 "This step cannot be previewed",
-                format!("{msg}. {way_on}"),
+                format!("{}. {way_on}", msg.trim_end_matches('.')),
             ),
         }
     }

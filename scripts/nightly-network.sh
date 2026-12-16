@@ -31,6 +31,16 @@
 #         read-only. Engine red and shell red together points at the host or
 #         the data; shell red alone points at the start.
 #
+#   crates/brightfield-engine/tests/preview_extensions.rs
+#     pre_lock_core_extension_fts_loads_and_runs_post_lock_model
+#     pre_lock_community_extension_webbed_loads_and_preserves_post_lock_isolation
+#     pre_lock_query_farm_extension_loads_and_preserves_post_lock_isolation
+#     installed_unvetted_community_extension_is_refused_never_missing
+#     pin_mismatch_on_community_extension_refuses_naming_arc_upgrade
+#     warm_preview_loads_external_core_extension_pre_lock
+#       - pre-lock DuckDB extension loading over real core, community, and
+#         Query.Farm extensions installed into a fresh HOME.
+#
 # PINNED (inputs fixed by this repo, run in alarm mode whatever the tests
 # above did, so a network failure never hides them):
 #
@@ -116,6 +126,7 @@ case "$mode" in
     targets=(
       "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
+      "engine_preview_extensions|-p brightfield-engine --test preview_extensions||6"
     )
     ;;
   drift)
