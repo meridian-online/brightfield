@@ -457,7 +457,7 @@ fn row_ui(
                     .color(secondary),
                 );
             }
-            for cand in candidates.into_iter().take(8) {
+            for cand in candidates {
                 let picked = row
                     .picked
                     .as_ref()
