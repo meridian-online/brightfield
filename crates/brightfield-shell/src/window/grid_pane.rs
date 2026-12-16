@@ -779,34 +779,29 @@ pub(super) fn draw_unheld_pane(
             .layout(egui::Layout::top_down(egui::Align::Center)),
     );
     let icon = brightfield_workbench::subject::Icon("table");
+    let empty =
+        brightfield_workbench::subject::EmptyState::new(icon, says.headline(label), says.body());
     let empty = match says {
         UnheldGrid::NoRows
         | UnheldGrid::NotRun
         | UnheldGrid::Untrusted
         | UnheldGrid::BeyondEdition
         | UnheldGrid::NewerBrightfield
-        | UnheldGrid::Unread(_) => brightfield_workbench::subject::EmptyState::new(
-            icon,
-            unheld_grid_headline(label),
-            says.body(),
+        | UnheldGrid::Running
+        | UnheldGrid::Unread(_) => empty,
+        // The preview waits for the analyst's Run, which the pane offers: the window's own run
+        // of the folder as it stands, asking for the missing secrets first.
+        UnheldGrid::NeedsSecrets => empty.with_next(
+            brightfield_workbench::subject::Affordance::open("Run", RUN_IN_FULL_ACTION),
         ),
-        UnheldGrid::Running => brightfield_workbench::subject::EmptyState::new(
-            icon,
-            crate::node_preview::running_preview(label),
-            says.body(),
-        ),
-        UnheldGrid::Failed(_) => brightfield_workbench::subject::EmptyState::new(
-            icon,
-            unheld_grid_headline(label),
-            says.body(),
-        )
-        // An `Open` action, which draws no keystroke beside its label: *Run in
-        // full* is the window's own run of the folder as it stands, which no
-        // key is bound to. It is answered here and never sent on.
-        .with_next(brightfield_workbench::subject::Affordance::open(
-            crate::node_preview::RUN_IN_FULL,
-            RUN_IN_FULL_ACTION,
-        )),
+        UnheldGrid::Failed(_) => empty
+            // An `Open` action, which draws no keystroke beside its label: *Run in
+            // full* is the window's own run of the folder as it stands, which no
+            // key is bound to. It is answered here and never sent on.
+            .with_next(brightfield_workbench::subject::Affordance::open(
+                crate::node_preview::RUN_IN_FULL,
+                RUN_IN_FULL_ACTION,
+            )),
     };
     let drawn = chrome::empty_state(&mut inside, &empty, mode);
     let asked = matches!(
@@ -839,6 +834,8 @@ pub(super) enum UnheldGrid {
     Running,
     /// A preview could not show the node, for this reason; a full run can.
     Failed(String),
+    /// A step the node stands on reads a secret, so no preview runs it; Run does.
+    NeedsSecrets,
     /// The node is a table of a Protocol Brightfield did not make, and no run
     /// of that Protocol has made it.
     NotRun,
@@ -875,6 +872,23 @@ pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This Brightfield does not know an op
      Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
 
 impl UnheldGrid {
+    /// The pane's headline over the node labelled `label`: what the Columns
+    /// tab says too, since it has no columns to list while the grid has no
+    /// rows.
+    pub(super) fn headline(&self, label: &str) -> String {
+        match self {
+            Self::Running => crate::node_preview::running_preview(label),
+            Self::NeedsSecrets => crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string(),
+            Self::NoRows
+            | Self::NotRun
+            | Self::Untrusted
+            | Self::BeyondEdition
+            | Self::NewerBrightfield
+            | Self::Failed(_)
+            | Self::Unread(_) => unheld_grid_headline(label),
+        }
+    }
+
     /// The sentence under the pane's headline.
     pub(super) fn body(&self) -> &str {
         match self {
@@ -887,6 +901,7 @@ impl UnheldGrid {
                  preview. Its rows show here when the run lands."
             }
             Self::Failed(why) => why,
+            Self::NeedsSecrets => crate::secret_check::NEEDS_SECRETS_PREVIEW_BODY,
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,
@@ -1534,6 +1549,20 @@ impl MeridianApp {
                 [String::new(), String::new()]
             }
         };
+        let declared = crate::generated::declared_extensions_for_chain(
+            &generated.load_extensions,
+            &generated.steps,
+            &chain,
+        );
+        let root_reader = brightfield_engine::FileReader::for_path(&generated.data);
+        let extensions = crate::extensions_ensure::collect_preview_extensions(
+            declared,
+            &chain,
+            None,
+            root_reader,
+            &generated.extension_pins,
+        );
+        let extension_config = self.preview_extension_config(Some(&generated.extension_pins));
         Some(crate::data_grid::PreviewRequest {
             step: step.name.clone(),
             data: generated.data.clone(),
@@ -1544,6 +1573,10 @@ impl MeridianApp {
             recorded: !model.is_typed(&step.name),
             run_key: self.run_binding.map(str::to_owned),
             shown: self.charts.doc.column_facts().shown().clone(),
+            extensions,
+            protocol_dir: Some(generated.dir.clone()),
+            runner: self.runner.clone(),
+            extension_config,
         })
     }
 }

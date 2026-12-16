@@ -630,6 +630,14 @@ impl MeridianApp {
             shown: self.charts.doc.column_facts().shown().clone(),
             casts: moved.casts.clone(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: self.preview_extension_config(
+                self.protocol
+                    .doc
+                    .model
+                    .generated()
+                    .map(|g| &g.extension_pins),
+            ),
         })
     }
 
@@ -652,6 +660,9 @@ impl MeridianApp {
             chain: (label.to_string(), Vec::new()),
             data: file.to_path_buf(),
             files: vec![stamp],
+            extensions: Vec::new(),
+            protocol_trusted: self.restricted.is_none() && self.held_untrusted().is_none(),
+            edition: crate::edition::current(),
         }
     }
 

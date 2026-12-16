@@ -849,6 +849,11 @@ pub fn run_loads(p: &OwnProtocol, runner: &Runner) -> Result<(), String> {
 ///
 /// What `arc` printed, when the run did not succeed.
 pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
+    // A preview never runs a step that reads a secret: the analyst's Run does, asking for any it
+    // is missing first.
+    if crate::secret_check::preview_needs_secrets(runner, dir) {
+        return Err(crate::secret_check::NEEDS_SECRETS_PREVIEW.to_string());
+    }
     let _writing = protocol_database_lock(dir);
     let finished: Finished = Run::begin(runner, dir, || {}).wait();
     // Brightfield ran it to make the tables it previews, so it is marked as a preview: the door
@@ -1644,9 +1649,10 @@ pub struct Reopened {
 }
 
 /// Run the preview an open of the Protocol in `dir` makes ([`run_preview`]), carrying on past a
-/// step file in the Protocol's folder that the system refused to read: the file is answered, and
-/// the open goes on over the tables the last run made, so a file whose permissions were changed
-/// does not keep the explorer out of the whole Protocol.
+/// step file in the Protocol's folder that the system refused to read, and past a step that reads
+/// a secret: the file is answered, and the open goes on over the tables the last run made, so a
+/// file whose permissions were changed, or a secret that Run asks for, does not keep the explorer
+/// out of the whole Protocol (`an_own_files_protocol_reading_a_secret_still_reopens`).
 ///
 /// # Errors
 ///
@@ -1654,6 +1660,10 @@ pub struct Reopened {
 pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBuf>, String> {
     match run_preview(dir, runner) {
         Ok(()) => Ok(None),
+        // A step that reads a secret waits for the analyst's Run; the open goes on over the
+        // tables the last run made, as it does past a refused step file
+        // (`an_own_files_protocol_reading_a_secret_still_reopens`).
+        Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }

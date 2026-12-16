@@ -233,8 +233,9 @@ pub(super) struct FeedInputs<'a> {
     pub(super) typed: Option<&'a str>,
     /// The unrun step the grid previews, and what its profile is read from.
     pub(super) preview: Option<(&'a str, Option<&'a (ProfileKey, TypedSource)>)>,
-    /// Whether the canvas holds a node whose rows the window does not hold.
-    pub(super) unheld: bool,
+    /// What the canvas's pane says, headline and sentence, while it holds a
+    /// node whose rows the window does not hold: the tab says the same.
+    pub(super) unheld: Option<(String, &'a str)>,
     /// The profiles of the table the window holds.
     pub(super) held: &'a Arc<[ColumnProfile]>,
     /// Whether the rail is open on its Columns tab this frame. A hidden tab
@@ -418,7 +419,10 @@ impl MeridianApp {
             };
             return (table, feed);
         }
-        if inputs.unheld || inputs.held.is_empty() {
+        if let Some((headline, body)) = &inputs.unheld {
+            return (ExplorerTable::Nothing, ExplorerFeed::empty(headline, *body));
+        }
+        if inputs.held.is_empty() {
             return (
                 ExplorerTable::Nothing,
                 ExplorerFeed::empty(NO_TABLE_TITLE, NO_TABLE_BODY),

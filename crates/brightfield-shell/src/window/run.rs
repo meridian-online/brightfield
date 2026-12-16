@@ -11,8 +11,8 @@ use crate::panel_tiles::PanelTiles;
 
 use super::model_pane::ModelDoc;
 use super::{
-    asset_gate, display_name, preview_run, Ask, MeridianApp, PendingLanding, RESTRICTED_BANNER,
-    RUN_IN_FULL_REFUSED,
+    asset_gate, display_name, preview_run, secret_gate, Ask, MeridianApp, PendingLanding,
+    RESTRICTED_BANNER, RUN_IN_FULL_REFUSED,
 };
 
 /// A run of a Protocol, started from this window and not yet finished.
@@ -290,6 +290,7 @@ impl MeridianApp {
         dir: PathBuf,
         protocol: String,
         kind: asset_gate::RunKind,
+        once: secret_gate::OnceSecrets,
     ) {
         let Some(runner) = self.runner.as_ref() else {
             return;
@@ -298,7 +299,7 @@ impl MeridianApp {
         // log or tile reload state, skipping Keychain when no bindings exist. Fail closed if
         // resolving bound secrets errors so the previous log survives, `last_run` reports a
         // failed attempt, and the run does not start without bound credentials.
-        let bound_secrets = if self.credentials_load_error.is_none()
+        let mut bound_secrets = if self.credentials_load_error.is_none()
             && self.credentials_vault.bindings_for_protocol(&dir).is_some()
         {
             match arc::spec::Manifest::load(&dir).map_err(|e| e.to_string()) {
@@ -327,6 +328,12 @@ impl MeridianApp {
         } else {
             std::collections::BTreeMap::new()
         };
+        // Values the Secrets for this run sheet was given for this run only fill what no binding
+        // does; the run's stdin carries them and `Run::begin_with_secrets` wipes them once written.
+        for (env_var, value) in &once {
+            bound_secrets.insert(env_var.clone(), value.as_str().to_string());
+        }
+        drop(once);
         // A run held for its packs may start after the window moved to another document, whose
         // log and reload it leaves alone
         // (`a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone`);
@@ -576,11 +583,12 @@ impl MeridianApp {
     ///
     /// `false` while a run of some other Protocol is outstanding: that run is
     /// not this document's, and the control over this document can be taken.
-    /// A run held while its downloaded packs are checked or downloaded is under
-    /// way; one waiting on the Download confirmation sheet's answer is not.
+    /// A run held while its downloaded packs are checked or downloaded, or while
+    /// its secrets are checked, is under way; one waiting on the Download
+    /// confirmation sheet's or Secrets for this run's answer is not.
     #[must_use]
     pub fn run_in_progress(&self) -> bool {
-        self.running_here().is_some() || self.asset_run_here()
+        self.running_here().is_some() || self.asset_run_here() || self.secret_run_here()
     }
 
     /// The run under way for the document this window holds now, if one is.
@@ -595,7 +603,9 @@ impl MeridianApp {
     /// would write the database the first is writing. A run held while its
     /// packs are checked or downloaded counts, so a preview waits for it too.
     pub(super) fn runs_folder(&self, dir: &std::path::Path) -> bool {
-        self.running.iter().any(|pending| pending.run.dir() == dir) || self.asset_runs_folder(dir)
+        self.running.iter().any(|pending| pending.run.dir() == dir)
+            || self.asset_runs_folder(dir)
+            || self.secret_runs_folder(dir)
     }
 
     /// Whether any run this window started has yet to land, whichever
@@ -603,10 +613,10 @@ impl MeridianApp {
     /// document open now; this one stays `true` after the reader opens
     /// something else, until the private `poll_run` has taken the runs that
     /// finished (`coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run`).
-    /// A run held while its packs are checked or downloaded counts.
+    /// A run held while its packs are checked or downloaded, or its secrets checked, counts.
     #[must_use]
     pub fn run_outstanding(&self) -> bool {
-        !self.running.is_empty() || self.asset_run_outstanding()
+        !self.running.is_empty() || self.asset_run_outstanding() || self.secret_work_pending()
     }
 
     /// Whether a close waits: a run this window started has yet to land, or a held run's check

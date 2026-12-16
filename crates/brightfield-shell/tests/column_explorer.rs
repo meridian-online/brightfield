@@ -313,6 +313,71 @@ fn no_table_on_the_canvas_says_so() {
     );
 }
 
+/// **A grid whose preview waits for Run says so in the Columns tab too**: a
+/// node standing on a step that reads a secret is not previewed, and the tab
+/// says what the grid's pane says rather than that no table is on the canvas.
+#[test]
+fn a_preview_held_for_secrets_says_so_in_the_columns_tab() {
+    use brightfield_shell::secret_check::{NEEDS_SECRETS_PREVIEW, NEEDS_SECRETS_PREVIEW_BODY};
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("explorer-secrets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n").unwrap();
+    let manifest = "name: prices\nengine: duckdb\ndb: local.duckdb\nsecrets:\n  api:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_EXPLORER_PREVIEW_TOKEN\nsteps:\n  - name: load\n    sql: models/load.sql\n    depends_on:\n      - './prices.csv'\n    produces:\n      - prices\n  - name: bands\n    sql: models/bands.sql\n    secrets: [api]\n    produces:\n      - price_bands\n";
+    let models = [
+        (
+            "models/load.sql",
+            "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+        ),
+        (
+            "models/bands.sql",
+            "CREATE OR REPLACE TABLE price_bands AS SELECT 'low' AS band, 7001 AS total;\n",
+        ),
+    ];
+    std::fs::write(dir.join("arcform.yaml"), manifest).unwrap();
+    for (rel, text) in models {
+        std::fs::write(dir.join(rel), text).unwrap();
+    }
+    let data = dir.join("prices.csv");
+    let mut boot =
+        brightfield_shell::window::Boot::data_file(&data.to_string_lossy()).expect("it opens");
+    let mut inputs = brightfield_shell::protocol::load_protocol_str(manifest, &models)
+        .unwrap_or_else(|e| panic!("the manifest loads: {e}"));
+    let table = boot.protocol.table.clone().expect("the file holds a table");
+    inputs.hold_table(table);
+    inputs.columns = std::mem::take(&mut boot.protocol.columns);
+    inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
+    inputs.source = boot.protocol.source.take();
+    boot.protocol = inputs;
+    let mut win = scenes::Window::open(boot);
+    scenes::click_grid_under(&mut win, "price_bands");
+    let started = std::time::Instant::now();
+    while !win
+        .drawn
+        .iter()
+        .any(|(_, t)| t.contains(NEEDS_SECRETS_PREVIEW))
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(180),
+            "the pane never said it needs secrets"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.settle();
+    }
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+    assert_eq!(win.app.column_explorer_said(), Some(NEEDS_SECRETS_PREVIEW));
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, t)| t.contains(NEEDS_SECRETS_PREVIEW_BODY)),
+        "the tab gives the pane's reason"
+    );
+    assert!(win.app.column_explorer_drawn().is_none());
+}
+
 /// Open `column`'s card, give it a scale other than its default, and type a
 /// filter that keeps it: everything a change of table must forget.
 fn dirty_the_explorer(win: &mut Window, column: &str) {

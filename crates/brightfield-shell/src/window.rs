@@ -703,6 +703,13 @@ pub struct MeridianApp {
     /// check found them: the canvas banner, drawn while the window holds that folder and no
     /// download for it is under way.
     missing_packs: Option<(PathBuf, Vec<crate::assets::PreflightPack>)>,
+    /// Runs asked for and held back while the secrets their steps read are checked or asked for
+    /// on Secrets for this run: at most one per Protocol folder. Each goes on to
+    /// [`Self::asset_runs`] once its secrets are supplied ([`secret_gate`]).
+    secret_runs: Vec<secret_gate::SecretGatedRun>,
+    /// The open-time check of the secrets the Protocol this window holds needs and that are
+    /// unsupplied: what the canvas banner names beside missing packs ([`secret_gate`]).
+    open_secrets: secret_gate::OpenSecrets,
     /// Heap-allocated Downloaded assets state (list/inspect/action jobs and sheet transfers).
     assets_manager: Option<Box<downloaded_assets_state::AssetsManager>>,
     /// Local credential metadata index and Keychain store (in-memory in headless tests; production
@@ -1706,6 +1713,8 @@ impl MeridianApp {
             asset_runs: Vec::new(),
             asset_check: asset_gate::OpenCheck::default(),
             missing_packs: None,
+            secret_runs: Vec::new(),
+            open_secrets: secret_gate::OpenSecrets::default(),
             assets_manager: None,
             credentials_vault: credentials_state::default_headless_vault(),
             credentials_load_error: None,
@@ -3564,6 +3573,7 @@ mod recents;
 mod ribbon;
 mod run;
 mod save;
+mod secret_gate;
 mod share;
 mod shelf_host;
 mod situation;
