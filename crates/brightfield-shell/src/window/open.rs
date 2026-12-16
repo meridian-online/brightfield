@@ -194,6 +194,13 @@ impl MeridianApp {
         self.opening.as_ref().map(|opening| opening.path.as_str())
     }
 
+    /// Whether an asynchronous open queued at startup is still in flight (`open_queue` non-empty,
+    /// `pending_open` waiting for a frame, or a protocol worker `opening` still running).
+    #[must_use]
+    pub fn has_pending_startup_open(&self) -> bool {
+        !self.open_queue.is_empty() || self.pending_open.is_some() || self.opening.is_some()
+    }
+
     /// Open the data file at `chosen` into the chart document: the file as a
     /// live DuckDB view, the dashboard generated over it, and the Data pane
     /// beside the chart reading the file's own rows back.

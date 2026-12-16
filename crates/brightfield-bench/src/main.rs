@@ -23,6 +23,7 @@
 //! `benchmarks/specs/`, so the committed scenario and the executed scenario
 //! cannot drift apart.
 
+mod cold_launch;
 mod data;
 mod frame_ink;
 mod frames;
@@ -255,8 +256,35 @@ const QUICK_WARMUP_FRAMES: usize = 2;
 /// `--quick` timed frames.
 const QUICK_MEASURED_FRAMES: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suite {
+    Scale10m,
+    OpenAndProfile,
+    ColdLaunch,
+    All,
+}
+
+impl Suite {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "scale-10m" => Ok(Self::Scale10m),
+            "open-and-profile" => Ok(Self::OpenAndProfile),
+            "cold-launch" => Ok(Self::ColdLaunch),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "unknown --suite value: {other} (expected cold-launch, open-and-profile, \
+                 scale-10m, or all)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Args {
+    suite: Option<Suite>,
+    app: Option<PathBuf>,
+    repeats: Option<usize>,
+    quick: bool,
     rows: Vec<u64>,
     iterations: usize,
     warmup_frames: usize,
@@ -285,7 +313,15 @@ struct Args {
 
 impl Args {
     fn parse(root: &Path) -> Result<Self, String> {
+        Self::parse_from(root, std::env::args().skip(1))
+    }
+
+    fn parse_from(root: &Path, it: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args = Self {
+            suite: None,
+            app: None,
+            repeats: None,
+            quick: false,
             rows: vec![10_000, 100_000, 1_000_000, 10_000_000],
             iterations: 20,
             warmup_frames: DEFAULT_WARMUP_FRAMES,
@@ -300,10 +336,23 @@ impl Args {
             open_scan: false,
             open_scan_no_materialise: false,
         };
-        let mut it = std::env::args().skip(1);
+        let mut it = it.into_iter();
         while let Some(a) = it.next() {
             let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
             match a.as_str() {
+                "--suite" => {
+                    args.suite = Some(Suite::parse(&val("--suite")?)?);
+                }
+                "--app" => {
+                    args.app = Some(PathBuf::from(val("--app")?));
+                }
+                "--repeats" => {
+                    args.repeats = Some(
+                        val("--repeats")?
+                            .parse()
+                            .map_err(|e| format!("--repeats: {e}"))?,
+                    );
+                }
                 "--rows" => {
                     args.rows = val("--rows")?
                         .split(',')
@@ -339,6 +388,7 @@ impl Args {
                 "--skip-frames" => args.skip_frames = true,
                 "--skip-corpus" => args.skip_corpus = true,
                 "--quick" => {
+                    args.quick = true;
                     args.rows = vec![10_000, 100_000];
                     args.iterations = 5;
                     args.measured_frames = QUICK_MEASURED_FRAMES;
@@ -351,9 +401,23 @@ impl Args {
         if args.rows.is_empty() || args.iterations == 0 || args.measured_frames == 0 {
             return Err("rows, iterations and frames must be non-zero".into());
         }
+        if args.repeats == Some(0) {
+            return Err("--repeats must be non-zero".into());
+        }
+        if matches!(args.suite, Some(Suite::ColdLaunch)) && args.app.is_none() {
+            return Err("--suite cold-launch requires --app <path/to/Brightfield.app>".into());
+        }
         validate_iterations(args.iterations)?;
         validate_frame_steps(args.warmup_frames, args.measured_frames)?;
         Ok(args)
+    }
+
+    fn cold_launch_repeats(&self) -> usize {
+        self.repeats.unwrap_or(if self.quick {
+            cold_launch::QUICK_REPEATS
+        } else {
+            cold_launch::DEFAULT_REPEATS
+        })
     }
 }
 
@@ -572,10 +636,10 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             eprintln!(
-                "usage: brightfield-bench [--rows N,N,..] [--iterations N] [--frames N] \
-                 [--warmup-frames N] [--skip-frames] [--skip-corpus] [--quick] \
-                 [--open-scan] \
-                 [--out-dir D] [--data-dir D] [--label NAME] \
+                "usage: brightfield-bench [--suite cold-launch|open-and-profile|scale-10m|all] \
+                 [--app Brightfield.app] [--repeats N] [--rows N,N,..] [--iterations N] \
+                 [--frames N] [--warmup-frames N] [--skip-frames] [--skip-corpus] [--quick] \
+                 [--open-scan] [--out-dir D] [--data-dir D] [--label NAME] \
                  [--crosswalk-parquet FILE]"
             );
             return ExitCode::from(2);
@@ -663,13 +727,67 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
         machine.cpu, machine.os, machine.gpu_adapter
     );
 
-    if args.open_scan {
-        return run_open_scan(&gen_conn, machine, args);
-    }
+    let effective_suite = match args.suite {
+        Some(suite) => suite,
+        None if args.open_scan => Suite::OpenAndProfile,
+        None => Suite::Scale10m,
+    };
 
+    match effective_suite {
+        Suite::OpenAndProfile => run_open_scan(&gen_conn, machine, args),
+        Suite::ColdLaunch => {
+            let app_path = args
+                .app
+                .as_deref()
+                .ok_or("--suite cold-launch requires --app <path/to/Brightfield.app>")?;
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let temp_root = std::env::temp_dir();
+            let (_, paths) = cold_launch::run_with_options(cold_launch::ColdLaunchOptions {
+                app_path,
+                repeats: args.cold_launch_repeats(),
+                out_dir: &args.out_dir,
+                repo_root: root,
+                machine,
+                label: args.label.as_deref(),
+                home_dir: home.as_deref(),
+                temp_root: &temp_root,
+            })?;
+            Ok(paths)
+        }
+        Suite::All => {
+            let mut written = Vec::new();
+            if let Some(app_path) = args.app.as_deref() {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let temp_root = std::env::temp_dir();
+                let (_, paths) = cold_launch::run_with_options(cold_launch::ColdLaunchOptions {
+                    app_path,
+                    repeats: args.cold_launch_repeats(),
+                    out_dir: &args.out_dir,
+                    repo_root: root,
+                    machine: machine.clone(),
+                    label: args.label.as_deref(),
+                    home_dir: home.as_deref(),
+                    temp_root: &temp_root,
+                })?;
+                written.extend(paths);
+            }
+            written.extend(run_open_scan(&gen_conn, machine.clone(), args)?);
+            written.extend(run_scale_10m(root, &gen_conn, machine, args)?);
+            Ok(written)
+        }
+        Suite::Scale10m => run_scale_10m(root, &gen_conn, machine, args),
+    }
+}
+
+fn run_scale_10m(
+    root: &Path,
+    gen_conn: &duckdb::Connection,
+    machine: MachineProfile,
+    args: &Args,
+) -> Result<Vec<PathBuf>, String> {
     let mut scaling = Vec::new();
     for &rows in &args.rows {
-        let dataset = data::ensure_dataset(&gen_conn, &args.data_dir, rows)?;
+        let dataset = data::ensure_dataset(gen_conn, &args.data_dir, rows)?;
         for def in SCENARIOS {
             let drawn_primitives = def.row_level_marks * rows;
             // What a COMPLETE scene would carry. Above it the record has to
@@ -2910,5 +3028,39 @@ mod tests {
             SPEC_DOTS.contains("assembles every"),
             "the dots spec must state the behaviour that ships"
         );
+    }
+
+    #[test]
+    fn suite_cli_routing_parses_cold_launch_and_preserves_legacy_flags() {
+        let root = repo_root();
+        let parse = |items: &[&str]| Args::parse_from(root, items.iter().map(|s| (*s).to_string()));
+
+        // `--suite cold-launch` requires `--app`.
+        assert!(parse(&["--suite", "cold-launch"]).is_err());
+
+        let cold = parse(&["--suite", "cold-launch", "--app", "Brightfield.app"])
+            .expect("cold-launch with --app");
+        assert_eq!(cold.suite, Some(Suite::ColdLaunch));
+        assert_eq!(cold.app, Some(PathBuf::from("Brightfield.app")));
+        assert_eq!(cold.cold_launch_repeats(), cold_launch::DEFAULT_REPEATS);
+
+        let cold_quick = parse(&[
+            "--suite",
+            "cold-launch",
+            "--app",
+            "Brightfield.app",
+            "--quick",
+        ])
+        .expect("cold-launch --quick");
+        assert_eq!(cold_quick.cold_launch_repeats(), cold_launch::QUICK_REPEATS);
+
+        let legacy_open = parse(&["--open-scan"]).expect("legacy --open-scan");
+        assert!(legacy_open.open_scan);
+        assert_eq!(legacy_open.suite, None);
+
+        let named_open = parse(&["--suite", "open-and-profile"]).expect("--suite open-and-profile");
+        assert_eq!(named_open.suite, Some(Suite::OpenAndProfile));
+
+        assert!(parse(&["--suite", "nonexistent"]).is_err());
     }
 }
