@@ -94,6 +94,12 @@ pub struct ProfileKey {
     /// `None` for one that is not there. A file opened in its place, or
     /// rewritten, reads the table again.
     pub files: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
+    /// DuckDB extensions required to preview this chain (with resolved pins).
+    pub extensions: Vec<brightfield_engine::PreviewExtensionRequest>,
+    /// Whether the Protocol is trusted (invalidates cached refusals on trust).
+    pub protocol_trusted: bool,
+    /// Active Brightfield edition.
+    pub edition: crate::edition::Edition,
 }
 
 /// The modified time and length of the file at `path`, or `None` when its
@@ -384,6 +390,7 @@ impl ColumnProfiles {
         steps: Vec<(String, PreviewOp)>,
     ) -> ProfileKey {
         let chain = source.read_over(steps);
+        let extensions = source.extensions_for_chain(&chain.1, &[], None);
         let files = std::iter::once(stamp_of(&source.data))
             .chain(chain.1.iter().filter_map(|(_, op)| op_file_stamp(op)))
             .collect();
@@ -393,6 +400,9 @@ impl ColumnProfiles {
             chain,
             data: source.data.clone(),
             files,
+            extensions,
+            protocol_trusted: source.extensions.protocol_trusted,
+            edition: source.extensions.edition,
         }
     }
 
@@ -582,13 +592,28 @@ impl ColumnProfiles {
         let reader = source.reader;
         let hidden = source.raw_columns();
         let catalogue = self.catalogue.clone();
+        let required_exts = key.extensions.clone();
+        let runner = source.runner.clone();
+        let protocol_dir = source.protocol_dir().map(std::path::Path::to_path_buf);
+        let ext_config = source.extensions.clone();
         let stopped = stop.clone();
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let Some(answer): Option<Answer> = hooks.read_inside_until(
-                || stopped.is_stopped(),
-                || {
+            let ctx = crate::extensions_ensure::EnsureContext {
+                runner: runner.as_ref(),
+                protocol_dir: protocol_dir.as_deref(),
+                protocol_trusted: ext_config.protocol_trusted,
+                edition: ext_config.edition,
+            };
+            let Some(raw) = crate::extensions_ensure::run_inside_gate_with_ensure(
+                &hooks,
+                &ext_config.coordinator,
+                &ctx,
+                &required_exts,
+                &stopped,
+                &mut |_| {},
+                |preview_exts| {
                     brightfield_engine::preview_profile_stoppable(
                         &data,
                         reader,
@@ -596,32 +621,35 @@ impl ColumnProfiles {
                         &chain,
                         &table,
                         brightfield_engine::PreviewBounds::new(&stopped),
-                        brightfield_engine::PreviewExtensions::none(),
+                        preview_exts,
                     )
-                    .map(|(_, columns)| {
-                        let profiles: Vec<ColumnProfile> = columns
-                            .into_iter()
-                            .filter(|column| !hidden.contains(&column.name))
-                            .collect();
-                        let facts: Vec<ColumnFacts> = profiles
-                            .iter()
-                            .map(crate::one_step::facts_of_column)
-                            .collect();
-                        let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
-                        (facts, preview)
-                    })
-                    .map_err(|refusal| Refused {
-                        passing: matches!(
-                            refusal,
-                            brightfield_engine::PreviewRefusal::TookTooLong { .. }
-                                | brightfield_engine::PreviewRefusal::Superseded
-                        ),
-                        sentence: format!("The columns could not be read: {refusal}."),
-                    })
                 },
             ) else {
                 return;
             };
+            let answer: Answer = raw
+                .map(|(_, columns)| {
+                    let profiles: Vec<ColumnProfile> = columns
+                        .into_iter()
+                        .filter(|column| !hidden.contains(&column.name))
+                        .collect();
+                    let facts: Vec<ColumnFacts> = profiles
+                        .iter()
+                        .map(crate::one_step::facts_of_column)
+                        .collect();
+                    let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
+                    (facts, preview)
+                })
+                .map_err(|refusal| Refused {
+                    passing: matches!(
+                        refusal,
+                        brightfield_engine::PreviewRefusal::TookTooLong { .. }
+                            | brightfield_engine::PreviewRefusal::Superseded
+                            | brightfield_engine::PreviewRefusal::ExtensionsMissing(_)
+                            | brightfield_engine::PreviewRefusal::ExtensionRefused(_)
+                    ),
+                    sentence: format!("The columns could not be read: {refusal}."),
+                });
             let _ = tell.send(answer);
             if let Some(ctx) = wake {
                 ctx.request_repaint();
@@ -707,6 +735,9 @@ mod tests {
             chain: (table.to_string(), Vec::new()),
             data: std::path::PathBuf::from("data.csv"),
             files: Vec::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         }
     }
 
@@ -855,6 +886,8 @@ mod tests {
             shown: crate::data_grid::Shown::default(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let stop = PreviewStop::default();
         let bounds = PreviewBounds::new(&stop);
@@ -1057,5 +1090,109 @@ mod tests {
         assert_eq!(replaced_names, ["only_col"]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extension_refusal_is_passing_and_retried_on_fresh_ask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let count_file = dir.path().join("count.txt");
+        let stub_path = dir.path().join("stub-arc");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, sys\n\
+             n = 1\n\
+             if os.path.exists({count:?}):\n\
+             \x20   n = int(open({count:?}).read().strip()) + 1\n\
+             open({count:?}, 'w').write(str(n))\n\
+             msg = f'DuckDB extension fts attempt {{n}} offline.'\n\
+             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':msg}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
+             sys.exit(1)\n",
+            count = count_file.to_string_lossy(),
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let source = TypedSource {
+            data: csv,
+            reader: brightfield_engine::FileReader::Csv,
+            root_table: "items".to_owned(),
+            steps: Vec::new(),
+            order: None,
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: vec!["fts".to_owned()],
+            extensions: crate::extensions_ensure::PreviewExtensionConfig {
+                protocol_trusted: true,
+                edition: crate::edition::Edition::Full,
+                coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+                ..Default::default()
+            },
+        };
+        let hooks = crate::data_grid::PreviewHooks::isolated();
+        let key = ColumnProfiles::key("items", None, &source);
+        let mut profiles = ColumnProfiles::default();
+
+        // First visit: fails and records as passing (not permanently kept).
+        let wait_failed = |profiles: &mut ColumnProfiles| -> String {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match profiles.read(key.clone(), &source, &hooks, true) {
+                    ProfileRead::Failed(sentence) => return sentence,
+                    ProfileRead::Reading => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "profile never settled"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    ProfileRead::Read(_) => panic!("expected refusal"),
+                }
+            }
+        };
+
+        let first = wait_failed(&mut profiles);
+        assert!(first.contains("attempt 1 offline"), "got: {first}");
+        assert_eq!(profiles.started(), 1);
+
+        // Same visit (another frame while viewing the same key) must not retry.
+        assert!(matches!(
+            profiles.read(key.clone(), &source, &hooks, true),
+            ProfileRead::Failed(_)
+        ));
+        assert_eq!(profiles.started(), 1);
+
+        // Leaving and revisiting starts a fresh attempt instead of reusing the
+        // earlier refusal.
+        profiles.stop_the_inspectors();
+        let second = wait_failed(&mut profiles);
+        assert!(second.contains("attempt 2 offline"), "got: {second}");
+        assert_eq!(profiles.started(), 2);
     }
 }

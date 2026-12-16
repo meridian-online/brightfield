@@ -463,6 +463,8 @@ impl OneStepProtocol {
                     dir: self.dir.clone(),
                     root_table: self.name.clone(),
                     steps: Vec::new(),
+                    load_extensions: Vec::new(),
+                    extension_pins: manifest.extensions.clone(),
                 })
                 .steps;
             for step in typed {
@@ -534,6 +536,8 @@ impl OneStepProtocol {
                     dir: self.dir.clone(),
                     root_table: self.name.clone(),
                     steps: Vec::new(),
+                    load_extensions: Vec::new(),
+                    extension_pins: manifest.extensions.clone(),
                 })
                 .steps;
             steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
@@ -606,11 +610,16 @@ impl OneStepProtocol {
         // runs, and no step after it. Asked before the tables are, because a join can be named
         // as one of the folder's tables is, and must not take that table's steps.
         if self.is_join() && crate::own_files::own_protocol_dir(&self.dir).is_some() {
+            let extension_pins = brightfield_protocol::parse_manifest_str(text)
+                .map(|m| m.extensions)
+                .unwrap_or_default();
             return Ok(Some(crate::generated::GeneratedProtocol {
                 data: self.data.clone(),
                 dir: self.dir.clone(),
                 root_table: self.name.clone(),
                 steps: Vec::new(),
+                load_extensions: Vec::new(),
+                extension_pins,
             }));
         }
         if let Some(made_with) = crate::own_files::folder_table_steps(&self.dir, &self.name) {
