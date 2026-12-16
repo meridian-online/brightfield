@@ -919,6 +919,16 @@ pub fn run_with_extension_ensure<T>(
     }
 }
 
+/// Outcome of [`run_inside_gate_with_ensure_flag`].
+pub(crate) enum GatedEnsure<T> {
+    /// DuckDB attempt or refusal settled with an answer.
+    Done(Result<T, PreviewRefusal>),
+    /// Stopped before entering the gate.
+    Stopped,
+    /// Extension install succeeded while detached; post-install DuckDB read skipped.
+    Detached,
+}
+
 /// Like [`run_with_extension_ensure`], running each DuckDB preview attempt
 /// inside `hooks`'s preview gate while releasing the gate during
 /// `arc extensions ensure` so concurrent preview workers deduplicate in
@@ -932,7 +942,7 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
     on_status: &mut dyn FnMut(&str),
     attempt: impl FnMut(PreviewExtensions<'_>) -> Result<T, PreviewRefusal>,
 ) -> Option<Result<T, PreviewRefusal>> {
-    run_inside_gate_with_ensure_flag(
+    match run_inside_gate_with_ensure_flag(
         hooks,
         coordinator,
         ctx,
@@ -942,15 +952,19 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
         None,
         on_status,
         attempt,
-    )
+    ) {
+        GatedEnsure::Done(result) => Some(result),
+        GatedEnsure::Stopped | GatedEnsure::Detached => None,
+    }
 }
 
 /// Like [`run_inside_gate_with_ensure`], setting `ensuring` to `true` while
 /// waiting inside `coordinator.ensure_extensions` so callers such as
 /// `PreviewReads` can detect an in-progress install even before the child emits
 /// its first status line. If `detached` is `true` when `ensure_extensions`
-/// finishes, the post-install DuckDB retry is skipped (`None`) so a background
-/// download does not compete for the preview gate once the user navigated away.
+/// finishes, the post-install DuckDB retry is skipped ([`GatedEnsure::Detached`])
+/// so a background download does not compete for the preview gate once the user
+/// navigated away.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_inside_gate_with_ensure_flag<T>(
     hooks: &crate::data_grid::PreviewHooks,
@@ -962,7 +976,7 @@ pub(crate) fn run_inside_gate_with_ensure_flag<T>(
     detached: Option<&std::sync::atomic::AtomicBool>,
     on_status: &mut dyn FnMut(&str),
     mut attempt: impl FnMut(PreviewExtensions<'_>) -> Result<T, PreviewRefusal>,
-) -> Option<Result<T, PreviewRefusal>> {
+) -> GatedEnsure<T> {
     struct EnsuringGuard<'a>(Option<&'a std::sync::atomic::AtomicBool>);
     impl Drop for EnsuringGuard<'_> {
         fn drop(&mut self) {
@@ -977,11 +991,14 @@ pub(crate) fn run_inside_gate_with_ensure_flag<T>(
         vetted: vetted_policy(),
         mode: preview_mode(ctx.edition),
     };
-    let first = hooks.read_inside_until(|| stop.is_stopped(), || attempt(preview_exts))?;
+    let Some(first) = hooks.read_inside_until(|| stop.is_stopped(), || attempt(preview_exts))
+    else {
+        return GatedEnsure::Stopped;
+    };
     match first {
         Err(PreviewRefusal::ExtensionsMissing(missing)) => {
             if stop.is_stopped() {
-                return Some(Err(PreviewRefusal::Superseded));
+                return GatedEnsure::Done(Err(PreviewRefusal::Superseded));
             }
             if let Some(flag) = ensuring {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -992,20 +1009,23 @@ pub(crate) fn run_inside_gate_with_ensure_flag<T>(
             match ensured {
                 Ok(()) => {
                     if stop.is_stopped() {
-                        return Some(Err(PreviewRefusal::Superseded));
+                        return GatedEnsure::Done(Err(PreviewRefusal::Superseded));
                     }
                     if detached.is_some_and(|d| d.load(std::sync::atomic::Ordering::SeqCst)) {
-                        return None;
+                        return GatedEnsure::Detached;
                     }
-                    hooks.read_inside_until(|| stop.is_stopped(), || attempt(preview_exts))
+                    match hooks.read_inside_until(|| stop.is_stopped(), || attempt(preview_exts)) {
+                        Some(result) => GatedEnsure::Done(result),
+                        None => GatedEnsure::Stopped,
+                    }
                 }
-                Err(EnsureError::Cancelled) => Some(Err(PreviewRefusal::Superseded)),
+                Err(EnsureError::Cancelled) => GatedEnsure::Done(Err(PreviewRefusal::Superseded)),
                 Err(EnsureError::Refused { message, .. }) => {
-                    Some(Err(PreviewRefusal::ExtensionRefused(message)))
+                    GatedEnsure::Done(Err(PreviewRefusal::ExtensionRefused(message)))
                 }
             }
         }
-        other => Some(other),
+        other => GatedEnsure::Done(other),
     }
 }
 
