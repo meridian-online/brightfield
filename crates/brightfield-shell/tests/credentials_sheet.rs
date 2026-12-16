@@ -735,6 +735,7 @@ fn degraded_vault_keeps_load_error_visible_and_refuses_mutations() {
 
     win.app.open_credentials(&win.ctx);
     win.frame();
+    win.frame();
     assert!(
         win.shows("Credentials index could not be loaded")
             && win.shows("corrupt credentials.json at line 1"),
@@ -753,6 +754,7 @@ fn degraded_vault_keeps_load_error_visible_and_refuses_mutations() {
             bind_to: None,
         },
     );
+    win.frame();
     win.frame();
     assert_eq!(
         store.len(),
