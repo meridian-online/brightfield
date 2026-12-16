@@ -182,8 +182,8 @@ pub fn preview_needs_secrets(runner: &Runner, dir: &Path) -> bool {
 
 /// **Whether a sample of a node standing on `needs` would run a step that reads a secret**, read
 /// off the manifest alone: a step the node needs, by its name or a file it writes (every step
-/// when nothing is known of the node), that consumes a declared secret, or a hook or connection,
-/// which every run reads. A sample runs in a fresh copy, so none
+/// when nothing is known of the node), that consumes a declared secret, or a hook, connection or
+/// notification, which every run reads. A sample runs in a fresh copy, so none
 /// of its steps is skipped as fresh.
 #[must_use]
 pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -> bool {
@@ -204,10 +204,10 @@ pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -
         .flat_map(|s| &s.consumers)
         .any(|consumer| match consumer.kind.as_str() {
             "step" | "operator" => needed.contains(consumer.step_name.as_str()),
-            // A top-level secret no step or hook names is read by no run, and the optional
-            // `notify` webhook is left unsent when nothing supplies it
-            // (`sample_needs_secrets_skips_unread_service_secrets_and_notify`).
-            "service_secret" | "notify" => false,
+            // A top-level secret no step or hook names is read by no run
+            // (`sample_needs_secrets_skips_an_unread_service_secret_but_not_notify`). The
+            // `notify` webhook still defers: a sample's copy keeps it, and would send it.
+            "service_secret" => false,
             _ => true,
         })
 }
@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_needs_secrets_skips_unread_service_secrets_and_notify() {
+    fn sample_needs_secrets_skips_an_unread_service_secret_but_not_notify() {
         use crate::node_preview::Upstream;
         let dir = protocol(
             "name: unread\nengine: duckdb\nsecrets:\n  spare:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_CHECK_SPARE\nnotify:\n  webhook: BF_CHECK_HOOK\nsteps:\n  - name: clean\n    command: echo ok\n",
@@ -341,7 +341,14 @@ mod tests {
             kinds,
             BTreeSet::from(["service_secret".to_string(), "notify".to_string()])
         );
-        assert!(!sample_needs_secrets(dir.path(), &Upstream::default()));
+        assert!(
+            sample_needs_secrets(dir.path(), &Upstream::default()),
+            "a sample would send the notify webhook"
+        );
+        let quiet = protocol(
+            "name: unread\nengine: duckdb\nsecrets:\n  spare:\n    type: http\n    scope: \"http://127.0.0.1:9/\"\n    env:\n      bearer_token: BF_CHECK_SPARE\nsteps:\n  - name: clean\n    command: echo ok\n",
+        );
+        assert!(!sample_needs_secrets(quiet.path(), &Upstream::default()));
     }
 
     #[test]
