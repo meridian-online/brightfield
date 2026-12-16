@@ -158,6 +158,7 @@ pub mod draft;
 pub mod edition;
 pub mod editor;
 pub mod export;
+pub mod extensions_ensure;
 pub mod file_protocols;
 pub(crate) mod flat_cast;
 pub mod four_square;

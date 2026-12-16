@@ -1534,6 +1534,20 @@ impl MeridianApp {
                 [String::new(), String::new()]
             }
         };
+        let declared = crate::generated::declared_extensions_for_chain(
+            &generated.load_extensions,
+            &generated.steps,
+            &chain,
+        );
+        let root_reader = brightfield_engine::FileReader::for_path(&generated.data);
+        let extensions = crate::extensions_ensure::collect_preview_extensions(
+            declared,
+            &chain,
+            None,
+            root_reader,
+            &generated.extension_pins,
+        );
+        let extension_config = self.preview_extension_config(Some(&generated.extension_pins));
         Some(crate::data_grid::PreviewRequest {
             step: step.name.clone(),
             data: generated.data.clone(),
@@ -1544,6 +1558,10 @@ impl MeridianApp {
             recorded: !model.is_typed(&step.name),
             run_key: self.run_binding.map(str::to_owned),
             shown: self.charts.doc.column_facts().shown().clone(),
+            extensions,
+            protocol_dir: Some(generated.dir.clone()),
+            runner: self.runner.clone(),
+            extension_config,
         })
     }
 }

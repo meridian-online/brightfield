@@ -17,8 +17,8 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
 use brightfield_engine::{
-    read_only_statement, statement_reading, PreviewExtensions, PreviewOp, PreviewRefusal,
-    PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
+    read_only_statement, statement_reading, PreviewOp, PreviewRefusal, PreviewStop, WarmPreview,
+    PREVIEW_FILE_LIMIT_BYTES,
 };
 use brightfield_workbench::{chrome, Tone};
 use meridian_design::{semantic, spacing};
@@ -421,14 +421,25 @@ impl Drop for CheckReads {
 fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> OpenOutcome {
     let loaded: BTreeSet<String> = tables.iter().map(|t| t.to_lowercase()).collect();
     let (root, upstream) = source.read_over(source.chain_reading(tables));
-    match WarmPreview::open_stoppable(
-        &source.data,
-        source.reader,
-        &root,
-        &upstream,
-        PREVIEW_FILE_LIMIT_BYTES,
+    let required = source.extensions_for_chain(&upstream, &[], None);
+    let ctx = source.ensure_context();
+    match crate::extensions_ensure::run_with_extension_ensure(
+        &source.extensions.coordinator,
+        &ctx,
+        &required,
         stop,
-        PreviewExtensions::none(),
+        &mut |_| {},
+        |preview_exts| {
+            WarmPreview::open_stoppable(
+                &source.data,
+                source.reader,
+                &root,
+                &upstream,
+                PREVIEW_FILE_LIMIT_BYTES,
+                stop,
+                preview_exts,
+            )
+        },
     ) {
         Ok(preview) => OpenOutcome::Ready(Warm::Open {
             preview: Box::new(preview),
@@ -906,12 +917,15 @@ mod tests {
                 on: "orders".to_string(),
                 reads: vec!["orders".to_string()],
                 argument: "SELECT missing_col FROM orders".to_string(),
+                extensions: Vec::new(),
             }],
             order: None,
             runner: None,
             shown: crate::data_grid::Shown::default(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
 
         // 1. A stopped open returns OpenOutcome::Superseded rather than Warm::Refused.

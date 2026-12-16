@@ -199,6 +199,9 @@ pub struct GeneratedStep {
     /// A `filter-rows` condition or a `sort-rows` ordering, another
     /// operation's whole model, or a statement, as written.
     pub argument: String,
+    /// DuckDB extensions declared on this step (`step.extensions` in
+    /// `arcform.yaml` or from [`crate::operation_ui::draft::DraftModel`]).
+    pub extensions: Vec<String>,
 }
 
 /// A folder holding a data-file load and then steps arc generated.
@@ -211,6 +214,11 @@ pub struct GeneratedProtocol {
     pub root_table: String,
     /// The generated steps, in manifest order.
     pub steps: Vec<GeneratedStep>,
+    /// DuckDB extensions declared on the load step (or pre-existing own-files
+    /// steps), if any.
+    pub load_extensions: Vec<String>,
+    /// Top-level `extensions:` SHA-256 pins from `arcform.yaml`.
+    pub extension_pins: crate::extensions_ensure::ExtensionPins,
 }
 
 /// `name` as arc writes a quoted identifier.
@@ -399,6 +407,7 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
         on: on.to_string(),
         reads: vec![on.to_string()],
         argument: argument.to_string(),
+        extensions: Vec::new(),
     })
 }
 
@@ -483,20 +492,39 @@ pub fn parse_any_generated(
             on: reads.first().cloned().unwrap_or_default(),
             reads,
             argument: model_sql,
+            extensions: Vec::new(),
         });
     }
     let mut idx = 0usize;
+    // Skip any leading `LOAD <ext> [FROM <repo>];` statements arc emits at
+    // the head of extension-backed operation models.
+    while idx < all_sql.len() {
+        let trimmed = all_sql[idx].trim();
+        if trimmed.is_empty() {
+            idx += 1;
+            continue;
+        }
+        let stmts = brightfield_engine::extensions::statements(trimmed);
+        if stmts.len() == 1
+            && stmts[0].verb == brightfield_engine::extensions::Verb::Load
+            && trimmed.ends_with(';')
+        {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
     let mut makes_it = false;
-    if all_sql.first().copied().is_some_and(is_target_create) {
+    if all_sql.get(idx).copied().is_some_and(is_target_create) {
         makes_it = true;
-        idx = 1;
-    } else if all_sql.first().is_some_and(|line| {
+        idx += 1;
+    } else if all_sql.get(idx).is_some_and(|line| {
         *line == "BEGIN TRANSACTION;"
             || line.starts_with("SET VARIABLE ")
             || line.starts_with("SELECT setseed(")
     }) {
-        if all_sql[0] == "BEGIN TRANSACTION;" {
-            idx = 1;
+        if all_sql[idx] == "BEGIN TRANSACTION;" {
+            idx += 1;
         }
         // Only `SET VARIABLE …;`, `SELECT setseed(…);`, and `SELECT CASE WHEN …;`
         // pre-check statements may sit ahead of the step's `CREATE OR REPLACE TABLE`.
@@ -544,6 +572,7 @@ pub fn parse_any_generated(
         on: tables.first().cloned().unwrap_or_default(),
         reads: tables.to_vec(),
         argument: model_sql,
+        extensions: Vec::new(),
     })
 }
 
@@ -590,6 +619,7 @@ pub fn parse_sql_step(step_name: &str, model_sql: &str) -> Result<GeneratedStep,
         on: reads.first().cloned().unwrap_or_default(),
         reads,
         argument: statement.to_string(),
+        extensions: Vec::new(),
     })
 }
 
@@ -632,7 +662,41 @@ pub fn parse_check_step(
         on: reads.first().cloned().unwrap_or_default(),
         reads,
         argument: query.to_string(),
+        extensions: step.extensions.clone(),
     })
+}
+
+/// Declared `step.extensions` across `load_extensions` and every step in
+/// `steps` whose name appears in `chain` (matched ASCII case-insensitively),
+/// deduplicated in order.
+#[must_use]
+pub fn declared_extensions_for_chain(
+    load_extensions: &[String],
+    steps: &[GeneratedStep],
+    chain: &[(String, brightfield_engine::PreviewOp)],
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |ext: &str| {
+        let lower = ext.trim().to_ascii_lowercase();
+        if !lower.is_empty() && seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+    };
+    for ext in load_extensions {
+        push(ext);
+    }
+    for (chain_name, _) in chain {
+        if let Some(step) = steps
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(chain_name))
+        {
+            for ext in &step.extensions {
+                push(ext);
+            }
+        }
+    }
+    out
 }
 
 /// **The steps a preview of `step` makes**: the steps it reads, and theirs,
@@ -1635,6 +1699,8 @@ fn read_generated(
         dir: dir.to_path_buf(),
         root_table,
         steps,
+        load_extensions: load.extensions.clone(),
+        extension_pins: manifest.extensions,
     }))
 }
 
@@ -1670,6 +1736,7 @@ fn read_steps<'a>(
         } else {
             sql.unwrap_or_else(|| parse_sql_step(&step.name, &model))?
         };
+        parsed.extensions.clone_from(&step.extensions);
         // arc writes a header's tables bare, a comma and a space between them,
         // so a table whose own name holds those reads as two. The model
         // settles it: arc spells such a name in quotes there. When the header's
@@ -1770,6 +1837,8 @@ pub fn generated_protocol_of_one_source(
         dir: dir.to_path_buf(),
         root_table: source.name.clone(),
         steps,
+        load_extensions: Vec::new(),
+        extension_pins: manifest.extensions,
     }))
 }
 
@@ -1816,9 +1885,10 @@ pub fn generated_protocol_of_folder_table(
         } else {
             parse_sql_step(&step.name, &model)
         };
-        let Ok(parsed) = parsed else {
+        let Ok(mut parsed) = parsed else {
             continue;
         };
+        parsed.extensions.clone_from(&step.extensions);
         if parsed
             .reads
             .iter()
@@ -1847,6 +1917,8 @@ pub fn generated_protocol_of_folder_table(
         dir: dir.to_path_buf(),
         root_table: source.name.clone(),
         steps,
+        load_extensions: Vec::new(),
+        extension_pins: manifest.extensions,
     })
 }
 
@@ -2052,6 +2124,7 @@ mod tests {
             on: reads.first().map(|r| (*r).to_string()).unwrap_or_default(),
             reads: reads.iter().map(|r| (*r).to_string()).collect(),
             argument: String::new(),
+            extensions: Vec::new(),
         };
         let steps = [
             step("old", &["housing"]),
@@ -2636,6 +2709,7 @@ mod tests {
             on: "root".to_string(),
             reads: vec!["root".to_string()],
             argument: "SELECT 1 AS a".to_string(),
+            extensions: Vec::new(),
         };
         let alter_sql = "-- generated: manage-ddl\n-- operation: {\"operation\":\"manage-ddl\",\"arguments\":{\"action\":\"alter_table\",\"target\":\"items\",\"alter_action\":\"add_column\",\"column\":\"b\",\"column_type\":\"INTEGER\"}}\nALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n";
         let alter = parse_generated("alter_items", alter_sql).expect("alter parses");
@@ -2645,6 +2719,7 @@ mod tests {
             on: "items".to_string(),
             reads: vec!["items".to_string()],
             argument: "b IS NULL".to_string(),
+            extensions: Vec::new(),
         };
         let chain = preview_chain_reading(
             "root",
@@ -2667,6 +2742,7 @@ mod tests {
             on: "items".to_string(),
             reads: vec!["items".to_string()],
             argument: "ALTER TABLE \"items\" ADD COLUMN \"b\" INTEGER;\n".to_string(),
+            extensions: Vec::new(),
         };
         let unsaved =
             preview_chain_reading("root", &[create, unsaved_alter], &["items".to_string()]);
@@ -2798,6 +2874,71 @@ steps:
             .map(|s| s.name.as_str()),
             Some("table_ddl_create_view"),
             "unsaved typed replacing DDL step still matches its own step name"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_any_generated_accepts_leading_load_statements_and_collects_manifest_extensions() {
+        let model = "-- generated: tokenise-text on docs\n\
+                     -- operation: {\"operation\":\"tokenise-text\",\"on\":\"docs\",\"arguments\":{}}\n\
+                     LOAD fts;\n\
+                     LOAD textplot FROM query_farm;\n\
+                     CREATE OR REPLACE TABLE \"docs_tokens\" AS\n\
+                     SELECT * FROM \"docs\";\n";
+        let step = parse_generated("docs_tokens", model).expect("leading LOADs parse cleanly");
+        assert_eq!(step.name, "docs_tokens");
+        assert_eq!(step.reads, vec!["docs".to_string()]);
+
+        let dir = std::env::temp_dir().join(format!(
+            "bf-generated-exts-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(dir.join("models")).expect("create models dir");
+        std::fs::write(dir.join("docs.csv"), "id,body\n1,hello\n").expect("write csv");
+        std::fs::write(
+            dir.join(MODEL_PATH),
+            "CREATE OR REPLACE TABLE \"docs\" AS SELECT * FROM read_csv('docs.csv');\n",
+        )
+        .expect("write load model");
+        std::fs::write(dir.join("models/02_docs_tokens.sql"), model).expect("write step model");
+        let manifest = format!(
+            "name: ext_demo\n\
+             extensions:\n\
+             \x20 textplot:\n\
+             \x20   v2.0.1:\n\
+             \x20     osx_arm64: {}\n\
+             steps:\n\
+             \x20 - name: load\n\
+             \x20   sql: {MODEL_PATH}\n\
+             \x20   depends_on:\n\
+             \x20     - docs.csv\n\
+             \x20 - name: docs_tokens\n\
+             \x20   sql: models/02_docs_tokens.sql\n\
+             \x20   extensions:\n\
+             \x20     - fts\n\
+             \x20     - textplot\n",
+            "a".repeat(64)
+        );
+        let proto = generated_protocol_in(&manifest, &dir)
+            .expect("parse protocol")
+            .expect("protocol recognised");
+        assert_eq!(proto.steps.len(), 1);
+        assert_eq!(
+            proto.steps[0].extensions,
+            vec!["fts".to_string(), "textplot".to_string()]
+        );
+        assert_eq!(
+            crate::extensions_ensure::resolve_pin_for(
+                &proto.extension_pins,
+                "textplot",
+                "v2.0.1",
+                "osx_arm64"
+            ),
+            Some("a".repeat(64))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

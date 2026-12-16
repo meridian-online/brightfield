@@ -803,6 +803,9 @@ mod tests {
             chain: (table.to_string(), Vec::<(String, PreviewOp)>::new()),
             data: snapshot.to_path_buf(),
             files: Vec::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         }
     }
 
@@ -1320,6 +1323,9 @@ mod tests {
             chain: ("out_tbl".into(), Vec::new()),
             data: protocol.join("input.csv"),
             files: Vec::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         };
 
         let NodeRows::Ready { tables: first, .. } = sessions

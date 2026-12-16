@@ -2237,6 +2237,14 @@ pub struct PreviewRequest {
     pub run_key: Option<String>,
     /// How the applied grid shows each column, so the preview's cells and header agree with it.
     pub shown: Shown,
+    /// DuckDB extensions to verify and load before locking the preview connection.
+    pub extensions: Vec<brightfield_engine::PreviewExtensionRequest>,
+    /// Protocol folder passed as `--dir` when Studio auto-installs missing extensions.
+    pub protocol_dir: Option<std::path::PathBuf>,
+    /// Program `arc` runs as, for Studio auto-install.
+    pub runner: Option<crate::run::Runner>,
+    /// Trust, edition, and coordinator policy governing extension auto-install.
+    pub extension_config: crate::extensions_ensure::PreviewExtensionConfig,
 }
 
 impl PreviewRequest {
@@ -2264,8 +2272,10 @@ type PreviewRead = std::sync::Arc<Result<GridPage, brightfield_engine::PreviewRe
 /// Where a preview stands.
 #[derive(Clone, Debug)]
 enum PreviewShown {
-    /// The read is under way on a worker.
-    Reading,
+    /// The read is under way on a worker, with an optional calm progress line
+    /// (for example `"Installing webbed…"` while Studio installs a missing
+    /// DuckDB extension).
+    Reading(Option<String>),
     /// The read finished.
     Read(PreviewRead),
 }
@@ -2273,8 +2283,8 @@ enum PreviewShown {
 /// What a read is kept under: the rows asked for, the data file as it stood
 /// when it was read (so a file changed on disk is read again), each further
 /// file a step of the chain loads as it stood then, for the same reason
-/// (`a_second_file_changed_on_disk_is_read_again`), and the size limit it was
-/// read under.
+/// (`a_second_file_changed_on_disk_is_read_again`), the size limit it was
+/// read under, and its extension / trust / edition inputs.
 #[derive(Clone, Debug, PartialEq)]
 struct PreviewKey {
     step: String,
@@ -2291,6 +2301,9 @@ struct PreviewKey {
     further: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
     limit: u64,
     shown: Shown,
+    extensions: Vec<brightfield_engine::PreviewExtensionRequest>,
+    protocol_trusted: bool,
+    edition: crate::edition::Edition,
 }
 
 impl PreviewKey {
@@ -2311,12 +2324,21 @@ impl PreviewKey {
             further,
             limit,
             shown: request.shown.clone(),
+            extensions: request.extensions.clone(),
+            protocol_trusted: request.extension_config.protocol_trusted,
+            edition: request.extension_config.edition,
         }
     }
 }
 
 /// The answer a preview worker sends back.
 type PreviewAnswer = Result<GridPage, brightfield_engine::PreviewRefusal>;
+
+/// Messages sent from a preview worker back to [`PreviewReads`].
+enum PreviewWorkerMsg {
+    Status(String),
+    Done(PreviewAnswer),
+}
 
 /// How long dropping a preview reader waits for its stopped workers to finish
 /// before leaving them. A stopped read ends at its next check of the stop, so
@@ -2364,7 +2386,8 @@ pub(crate) struct PreviewReads {
     in_flight: Option<(
         PreviewKey,
         brightfield_engine::PreviewStop,
-        std::sync::mpsc::Receiver<PreviewAnswer>,
+        std::sync::mpsc::Receiver<PreviewWorkerMsg>,
+        Option<String>,
     )>,
     queued: Option<(PreviewKey, PreviewRequest)>,
     /// A read the worker under way ended without an answer for, handed to the
@@ -2533,17 +2556,25 @@ impl PreviewReads {
     /// lost only when `visited` is the step it was reading; then start the
     /// request waiting behind it.
     fn poll(&mut self, ctx: &egui::Context, visited: Option<&PreviewKey>) {
-        if let Some((key, _, answer)) = &self.in_flight {
-            match answer.try_recv() {
-                Ok(read) => {
-                    let key = key.clone();
-                    self.in_flight = None;
-                    self.keep(key, std::sync::Arc::new(read));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.lost = (visited == Some(key)).then(|| key.clone());
-                    self.in_flight = None;
+        if let Some((key, _, answer, status)) = &mut self.in_flight {
+            loop {
+                match answer.try_recv() {
+                    Ok(PreviewWorkerMsg::Status(msg)) => {
+                        *status = Some(msg);
+                    }
+                    Ok(PreviewWorkerMsg::Done(read)) => {
+                        let key = key.clone();
+                        self.in_flight = None;
+                        self.keep(key, std::sync::Arc::new(read));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let key = key.clone();
+                        self.lost = (visited == Some(&key)).then_some(key);
+                        self.in_flight = None;
+                        break;
+                    }
                 }
             }
         }
@@ -2556,7 +2587,7 @@ impl PreviewReads {
 
     /// Signal any in-flight preview read to stop without waiting for it.
     pub(crate) fn stop(&mut self) {
-        if let Some((_, stop, _)) = self.in_flight.take() {
+        if let Some((_, stop, _, _)) = self.in_flight.take() {
             stop.stop();
         }
         self.queued = None;
@@ -2584,30 +2615,29 @@ impl PreviewReads {
         let hooks = self.hooks.clone();
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let read = hooks
-                .read_inside_until(
-                    || stopped.is_stopped(),
-                    || {
-                        if hooks
-                            .panic_next
-                            .swap(false, std::sync::atomic::Ordering::SeqCst)
-                        {
-                            None
-                        } else {
-                            Some(read_preview(&asked, limit, &stopped))
-                        }
-                    },
-                )
-                .flatten();
+            let mut on_status = |msg: &str| {
+                let _ = send.send(PreviewWorkerMsg::Status(msg.to_owned()));
+                wake.request_repaint();
+            };
+            let read = if hooks
+                .panic_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                hooks
+                    .read_inside_until(|| stopped.is_stopped(), || None::<PreviewAnswer>)
+                    .flatten()
+            } else {
+                read_preview(&asked, limit, &stopped, &hooks, &mut on_status)
+            };
             // A worker told to fail drops its sender unsent, which is what a
             // panic leaves the receiver with.
             if let Some(read) = read {
-                let _ = send.send(read);
+                let _ = send.send(PreviewWorkerMsg::Done(read));
             }
             wake.request_repaint();
         });
         self.workers.push(worker);
-        self.in_flight = Some((key, stop, answer));
+        self.in_flight = Some((key, stop, answer, None));
         self.started += 1;
     }
 
@@ -2633,14 +2663,24 @@ impl PreviewReads {
         if let Some((_, read)) = self.kept.iter().find(|(k, _)| k == key) {
             return PreviewShown::Read(read.clone());
         }
-        match &self.in_flight {
+        let status = match &self.in_flight {
             // The step on screen is the one being read: a request queued
             // before the visit came back to it is no longer wanted.
-            Some((reading, _, _)) if reading == key => self.queued = None,
-            Some(_) => self.queued = Some((key.clone(), request.clone())),
-            None => self.start(key.clone(), request, ctx),
-        }
-        PreviewShown::Reading
+            Some((reading, _, _, status)) if reading == key => {
+                let s = status.clone();
+                self.queued = None;
+                s
+            }
+            Some(_) => {
+                self.queued = Some((key.clone(), request.clone()));
+                None
+            }
+            None => {
+                self.start(key.clone(), request, ctx);
+                None
+            }
+        };
+        PreviewShown::Reading(status)
     }
 }
 
@@ -2718,6 +2758,10 @@ impl GridPreview {
             recorded: false,
             run_key: None,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: None,
+            runner: None,
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let key = PreviewKey {
             step: request.step.clone(),
@@ -2729,6 +2773,9 @@ impl GridPreview {
             further: Vec::new(),
             limit: 0,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         };
         Self {
             request,
@@ -2827,7 +2874,7 @@ impl GridPreview {
     pub fn page(&self) -> Option<&GridPage> {
         match &self.shown {
             PreviewShown::Read(read) => read.as_ref().as_ref().ok(),
-            PreviewShown::Reading => None,
+            PreviewShown::Reading(_) => None,
         }
     }
 
@@ -2836,14 +2883,24 @@ impl GridPreview {
     pub fn refusal(&self) -> Option<&brightfield_engine::PreviewRefusal> {
         match &self.shown {
             PreviewShown::Read(read) => read.as_ref().as_ref().err(),
-            PreviewShown::Reading => None,
+            PreviewShown::Reading(_) => None,
         }
     }
 
     /// Whether the page is still being read.
     #[must_use]
     pub const fn is_reading(&self) -> bool {
-        matches!(self.shown, PreviewShown::Reading)
+        matches!(self.shown, PreviewShown::Reading(_))
+    }
+
+    /// Calm status text while reading (for example `"Installing webbed…"`),
+    /// when a step is installing a missing DuckDB extension.
+    #[must_use]
+    pub fn reading_label(&self) -> Option<&str> {
+        match &self.shown {
+            PreviewShown::Reading(Some(label)) => Some(label.as_str()),
+            _ => None,
+        }
     }
 
     /// Whether the run record says the step ran.
@@ -2943,32 +3000,51 @@ impl GridPreview {
 }
 
 /// Read the preview `request` asks for, under a file-size limit of `limit`,
-/// stopping when `stop` is signalled.
+/// stopping when `stop` is signalled and auto-installing missing extensions on
+/// trusted Studio Protocols outside the preview gate.
 fn read_preview(
     request: &PreviewRequest,
     limit: u64,
     stop: &brightfield_engine::PreviewStop,
-) -> Result<GridPage, brightfield_engine::PreviewRefusal> {
-    let reader = brightfield_engine::FileReader::for_path(&request.data).ok_or_else(|| {
-        brightfield_engine::PreviewRefusal::Engine(format!(
+    hooks: &PreviewHooks,
+    on_status: &mut dyn FnMut(&str),
+) -> Option<Result<GridPage, brightfield_engine::PreviewRefusal>> {
+    let Some(reader) = brightfield_engine::FileReader::for_path(&request.data) else {
+        return Some(Err(brightfield_engine::PreviewRefusal::Engine(format!(
             "{} is not a file brightfield previews",
             request.data.display()
-        ))
-    })?;
-    let batches = brightfield_engine::preview_first_page_stoppable(
-        &request.data,
-        reader,
-        &request.root_table,
-        &request.chain,
-        PREVIEW_ROWS,
-        brightfield_engine::PreviewBounds {
-            file_limit_bytes: limit,
-            deadline: brightfield_engine::PREVIEW_DEADLINE,
-            stop,
+        ))));
+    };
+    let ctx = crate::extensions_ensure::EnsureContext {
+        runner: request.runner.as_ref(),
+        protocol_dir: request.protocol_dir.as_deref(),
+        protocol_trusted: request.extension_config.protocol_trusted,
+        edition: request.extension_config.edition,
+    };
+    let batches = crate::extensions_ensure::run_inside_gate_with_ensure(
+        hooks,
+        &request.extension_config.coordinator,
+        &ctx,
+        &request.extensions,
+        stop,
+        on_status,
+        |preview_exts| {
+            brightfield_engine::preview_first_page_stoppable(
+                &request.data,
+                reader,
+                &request.root_table,
+                &request.chain,
+                PREVIEW_ROWS,
+                brightfield_engine::PreviewBounds {
+                    file_limit_bytes: limit,
+                    deadline: brightfield_engine::PREVIEW_DEADLINE,
+                    stop,
+                },
+                preview_exts,
+            )
         },
-        brightfield_engine::PreviewExtensions::none(),
     )?;
-    Ok(page_of(&batches, &request.shown))
+    Some(batches.map(|batches| page_of(&batches, &request.shown)))
 }
 
 /// The first page of a preview, tabulated from the batches its read returned.
@@ -3611,8 +3687,9 @@ impl DataGridItem {
                         .layout(egui::Layout::top_down(egui::Align::Center)),
                 );
                 inside.add_space(spacing::SPACE_2);
+                let label = preview.reading_label().unwrap_or(PREVIEW_READING);
                 inside.label(
-                    egui::RichText::new(PREVIEW_READING)
+                    egui::RichText::new(label)
                         .font(cell_font())
                         .color(chrome::colour(sem.text.muted)),
                 );
@@ -4310,6 +4387,10 @@ mod tests {
             recorded: false,
             run_key: None,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: None,
+            runner: None,
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let mut labelled = request.clone();
         labelled
@@ -4716,6 +4797,10 @@ mod tests {
             recorded: true,
             run_key: None,
             shown: Shown::new(),
+            extensions: Vec::new(),
+            protocol_dir: None,
+            runner: None,
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
         let ctx = egui::Context::default();

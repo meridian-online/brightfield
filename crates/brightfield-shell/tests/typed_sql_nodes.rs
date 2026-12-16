@@ -80,6 +80,7 @@ fn typed(name: &str, statement: &str, reads: &[&str]) -> TypedStep {
         operation: None,
         check: None,
         patch: None,
+        extensions: Vec::new(),
     }
 }
 
@@ -106,6 +107,7 @@ fn filter_step(name: &str, condition: &str) -> GeneratedStep {
         on: "california_housing".to_string(),
         reads: vec!["california_housing".to_string()],
         argument: condition.to_string(),
+        extensions: Vec::new(),
     }
 }
 
@@ -258,6 +260,8 @@ fn a_preview_chain_leaves_out_a_step_its_target_does_not_read() {
             filter_step("f", "house_age > 28"),
             typed("a_sql", BY_AGE, &["california_housing"]).as_generated(),
         ],
+        load_extensions: Vec::new(),
+        extension_pins: Default::default(),
     };
     assert_eq!(
         preview_chain(&g, "a_sql").unwrap(),
@@ -287,6 +291,8 @@ fn a_statement_over_two_branches_previews_each_from_the_table_it_reads() {
             )
             .as_generated(),
         ],
+        load_extensions: Vec::new(),
+        extension_pins: Default::default(),
     };
     let chain = preview_chain(&g, "both_sql").unwrap();
     assert_eq!(rows_of(&chain), rows_of(&[]));
@@ -305,6 +311,8 @@ fn a_statement_typed_over_a_folder_reads_each_branch_as_made() {
             filter_step("old", "house_age > 28"),
             filter_step("young", "house_age <= 28"),
         ],
+        load_extensions: Vec::new(),
+        extension_pins: Default::default(),
     };
     let both = ["old".to_string(), "young".to_string()];
     let mut chain = preview_chain_reading(&g.root_table, &g.steps, &both);

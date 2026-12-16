@@ -488,14 +488,25 @@ fn step_columns(source: &TypedSource, table: &str, stop: &PreviewStop) -> Vec<St
         )),
     ));
     let hidden = source.raw_columns();
-    let Ok(batches) = brightfield_engine::preview_first_page_stoppable(
-        &source.data,
-        source.reader,
-        &root,
-        &chain,
-        MOST_COLUMNS,
-        brightfield_engine::PreviewBounds::new(stop),
-        brightfield_engine::PreviewExtensions::none(),
+    let required = source.extensions_for_chain(&chain, &[], None);
+    let ctx = source.ensure_context();
+    let Ok(batches) = crate::extensions_ensure::run_with_extension_ensure(
+        &source.extensions.coordinator,
+        &ctx,
+        &required,
+        stop,
+        &mut |_| {},
+        |preview_exts| {
+            brightfield_engine::preview_first_page_stoppable(
+                &source.data,
+                source.reader,
+                &root,
+                &chain,
+                MOST_COLUMNS,
+                brightfield_engine::PreviewBounds::new(stop),
+                preview_exts,
+            )
+        },
     ) else {
         return Vec::new();
     };
@@ -762,12 +773,15 @@ mod tests {
                 on: "california_housing".to_owned(),
                 reads: vec!["california_housing".to_owned()],
                 argument: "select count(*) as n from range(1000000) a, range(1000000) b".to_owned(),
+                extensions: Vec::new(),
             }],
             order: None,
             runner: None,
             shown: crate::data_grid::Shown::new(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let hooks = crate::data_grid::PreviewHooks::isolated();
         let candidates = [Candidate {

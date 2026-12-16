@@ -94,6 +94,12 @@ pub struct ProfileKey {
     /// `None` for one that is not there. A file opened in its place, or
     /// rewritten, reads the table again.
     pub files: Vec<Option<(Option<std::time::SystemTime>, u64)>>,
+    /// DuckDB extensions required to preview this chain (with resolved pins).
+    pub extensions: Vec<brightfield_engine::PreviewExtensionRequest>,
+    /// Whether the Protocol is trusted (invalidates cached refusals on trust).
+    pub protocol_trusted: bool,
+    /// Active Brightfield edition.
+    pub edition: crate::edition::Edition,
 }
 
 /// The modified time and length of the file at `path`, or `None` when its
@@ -384,6 +390,7 @@ impl ColumnProfiles {
         steps: Vec<(String, PreviewOp)>,
     ) -> ProfileKey {
         let chain = source.read_over(steps);
+        let extensions = source.extensions_for_chain(&chain.1, &[], None);
         let files = std::iter::once(stamp_of(&source.data))
             .chain(chain.1.iter().filter_map(|(_, op)| op_file_stamp(op)))
             .collect();
@@ -393,6 +400,9 @@ impl ColumnProfiles {
             chain,
             data: source.data.clone(),
             files,
+            extensions,
+            protocol_trusted: source.extensions.protocol_trusted,
+            edition: source.extensions.edition,
         }
     }
 
@@ -582,13 +592,28 @@ impl ColumnProfiles {
         let reader = source.reader;
         let hidden = source.raw_columns();
         let catalogue = self.catalogue.clone();
+        let required_exts = key.extensions.clone();
+        let runner = source.runner.clone();
+        let protocol_dir = source.protocol_dir().map(std::path::Path::to_path_buf);
+        let ext_config = source.extensions.clone();
         let stopped = stop.clone();
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let Some(answer): Option<Answer> = hooks.read_inside_until(
-                || stopped.is_stopped(),
-                || {
+            let ctx = crate::extensions_ensure::EnsureContext {
+                runner: runner.as_ref(),
+                protocol_dir: protocol_dir.as_deref(),
+                protocol_trusted: ext_config.protocol_trusted,
+                edition: ext_config.edition,
+            };
+            let Some(raw) = crate::extensions_ensure::run_inside_gate_with_ensure(
+                &hooks,
+                &ext_config.coordinator,
+                &ctx,
+                &required_exts,
+                &stopped,
+                &mut |_| {},
+                |preview_exts| {
                     brightfield_engine::preview_profile_stoppable(
                         &data,
                         reader,
@@ -596,32 +621,33 @@ impl ColumnProfiles {
                         &chain,
                         &table,
                         brightfield_engine::PreviewBounds::new(&stopped),
-                        brightfield_engine::PreviewExtensions::none(),
+                        preview_exts,
                     )
-                    .map(|(_, columns)| {
-                        let profiles: Vec<ColumnProfile> = columns
-                            .into_iter()
-                            .filter(|column| !hidden.contains(&column.name))
-                            .collect();
-                        let facts: Vec<ColumnFacts> = profiles
-                            .iter()
-                            .map(crate::one_step::facts_of_column)
-                            .collect();
-                        let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
-                        (facts, preview)
-                    })
-                    .map_err(|refusal| Refused {
-                        passing: matches!(
-                            refusal,
-                            brightfield_engine::PreviewRefusal::TookTooLong { .. }
-                                | brightfield_engine::PreviewRefusal::Superseded
-                        ),
-                        sentence: format!("The columns could not be read: {refusal}."),
-                    })
                 },
             ) else {
                 return;
             };
+            let answer: Answer = raw
+                .map(|(_, columns)| {
+                    let profiles: Vec<ColumnProfile> = columns
+                        .into_iter()
+                        .filter(|column| !hidden.contains(&column.name))
+                        .collect();
+                    let facts: Vec<ColumnFacts> = profiles
+                        .iter()
+                        .map(crate::one_step::facts_of_column)
+                        .collect();
+                    let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
+                    (facts, preview)
+                })
+                .map_err(|refusal| Refused {
+                    passing: matches!(
+                        refusal,
+                        brightfield_engine::PreviewRefusal::TookTooLong { .. }
+                            | brightfield_engine::PreviewRefusal::Superseded
+                    ),
+                    sentence: format!("The columns could not be read: {refusal}."),
+                });
             let _ = tell.send(answer);
             if let Some(ctx) = wake {
                 ctx.request_repaint();
@@ -707,6 +733,9 @@ mod tests {
             chain: (table.to_string(), Vec::new()),
             data: std::path::PathBuf::from("data.csv"),
             files: Vec::new(),
+            extensions: Vec::new(),
+            protocol_trusted: false,
+            edition: crate::edition::current(),
         }
     }
 
@@ -855,6 +884,8 @@ mod tests {
             shown: crate::data_grid::Shown::default(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let stop = PreviewStop::default();
         let bounds = PreviewBounds::new(&stop);

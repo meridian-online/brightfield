@@ -98,6 +98,8 @@ fn source(dir: &TempDir) -> TypedSource {
         shown: Default::default(),
         casts: Vec::new(),
         file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
     }
 }
 
@@ -406,4 +408,328 @@ fn standalone_generate_rows_and_create_table_preview_past_an_oversized_root_file
     assert_eq!(answer.rows, 0);
     assert_eq!(answer.page.columns.len(), 1);
     assert_eq!(answer.page.columns[0].name, "id");
+}
+
+#[cfg(unix)]
+fn write_stub_arc(dir: &Path, name: &str, body: &str) -> brightfield_shell::run::Runner {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("write stub arc");
+    let mut perms = std::fs::metadata(&path).expect("stat stub").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod stub");
+    brightfield_shell::run::Runner::at(path)
+}
+
+/// A draft edit whose `DraftModel.extensions` grows from `[]` to a newly
+/// required extension reopens `WarmPreview` with that extension loaded before
+/// lock, while subsequent edits that add no new extension reuse the warm
+/// connection with zero reopen cost.
+#[cfg(unix)]
+#[test]
+fn draft_reads_reopens_warm_preview_when_draft_extensions_grow() {
+    let dir = TempDir::new("warm-reopen-extensions");
+    let data = dir.path().join("items.csv");
+    std::fs::write(&data, "v\n1\n2\n").expect("write initial csv");
+
+    // Stub `arc` handling `operation record`: writes a plain SQL step when
+    // `mode=plain`, and declares `extensions: [parquet]` with `LOAD parquet;`
+    // when `mode=ext` (using statically linked `parquet` so the test runs
+    // deterministically offline).
+    let script = "#!/usr/bin/env python3\n\
+import json, os, sys\n\
+args = sys.argv[1:]\n\
+assert args[:2] == ['operation', 'record'], f'unexpected args: {args}'\n\
+step_name = args[args.index('--name') + 1]\n\
+mode = 'plain'\n\
+for i, a in enumerate(args):\n\
+\x20   if a == '--arg' and i + 1 < len(args) and args[i + 1].startswith('mode='):\n\
+\x20       mode = args[i + 1].split('=', 1)[1]\n\
+os.makedirs('models', exist_ok=True)\n\
+model_path = f'models/{step_name}.sql'\n\
+if mode == 'ext':\n\
+\x20   sql = f'LOAD parquet;\\nCREATE OR REPLACE TABLE \"{step_name}\" AS SELECT count(*) AS n FROM items;\\n'\n\
+\x20   ext_yaml = '    extensions:\\n      - parquet\\n'\n\
+else:\n\
+\x20   sql = f'CREATE OR REPLACE TABLE \"{step_name}\" AS SELECT count(*) AS n FROM items;\\n'\n\
+\x20   ext_yaml = ''\n\
+with open(model_path, 'w') as f:\n\
+\x20   f.write(sql)\n\
+with open('arcform.yaml', 'a') as f:\n\
+\x20   f.write(f'  - name: {step_name}\\n    sql: {model_path}\\n{ext_yaml}')\n\
+print(json.dumps({'notes': []}), flush=True)\n";
+    let stub = write_stub_arc(dir.path(), "stub-arc", script);
+
+    use_own_preview_gate_on_this_thread();
+    let src = TypedSource {
+        data: data.clone(),
+        reader: FileReader::Csv,
+        root_table: "items".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(stub),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: brightfield_shell::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: brightfield_shell::edition::Edition::Full,
+            coordinator: brightfield_shell::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        },
+    };
+    let mut reads = DraftReads::start(src, vec!["items".to_string()], || {});
+
+    let make_req = |mode: &str, tag: &str| StepRequest {
+        long_name: "derive-column".to_string(),
+        on: Some("items".to_string()),
+        reads: Vec::new(),
+        args: vec![
+            ("mode".to_string(), mode.to_string()),
+            ("tag".to_string(), tag.to_string()),
+        ],
+    };
+
+    // Edit 1 (extensions: []): opens WarmPreview with 2 rows.
+    reads.edit("step_a", make_req("plain", "1"));
+    settle(&mut reads);
+    let ans1 = reads.current().expect("edit 1 answered");
+    assert!(ans1.model.extensions.is_empty());
+    assert_eq!(ans1.page.rows[0][0].full(), "2");
+
+    // Rewrite CSV on disk to 4 rows.
+    std::fs::write(&data, "v\n1\n2\n3\n4\n").expect("rewrite csv to 4 rows");
+
+    // Edit 2 (still extensions: []): reuses WarmPreview without reopening (still sees 2 rows).
+    reads.edit("step_a", make_req("plain", "2"));
+    settle(&mut reads);
+    let ans2 = reads.current().expect("edit 2 answered");
+    assert!(ans2.model.extensions.is_empty());
+    assert_eq!(
+        ans2.page.rows[0][0].full(),
+        "2",
+        "edit without new extensions must reuse the existing WarmPreview"
+    );
+
+    // Edit 3 (extensions grow from [] to ["parquet"]): WarmPreview must reopen
+    // with `parquet` loaded, picking up the 4 rows on disk and returning rows cleanly.
+    reads.edit("step_a", make_req("ext", "3"));
+    settle(&mut reads);
+    let ans3 = reads
+        .current()
+        .unwrap_or_else(|| panic!("edit 3 refused: {:?}", reads.refusal()));
+    assert_eq!(ans3.model.extensions, vec!["parquet".to_string()]);
+    assert_eq!(
+        ans3.page.rows[0][0].full(),
+        "4",
+        "growing DraftModel.extensions must reopen WarmPreview"
+    );
+
+    // Rewrite CSV on disk to 6 rows; Edit 4 keeps ["parquet"] -> zero reopen cost (still 4 rows).
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n6\n").expect("rewrite csv to 6 rows");
+    reads.edit("step_a", make_req("ext", "4"));
+    settle(&mut reads);
+    let ans4 = reads.current().expect("edit 4 answered");
+    assert_eq!(
+        ans4.page.rows[0][0].full(),
+        "4",
+        "edit keeping already-loaded extensions must reuse WarmPreview"
+    );
+}
+
+/// When a draft edit adds a missing extension in a trusted Studio Protocol,
+/// `DraftReads` streams `"Installing <ext>…"` via `status()`, surfaces a
+/// structured `arc extensions ensure` refusal calmly in `refusal()`, and
+/// recovers cleanly on a subsequent edit that drops the extension. Untrusted
+/// Protocols and `Edition::Managed` never invoke `arc extensions ensure`.
+#[cfg(unix)]
+#[test]
+fn draft_reads_streams_ensure_status_surfaces_refusals_and_guards_untrusted_and_managed() {
+    // Isolate HOME so `fts` is guaranteed absent locally even when cached on
+    // the host machine. Nextest runs every test in its own process.
+    let dir = TempDir::new("draft-ensure-status");
+    let fake_home = dir.path().join("home");
+    std::fs::create_dir_all(&fake_home).expect("create fake home");
+    std::env::set_var("HOME", &fake_home);
+
+    let data = dir.path().join("items.csv");
+    std::fs::write(&data, "v\n1\n2\n").expect("write csv");
+    let ensure_invoked = dir.path().join("ensure_invoked.txt");
+    let release_gate = dir.path().join("release.flag");
+
+    let script = format!(
+        "#!/usr/bin/env python3\n\
+import json, os, sys, time\n\
+args = sys.argv[1:]\n\
+if args[:2] == ['operation', 'record']:\n\
+\x20   step_name = args[args.index('--name') + 1]\n\
+\x20   mode = 'plain'\n\
+\x20   for i, a in enumerate(args):\n\
+\x20       if a == '--arg' and i + 1 < len(args) and args[i + 1].startswith('mode='):\n\
+\x20           mode = args[i + 1].split('=', 1)[1]\n\
+\x20   os.makedirs('models', exist_ok=True)\n\
+\x20   model_path = f'models/{{step_name}}.sql'\n\
+\x20   if mode == 'fts':\n\
+\x20       sql = f'LOAD fts;\\nCREATE OR REPLACE TABLE \"{{step_name}}\" AS SELECT stem(\\'running\\', \\'english\\') AS s FROM items;\\n'\n\
+\x20       ext_yaml = '    extensions:\\n      - fts\\n'\n\
+\x20   else:\n\
+\x20       sql = f'CREATE OR REPLACE TABLE \"{{step_name}}\" AS SELECT count(*) AS n FROM items;\\n'\n\
+\x20       ext_yaml = ''\n\
+\x20   with open(model_path, 'w') as f:\n\
+\x20       f.write(sql)\n\
+\x20   with open('arcform.yaml', 'a') as f:\n\
+\x20       f.write(f'  - name: {{step_name}}\\n    sql: {{model_path}}\\n{{ext_yaml}}')\n\
+\x20   print(json.dumps({{'notes': []}}), flush=True)\n\
+elif args[:2] == ['extensions', 'ensure']:\n\
+\x20   with open({inv:?}, 'a') as f:\n\
+\x20       f.write(' '.join(args) + '\\n')\n\
+\x20   print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+\x20   deadline = time.time() + 10\n\
+\x20   while not os.path.exists({gate:?}) and time.time() < deadline:\n\
+\x20       time.sleep(0.02)\n\
+\x20   print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':'DuckDB extension fts is not installed and offline mode forbids downloads.'}}), flush=True)\n\
+\x20   print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
+\x20   sys.exit(1)\n\
+else:\n\
+\x20   sys.exit(2)\n",
+        inv = ensure_invoked.to_string_lossy(),
+        gate = release_gate.to_string_lossy(),
+    );
+    let stub = write_stub_arc(dir.path(), "stub-arc", &script);
+
+    let make_req = |mode: &str| StepRequest {
+        long_name: "derive-column".to_string(),
+        on: Some("items".to_string()),
+        reads: Vec::new(),
+        args: vec![("mode".to_string(), mode.to_string())],
+    };
+
+    // 1. Untrusted Protocol must refuse without ever invoking `extensions ensure`.
+    use_own_preview_gate_on_this_thread();
+    let untrusted_src = TypedSource {
+        data: data.clone(),
+        reader: FileReader::Csv,
+        root_table: "items".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(stub.clone()),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: brightfield_shell::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: false,
+            edition: brightfield_shell::edition::Edition::Full,
+            coordinator: brightfield_shell::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        },
+    };
+    let mut untrusted_reads = DraftReads::start(untrusted_src, vec!["items".to_string()], || {});
+    untrusted_reads.edit("step_u", make_req("fts"));
+    settle(&mut untrusted_reads);
+    assert!(
+        untrusted_reads
+            .refusal()
+            .is_some_and(|r| r.contains("not trusted")),
+        "expected untrusted refusal, got: {:?}",
+        untrusted_reads.refusal()
+    );
+    assert!(
+        !ensure_invoked.exists(),
+        "untrusted Protocol must never invoke arc extensions ensure"
+    );
+    drop(untrusted_reads);
+
+    // 2. Managed edition must refuse without ever invoking `extensions ensure`.
+    let managed_src = TypedSource {
+        data: data.clone(),
+        reader: FileReader::Csv,
+        root_table: "items".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(stub.clone()),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: brightfield_shell::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: brightfield_shell::edition::Edition::Managed,
+            coordinator: brightfield_shell::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        },
+    };
+    let mut managed_reads = DraftReads::start(managed_src, vec!["items".to_string()], || {});
+    managed_reads.edit("step_m", make_req("fts"));
+    settle(&mut managed_reads);
+    assert!(
+        managed_reads
+            .refusal()
+            .is_some_and(|r| r.contains("built into")),
+        "expected managed built-in refusal, got: {:?}",
+        managed_reads.refusal()
+    );
+    assert!(
+        !ensure_invoked.exists(),
+        "managed edition must never invoke arc extensions ensure"
+    );
+    drop(managed_reads);
+
+    // 3. Trusted Studio Protocol invokes `extensions ensure`, streams
+    //    `"Installing fts…"` status, surfaces structured refusal cleanly, and
+    //    recovers on the next plain edit.
+    let trusted_src = TypedSource {
+        data,
+        reader: FileReader::Csv,
+        root_table: "items".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: Some(stub),
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: brightfield_shell::extensions_ensure::PreviewExtensionConfig {
+            protocol_trusted: true,
+            edition: brightfield_shell::edition::Edition::Full,
+            coordinator: brightfield_shell::extensions_ensure::ExtensionEnsureCoordinator::new(),
+            ..Default::default()
+        },
+    };
+    let mut reads = DraftReads::start(trusted_src, vec!["items".to_string()], || {});
+    reads.edit("step_t", make_req("fts"));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_installing = false;
+    while Instant::now() < deadline {
+        reads.poll();
+        if reads.status() == Some("Installing fts\u{2026}") {
+            saw_installing = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        saw_installing,
+        "expected Installing fts status, got status={:?}, refusal={:?}",
+        reads.status(),
+        reads.refusal()
+    );
+
+    std::fs::write(&release_gate, "go").expect("release gate");
+    settle(&mut reads);
+    assert_eq!(reads.status(), None, "status clears once settled");
+    assert_eq!(
+        reads.refusal(),
+        Some("DuckDB extension fts is not installed and offline mode forbids downloads.")
+    );
+
+    // Next edit drops `fts`: Warm::Closed recovers cleanly and returns rows.
+    reads.edit("step_t", make_req("plain"));
+    settle(&mut reads);
+    let recovered = reads
+        .current()
+        .unwrap_or_else(|| panic!("recovery edit refused: {:?}", reads.refusal()));
+    assert_eq!(recovered.page.rows[0][0].full(), "2");
 }
