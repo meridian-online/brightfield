@@ -521,6 +521,13 @@ impl MeridianApp {
         self.protocol.doc.rail_graph_rect
     }
 
+    /// Drawn rect and summary text of the pending-draft strip beneath the rail
+    /// DAG in Graph width on the last frame, if any.
+    #[must_use]
+    pub fn graph_pending_strip(&self) -> Option<&(egui::Rect, String)> {
+        self.protocol.doc.graph_pending_strip.as_ref()
+    }
+
     /// The texture id presented into the rail DAG's canvas slot, if any.
     #[must_use]
     pub fn rail_graph_texture(&self) -> Option<egui::TextureId> {

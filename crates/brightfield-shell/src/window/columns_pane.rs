@@ -15,8 +15,9 @@ use super::canvas_panes::{
     pane_header_of, subject_icon, CanvasGroup, PaneContext,
 };
 use super::grid_pane::{
-    draw_grid_header_switches, grid_pane_body, grid_pane_title, grid_trailing_reserve,
-    grid_trailing_room, GridChoices, GridPaneFrame, GridViewState,
+    draw_grid_header_switches, draw_quarantine_header_control, grid_pane_body, grid_pane_title,
+    grid_trailing_reserve, grid_trailing_room, quarantine_header_width, GridChoices, GridPaneFrame,
+    GridViewState, QuarantineBadgeDrawn, QuarantineHeaderControl,
 };
 use super::shelf_host::carve_shelf_band;
 use super::{canvas_pane_rects, hero_pane_title, CanvasPane, CanvasPanes, ChartView};
@@ -1122,6 +1123,23 @@ pub(super) fn draw_charts_columns_pane(
     picked_sort
 }
 
+/// Outcomes returned by [`draw_preview_columns_pane`].
+pub(super) struct PreviewColumnsOutcome {
+    pub(super) panes: CanvasPanes,
+    pub(super) picked_layout: Option<crate::app::GridLayout>,
+    pub(super) picked_scale: Option<crate::app::GridScale>,
+    pub(super) picked_sort: Option<crate::app::GridSort>,
+    pub(super) quarantine_badge: Option<QuarantineBadgeDrawn>,
+    pub(super) quarantine_clicked: Option<brightfield_protocol::graph::AssetId>,
+}
+
+/// Optional preview profile source and quarantine header control for
+/// [`draw_preview_columns_pane`].
+pub(super) struct PreviewColumnsInput<'a> {
+    pub(super) preview_source: Option<&'a (ProfileKey, crate::typed_sql::TypedSource)>,
+    pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
+}
+
 /// Draw an unrun step's column list or chart rows from its preview profile
 /// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
 pub(super) fn draw_preview_columns_pane(
@@ -1130,14 +1148,13 @@ pub(super) fn draw_preview_columns_pane(
     charts: &mut ChartView,
     mode: Mode,
     view: GridViewState<'_>,
-    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
+    input: PreviewColumnsInput<'_>,
     requests: &mut Vec<Request>,
-) -> (
-    CanvasPanes,
-    Option<crate::app::GridLayout>,
-    Option<crate::app::GridScale>,
-    Option<crate::app::GridSort>,
-) {
+) -> PreviewColumnsOutcome {
+    let PreviewColumnsInput {
+        preview_source,
+        quarantine,
+    } = input;
     let GridPaneFrame {
         rect: body,
         title,
@@ -1153,7 +1170,12 @@ pub(super) fn draw_preview_columns_pane(
         scale,
         sort,
     } = choices;
-    let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), true);
+    let switches_reserve = f32::from(grid_trailing_reserve(ui, head.as_deref(), true));
+    let badge_reserve = quarantine_header_width(ui, quarantine);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let reserve_pts = (switches_reserve + badge_reserve)
+        .clamp(0.0, f32::from(u16::MAX))
+        .ceil() as u16;
     let subject = Subject::new(
         title.to_string(),
         brightfield_workbench::subject::Icon("table"),
@@ -1281,10 +1303,12 @@ pub(super) fn draw_preview_columns_pane(
 
     let header = pane_header_of(body, grid_body);
     let room = grid_trailing_room(header, grid_right, grid_size_note);
+    let (room, quarantine_badge, quarantine_clicked) =
+        draw_quarantine_header_control(ui, room, quarantine, mode);
     let (picked_layout, picked_scale) =
         draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
-    (
-        CanvasPanes {
+    PreviewColumnsOutcome {
+        panes: CanvasPanes {
             panes: vec![CanvasPane {
                 name: "grid",
                 activity: crate::node_activity::NodeActivity::Grid,
@@ -1298,7 +1322,9 @@ pub(super) fn draw_preview_columns_pane(
         picked_layout,
         picked_scale,
         picked_sort,
-    )
+        quarantine_badge,
+        quarantine_clicked,
+    }
 }
 
 /// Draw the non-brushing preview column list along the trailing edge of a wide

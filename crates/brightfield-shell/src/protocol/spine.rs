@@ -133,6 +133,9 @@ pub enum SpineRole {
     /// The heading the sources with no join are listed under, after the model
     /// step.
     Unjoined,
+    /// A pending draft step for an unrecorded grid-footer `where` or `order by`
+    /// transformation waiting to be saved with `⌘S`.
+    Pending,
 }
 
 /// **The joins a Protocol's model makes between its tables**: what the spine
@@ -231,6 +234,9 @@ pub struct SpineRow {
     /// What the row's thing produced: a table's row count, or how many tables
     /// a step that ran made. `None` on a row whose thing a run has not measured.
     pub output: Option<String>,
+    /// Measured row count on an asset row when known (used to surface failed-rows
+    /// quarantine cues without parsing [`Self::output`]).
+    pub row_count: Option<u64>,
     /// When the step ran within the run and how long it took, on a step row
     /// whose record measured it.
     pub timing: Option<Timing>,
@@ -298,6 +304,7 @@ impl SpineRow {
             struck: row.struck,
             state: None,
             output: None,
+            row_count: None,
             timing: None,
             fold: None,
             lanes: Lanes::default(),
@@ -426,6 +433,77 @@ struct SpineUnit {
     at: usize,
     /// The rows, in the order the spine lists them.
     rows: Vec<SpineRow>,
+}
+
+/// Build a pending draft [`SpineRow`] for an unrecorded grid-footer filter or
+/// sort, carrying its tooltip in `marks` and `unsaved` as its trailing output.
+pub(crate) fn pending_step_row(pending: &crate::spine::PendingSpineStep) -> SpineRow {
+    let mut row = SpineRow::plain(PlainSpineRow {
+        label: pending.label().to_string(),
+        kind: format!("pending \u{b7} {}", pending.summary),
+        depth: 0,
+        marker: SpineMarker::Unrecorded,
+        role: SpineRole::Pending,
+        selected: false,
+        id: None,
+        view: None,
+        struck: false,
+    });
+    row.shown = Some(pending.summary.clone());
+    row.output = Some("unsaved".to_string());
+    row.marks = vec![pending.tooltip()];
+    row
+}
+
+/// Splice a [`SpineRole::Pending`] draft row into `spine` immediately beneath
+/// `pending.parent_table`'s unit (after its asset row and any view rows),
+/// inheriting that table's gutter lane so a dashed connector leads into it,
+/// and shifting any downstream `join_curves` row indices to stay aligned.
+pub(crate) fn with_pending_step(
+    mut spine: Spine,
+    pending: &crate::spine::PendingSpineStep,
+) -> Spine {
+    let mut row = pending_step_row(pending);
+    let parent_idx = spine.rows.iter().position(|r| {
+        r.role == SpineRole::Asset && r.label.eq_ignore_ascii_case(&pending.parent_table)
+    });
+    let insert_at = if let Some(idx) = parent_idx {
+        let parent_lane = spine.rows[idx].lanes.node.unwrap_or(0);
+        row.lanes.node = Some(parent_lane);
+        row.lanes.from_above.push(parent_lane);
+        let mut after = idx + 1;
+        while after < spine.rows.len() && spine.rows[after].role == SpineRole::View {
+            if !spine.rows[after].lanes.through.contains(&parent_lane) {
+                spine.rows[after].lanes.through.push(parent_lane);
+            }
+            after += 1;
+        }
+        after
+    } else {
+        row.lanes.node = Some(0);
+        row.lanes.from_above.push(0);
+        spine.rows.len()
+    };
+    if let Some(next_row) = spine.rows.get(insert_at) {
+        let through: BTreeSet<u8> = next_row
+            .lanes
+            .through
+            .iter()
+            .chain(&next_row.lanes.from_above)
+            .copied()
+            .collect();
+        row.lanes.through = through.into_iter().collect();
+    }
+    spine.rows.insert(insert_at, row);
+    for (from, to) in &mut spine.join_curves {
+        if *from >= insert_at {
+            *from += 1;
+        }
+        if *to >= insert_at {
+            *to += 1;
+        }
+    }
+    spine
 }
 
 /// The model step's row: the joins the model makes, counted.
@@ -1159,14 +1237,12 @@ impl ProtocolModel {
                     asset_row.marks.push(issue.clone());
                 }
             } else {
-                asset_row.output = match typed {
-                    Some(typed_rows) => typed_rows.map(rows_output),
-                    None => self
-                        .assets
-                        .get(&row.id)
-                        .and_then(|meta| meta.row_count)
-                        .map(rows_output),
+                let rows_measured = match typed {
+                    Some(typed_rows) => *typed_rows,
+                    None => self.assets.get(&row.id).and_then(|meta| meta.row_count),
                 };
+                asset_row.row_count = rows_measured;
+                asset_row.output = rows_measured.map(rows_output);
             }
             if row.kind == AssetKind::Family {
                 asset_row.fold = Some(SpineFold {
@@ -1457,5 +1533,52 @@ steps:
         assert_eq!(by_label("raw/items.csv").shown(), "raw/items.csv");
         assert_eq!(file_row_shown("./"), None);
         assert_eq!(file_row_shown("././a.csv").as_deref(), Some("a.csv"));
+    }
+
+    #[test]
+    fn with_pending_step_shifts_downstream_join_curves() {
+        use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker, SpineRow};
+        use crate::spine::{PendingSpineStep, PendingStepKind};
+
+        let mut table_a = SpineRow::plain(PlainSpineRow {
+            label: "orders".to_string(),
+            kind: "table".to_string(),
+            depth: 0,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.orders".to_string()),
+            view: None,
+            struck: false,
+        });
+        table_a.lanes.node = Some(0);
+        let mut table_b = SpineRow::plain(PlainSpineRow {
+            label: "customers".to_string(),
+            kind: "table".to_string(),
+            depth: 0,
+            marker: SpineMarker::Filled,
+            role: SpineRole::Asset,
+            selected: false,
+            id: Some("asset.customers".to_string()),
+            view: None,
+            struck: false,
+        });
+        table_b.lanes.from_above = vec![0];
+        let spine = Spine {
+            rows: vec![table_a, table_b],
+            join_curves: vec![(0, 1)],
+        };
+        let pending = PendingSpineStep {
+            kind: PendingStepKind::Filter,
+            summary: "filter total > 0".to_string(),
+            parent_table: "orders".to_string(),
+        };
+        let next = with_pending_step(spine, &pending);
+        assert_eq!(next.rows.len(), 3);
+        assert_eq!(next.rows[0].label, "orders");
+        assert_eq!(next.rows[1].role, SpineRole::Pending);
+        assert_eq!(next.rows[1].lanes.through, vec![0]);
+        assert_eq!(next.rows[2].label, "customers");
+        assert_eq!(next.join_curves, vec![(0, 2)]);
     }
 }

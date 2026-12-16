@@ -99,7 +99,7 @@ pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
     NO_PROBLEMS, NO_RECORD, NO_RECORD_HEADING,
 };
-pub(crate) use spine::{caption, model_step_row};
+pub(crate) use spine::{caption, model_step_row, with_pending_step};
 pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
     UNJOINED_HEADING,
@@ -842,6 +842,9 @@ pub struct ProtocolDoc {
     /// The navigator spine's active width, mirrored here by the window before
     /// the pane draws.
     pub spine_width: crate::spine::SpineWidth,
+    /// Unrecorded grid-footer filter/sort draft step mirrored from the window
+    /// each frame before the navigator rail draws (`None` when clean or saved).
+    pub pending_step: Option<crate::spine::PendingSpineStep>,
     /// The step marks drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width on
     /// the last frame, top to bottom. Cleared at the head of each frame.
     pub thin_marks: Vec<ThinMarkDrawn>,
@@ -853,20 +856,40 @@ pub struct ProtocolDoc {
     /// navigator was in [`crate::spine::SpineWidth::Graph`] width. Cleared at the head of
     /// each frame.
     pub rail_graph_rect: Option<egui::Rect>,
+    /// Drawn rect and summary text of the pending-draft strip beneath the rail
+    /// DAG in [`crate::spine::SpineWidth::Graph`] width, when one was drawn.
+    /// Cleared at the head of each frame.
+    pub graph_pending_strip: Option<(egui::Rect, String)>,
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
     /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
     rail_graph: RailGraphSlot,
 }
 
+/// Which visual mark variant a [`ThinMarkDrawn`] represents in
+/// [`crate::spine::SpineWidth::Thin`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThinMarkKind {
+    /// A recorded or manifest Protocol step mark.
+    Step,
+    /// A dashed hollow accent mark for an unrecorded grid-footer filter or sort.
+    Pending,
+    /// A warning-ink diamond mark for a failed-rows quarantine table (`<table>__failed`).
+    Quarantine,
+}
+
 /// One step's state mark drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThinMarkDrawn {
-    /// The step's name (the step row's `label`).
+    /// The step's name (the step row's `label`, or `"pending"` for a pending draft).
     pub step: String,
     /// The display label shown on hover.
     pub shown: String,
     /// The mark passed to [`meridian_egui::step_mark`].
     pub mark: meridian_egui::StepMark,
+    /// Which visual mark variant was drawn (`Step`, `Pending`, or `Quarantine`).
+    pub kind: ThinMarkKind,
+    /// Exact hover tooltip text attached to this mark.
+    pub tooltip: String,
     /// Whether this step was marked as focused.
     pub focused: bool,
     /// Where the mark's cell landed on screen.
@@ -1328,9 +1351,11 @@ impl ProtocolDoc {
             outline_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
+            pending_step: None,
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
+            graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
         }
     }
@@ -1363,9 +1388,11 @@ impl ProtocolDoc {
             outline_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
+            pending_step: None,
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
+            graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
         }
     }
@@ -1645,8 +1672,8 @@ impl ProtocolDoc {
         None
     }
 
-    /// Whether this document's spine has at least one step row for the thin
-    /// column of marks to draw.
+    /// Whether this document's spine has at least one step row (or a pending
+    /// draft step) for the thin column of marks to draw.
     #[must_use]
     pub fn has_thin_steps(&self) -> bool {
         if let Some(o) = &self.spine_override {
@@ -1656,11 +1683,13 @@ impl ProtocolDoc {
                 .iter()
                 .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model));
         }
-        self.model
-            .spine_with_joins()
-            .rows
-            .iter()
-            .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
+        self.pending_step.is_some()
+            || self
+                .model
+                .spine_with_joins()
+                .rows
+                .iter()
+                .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
     }
 
     /// Draw the thin column of step marks in `ui` (dock branch: either the
@@ -1679,7 +1708,11 @@ impl ProtocolDoc {
                 (spine, focused)
             }
         };
-        let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, mode);
+        let pending = overridden
+            .is_none()
+            .then_some(self.pending_step.as_ref())
+            .flatten();
+        let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();
         self.spine_curves.clear();
@@ -1703,7 +1736,24 @@ impl ProtocolDoc {
             }
             return false;
         }
-        if let Some(asset_id) = step_target_asset(&spine, idx, &self.model.spine_graph()) {
+        let graph = self.model.spine_graph();
+        if let Some(asset_id) = step_target_asset(&spine, idx, &graph) {
+            let is_tabular = graph
+                .nodes
+                .get(&asset_id)
+                .is_some_and(|n| n.kind.is_tabular());
+            let is_report = self.model.is_report_node(&asset_id);
+            drop(graph);
+            if is_report {
+                self.canvas_pick = Some(crate::window::CanvasHolds::Report {
+                    node: asset_id.clone(),
+                });
+            } else if is_tabular && self.model.has_views() {
+                self.canvas_pick = Some(crate::window::CanvasHolds::View {
+                    node: asset_id.clone(),
+                    view: NodeView::Grid,
+                });
+            }
             self.model.select_id(asset_id);
             return true;
         }

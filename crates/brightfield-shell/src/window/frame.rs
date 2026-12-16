@@ -32,11 +32,12 @@ use super::columns_pane::{
     build_charts_placements, columns_pane_profiles, draw_charts_columns_pane,
     draw_list_columns_pane, draw_preview_columns_pane, draw_transposed_pane_group,
     list_rehomed_and_placements, transposed_row_count, wide_hero_placements_for, ColumnsPlace,
-    PreparedList, TransposedRows,
+    PreparedList, PreviewColumnsInput, TransposedRows,
 };
 use super::grid_pane::{
-    draw_grid_header_switches, draw_sample_band, draw_unheld_pane, grid_pane_body,
-    grid_trailing_reserve, grid_trailing_room, UnheldGrid, UnheldNode,
+    draw_grid_header_switches, draw_quarantine_header_control, draw_sample_band, draw_unheld_pane,
+    grid_pane_body, grid_trailing_reserve, grid_trailing_room, quarantine_header_width,
+    QuarantineBadgeDrawn, QuarantineHeaderControl, UnheldGrid, UnheldNode,
 };
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
@@ -428,7 +429,9 @@ impl MeridianApp {
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_rect = None;
+        self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;
+        self.protocol.doc.pending_step = self.pending_spine_step();
         // …and the canvas's record of the chips it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
         // …and the Outline's column verbs, which a frame that draws its list,
@@ -442,6 +445,7 @@ impl MeridianApp {
         // the graph or the tiles on the canvas does not draw.
         self.pane_header = None;
         self.crumb_link_rect = None;
+        self.quarantine_badge = None;
 
         // The plot under the pointer, recorded before any key handler can open
         // an overlay over it: what a picture verb is about.
@@ -1438,6 +1442,9 @@ impl MeridianApp {
                 .availability_of(EXPORT_REPORT_PDF)
                 .and_then(|avail| avail.missing().map(str::to_owned));
             let mut report_action = crate::report_view::ReportViewAction::None;
+            let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
+            let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
+            let mut quarantine_clicked: Option<brightfield_protocol::graph::AssetId> = None;
             let (ws, charts, protocol, affordances, tiles, report_view) = (
                 self.layout.workspace_mut(),
                 &mut self.charts,
@@ -1873,8 +1880,21 @@ impl MeridianApp {
                                         .is_some_and(|c| c.paired.is_some());
                                     let skip = usize::from(has_map_hero);
                                     let mut grid_head = (!grid_typed).then_some(&mut head);
-                                    let reserve_pts =
-                                        grid_trailing_reserve(ui, grid_head.as_deref(), true);
+                                    let switches_reserve = f32::from(grid_trailing_reserve(
+                                        ui,
+                                        grid_head.as_deref(),
+                                        true,
+                                    ));
+                                    let badge_reserve =
+                                        quarantine_header_width(ui, quarantine_control.as_ref());
+                                    #[allow(
+                                        clippy::cast_possible_truncation,
+                                        clippy::cast_sign_loss
+                                    )]
+                                    let reserve_pts = (switches_reserve + badge_reserve)
+                                        .clamp(0.0, f32::from(u16::MAX))
+                                        .ceil()
+                                        as u16;
                                     let grid_subject = Subject::new(
                                         grid_title.clone(),
                                         brightfield_workbench::subject::Icon("table"),
@@ -2096,6 +2116,14 @@ impl MeridianApp {
                                     let header = pane_header_of(body, grid_body);
                                     let room =
                                         grid_trailing_room(header, grid_right, grid_size_note);
+                                    let (room, q_drawn, q_clicked) = draw_quarantine_header_control(
+                                        ui,
+                                        room,
+                                        quarantine_control.as_ref(),
+                                        mode,
+                                    );
+                                    quarantine_drawn = q_drawn;
+                                    quarantine_clicked = q_clicked;
                                     let (picked, picked_scale) = draw_grid_header_switches(
                                         ui,
                                         charts,
@@ -2133,29 +2161,36 @@ impl MeridianApp {
                                     };
                                     let open_columns =
                                         node_grid_open_columns.entry(node_key).or_default();
-                                    let (panes, picked, picked_scale, picked_sort) =
-                                        draw_preview_columns_pane(
-                                            ui,
-                                            GridPaneFrame {
-                                                rect: body,
-                                                title: &grid_title,
-                                                head: (!grid_typed).then_some(&mut head),
+                                    let outcome = draw_preview_columns_pane(
+                                        ui,
+                                        GridPaneFrame {
+                                            rect: body,
+                                            title: &grid_title,
+                                            head: (!grid_typed).then_some(&mut head),
+                                        },
+                                        charts,
+                                        mode,
+                                        GridViewState {
+                                            choices: GridChoices {
+                                                layout: drawn_layout,
+                                                scale: grid_scale,
+                                                sort: grid_sort,
                                             },
-                                            charts,
-                                            mode,
-                                            GridViewState {
-                                                choices: GridChoices {
-                                                    layout: drawn_layout,
-                                                    scale: grid_scale,
-                                                    sort: grid_sort,
-                                                },
-                                                scroll: &mut canvas_scroll,
-                                                open_columns,
-                                            },
-                                            preview_source.as_ref(),
-                                            &mut requests,
-                                        );
-                                    canvas_panes = panes;
+                                            scroll: &mut canvas_scroll,
+                                            open_columns,
+                                        },
+                                        PreviewColumnsInput {
+                                            preview_source: preview_source.as_ref(),
+                                            quarantine: quarantine_control.as_ref(),
+                                        },
+                                        &mut requests,
+                                    );
+                                    canvas_panes = outcome.panes;
+                                    quarantine_drawn = outcome.quarantine_badge;
+                                    quarantine_clicked = outcome.quarantine_clicked;
+                                    let picked = outcome.picked_layout;
+                                    let picked_scale = outcome.picked_scale;
+                                    let picked_sort = outcome.picked_sort;
                                     if let Some(next) = picked.filter(|next| *next != grid_layout) {
                                         grid_layout = next;
                                         canvas_scroll = 0.0;
@@ -2193,7 +2228,7 @@ impl MeridianApp {
                                     };
                                     let open_columns =
                                         node_grid_open_columns.entry(node_key).or_default();
-                                    let (panes, picked, picked_sort) = draw_canvas_grid_pane(
+                                    let outcome = draw_canvas_grid_pane(
                                         ui,
                                         GridPaneFrame {
                                             rect: body,
@@ -2206,6 +2241,7 @@ impl MeridianApp {
                                             has_preview,
                                             preview_source: preview_source.as_ref(),
                                             offer_switches,
+                                            quarantine: quarantine_control.as_ref(),
                                         },
                                         PaneContext {
                                             ws,
@@ -2225,7 +2261,11 @@ impl MeridianApp {
                                         },
                                         &mut side_list_drawn,
                                     );
-                                    canvas_panes = panes;
+                                    canvas_panes = outcome.panes;
+                                    quarantine_drawn = outcome.quarantine_badge;
+                                    quarantine_clicked = outcome.quarantine_clicked;
+                                    let picked = outcome.picked_layout;
+                                    let picked_sort = outcome.picked_sort;
                                     if let Some(next) = picked.filter(|next| *next != grid_layout) {
                                         grid_layout = next;
                                         canvas_scroll = 0.0;
@@ -2639,6 +2679,15 @@ impl MeridianApp {
                 crumb_back = true;
             }
             self.pane_header = header_drawn;
+            self.quarantine_badge = quarantine_drawn;
+            if let Some(target_node) = quarantine_clicked {
+                self.protocol.doc.model.select_id(target_node.clone());
+                self.canvas_holds = CanvasHolds::View {
+                    node: target_node,
+                    view: NodeView::Grid,
+                };
+                ctx.request_repaint();
+            }
             if self.charts.doc.grid_drawn().is_some() != had_grid {
                 ctx.request_repaint();
             }
@@ -3133,6 +3182,55 @@ impl MeridianApp {
 }
 
 impl MeridianApp {
+    /// Derive the pending draft spine step from unrecorded grid-footer `where`
+    /// and/or `order by` clauses, or `None` when the grid view is clean.
+    fn pending_spine_step(&self) -> Option<crate::spine::PendingSpineStep> {
+        if self.front_door_is_live() || !self.charts.doc.grid_view_unrecorded() {
+            return None;
+        }
+        let condition = self.charts.doc.grid_condition_unrecorded();
+        let order = self.charts.doc.grid_view().order.as_deref();
+        let parent_table = self
+            .charts
+            .doc
+            .grid_condition_held()
+            .map(str::to_owned)
+            .or_else(|| self.charts.doc.operation_table().map(str::to_owned))
+            .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned))
+            .unwrap_or_default();
+        crate::spine::PendingSpineStep::from_grid_view(condition, order, parent_table)
+    }
+
+    /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
+    /// back link (`← Back to <table>`) for the currently viewed table node.
+    fn quarantine_header_control(
+        &self,
+        canvas_holds: &CanvasHolds,
+        grid_typed: bool,
+    ) -> Option<QuarantineHeaderControl> {
+        if grid_typed {
+            return None;
+        }
+        let CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } = canvas_holds
+        else {
+            return None;
+        };
+        let model = &self.protocol.doc.model;
+        if let Some((target_node, info)) = model.quarantine_for_table(node) {
+            return Some(QuarantineHeaderControl::FailedRows { target_node, info });
+        }
+        if let Some((target_node, parent_table)) = model.parent_of_quarantine(node) {
+            return Some(QuarantineHeaderControl::BackToTable {
+                target_node,
+                parent_table,
+            });
+        }
+        None
+    }
+
     /// Poll the Report preview background worker and schedule a new render when
     /// `CanvasHolds::Report` is active and any watched file or run state changed.
     fn poll_report_preview(&mut self, ctx: &egui::Context) {
