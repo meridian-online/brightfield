@@ -1468,9 +1468,9 @@ impl ChartDoc {
         };
     }
 
-    /// Benchmark hook focusing a single plot tile (`Some(index)`) or returning
-    /// to all tiles (`None`) on a multi-plot dashboard and recomposing
-    /// immediately.
+    /// Benchmark hook focusing a single plot tile (`Some(index)`) or restoring
+    /// the full multi-plot layout (`None`) and recomposing immediately
+    /// (`bench_focus_tile_switches_between_single_tile_and_all_tiles`).
     #[cfg(feature = "bench-hooks")]
     pub fn bench_focus_tile(&mut self, plot: Option<usize>) -> bool {
         let count = self.composed.plots.len();

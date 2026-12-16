@@ -311,8 +311,9 @@ pub fn ensure_crossfilter_reduced(
 }
 
 /// Measure bare DuckDB serial and parallel SQL floor for a dashboard spec by
-/// executing the exact `brightfield-sql`-emitted query for every mark on raw
-/// `duckdb::Connection` instances.
+/// executing the exact `brightfield-sql`-emitted query for each mark on raw
+/// `duckdb::Connection` instances
+/// (`duckdb_floor_executes_exact_emitted_sql_serial_and_parallel`).
 ///
 /// # Errors
 ///

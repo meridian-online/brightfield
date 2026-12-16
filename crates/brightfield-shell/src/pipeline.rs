@@ -324,7 +324,7 @@ pub struct Composed {
     pub rows: Option<RowCount>,
     /// Internal per-tile query and compose timing breakdown from the pass that
     /// built this dashboard. While [`LiveDashboard::present`] executes and
-    /// composes all tiles synchronously before returning one scene,
+    /// composes tiles synchronously before returning one scene,
     /// `first_tile_ms` equals `all_tiles_ms`; these fields report individual
     /// tile durations inside that pass.
     pub timings: ComposeTimings,
