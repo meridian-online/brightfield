@@ -875,6 +875,75 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         "quarantine mark tooltip should name table, row count, and state, got {:?}",
         warn_mark.tooltip
     );
+    // Verify the ok quarantine mark paints an outlined hollow diamond + centre
+    // dot (zero solid filled diamond polygon), keeping its shape distinct from
+    // StepMark::Failed's filled diamond even without colour.
+    let raw_shapes = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        )
+        .shapes;
+    let mut outlined_diamonds = 0usize;
+    let mut filled_diamonds = 0usize;
+    let mut centre_dots = 0usize;
+    fn inspect_mark_shapes(
+        shape: &egui::Shape,
+        rect: egui::Rect,
+        outlined_diamonds: &mut usize,
+        filled_diamonds: &mut usize,
+        centre_dots: &mut usize,
+    ) {
+        match shape {
+            egui::Shape::Path(path)
+                if path.closed
+                    && path.points.len() == 4
+                    && path.points.iter().all(|p| rect.expand(1.0).contains(*p)) =>
+            {
+                if path.fill == egui::Color32::TRANSPARENT && path.stroke.width > 0.0 {
+                    *outlined_diamonds += 1;
+                } else if path.fill != egui::Color32::TRANSPARENT {
+                    *filled_diamonds += 1;
+                }
+            }
+            egui::Shape::Circle(circle)
+                if rect.contains(circle.center) && circle.fill != egui::Color32::TRANSPARENT =>
+            {
+                *centre_dots += 1;
+            }
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    inspect_mark_shapes(s, rect, outlined_diamonds, filled_diamonds, centre_dots);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &raw_shapes {
+        inspect_mark_shapes(
+            &clipped.shape,
+            warn_mark.rect,
+            &mut outlined_diamonds,
+            &mut filled_diamonds,
+            &mut centre_dots,
+        );
+    }
+    assert_eq!(
+        outlined_diamonds, 1,
+        "ok quarantine mark should paint one hollow stroked diamond inside {:?}",
+        warn_mark.rect
+    );
+    assert_eq!(
+        filled_diamonds, 0,
+        "ok quarantine mark must not paint StepMark::Failed's solid filled diamond"
+    );
+    assert_eq!(
+        centre_dots, 1,
+        "ok quarantine mark should paint its centre dot inside the outlined diamond"
+    );
 
     // 2. Grid header draws clickable "2 failed rows" badge.
     let badge = app

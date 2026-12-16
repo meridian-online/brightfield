@@ -32,7 +32,7 @@ use super::columns_pane::{
     build_charts_placements, columns_pane_profiles, draw_charts_columns_pane,
     draw_list_columns_pane, draw_preview_columns_pane, draw_transposed_pane_group,
     list_rehomed_and_placements, transposed_row_count, wide_hero_placements_for, ColumnsPlace,
-    PreparedList, TransposedRows,
+    PreparedList, PreviewColumnsInput, TransposedRows,
 };
 use super::grid_pane::{
     draw_grid_header_switches, draw_quarantine_header_control, draw_sample_band, draw_unheld_pane,
@@ -2161,29 +2161,36 @@ impl MeridianApp {
                                     };
                                     let open_columns =
                                         node_grid_open_columns.entry(node_key).or_default();
-                                    let (panes, picked, picked_scale, picked_sort) =
-                                        draw_preview_columns_pane(
-                                            ui,
-                                            GridPaneFrame {
-                                                rect: body,
-                                                title: &grid_title,
-                                                head: (!grid_typed).then_some(&mut head),
+                                    let outcome = draw_preview_columns_pane(
+                                        ui,
+                                        GridPaneFrame {
+                                            rect: body,
+                                            title: &grid_title,
+                                            head: (!grid_typed).then_some(&mut head),
+                                        },
+                                        charts,
+                                        mode,
+                                        GridViewState {
+                                            choices: GridChoices {
+                                                layout: drawn_layout,
+                                                scale: grid_scale,
+                                                sort: grid_sort,
                                             },
-                                            charts,
-                                            mode,
-                                            GridViewState {
-                                                choices: GridChoices {
-                                                    layout: drawn_layout,
-                                                    scale: grid_scale,
-                                                    sort: grid_sort,
-                                                },
-                                                scroll: &mut canvas_scroll,
-                                                open_columns,
-                                            },
-                                            preview_source.as_ref(),
-                                            &mut requests,
-                                        );
-                                    canvas_panes = panes;
+                                            scroll: &mut canvas_scroll,
+                                            open_columns,
+                                        },
+                                        PreviewColumnsInput {
+                                            preview_source: preview_source.as_ref(),
+                                            quarantine: quarantine_control.as_ref(),
+                                        },
+                                        &mut requests,
+                                    );
+                                    canvas_panes = outcome.panes;
+                                    quarantine_drawn = outcome.quarantine_badge;
+                                    quarantine_clicked = outcome.quarantine_clicked;
+                                    let picked = outcome.picked_layout;
+                                    let picked_scale = outcome.picked_scale;
+                                    let picked_sort = outcome.picked_sort;
                                     if let Some(next) = picked.filter(|next| *next != grid_layout) {
                                         grid_layout = next;
                                         canvas_scroll = 0.0;

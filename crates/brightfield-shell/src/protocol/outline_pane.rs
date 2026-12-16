@@ -1394,8 +1394,11 @@ fn paint_dashed_circle(painter: &egui::Painter, centre: egui::Pos2, r: f32, stro
     }
 }
 
-/// Paint the warning-ink diamond mark for a failed-rows quarantine table in
-/// [`crate::spine::SpineWidth::Thin`], matching [`meridian_egui::step_mark`]'s cell size.
+/// Paint the warning-ink outlined diamond mark (hollow diamond outline with a
+/// centre dot) for an `ok` failed-rows quarantine table in
+/// [`crate::spine::SpineWidth::Thin`], matching [`meridian_egui::step_mark`]'s
+/// cell size while staying distinct in shape from [`meridian_egui::StepMark::Failed`]'s
+/// solid filled diamond.
 fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui::Response {
     use meridian_egui::MeridianUi;
     let t = ui.tokens();
@@ -1410,6 +1413,7 @@ fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui
         } else if response.hovered() {
             painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
         }
+        let warn_ink = chrome::colour(sem.marks.stale);
         let d = t.step_mark_diamond_reach;
         let c = rect.center();
         let points = vec![
@@ -1418,11 +1422,11 @@ fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui
             c + egui::vec2(0.0, d),
             c - egui::vec2(d, 0.0),
         ];
-        painter.add(egui::Shape::convex_polygon(
+        painter.add(egui::Shape::closed_line(
             points,
-            chrome::colour(sem.marks.stale),
-            egui::Stroke::NONE,
+            egui::Stroke::new(t.step_mark_stroke, warn_ink),
         ));
+        painter.circle_filled(c, t.step_mark_dot_radius, warn_ink);
     }
     response
 }
