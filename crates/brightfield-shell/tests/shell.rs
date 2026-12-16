@@ -297,6 +297,7 @@ mod sql_through_arc;
 mod square_look;
 mod start_interaction;
 mod startup;
+mod startup_trace;
 mod status_rail;
 mod step_values;
 mod step_values_read;
