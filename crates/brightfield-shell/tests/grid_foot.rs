@@ -857,6 +857,9 @@ fn all_as_an_order_is_refused_and_enter_applies_nothing() {
 fn a_field_not_drawn_last_frame_holds_no_keys() {
     let mut win = Window::housing();
     win.press_cell(2, HOUSE_AGE);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();
     win.key(egui::Key::W);
@@ -892,6 +895,8 @@ fn w_and_o_ask_nothing_in_the_columns_layout() {
     win.press_cell(2, HOUSE_AGE);
     win.app
         .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();

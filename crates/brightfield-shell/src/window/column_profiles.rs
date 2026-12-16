@@ -137,6 +137,7 @@ impl MeridianApp {
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
         let Some(condition) = condition else {
+            self.explorer.rows_refused = false;
             self.charts.doc.clear_grid_rows_facts();
             // A condition kept again after this is a fresh ask, and a read
             // of the one cleared stops rather than holding the preview gate.
@@ -159,6 +160,7 @@ impl MeridianApp {
             self.typed_source(None)
         };
         let Some(source) = source else {
+            self.explorer.rows_refused = true;
             self.charts.doc.clear_grid_rows_facts();
             self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
@@ -181,14 +183,18 @@ impl MeridianApp {
             Some(ctx.clone()),
         ) {
             PreviewProfilesRead::Read(table) => {
+                self.explorer.rows_refused = false;
                 if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
                     self.charts
                         .doc
-                        .set_grid_rows_profile(condition, &table.profiles);
+                        .set_grid_rows_profile(condition, std::sync::Arc::clone(&table.profiles));
                 }
             }
-            PreviewProfilesRead::Reading => {}
-            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
+            PreviewProfilesRead::Reading => self.explorer.rows_refused = false,
+            PreviewProfilesRead::Failed(_) => {
+                self.explorer.rows_refused = true;
+                self.charts.doc.clear_grid_rows_facts();
+            }
         }
     }
 

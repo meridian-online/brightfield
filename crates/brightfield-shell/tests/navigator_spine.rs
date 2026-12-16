@@ -1144,6 +1144,10 @@ fn a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so() {
 fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    // Over the grid the rail opens on its Columns tab; the sections and the
+    // stub's pane title read below are its Inspector tab's.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     if win
         .app
         .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
@@ -2422,6 +2426,10 @@ fn opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard()
 fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
     let mut win = Live::open(housing_boot());
     win.settle();
+    // Over the grid the rail opens on its Columns tab; the sections and the
+    // stub's pane title read below are its Inspector tab's.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     if !win.app.rail_is_collapsed(inspector) {
         win.click_rail_caret(inspector);
@@ -2482,6 +2490,10 @@ fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
     win.settle();
     win.show_dashboard();
     win.transpose();
+    // Over the grid the rail opens on its Columns tab; the sections and the
+    // stub's pane title read below are its Inspector tab's.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
 
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     if !win.app.rail_is_collapsed(inspector) {
@@ -2568,6 +2580,10 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     win.settle();
     win.show_dashboard();
     win.transpose();
+    // Over the grid the rail opens on its Columns tab; the sections and the
+    // stub's pane title read below are its Inspector tab's.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
 
     let inspector = brightfield_workbench::arrangement::INSPECTOR_RAIL;
     if !win.app.rail_is_collapsed(inspector) {

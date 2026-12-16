@@ -80,7 +80,7 @@ pub(super) struct ShelfHold {
     /// the model's and the carving is not handed the model.
     pub(super) list_state: Option<crate::app::ShelfListState>,
     /// Whether the shelf list was opened on this frame from outside the card
-    /// (for instance, by clicking an Inspector Encoding row), so a floating
+    /// (for instance, by clicking a chart's axis title), so a floating
     /// card drawn at the end of the same frame does not mistake that click for
     /// an outside-click dismiss. Cleared at the head of every frame.
     pub(super) opened_this_frame: bool,

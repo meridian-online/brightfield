@@ -1,6 +1,21 @@
 # The inspector
 
-The right rail is one inspector. It describes the selection in titled, collapsible sections stacked top to bottom, rather than behind a strip of three tabs, one of which the reader had to guess. Read this before changing what the rail draws or which section opens when.
+The right rail is one pane with two tabs, `Columns (N)` and `Inspector`. The Inspector tab describes the selection in titled, collapsible sections stacked top to bottom. The Columns tab is the column explorer: one row for each column of the table the canvas shows. Read this before changing what the rail draws, which tab or section opens when, or what the Columns tab describes.
+
+## Its tabs
+
+The strip names both tabs, and the collapsed stub names the one that is shown. `Columns (N)` counts the columns the explorer lists; with no table to describe it reads `Columns`.
+
+Which tab is shown (`window/explorer_rail.rs`):
+
+- A canvas that moves to a table's grid, alone or in a split, shows Columns; a canvas that moves to anything else shows Inspector.
+- A tab the reader picks stays until the canvas moves to another node or view.
+- A pick of another node that leaves the canvas where it was shows Inspector, where that node's details are.
+- A foot field, an operation form, `add-check`, by-example or Retype opening the rail shows Inspector. Esc, Keep and Cancel put back the tab, the collapse and the section as they stood.
+
+The Columns tab describes exactly what the grid's header band describes: the held table's profiles, a moved-to node's and the quarantine table's included; under an applied `where`, the rows it keeps, holding the last answer while a new read runs with a quiet line saying so; an unrun step's preview, with a line saying it is a preview; and the rows of a statement on the statement form. A `where` whose rows cannot be profiled leaves the whole table's figures, under `Showing whole-table profiles (filter preview limit)`. With no table on the canvas, the tab draws an empty state saying so. Its reads are the grid's own, made on workers, so the rail reads nothing on the UI thread.
+
+A click on a row, or Enter on a focused one, opens its card and selects its column, as a click on the column did in the list under the spine, and the rail stays on Columns. Adopting a document, reloading it or changing the canvas's table forgets the open cards, the filter and each card's scale; the sort is the grid's, kept with the document.
 
 ## Its sections
 
@@ -13,9 +28,7 @@ The right rail is one inspector. It describes the selection in titled, collapsib
 
    Under a selected column it lists what can be done with it: the operations the grid starts on a column, then putting it on the chart's x, y or colour. Over rows the model pane opened in the grid it also lists **Retype column**. Retyping changes the column's type in the model, so the row is listed only where a model stands behind the grid; with none it would be greyed with a sentence nobody there could act on. The model pane's own retype acts on the table the pane has selected and draws its picker in the pane, which is hidden while the grid is up, so the Column section draws its own picker (`RetypeHandle`), opened on the grid's table, the selected column and the type the model gives it. It draws under the commands, which can be past the rail's bottom edge, so it scrolls itself into view as it opens. It closes when another column is selected, or the grid leaves the table, so it never retypes a column other than the one it sits under. Chosen from the Model menu or the palette over the grid, Retype opens the same picker, opening the rail if it is shut, and with no column selected it says to select one. The row shows no key, because ⇧T is the pane's. Over a join's rows, which are no one table's, the row is greyed and says to open a table. Retype writes the type through the pane, as its own picker does, and the window opens the table's rows again, cast to the new type, with the column still selected. While the dashboard holds edits no file holds, the grid is left as it is and a banner says how to see the new values, rather than reopening the rows over those edits.
 3. For a chart, always, in this order:
-   - **Encoding**: the mark and each of the shelf's channels with what is on it, one `meridian_egui::menu_item` row each, carrying the key of the shelf's cell for that channel (`shelf::cell_key`). A click on a row opens that cell as its key does: the chart's pane is focused, the shelf takes the keys and the cell's list opens. The shelf in the chart pane stays the place the encoding is edited; this section reads it and points at it. The window opens the cell after the frame's requests, because the click also asks to focus the inspector.
    - **Reads**: the table the chart reads and the rows it draws, as `ranking · 19,028 of 19,028 rows`. The table is named as the Protocol names it where the chart's columns belong to one, and by the spec's `data:` name otherwise. Where the presenting mark's rows are written on the mark itself, as an annotation rule's may be in a hand-written spec, the line names and counts the first mark that reads a table, since the chart still reads it; it says the chart reads no table only when no mark does. Where the spec draws a faded layer of every row under the selected ones, the window has already counted both layers, and the line says how many of the table's rows are drawn. Otherwise it gives the presenting mark's count alone (`points · 6 rows`), counted once per change of the session rather than once a frame. The total for that case would need a count of the source table, which the engine does not offer the shell.
-   - **Fields**: the columns the shelf's list offers, in the table's order, each with its semantic type's leaf, and their count in the header.
    - **Parameters**: what the focused pane offers when no column is selected, and the chart's sliders.
 4. **Step**, always, and always last. Its body is the operator's facts for the focused node (`protocol/inspector_pane.rs`). It is open only while no section above it is, so the node's facts give way to whatever is more specific; opening it folds the sections above.
 
@@ -27,7 +40,7 @@ The right rail is one inspector. It describes the selection in titled, collapsib
 
    Under the facts of a table the last run checked or measured come **Checks** and **Measures**; see "A table's checks and measures" below.
 
-One pane draws the Column, Encoding, Reads, Fields and Parameters bodies, so the window tells it through `SectionHandle` which section it is drawing before each body, and reads back what the chart's sections drew and an Encoding row's click. A chart drawn with no live session, as a still picture is, says so in Encoding and Reads rather than claiming it has no mark or no table.
+One pane draws the Column, Reads and Parameters bodies, so the window tells it through `SectionHandle` which section it is drawing before each body, and reads back what the chart's sections drew. A chart drawn with no live session, as a still picture is, says so in Reads rather than claiming it has no table. The chart's encoding is read and edited on the shelf in the chart pane, and the table's columns are listed on the Columns tab.
 
 Every other section is open until the reader closes it. What the reader opened and closed is session state, as which pane a rail showed was, and goes back to the defaults when the window adopts another document.
 
@@ -88,9 +101,9 @@ A Protocol can ask questions of its own data with two step kinds of arc's: a che
 
 ## How it is drawn
 
-The rail declares one pane, `inspector`, so its strip names it and offers no choice. The window draws each section with the design system's `meridian_egui::section` header, and under it the body of the pane that drew it when the rail held three, through `PaneChrome::body_ui`: the pane's own drawing, empty state and focus on a press, with no frame and no header band, since the section header already names it. The three panes' ids (`protocol-inspector`, `chart-controls`, `operation-inspector`) stay in their documents' registries and stay published, so a layout saved when the rail held three panes loads whole and opens on the one inspector.
+The rail declares one pane, `inspector`, and its strip offers the two tabs. On the Inspector tab the window draws each section with the design system's `meridian_egui::section` header, and under it the body of the pane that drew it when the rail held three, through `PaneChrome::body_ui`: the pane's own drawing, empty state and focus on a press, with no frame and no header band, since the section header already names it. The three panes' ids (`protocol-inspector`, `chart-controls`, `operation-inspector`) stay in their documents' registries and stay published, so a layout saved when the rail held three panes loads whole and opens on the one inspector.
 
-Each open body scrolls within the room the headers below it leave, so those headers stay in the rail where a click can reach them. That room also leaves each open section below its body's inset above and below, which it keeps however little room its body is given, so a chart's seven sections keep the Step header in a short rail.
+Each open body scrolls within the room the headers below it leave, so those headers stay in the rail where a click can reach them. That room also leaves each open section below its body's inset above and below, which it keeps however little room its body is given, so a chart's sections keep the Step header in a short rail.
 
 A body's scroll bar takes its own strip. It is the window's fading bar, but while a body scrolls it gives up the bar's widest, hovered width and the gap inside it, so its rows wrap short of the bar. egui's floating bar takes no width, and over a rail dragged to its 200pt floor it covered the right-hand ends of a step's value bars (the high word and the upper bound) and of a long read path. The section's scroll area is the only one: the Step body used to scroll inside it too, and that inner area drew its own bar over the rows, so the body now draws straight into the section's. The body's own widgets keep the floating bar, since the strip is set only on the section's scroll area.
 

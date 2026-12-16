@@ -83,8 +83,8 @@ impl ColumnList {
 
     /// [`Self::show_card`], with control over whether a primary click outside
     /// the card on this frame backs out of the list. Pass `false` on the frame
-    /// the list was opened from another region (such as an Inspector Encoding
-    /// row) so that opening click does not immediately dismiss the card.
+    /// the list was opened from another region (such as a chart's axis title)
+    /// so that opening click does not immediately dismiss the card.
     pub fn show_card_with_dismiss(
         &mut self,
         ctx: &egui::Context,

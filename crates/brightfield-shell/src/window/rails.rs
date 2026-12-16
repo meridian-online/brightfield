@@ -41,6 +41,8 @@ impl ManifestMark {
 pub(super) struct RailBeforeAsk {
     /// Whether it was collapsed.
     collapsed: bool,
+    /// Which of its tabs it showed.
+    tab: super::RightRailTab,
     /// Whether the reader had set the Operation section open or closed, or
     /// left it at its default.
     operation_open: Option<bool>,
@@ -207,9 +209,9 @@ pub(super) struct InspectorDocs<'a> {
 /// it. Returns the section whose header was clicked, for the caller to flip.
 ///
 /// A section's body is the pane that drew it when the rail held three panes,
-/// drawn without its frame: Operation is the operation panel, Column,
-/// Encoding, Reads, Fields and Parameters the chart's inspector, told which
-/// it draws through [`crate::inspector::SectionHandle`], and Step the operator's facts. Each open
+/// drawn without its frame: Operation is the operation panel, Column, Reads
+/// and Parameters the chart's inspector, told which it draws through
+/// [`crate::inspector::SectionHandle`], and Step the operator's facts. Each open
 /// body scrolls within the room the headers below it leave, so those headers
 /// stay in the rail where a click can reach them.
 pub(super) fn draw_inspector_sections(
@@ -260,12 +262,7 @@ pub(super) fn draw_inspector_sections(
             .iter()
             .map(|(_, open)| header_step + if *open { body_inset } else { 0.0 })
             .sum();
-        let mut header = meridian_egui::Section::new(section.title(), *open);
-        if *section == Section::Fields {
-            let count = charts.doc.column_facts().len();
-            charts.inspector_sections.counted(*section, count);
-            header = header.count(count);
-        }
+        let header = meridian_egui::Section::new(section.title(), *open);
         charts.inspector_sections.drawing(Some(*section));
         let drawn = meridian_egui::section(&mut column, header, |ui| {
             // The body scrolls within the room the headers below leave
@@ -659,6 +656,9 @@ impl MeridianApp {
         let Occupant::Panes(items) = region.occupant else {
             return None;
         };
+        if id == arrangement::INSPECTOR_RAIL && self.explorer.tab == super::RightRailTab::Columns {
+            return Some(super::COLUMNS_TAB.to_owned());
+        }
         let index = match id {
             arrangement::LEDGER_RAIL => self.ledger_panel,
             _ => 0,
@@ -707,11 +707,13 @@ impl MeridianApp {
 
     /// **Open the Inspector rail on its Operation section**, remembering how
     /// the rail stood so Esc, or keeping or dropping the operation, can put it
-    /// back. The section is drawn at the top of the rail while an operation is
-    /// in hand.
+    /// back. The section is drawn at the top of the rail's Inspector tab while
+    /// an operation is in hand.
     pub(super) fn open_operation_section(&mut self) {
+        let tab = std::mem::replace(&mut self.explorer.tab, super::RightRailTab::Inspector);
         self.rail_before_ask = Some(RailBeforeAsk {
             collapsed: self.collapsed.remove(&arrangement::INSPECTOR_RAIL),
+            tab,
             operation_open: self
                 .inspector_open
                 .insert(crate::inspector::Section::Operation, true),
@@ -733,11 +735,13 @@ impl MeridianApp {
 
     /// **Close the Operation section and put the Inspector rail back** as it
     /// stood before the key opened it, for Esc from the field: the section at
-    /// whatever the reader had set, and the rail collapsed, if it was.
+    /// whatever the reader had set, the tab it showed, and the rail collapsed,
+    /// if it was.
     pub(super) fn restore_rail_after_ask(&mut self) {
         let Some(before) = self.rail_before_ask.take() else {
             return;
         };
+        self.explorer.tab = before.tab;
         match before.operation_open {
             Some(open) => {
                 self.inspector_open
@@ -773,29 +777,10 @@ impl MeridianApp {
         &self.inspector_drawn
     }
 
-    /// The rows the inspector's Encoding section drew on the last frame.
-    #[must_use]
-    pub fn inspector_encoding(&self) -> Vec<crate::inspector::EncodingRow> {
-        self.charts.inspector_sections.encoding()
-    }
-
-    /// The columns the inspector's Fields section listed on the last frame.
-    #[must_use]
-    pub fn inspector_fields(&self) -> Vec<String> {
-        self.charts.inspector_sections.fields()
-    }
-
     /// The line the inspector's Reads section drew on the last frame.
     #[must_use]
     pub fn inspector_reads(&self) -> Option<String> {
         self.charts.inspector_sections.reads()
-    }
-
-    /// The count `section`'s header carried on the last frame, for a section
-    /// whose header carries one.
-    #[must_use]
-    pub fn inspector_section_count(&self, section: crate::inspector::Section) -> Option<usize> {
-        self.charts.inspector_sections.count(section)
     }
 
     /// Hand the operation panel the state of arc's description of the
@@ -808,7 +793,7 @@ impl MeridianApp {
             // Nothing is asked, however the asking ended, so a later Esc from
             // a field opened some other way moves no rail. An operation being
             // made with a form holds the rail it opened until it is kept or
-            // dropped.
+            // dropped. The tab the ask moved the rail off is shown again.
             if self
                 .charts
                 .doc
@@ -817,7 +802,9 @@ impl MeridianApp {
                 && self.charts.doc.making_check().is_none()
                 && self.charts.doc.making_by_example().is_none()
             {
-                self.rail_before_ask = None;
+                if let Some(before) = self.rail_before_ask.take() {
+                    self.explorer.tab = before.tab;
+                }
             }
             self.charts.doc.set_described(Described::Nothing);
             return;

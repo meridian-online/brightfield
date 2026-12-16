@@ -436,7 +436,7 @@ fn an_edit_stops_a_profile_and_coming_back_profiles_again() {
     assert_eq!(r.current().unwrap().profile, TypedProfile::Reading);
     poll_until(&mut r, |r| !r.profiling(), Duration::from_secs(60));
     assert_eq!(r.started(), started, "the page was not read again");
-    let TypedProfile::Read(columns) = &r.current().unwrap().profile else {
+    let TypedProfile::Read(columns, _) = &r.current().unwrap().profile else {
         panic!("{:?}", r.current().unwrap().profile);
     };
     let age = columns
@@ -490,7 +490,7 @@ fn the_file_is_loaded_once_while_the_form_is_open() {
     assert_eq!(rows, 3, "the rows loaded when the form opened");
     poll_until(&mut r, |r| !r.profiling(), Duration::from_secs(60));
     match r.current().map(|a| &a.profile) {
-        Some(TypedProfile::Read(columns)) => {
+        Some(TypedProfile::Read(columns, _)) => {
             assert_eq!(columns[0].rows, 3, "the profile reads the loaded rows too");
             assert_eq!(columns[0].max.as_deref(), Some("3"));
         }

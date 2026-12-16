@@ -1049,6 +1049,8 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
 
     win.open_inspector();
     win.app.chart_doc_mut().select_column("name");
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.frame(Vec::new());
     let column_open = |win: &Window| {
         win.app
@@ -1060,6 +1062,10 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
     win.app.toggle_inspector_section(Section::Column);
     win.frame(Vec::new());
     assert!(!column_open(&win), "the Column section closed");
+    // Shut, and on its Columns tab, the rail draws no Column section; Retype
+    // opens the rail on its Inspector tab.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Columns);
     win.toggle_inspector();
     assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL), "the rail shut");
 
@@ -1068,6 +1074,10 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
     assert!(
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
         "the rail opened"
+    );
+    assert_eq!(
+        win.app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Inspector
     );
     assert!(
         column_open(&win),

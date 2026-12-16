@@ -2145,7 +2145,7 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns) => {
+            TypedProfile::Read(columns, _) => {
                 let columns: Vec<_> = columns
                     .iter()
                     .map(|preview| match loaded.get(&preview.column) {
@@ -4639,6 +4639,7 @@ mod tests {
                 column("n", "BIGINT", 12, 0),
             ]
             .into(),
+            Vec::new().into(),
         );
         let statistics = PreviewStatistics::of(&profile, &loaded);
         let facts = statistics.facts().expect("read");

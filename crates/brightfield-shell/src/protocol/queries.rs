@@ -135,7 +135,7 @@ impl ProtocolModel {
 
     /// Whether the held table has a column named `name`: what a click on an
     /// Outline row can select, since a preview's own column has no profile.
-    pub(super) fn holds_column(&self, name: &str) -> bool {
+    pub(crate) fn holds_column(&self, name: &str) -> bool {
         self.columns.iter().any(|c| c.column == name)
     }
 
@@ -974,7 +974,7 @@ impl ProtocolModel {
     }
 
     /// Record that `column`'s outline row was clicked.
-    pub(super) fn pick_column(&mut self, column: &str) {
+    pub(crate) fn pick_column(&mut self, column: &str) {
         self.column_pick = Some(column.to_string());
         self.selected_column = Some(column.to_string());
         self.on_column_row = true;

@@ -42,12 +42,13 @@ use super::grid_pane::{
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
     draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
-    is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id, preview_run,
-    rail_collapse, rail_collapsed, rail_default, rail_min, region_panes, request_paths,
-    ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes, GridChoices, GridContent,
-    GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp,
-    Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, TitleActivity, TopBar, EXPORT_REPORT_PDF,
-    HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
+    explorer_rail, is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id,
+    preview_run, rail_collapse, rail_collapsed, rail_default, rail_min, region_panes,
+    request_paths, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes, GridChoices,
+    GridContent, GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs, Leaving,
+    MeridianApp, Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity,
+    TopBar, EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL,
+    TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -658,6 +659,10 @@ impl MeridianApp {
         let plan = arrangement::default_arrangement();
         self.regions.clear();
         self.strips.clear();
+        // The explorer's record is this frame's or nothing: a frame that
+        // draws no rail, such as the front door's, names none of its controls.
+        self.explorer.drawn = None;
+        self.explorer.said = None;
         // Cleared once per frame rather than per `PaneChrome`: several regions
         // build one each, and clearing on construction meant the last one wiped
         // what the earlier ones recorded.
@@ -1142,6 +1147,12 @@ impl MeridianApp {
                 .cloned()
                 .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
             let inspector_labels = self.pane_titles(inspector_panes);
+            // The right rail's tab, chosen against what the canvas holds now,
+            // before anything below reads which tab is shown.
+            let tab_seen = self.tab_seen_now();
+            self.explorer
+                .follow(tab_seen, self.rail_before_ask.is_some());
+            let rail_tab = self.explorer.tab;
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
             let inspector_sections = {
@@ -1161,6 +1172,7 @@ impl MeridianApp {
                 )
             };
             let step_section_open = !inspector_collapsed
+                && rail_tab == RightRailTab::Inspector
                 && inspector_sections
                     .iter()
                     .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
@@ -1174,9 +1186,12 @@ impl MeridianApp {
             // `InspectorPane::ui` takes, through `selected_column`, so the
             // stub and the open pane cannot disagree about what is selected.
             let inspector_stub_label = chrome::StubLabel {
-                name: self
-                    .chart_pane_title(PaneKey::new(CONTROLS))
-                    .unwrap_or_else(|| "Inspector".to_string()),
+                name: match rail_tab {
+                    RightRailTab::Columns => explorer_rail::COLUMNS_TAB.to_string(),
+                    RightRailTab::Inspector => self
+                        .chart_pane_title(PaneKey::new(CONTROLS))
+                        .unwrap_or_else(|| "Inspector".to_string()),
+                },
                 selection: self
                     .charts
                     .doc
@@ -1216,6 +1231,7 @@ impl MeridianApp {
                 self.preview_request()
             };
             let has_preview = preview.is_some();
+            let preview_step = preview.as_ref().map(|request| request.step.clone());
             let preview_source = preview.as_ref().and_then(|req| {
                 let source = self.typed_source(None)?;
                 let model = &self.protocol.doc.model;
@@ -1331,8 +1347,8 @@ impl MeridianApp {
                 });
             self.unheld_grid_said = unheld.as_ref().map(|(_, _, says)| says.body().to_string());
             // The held node's column profiles, which the shelf's settings read.
-            let held_table: Vec<brightfield_engine::ColumnProfile> =
-                node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).to_vec();
+            let held_table: std::sync::Arc<[brightfield_engine::ColumnProfile]> =
+                node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).into();
             // The band over the grid or chart of a node whose rows are a
             // sample.
             let sample_note = match &canvas_holds {
@@ -1444,6 +1460,31 @@ impl MeridianApp {
             let mut report_action = crate::report_view::ReportViewAction::None;
             let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
             let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
+            // What the rail's Columns tab describes, by the reads the grid's
+            // header band is drawn from, worked out before the rail draws.
+            let (explorer_table, explorer_feed) = self.explorer_feed(
+                ui.ctx(),
+                &explorer_rail::FeedInputs {
+                    graph_on_canvas,
+                    typed: typed.as_deref(),
+                    preview: preview_step
+                        .as_deref()
+                        .map(|step| (step, preview_source.as_ref())),
+                    unheld: unheld.is_some() || grid_unheld.is_some(),
+                    held: &held_table,
+                },
+            );
+            self.explorer.describe(explorer_table);
+            let rail_labels = [
+                explorer_rail::columns_label(explorer_feed.columns()),
+                inspector_labels
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Inspector".to_string()),
+            ];
+            let mut explorer_state = std::mem::take(&mut self.explorer.state);
+            explorer_state.sort = grid_sort;
+            let mut columns_drawn: Option<explorer_rail::ColumnsTabDrawn> = None;
             let mut quarantine_clicked: Option<brightfield_protocol::graph::AssetId> = None;
             let (ws, charts, protocol, affordances, tiles, report_view) = (
                 self.layout.workspace_mut(),
@@ -1706,36 +1747,65 @@ impl MeridianApp {
                     // floor.
                     ui.set_min_width(ui.available_width());
                     let (strip, body) = chrome::rail_split(ui.max_rect());
-                    // One pane, so the strip names it and offers no choice.
+                    // Two tabs: the table's columns, and the inspector's
+                    // sections.
+                    let shown = match rail_tab {
+                        RightRailTab::Columns => 0,
+                        RightRailTab::Inspector => 1,
+                    };
                     inspector_strip = Some(chrome::rail_selector(
                         ui,
                         strip,
-                        &pane_labels(&inspector_labels),
-                        0,
+                        &pane_labels(&rail_labels),
+                        shown,
                         Some(collapse),
                         chrome::Trailing::default(),
                         mode,
                     ));
-                    inspector_toggled = draw_inspector_sections(
-                        ui,
-                        body,
-                        &inspector_sections,
-                        InspectorDocs {
-                            protocol: &mut *protocol,
-                            charts: &mut *charts,
-                        },
-                        PaneChromeContext {
-                            pane: PaneContext {
-                                ws,
+                    match rail_tab {
+                        RightRailTab::Columns => {
+                            columns_drawn = Some(explorer_rail::draw_columns_tab(
+                                ui,
+                                body,
+                                &explorer_feed,
+                                charts.doc.catalogue(),
+                                &mut explorer_state,
                                 mode,
-                                focused,
-                                requests: &mut requests,
-                                affordances,
-                            },
-                            headed: &headed,
-                        },
-                    );
+                            ));
+                        }
+                        RightRailTab::Inspector => {
+                            inspector_toggled = draw_inspector_sections(
+                                ui,
+                                body,
+                                &inspector_sections,
+                                InspectorDocs {
+                                    protocol: &mut *protocol,
+                                    charts: &mut *charts,
+                                },
+                                PaneChromeContext {
+                                    pane: PaneContext {
+                                        ws,
+                                        mode,
+                                        focused,
+                                        requests: &mut requests,
+                                        affordances,
+                                    },
+                                    headed: &headed,
+                                },
+                            );
+                        }
+                    }
                 });
+            // A sort chosen in the explorer is the grid's sort, saved with the
+            // document, and the canvas below draws by it this frame.
+            if columns_drawn
+                .as_ref()
+                .and_then(|tab| tab.explorer.as_ref())
+                .is_some_and(|explorer| explorer.sort_changed)
+            {
+                grid_sort = explorer_state.sort;
+                ctx.request_repaint();
+            }
             if let Some(strip) = inspector_strip {
                 picks.inspector = strip.picked;
                 if strip.toggled {
@@ -2442,8 +2512,7 @@ impl MeridianApp {
                                     if !latched {
                                         canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
                                     }
-                                    let table: &[brightfield_engine::ColumnProfile] =
-                                        held_table.as_slice();
+                                    let table: &[brightfield_engine::ColumnProfile] = &held_table;
                                     charts.shelf.list_state =
                                         protocol.doc.model.column_list().map(|l| {
                                             crate::app::ShelfListState {
@@ -2755,10 +2824,29 @@ impl MeridianApp {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
             }
-            if picks.inspector.is_some() {
+            if let Some(picked) = picks.inspector {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+                self.set_right_rail_tab(if picked == 0 {
+                    RightRailTab::Columns
+                } else {
+                    RightRailTab::Inspector
+                });
             }
-            if inspector_collapsed {
+            self.explorer.state = explorer_state;
+            if !inspector_collapsed {
+                self.explorer.labels = rail_labels.to_vec();
+            }
+            let explorer_action = columns_drawn.and_then(|tab| {
+                self.explorer.said = tab.said;
+                let action = tab.explorer.as_ref().and_then(|d| d.action.clone());
+                self.explorer.drawn = tab.explorer;
+                action
+            });
+            if let Some(action) = explorer_action {
+                self.take_explorer_action(action);
+                ctx.request_repaint();
+            }
+            if inspector_collapsed || rail_tab == RightRailTab::Columns {
                 self.inspector_drawn.clear();
                 self.charts.inspector_sections.begin();
             } else {
@@ -2841,15 +2929,6 @@ impl MeridianApp {
         self.apply(&ctx, graph_on_canvas, requests);
         if run_in_full {
             self.run_as_it_stands(&ctx);
-        }
-        // An Encoding row clicked: the shelf's cell for its channel opens, as
-        // the cell's own key opens it. After the frame's requests, because the
-        // click also asked to focus the inspector, and the cell needs the
-        // chart's pane focused.
-        if let Some(channel) = self.charts.inspector_sections.take_go_to() {
-            if self.shelf_go_to(channel) {
-                ctx.request_repaint();
-            }
         }
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.

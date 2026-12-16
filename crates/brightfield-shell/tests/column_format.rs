@@ -26,6 +26,8 @@ fn with_income() -> OpWindow {
         );
     }
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     win
 }
@@ -218,6 +220,8 @@ fn the_drop_down_follows_a_record_changed_before_a_reload() {
     win.app.reload_data_file(&ctx);
     win.settle();
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         row(&win, Some(".3~s")).current,
@@ -244,6 +248,8 @@ fn a_later_steps_table_offers_no_column_format() {
         .expect("arc records top");
     });
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app.inspector_format().get().is_some(),
@@ -251,6 +257,8 @@ fn a_later_steps_table_offers_no_column_format() {
     );
     win.show_grid_of("top");
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app
@@ -268,6 +276,8 @@ fn a_later_steps_table_offers_no_column_format() {
 fn a_saved_chart_over_a_saved_protocol_offers_no_column_format() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app.inspector_format().get().is_some(),
@@ -290,6 +300,8 @@ fn a_saved_chart_over_a_saved_protocol_offers_no_column_format() {
         "the Save wrote the chart under dashboards/: {spec:?}"
     );
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert_eq!(win.app.inspector_format().get(), None);
 }
@@ -312,6 +324,8 @@ fn a_lone_files_inspector_stays_open_once_a_format_is_chosen() {
         );
     }
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);

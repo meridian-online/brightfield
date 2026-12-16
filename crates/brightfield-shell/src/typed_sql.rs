@@ -504,8 +504,9 @@ pub struct TypedAnswer {
 pub enum TypedProfile {
     /// The rows are being profiled.
     Reading,
-    /// Each column of the statement's rows, in the statement's order.
-    Read(Arc<[ColumnFacts]>),
+    /// Each column of the statement's rows, in the statement's order: what
+    /// the grid's band reads of it, and the profile that was read from.
+    Read(Arc<[ColumnFacts]>, Arc<[brightfield_engine::ColumnProfile]>),
     /// Why the rows could not be profiled, in DuckDB's or the preview's words.
     Failed(String),
     /// The profile was stopped by an edit before it landed: nothing failed,
@@ -521,7 +522,7 @@ impl TypedProfile {
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Read(a), Self::Read(b)) => Arc::ptr_eq(a, b),
+            (Self::Read(a, _), Self::Read(b, _)) => Arc::ptr_eq(a, b),
             (Self::Reading, Self::Reading) | (Self::Stopped, Self::Stopped) => true,
             (Self::Failed(a), Self::Failed(b)) => a == b,
             _ => false,
@@ -1214,13 +1215,16 @@ fn profile_rows(
     match on_warm(warm, source, &of.root, upstream, stop, |preview| {
         preview.chain_profile(statement, &of.table, stop)
     }) {
-        Ok((_, columns)) => Some(TypedProfile::Read(
-            columns
-                .iter()
+        Ok((_, columns)) => {
+            let shown: Arc<[brightfield_engine::ColumnProfile]> = columns
+                .into_iter()
                 .filter(|column| !hidden.contains(&column.name))
-                .map(crate::one_step::facts_of_column)
-                .collect(),
-        )),
+                .collect();
+            Some(TypedProfile::Read(
+                shown.iter().map(crate::one_step::facts_of_column).collect(),
+                shown,
+            ))
+        }
         Err(PreviewRefusal::Superseded) => None,
         Err(refusal) => Some(TypedProfile::Failed(refusal.to_string())),
     }

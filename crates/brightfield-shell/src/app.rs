@@ -175,6 +175,14 @@ pub(crate) struct ChartStash {
     active_selections: Vec<(String, ComponentPath)>,
 }
 
+/// What the grid's band reads while a `where` holds: the condition, the
+/// table's facts measured over the rows it keeps, and those rows' profiles.
+type GridRowsFacts = (
+    String,
+    std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    std::sync::Arc<[brightfield_engine::ColumnProfile]>,
+);
+
 /// The chart view's **document**: the composited dashboard, the canvas it
 /// rasters into, and the chart state the panes read.
 ///
@@ -722,10 +730,10 @@ pub struct ChartDoc {
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
     /// [`Self::column_facts`] measured over the rows the grid's `where` keeps,
-    /// with the condition they were measured under: the last answer the
-    /// window's worker read, kept while a read of a newer condition is under
-    /// way. See [`Self::grid_band_facts`].
-    grid_rows_facts: Option<(String, std::rc::Rc<crate::column_header::ColumnBandFacts>)>,
+    /// with the condition they were measured under and the profiles they were
+    /// measured from: the last answer the window's worker read, kept while a
+    /// read of a newer condition is under way. See [`Self::grid_band_facts`].
+    grid_rows_facts: Option<GridRowsFacts>,
     /// Cached FineType schema catalogue for the open document's bundle.
     catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
     /// Which of them the inspector is showing, by index into
@@ -1650,9 +1658,22 @@ impl ChartDoc {
     #[must_use]
     pub fn grid_band_facts(&self) -> std::rc::Rc<crate::column_header::ColumnBandFacts> {
         match &self.grid_rows_facts {
-            Some((_, facts)) if self.grid_condition().is_some() => std::rc::Rc::clone(facts),
+            Some((_, facts, _)) if self.grid_condition().is_some() => std::rc::Rc::clone(facts),
             _ => self.column_facts(),
         }
+    }
+
+    /// **The profiles of the rows the grid's `where` keeps**, the ones
+    /// [`Self::grid_band_facts`] were measured from, while the band describes
+    /// them: `None` while it describes the whole table.
+    #[must_use]
+    pub fn grid_rows_profiles(
+        &self,
+    ) -> Option<std::sync::Arc<[brightfield_engine::ColumnProfile]>> {
+        self.grid_rows_facts
+            .as_ref()
+            .filter(|_| self.grid_condition().is_some())
+            .map(|(_, _, profiles)| std::sync::Arc::clone(profiles))
     }
 
     /// The condition the grid's band was last measured under, while the band
@@ -1662,7 +1683,7 @@ impl ChartDoc {
         self.grid_rows_facts
             .as_ref()
             .filter(|_| self.grid_condition().is_some())
-            .map(|(condition, _)| condition.as_str())
+            .map(|(condition, _, _)| condition.as_str())
     }
 
     /// Keep `profiles`, the columns of the rows `condition` keeps, as what the
@@ -1670,10 +1691,10 @@ impl ChartDoc {
     pub(crate) fn set_grid_rows_profile(
         &mut self,
         condition: String,
-        profiles: &[brightfield_engine::ColumnProfile],
+        profiles: std::sync::Arc<[brightfield_engine::ColumnProfile]>,
     ) {
-        let facts = std::rc::Rc::new(self.column_facts.narrowed(profiles));
-        self.grid_rows_facts = Some((condition, facts));
+        let facts = std::rc::Rc::new(self.column_facts.narrowed(&profiles));
+        self.grid_rows_facts = Some((condition, facts, profiles));
     }
 
     /// Let the band describe the whole table again.

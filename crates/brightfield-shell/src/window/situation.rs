@@ -429,10 +429,11 @@ impl MeridianApp {
             Ok(picker) => {
                 let column = column.column.clone();
                 self.charts.inspector_retype.open(picker, &column);
-                // Chosen from the menu or the palette with the rail shut, or
-                // its Column section closed, the picker would open where
-                // nothing draws it.
+                // Chosen from the menu or the palette with the rail shut, on
+                // its Columns tab, or with its Column section closed, the
+                // picker would open where nothing draws it.
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+                self.explorer.tab = super::RightRailTab::Inspector;
                 self.inspector_open
                     .insert(crate::inspector::Section::Column, true);
                 true

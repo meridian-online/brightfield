@@ -772,6 +772,9 @@ pub struct MeridianApp {
     /// it back. `None` when no key moved it, or the asking it moved the rail
     /// for has ended, however it ended ([`Self::sync_operation`]).
     rail_before_ask: Option<RailBeforeAsk>,
+    /// The right rail's tabs and its column explorer: which tab is shown, the
+    /// explorer's state, and what it drew.
+    explorer: explorer_rail::ExplorerRail,
     /// Where each Save of the chart records a version. `None` until
     /// [`MeridianApp::keeping_history`] gives one, so a window built without it,
     /// as a suite builds one, records no version — see [`brightfield_protocol::HistoryStore`].
@@ -1723,6 +1726,7 @@ impl MeridianApp {
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
             rail_before_ask: None,
+            explorer: explorer_rail::ExplorerRail::default(),
             history: None,
             remote_files: None,
             door_open_file: None,
@@ -2323,6 +2327,10 @@ impl MeridianApp {
         }
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
+        // The explorer's cards, filter and scales were the last document's; the
+        // tab is chosen afresh unless the rails are kept as they stood.
+        self.explorer
+            .document_changed(matches!(rails, RailUpdate::Preserve));
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
@@ -3327,12 +3335,8 @@ impl MeridianApp {
                 controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
             }
         }
-        if !self.inspector_drawn.is_empty() {
-            for row in self.charts.inspector_sections.encoding() {
-                if row.rect.is_positive() {
-                    controls.push(chrome::NamedControl::labelled(row.rect, row.label));
-                }
-            }
+        if let Some(explorer) = &self.explorer.drawn {
+            controls.extend(explorer.controls.iter().cloned());
         }
         controls.extend(doc.controls.iter().cloned());
         controls.extend(self.report_view.controls().iter().cloned());
@@ -3529,6 +3533,11 @@ pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
 mod draft_save;
+mod explorer_rail;
+pub use explorer_rail::{
+    RightRailTab, COLUMNS_TAB, FILTER_READING, MAKING_BODY, NOT_PROFILED_TITLE, NO_TABLE_BODY,
+    NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
+};
 mod export;
 mod frame;
 mod front_door;

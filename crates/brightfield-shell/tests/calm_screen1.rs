@@ -522,24 +522,31 @@ fn landing_single_panel_start_from_front_door_opens_list_spine() {
 }
 
 #[test]
-fn going_home_from_chart_clears_encoding_named_controls() {
+fn going_home_from_a_grid_clears_the_column_explorers_named_controls() {
     let csv = data_path("california_housing_sample.csv");
     let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
         .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
     let mut win = scenes::Window::open(boot);
 
-    win.app.open_queue().ask_verb("show-chart");
+    win.app.open_queue().ask_verb("show-grid");
     win.settle();
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
+    let explorer: Vec<String> = win
+        .app
+        .column_explorer_drawn()
+        .expect("the open right rail over a grid draws the column explorer")
+        .controls
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
     assert!(
-        win.app
-            .named_controls()
+        explorer
             .iter()
-            .any(|c| c.name.starts_with("x axis \u{b7}")),
-        "open right rail over a chart should report Encoding rows in named_controls"
+            .all(|name| win.app.named_controls().iter().any(|c| &c.name == name)),
+        "the open right rail over a grid should report the explorer's controls in named_controls"
     );
 
     win.app.open_queue().ask_verb("open-home");
@@ -548,16 +555,17 @@ fn going_home_from_chart_clears_encoding_named_controls() {
         win.app.front_door_is_live(),
         "open-home should return to the front door"
     );
+    assert!(win.app.column_explorer_drawn().is_none());
     let stale: Vec<String> = win
         .app
         .named_controls()
         .iter()
-        .filter(|c| c.name.starts_with("x axis \u{b7}") || c.name.starts_with("y axis \u{b7}"))
+        .filter(|c| explorer.contains(&c.name))
         .map(|c| c.name.clone())
         .collect();
     assert!(
         stale.is_empty(),
-        "front door frame must not carry stale Encoding rows from the previous chart: {stale:?}"
+        "front door frame must not carry stale explorer controls from the previous grid: {stale:?}"
     );
 }
 
