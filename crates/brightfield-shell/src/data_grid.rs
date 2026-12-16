@@ -2415,7 +2415,7 @@ struct InFlightPreview {
     /// True after this read was moved to [`PreviewReads::background`] because
     /// the analyst navigated away during an install. If still `true` when
     /// `ensure_extensions` finishes, the worker skips the post-install DuckDB
-    /// read so unvisited steps never compete for the preview gate.
+    /// read so unvisited steps do not compete for the preview gate.
     detached: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 

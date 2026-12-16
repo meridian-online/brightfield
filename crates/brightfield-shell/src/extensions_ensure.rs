@@ -950,7 +950,7 @@ pub(crate) fn run_inside_gate_with_ensure<T>(
 /// `PreviewReads` can detect an in-progress install even before the child emits
 /// its first status line. If `detached` is `true` when `ensure_extensions`
 /// finishes, the post-install DuckDB retry is skipped (`None`) so a background
-/// download never competes for the preview gate once the user navigated away.
+/// download does not compete for the preview gate once the user navigated away.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_inside_gate_with_ensure_flag<T>(
     hooks: &crate::data_grid::PreviewHooks,
