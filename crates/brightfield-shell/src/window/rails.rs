@@ -54,10 +54,16 @@ pub(super) struct RailBeforeAsk {
     document: AskDocument,
 }
 
-/// Which document an ask was made on: the Protocol's name and the data file
-/// it loads, when it loads one. The same document adopted again, as rows
-/// opened again after a retype are, keeps the key.
-pub(super) type AskDocument = (String, Option<std::path::PathBuf>);
+/// Which document an ask was made on: the folder its Protocol was read
+/// from, the data file it loads, and the Protocol's name, each where it has
+/// one. Two copies of a Protocol differ by their folders, and two Protocols
+/// of one name with no data file do too. The same document adopted again, as
+/// rows opened again after a retype are, keeps the key.
+pub(super) type AskDocument = (
+    Option<std::path::PathBuf>,
+    Option<std::path::PathBuf>,
+    String,
+);
 
 /// The pane of the console a tab's verb opens it on, for each of the console's
 /// tabs that has a verb. The Editor has none: it is the chart's, opened where
@@ -746,8 +752,9 @@ impl MeridianApp {
     pub(super) fn ask_document(&self) -> AskDocument {
         let model = &self.protocol.doc.model;
         (
-            model.protocol.clone(),
+            model.manifest_dir().map(std::path::Path::to_path_buf),
             model.source().map(|source| source.data.clone()),
+            model.protocol.clone(),
         )
     }
 

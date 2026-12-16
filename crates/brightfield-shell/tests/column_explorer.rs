@@ -590,7 +590,7 @@ fn assert_put_back(win: &OpWindow, section: brightfield_shell::inspector::Sectio
         "the rail stayed open: {:?}",
         win.said()
     );
-    assert_tab_put_back(win);
+    assert_on_columns(win);
     assert_eq!(
         win.app.inspector_section_set(section),
         None,
@@ -598,13 +598,14 @@ fn assert_put_back(win: &OpWindow, section: brightfield_shell::inspector::Sectio
     );
 }
 
-/// That an ask put back the tab. Keeping a step grows the Protocol, and a
-/// Protocol that grows takes its rails' defaults
-/// (`apply_rail_defaults_for_growth`), which open a one-step Protocol's shut
-/// rails once it has more steps and forget every section's setting, so after
-/// a kept step neither the collapse nor the sections are the restore's to
-/// decide; the asks that keep no step check both through [`assert_put_back`].
-fn assert_tab_put_back(win: &OpWindow) {
+/// That the rail is on Columns once an ask has ended. After an ask that
+/// keeps no step, this is the restore's doing. Keeping a step grows the
+/// Protocol, and a Protocol that grows takes its rails' defaults
+/// (`apply_rail_defaults_for_growth`) and follows the canvas again, which
+/// over a grid is Columns too, so after a kept step this says only that the
+/// window ends on the grid's tab, not that the restore put it there; the
+/// asks that keep no step check the restore through [`assert_put_back`].
+fn assert_on_columns(win: &OpWindow) {
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
 }
 
@@ -766,8 +767,8 @@ fn an_operation_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
         win.settle();
         assert!(win.app.making().is_none(), "keep {keep}: the form closed");
         // Dedupe keeps its step before its form opens, so the Protocol has
-        // grown however the form ends.
-        assert_tab_put_back(&win);
+        // grown however the form ends: the window ends on the grid's tab.
+        assert_on_columns(&win);
     }
 }
 
@@ -813,7 +814,7 @@ fn the_check_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
         );
         if keep {
             assert_eq!(win.kept().len(), 1, "the check was kept");
-            assert_tab_put_back(&win);
+            assert_on_columns(&win);
         } else {
             assert_put_back(&win, Section::Operation);
         }
@@ -1829,10 +1830,15 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
     use brightfield_workbench::persist::GridScale;
     let path = rebin_file("waiting", 100);
     let mut win = rebin_window(&path);
-    // What asks for frames in a window with no card open: the file
-    // watcher's poll, which a loaded machine can see fall due.
-    let causes = |win: &Window| -> Vec<String> {
-        if win.repaint_asked {
+    // `Context::repaint_causes` names what asked for the frame now running,
+    // so a frame's own asks are read once the next frame has run. `step`
+    // runs a frame and gives the asks of the frame before it.
+    let mut asked_before = false;
+    let mut step = |win: &mut Window| -> Vec<String> {
+        let asked = asked_before;
+        win.run(vec![Vec::new()]);
+        asked_before = win.repaint_asked;
+        if asked {
             win.ctx
                 .repaint_causes()
                 .iter()
@@ -1842,10 +1848,24 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
             Vec::new()
         }
     };
+    // Settle the opening first: then what asks for frames in a window with
+    // no card open is the file watcher's poll, which a loaded machine can
+    // see fall due.
+    let mut quiet = 0;
+    for frame in 0.. {
+        quiet = if step(&mut win).is_empty() {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet == 3 {
+            break;
+        }
+        assert!(frame < 600, "the opened window never settled");
+    }
     let mut idle: Vec<String> = Vec::new();
     for _ in 0..60 {
-        win.run(vec![Vec::new()]);
-        idle.extend(causes(&win));
+        idle.extend(step(&mut win));
     }
     win.app.explorer_rebins().hold(true);
     toggle_card(&mut win, "skewed");
@@ -1855,22 +1875,20 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
     // for another but for what an idle window asks.
     let mut frames = 0;
     loop {
-        win.run(vec![Vec::new()]);
-        if causes(&win).iter().all(|cause| idle.contains(cause)) {
+        let asked = step(&mut win);
+        if asked.iter().all(|cause| idle.contains(cause)) {
             break;
         }
         frames += 1;
         assert!(
             frames < 600,
-            "the window never stopped asking for frames: {:?}",
-            causes(&win)
+            "the window never stopped asking for frames: {asked:?}"
         );
     }
     assert!(win.app.explorer_rebins().is_reading());
     assert_eq!(win.app.explorer_rebins().started(), 1);
     for frame in 0..10 {
-        win.run(vec![Vec::new()]);
-        let asked: Vec<String> = causes(&win)
+        let asked: Vec<String> = step(&mut win)
             .into_iter()
             .filter(|cause| !idle.contains(cause))
             .collect();

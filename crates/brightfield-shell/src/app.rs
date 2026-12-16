@@ -255,6 +255,9 @@ pub struct ChartDoc {
     /// The verbs a key performed in one of the document's panes since the
     /// window last took them: the editor's Save.
     keys_answered: Vec<&'static str>,
+    /// Whether a kept session was put back as the page drawn since the window
+    /// last asked ([`Self::take_session_put_back`]).
+    session_put_back: bool,
     /// The composited Vello dashboard and its logical size.
     pub composed: Composed,
     /// **What the pointer is resting on**, or `None` on a frame where it is
@@ -843,6 +846,7 @@ impl ChartDoc {
     pub fn new(composed: Composed, host: EguiCanvasHost) -> Self {
         Self {
             keys_answered: Vec::new(),
+            session_put_back: false,
             composed,
             hover_readout: None,
             viewport: None,
@@ -956,6 +960,7 @@ impl ChartDoc {
         brightfield_render::screen_lock::require_unlocked("ChartDoc::headless");
         Self {
             keys_answered: Vec::new(),
+            session_put_back: false,
             composed,
             hover_readout: None,
             viewport: None,

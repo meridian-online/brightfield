@@ -41,12 +41,13 @@
 //! ([`ExplorerRebins::can_start`],
 //! `a_card_waiting_behind_a_read_waits_and_asks_for_no_frame`); the worker
 //! wakes the window when its answer lands. A hidden Columns tab draws no
-//! card, so it starts nothing and stops what it started. A window closing starts no read, says so on each
-//! card still waiting, and interrupts the read under way, so a close never
-//! waits on one. A key whose rows the window could not read as the read was
-//! to start (the session swapped out for a shelf's preview, say) says so,
-//! and is tried again at the head of each later frame, so it is read once
-//! the session is back; it asks for no frame of its own.
+//! card, so it starts nothing and stops what it started. A window closing
+//! starts no read, says so on each card still waiting, and interrupts the
+//! read under way, so a close never waits on one. A key whose rows the
+//! window could not read as the read was to start (the session swapped out
+//! for a shelf's preview, say) says so, and is tried again at the head of
+//! each later frame, so it is read once the session is back; it asks for no
+//! frame of its own.
 //!
 //! **A stop that sticks.** An interrupt sent before the read's statement
 //! starts is lost, so a stopped worker is interrupted again until it has
@@ -347,6 +348,13 @@ impl ExplorerRebins {
             && looked
                 .iter()
                 .any(|key| !self.holds(key) && !self.refused.contains(key))
+    }
+
+    /// Whether a key looked up could not be read as its read was to start,
+    /// and waits to be tried again.
+    #[must_use]
+    pub fn refuses_any(&self) -> bool {
+        !self.refused.is_empty()
     }
 
     /// Whether an answer is kept under `key`.

@@ -1850,6 +1850,16 @@ impl ChartDoc {
         self.composed = composed;
         self.publish_grid_condition();
         self.canvas.invalidate();
+        self.session_put_back = true;
+    }
+
+    /// Whether a kept session was put back as the page drawn since this was
+    /// last called. A read the window could not start while that session was
+    /// away (a column card's log picture) waits on it, and an idle window
+    /// draws no frame to start it, so the window asks for one when this says
+    /// so.
+    pub fn take_session_put_back(&mut self) -> bool {
+        std::mem::take(&mut self.session_put_back)
     }
 
     /// The column the shelf's list is drawing and has not kept, and the

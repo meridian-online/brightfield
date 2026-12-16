@@ -2865,6 +2865,12 @@ impl MeridianApp {
             if self.explorer.rebins.can_start() {
                 ctx.request_repaint();
             }
+            // A card refused while the session was away is tried again at a
+            // frame's head, so the frame after the session is put back is
+            // asked for here, once.
+            if self.charts.doc.take_session_put_back() && self.explorer.rebins.refuses_any() {
+                ctx.request_repaint();
+            }
             let explorer_action = columns_drawn.and_then(|tab| {
                 self.explorer.said = tab.said;
                 let action = tab.explorer.as_ref().and_then(|d| d.action.clone());
