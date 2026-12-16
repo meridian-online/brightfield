@@ -294,7 +294,7 @@ pub struct DatasetMeasured {
     pub materialised: bool,
     /// Materialisation copy duration, milliseconds (`null` if not materialised).
     pub materialise: Option<Stats>,
-    /// DuckDB `IN_MEMORY_TABLE` bytes after materialisation (`null` if none).
+    /// DuckDB `IN_MEMORY_TABLE` bytes after materialisation (`null` when not materialised).
     pub materialise_bytes: Option<u64>,
     /// Truncated SQL statements issued by the first composition.
     pub composition_statements: Vec<StatementRecord>,
