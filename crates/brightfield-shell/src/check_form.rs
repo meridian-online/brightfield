@@ -224,6 +224,7 @@ enum Warm {
     Refused {
         why: String,
         tables: BTreeSet<String>,
+        transient: bool,
     },
 }
 
@@ -450,9 +451,17 @@ fn open_warm(
                 tables: loaded,
             })
         }
+        Err(why @ (PreviewRefusal::ExtensionsMissing(_) | PreviewRefusal::ExtensionRefused(_))) => {
+            OpenOutcome::Ready(Warm::Refused {
+                why: why.to_string(),
+                tables: loaded,
+                transient: true,
+            })
+        }
         Err(why) => OpenOutcome::Ready(Warm::Refused {
             why: why.to_string(),
             tables: loaded,
+            transient: false,
         }),
     }
 }
@@ -501,7 +510,10 @@ fn evaluate_check_with(
     // queries still run.
     let needs_reopen = match warm {
         Warm::Open { tables, .. } => reads.iter().any(|t| !tables.contains(&t.to_lowercase())),
-        Warm::Unread { tables, .. } | Warm::Refused { tables, .. } => combined_set != *tables,
+        Warm::Unread { tables, .. } => combined_set != *tables,
+        Warm::Refused {
+            tables, transient, ..
+        } => *transient || combined_set != *tables,
     };
     let empty = || GridPage {
         window: 0..0,
@@ -534,11 +546,16 @@ fn evaluate_check_with(
                     unread: Some(why),
                 })));
             }
-            Warm::Refused { why, tables } => {
+            Warm::Refused {
+                why,
+                tables,
+                transient,
+            } => {
                 if !matches!(warm, Warm::Open { .. }) {
                     *warm = Warm::Refused {
                         why: why.clone(),
                         tables,
+                        transient,
                     };
                 }
                 return Some(Err(why));
@@ -1022,11 +1039,24 @@ mod tests {
         let mut stuck = Warm::Refused {
             why: "prior failure".to_string(),
             tables: ["broken_peer".to_string()].into_iter().collect(),
+            transient: false,
         };
         let recovered = evaluate_check(&source, &mut stuck, &valid, &hooks)
             .expect("answered")
             .expect("different table set should retry and recover");
         assert_eq!(recovered.failing_rows, 1);
         assert!(matches!(stuck, Warm::Open { .. }));
+
+        // 7. A transient extension refusal retries even for the same table set.
+        let mut transient_refused = Warm::Refused {
+            why: "DuckDB extension fts offline".to_string(),
+            tables: ["orders".to_string()].into_iter().collect(),
+            transient: true,
+        };
+        let retried = evaluate_check(&source, &mut transient_refused, &valid, &hooks)
+            .expect("answered")
+            .expect("transient extension refusal should retry on the same table set");
+        assert_eq!(retried.failing_rows, 1);
+        assert!(matches!(transient_refused, Warm::Open { .. }));
     }
 }

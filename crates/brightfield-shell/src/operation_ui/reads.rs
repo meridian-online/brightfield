@@ -104,6 +104,9 @@ pub struct DraftReads {
     /// Calm non-blocking progress message while Studio installs a missing
     /// DuckDB extension (for example `"Installing webbed…"`).
     status: Option<String>,
+    /// Status from the worker's initial warm-connection open (`number == 0`),
+    /// kept visible across edits until the initial open finishes.
+    warming_status: Option<String>,
     read_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Stopped when the reads are dropped: it ends the open, if the table is
     /// still loading, and tells the worker to read no more.
@@ -216,6 +219,7 @@ impl DraftReads {
             else {
                 return;
             };
+            emit_status(0, None);
             let mut warm = match initial_open {
                 OpenWarm::Open(preview) => Warm::Open(preview),
                 OpenWarm::Unread(why) => Warm::Unread(why),
@@ -270,6 +274,7 @@ impl DraftReads {
             shown: None,
             refusal: None,
             status: None,
+            warming_status: None,
             read_count,
             over,
             hooks,
@@ -325,15 +330,20 @@ impl DraftReads {
         let mut changed = false;
         while let Ok(msg) = self.told.try_recv() {
             match msg {
+                WorkerMsg::Status(0, status) => {
+                    if self.warming_status != status {
+                        self.warming_status = status;
+                        changed = true;
+                    }
+                }
                 WorkerMsg::Status(number, status) => {
-                    if (number == self.newest || (number == 0 && self.newest <= 1))
-                        && self.status != status
-                    {
+                    if number == self.newest && self.status != status {
                         self.status = status;
                         changed = true;
                     }
                 }
                 WorkerMsg::Answer(number, answer) => {
+                    self.warming_status = None;
                     if number != self.newest {
                         continue;
                     }
@@ -360,7 +370,7 @@ impl DraftReads {
     /// the current draft read (for example `"Installing webbed…"`).
     #[must_use]
     pub fn status(&self) -> Option<&str> {
-        self.status.as_deref()
+        self.status.as_deref().or(self.warming_status.as_deref())
     }
 
     /// The answer for the request as it stands, once it has come.

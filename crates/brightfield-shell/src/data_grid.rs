@@ -2378,22 +2378,16 @@ pub(crate) fn join_preview_workers(workers: impl IntoIterator<Item = std::thread
 /// a worker reading waits for that worker before its own read begins, and
 /// shows its reading state meanwhile.
 ///
-struct InFlightPreview {
-    key: PreviewKey,
-    stop: brightfield_engine::PreviewStop,
-    answer: std::sync::mpsc::Receiver<PreviewWorkerMsg>,
-    status: Option<String>,
-    /// True while the worker is blocked outside the preview gate inside
-    /// `arc extensions ensure` (even before the child emits its first status line).
-    ensuring: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
 /// A worker that ended without an answer (it panicked) is not kept: the visit
 /// that asked shows why, and the next visit reads again.
 #[derive(Default)]
 pub(crate) struct PreviewReads {
     kept: Vec<(PreviewKey, PreviewRead)>,
     in_flight: Option<InFlightPreview>,
+    /// Reads moved aside while waiting outside the preview gate in
+    /// `arc extensions ensure` so visiting another step previews immediately
+    /// without killing the in-flight extension download.
+    background: Vec<InFlightPreview>,
     queued: Option<(PreviewKey, PreviewRequest)>,
     /// A read the worker under way ended without an answer for, handed to the
     /// visit that asked for it once and then forgotten.
@@ -2407,6 +2401,27 @@ pub(crate) struct PreviewReads {
     /// Each worker started and not yet seen to finish, so dropping the preview
     /// reads can wait for them after stopping the active read.
     workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// An in-flight preview worker tracked by [`PreviewReads`].
+struct InFlightPreview {
+    key: PreviewKey,
+    stop: brightfield_engine::PreviewStop,
+    answer: std::sync::mpsc::Receiver<PreviewWorkerMsg>,
+    status: Option<String>,
+    /// True while the worker is blocked outside the preview gate inside
+    /// `arc extensions ensure` (even before the child emits its first status line).
+    ensuring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl InFlightPreview {
+    fn is_ensuring(&self) -> bool {
+        self.ensuring.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn active_status(&self) -> Option<String> {
+        self.is_ensuring().then(|| self.status.clone()).flatten()
+    }
 }
 
 /// **The one preview read that runs at a time.** A worker holds `read` from
@@ -2560,45 +2575,81 @@ impl PreviewHooks {
 }
 
 impl PreviewReads {
+    fn finish_worker(
+        &mut self,
+        key: PreviewKey,
+        outcome: Option<PreviewAnswer>,
+        visited: Option<&PreviewKey>,
+    ) {
+        match outcome {
+            Some(read) => {
+                let is_passing = matches!(
+                    &read,
+                    Err(brightfield_engine::PreviewRefusal::ExtensionsMissing(_)
+                        | brightfield_engine::PreviewRefusal::ExtensionRefused(_))
+                );
+                let read = std::sync::Arc::new(read);
+                if is_passing {
+                    self.passing = (visited == Some(&key)).then_some((key, read));
+                } else {
+                    self.keep(key, read);
+                }
+            }
+            None => {
+                self.lost = (visited == Some(&key)).then_some(key);
+            }
+        }
+    }
+
     /// Take a finished read off the worker, if one has finished: keep its
     /// page, or forget a worker that ended without an answer, noting it as
     /// lost only when `visited` is the step it was reading; then start the
     /// request waiting behind it.
     fn poll(&mut self, ctx: &egui::Context, visited: Option<&PreviewKey>) {
-        if let Some(in_flight) = &mut self.in_flight {
+        // Drain background reads moved aside during extension installs.
+        let mut idx = 0;
+        while idx < self.background.len() {
+            let mut completed: Option<Option<PreviewAnswer>> = None;
             loop {
-                match in_flight.answer.try_recv() {
+                match self.background[idx].answer.try_recv() {
                     Ok(PreviewWorkerMsg::Status(msg)) => {
-                        in_flight.status = Some(msg);
+                        self.background[idx].status = Some(msg);
                     }
                     Ok(PreviewWorkerMsg::Done(read)) => {
-                        let is_passing = matches!(
-                            &read,
-                            Err(brightfield_engine::PreviewRefusal::ExtensionsMissing(_)
-                                | brightfield_engine::PreviewRefusal::ExtensionRefused(_))
-                        );
-                        let key = in_flight.key.clone();
-                        self.in_flight = None;
-                        let read = std::sync::Arc::new(read);
-                        if is_passing {
-                            self.passing = (visited == Some(&key)).then_some((key, read));
-                        } else {
-                            self.keep(key, read);
-                        }
+                        completed = Some(Some(read));
                         break;
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        let key = in_flight.key.clone();
-                        self.lost = (visited == Some(&key)).then_some(key);
-                        self.in_flight = None;
+                        completed = Some(None);
                         break;
                     }
                 }
             }
+            if let Some(outcome) = completed {
+                let bg = self.background.remove(idx);
+                self.finish_worker(bg.key, outcome, visited);
+            } else {
+                idx += 1;
+            }
+        }
+
+        if let Some(in_flight) = &mut self.in_flight {
+            let outcome = loop {
+                match in_flight.answer.try_recv() {
+                    Ok(PreviewWorkerMsg::Status(msg)) => {
+                        in_flight.status = Some(msg);
+                    }
+                    Ok(PreviewWorkerMsg::Done(read)) => break Some(read),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break None,
+                }
+            };
+            let done = self.in_flight.take().expect("in_flight present");
+            self.finish_worker(done.key, outcome, visited);
         }
         if let Some((key, request)) = self.queued.take() {
-            if !self.is_kept(&key) {
+            if !self.is_kept(&key) && !self.background.iter().any(|bg| bg.key == key) {
                 self.start(key, &request, ctx);
             }
         }
@@ -2608,6 +2659,9 @@ impl PreviewReads {
     pub(crate) fn stop(&mut self) {
         if let Some(in_flight) = self.in_flight.take() {
             in_flight.stop.stop();
+        }
+        for bg in self.background.drain(..) {
+            bg.stop.stop();
         }
         self.queued = None;
     }
@@ -2677,9 +2731,10 @@ impl PreviewReads {
 
     /// Where the read of `request` under `key` stands: kept, being read, or
     /// waiting behind the read under way. When the read under way is waiting on
-    /// `arc extensions ensure` for a different step, visiting a new step stops
-    /// waiting on that install and starts the new step immediately so other
-    /// steps do not stall behind a slow download
+    /// `arc extensions ensure` for a different step, visiting a new step moves
+    /// that read to the background (keeping its download running uninterrupted)
+    /// and starts the new step immediately so other steps do not stall behind a
+    /// slow download
     /// (`visiting_another_step_while_extension_install_blocks_previews_immediately`).
     fn shown(
         &mut self,
@@ -2708,23 +2763,27 @@ impl PreviewReads {
         if let Some((_, read)) = self.kept.iter().find(|(k, _)| k == key) {
             return PreviewShown::Read(read.clone());
         }
+        // Returning to a step whose install was moved to the background
+        // reattaches to its live progress without restarting the download.
+        if let Some(bg) = self.background.iter().find(|bg| bg.key == *key) {
+            self.queued = None;
+            return PreviewShown::Reading(bg.active_status());
+        }
         let status = match &self.in_flight {
             // The step on screen is the one being read: a request queued
             // before the visit came back to it is no longer wanted.
             Some(in_flight) if in_flight.key == *key => {
-                let s = in_flight.status.clone();
+                let s = in_flight.active_status();
                 self.queued = None;
                 s
             }
             // Do not let an unbounded extension install for another step stall
-            // the step the analyst just navigated to; the coordinator's cancel
-            // grace keeps the install alive if they return shortly.
-            Some(in_flight)
-                if in_flight.status.is_some()
-                    || in_flight.ensuring.load(std::sync::atomic::Ordering::SeqCst) =>
-            {
+            // the step the analyst just navigated to: move the installing read
+            // aside without stopping it so its download carries on, and start
+            // the newly visited step at once.
+            Some(in_flight) if in_flight.is_ensuring() => {
                 if let Some(old) = self.in_flight.take() {
-                    old.stop.stop();
+                    self.background.push(old);
                 }
                 self.queued = None;
                 self.start(key.clone(), request, ctx);
@@ -5086,18 +5145,24 @@ mod tests {
         std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
         let started = dir.path().join("started.flag");
         let release = dir.path().join("release.flag");
+        let invocations = dir.path().join("invocations.log");
         let stub_path = dir.path().join("stub-arc");
-        // Intentionally blocks without even printing a status line until
-        // `release` exists, verifying `in_flight.ensuring` unblocks step B
-        // even when `arc` hangs before stdout output.
+        // Intentionally blocks without printing a status line until `release`
+        // exists, verifying `in_flight.ensuring` unblocks step B immediately
+        // while keeping step A's child alive in the background past CANCEL_GRACE.
         let script = format!(
             "#!/usr/bin/env python3\n\
-             import os, sys, time\n\
+             import json, os, sys, time\n\
+             with open({inv:?}, 'a') as f:\n\
+             \x20   f.write('1\\n')\n\
              open({started:?}, 'w').close()\n\
              deadline = time.time() + 15\n\
              while not os.path.exists({gate:?}) and time.time() < deadline:\n\
              \x20   time.sleep(0.02)\n\
+             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':'step A finished after background install'}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
              sys.exit(1)\n",
+            inv = invocations.to_string_lossy(),
             started = started.to_string_lossy(),
             gate = release.to_string_lossy(),
         );
@@ -5195,6 +5260,37 @@ mod tests {
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0][0].full(), "2");
 
+        // Wait past `CANCEL_GRACE` (500 ms) while on step B, then return to
+        // step A and release the stub: step A's download stayed alive in the
+        // background and lands without spawning a second `arc` child.
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        assert!(matches!(
+            reads.shown(&key_a, &req_a, &ctx),
+            PreviewShown::Reading(_)
+        ));
         std::fs::write(&release, "go").expect("release stub");
+        let mut landed_a = None;
+        while std::time::Instant::now() < deadline {
+            if let PreviewShown::Read(read) = reads.shown(&key_a, &req_a, &ctx) {
+                landed_a = Some(read);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let landed_a = landed_a.expect("step A never settled after returning");
+        assert_eq!(
+            landed_a.as_ref().as_ref().err(),
+            Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
+                "step A finished after background install".to_owned()
+            ))
+        );
+        let invocation_count = std::fs::read_to_string(&invocations)
+            .expect("read invocations")
+            .lines()
+            .count();
+        assert_eq!(
+            invocation_count, 1,
+            "returning to step A must reuse its background install instead of restarting"
+        );
     }
 }
