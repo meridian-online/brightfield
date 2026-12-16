@@ -133,6 +133,15 @@ pub fn open_status(dir: &Path, vault: &CredentialsVault) -> Vec<String> {
         .collect()
 }
 
+/// The `.env` files the manifest of the Protocol in `dir` names, by path; none when it does not
+/// load.
+#[must_use]
+pub fn dotenv_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    arc::spec::Manifest::load(dir)
+        .map(|manifest| manifest.dotenv.iter().map(|rel| dir.join(rel)).collect())
+        .unwrap_or_default()
+}
+
 /// Ask `arc secrets check --runnable --json` about the Protocol in `dir` and wait for it.
 ///
 /// # Errors

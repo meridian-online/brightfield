@@ -629,3 +629,111 @@ fn secret_picker_writes_env_var_name_to_yaml_and_records_explicit_binding() {
         "the spec write went through the history"
     );
 }
+
+#[test]
+fn adding_a_key_to_dotenv_clears_the_banner_without_reopening() {
+    let token = "BF_FLOW_DOTENV_TOKEN";
+    let dir = http_protocol("dotenv", token);
+    let manifest = std::fs::read_to_string(dir.join("arcform.yaml")).unwrap();
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        format!("{manifest}dotenv: [.env]\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join(".env"), "# nothing yet\n").unwrap();
+    let mut win = Window::new(vault(&Arc::new(MemorySecretStore::new())));
+    win.open(&dir, true);
+    win.frame();
+    assert!(
+        win.app.missing_secrets_banner().is_some(),
+        "the token is missing"
+    );
+
+    std::fs::write(dir.join(".env"), format!("{token}=from-dotenv-value-42\n")).unwrap();
+    win.frame();
+    assert_eq!(
+        win.app.missing_secrets_banner(),
+        None,
+        "a key added to .env clears the banner"
+    );
+}
+
+#[test]
+fn a_failed_continue_keeps_saved_rows_as_bindings_and_retries_without_duplicates() {
+    let (first, second) = ("BF_FLOW_RETRY_FIRST", "BF_FLOW_RETRY_SECOND");
+    let manifest = format!(
+        "name: retry_flow\nengine: duckdb\ndb: local.duckdb\nsecrets:\n  one:\n    type: http\n    scope: \"http://127.0.0.1:9/one/\"\n    env:\n      bearer_token: {first}\n  two:\n    type: http\n    scope: \"http://127.0.0.1:9/two/\"\n    env:\n      bearer_token: {second}\nsteps:\n  - name: a\n    sql: models/a.sql\n    secrets: [one]\n  - name: b\n    sql: models/b.sql\n    secrets: [two]\n"
+    );
+    let dir = protocol(
+        "retry",
+        &manifest,
+        &[
+            (
+                "models/a.sql",
+                "CREATE OR REPLACE TABLE a AS SELECT 1 AS n;\n",
+            ),
+            (
+                "models/b.sql",
+                "CREATE OR REPLACE TABLE b AS SELECT 2 AS n;\n",
+            ),
+        ],
+    );
+    let mut win = Window::new(vault(&Arc::new(MemorySecretStore::new())));
+    win.open(&dir, true);
+    win.run();
+    {
+        let sheet = win.app.secrets_run_sheet_mut().expect("the run asks");
+        let row = sheet.row_mut(first).expect("the first secret");
+        row.mode = SupplyMode::SaveNew;
+        row.label = "First".to_string();
+        row.value = Zeroizing::new("first-value-123456".to_string());
+        // A saved credential that has since gone: binding it fails after the first row saved.
+        let row = sheet.row_mut(second).expect("the second secret");
+        row.picked = Some(brightfield_shell::secrets_run_sheet::Picked {
+            entry_id: "gone".to_string(),
+            slot: None,
+            label: "Gone".to_string(),
+        });
+    }
+    win.app
+        .answer_secrets_for_run(&win.ctx, SecretsRunAction::ContinueAndRun);
+    win.frame();
+    let sheet = win
+        .app
+        .secrets_run_sheet()
+        .expect("a failed write keeps the sheet open");
+    assert!(sheet.error.is_some(), "the sheet says why");
+    let kept = sheet.rows().find(|r| r.env_var == first).unwrap();
+    assert_eq!(
+        kept.mode,
+        SupplyMode::Bind,
+        "the saved row binds what it saved"
+    );
+    assert_eq!(win.app.credentials_vault().entries().len(), 1);
+
+    let row = win
+        .app
+        .secrets_run_sheet_mut()
+        .and_then(|s| s.row_mut(second))
+        .unwrap();
+    row.mode = SupplyMode::Once;
+    row.value = Zeroizing::new("second-value-654321".to_string());
+    win.answer(SecretsRunAction::ContinueAndRun);
+    assert_eq!(rows_of(&dir, "b"), Some(1), "the retry ran");
+    assert_eq!(
+        win.app.credentials_vault().entries().len(),
+        1,
+        "the retry saved no second copy"
+    );
+}
+
+#[test]
+fn an_own_files_protocol_reading_a_secret_still_reopens() {
+    let dir = http_protocol("reopen", "BF_FLOW_REOPEN_TOKEN");
+    assert_eq!(
+        brightfield_shell::own_files::run_preview_for_open(&dir, &runner()),
+        Ok(None),
+        "the open goes on over the tables the last run made"
+    );
+    assert!(records(&dir).is_empty(), "nothing ran");
+}

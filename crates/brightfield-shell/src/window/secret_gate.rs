@@ -58,12 +58,24 @@ struct OpenKey {
     bindings: Option<BTreeMap<String, SecretBinding>>,
     entries: usize,
     restricted: bool,
+    /// The modification time and length of each `.env` file the manifest names, as the last
+    /// check found them: a key added to one changes what is supplied.
+    dotenv: Vec<Option<(SystemTime, u64)>>,
+}
+
+/// The modification time and length of the file at `path`, when it is there.
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
 }
 
 /// The open-time check of the Protocol the window holds.
 #[derive(Default)]
 pub(super) struct OpenSecrets {
     key: Option<OpenKey>,
+    /// The `.env` files the manifest named when last read, whose stamps the key carries.
+    dotenv_files: Vec<PathBuf>,
     /// The required secrets nothing supplies, by name.
     missing: Vec<String>,
 }
@@ -221,7 +233,7 @@ impl MeridianApp {
                     self.overlay = Some(Overlay::SecretsForRun(sheet));
                     return;
                 }
-                match self.supply_secrets(&sheet) {
+                match self.supply_secrets(&mut sheet) {
                     Ok(once) => {
                         let Some(at) = at else {
                             return;
@@ -248,7 +260,7 @@ impl MeridianApp {
     /// Record what `sheet` was given: each saved credential picked as a binding of its
     /// Protocol, each new value saved to the Keychain and bound, and each value for this run
     /// alone handed back. Stops at the first write that fails.
-    fn supply_secrets(&mut self, sheet: &SecretsRunSheet) -> Result<OnceSecrets, String> {
+    fn supply_secrets(&mut self, sheet: &mut SecretsRunSheet) -> Result<OnceSecrets, String> {
         if let Some(err) = &self.credentials_load_error {
             // Values for this run alone need no saved credential.
             if !sheet.rows().all(|row| row.mode == Mode::Once) {
@@ -257,8 +269,9 @@ impl MeridianApp {
                 ));
             }
         }
-        let dir = sheet.protocol_dir.as_path();
-        for row in sheet.rows() {
+        let dir = sheet.protocol_dir.clone();
+        let dir = dir.as_path();
+        for row in sheet.groups.iter_mut().flat_map(|g| &mut g.rows) {
             match row.mode {
                 Mode::Bind => {
                     let picked = row
@@ -274,6 +287,16 @@ impl MeridianApp {
                         .credentials_vault
                         .add_single(row.label.trim(), Some(row.env_var.clone()), &row.value)
                         .map_err(|e| e.to_string())?;
+                    // Saved now: the row binds it from here, so a retry after a later row fails
+                    // binds again rather than saving a second copy
+                    // (`a_failed_continue_keeps_saved_rows_as_bindings_and_retries_without_duplicates`).
+                    row.mode = Mode::Bind;
+                    row.picked = Some(crate::secrets_run_sheet::Picked {
+                        entry_id: entry.id.clone(),
+                        slot: None,
+                        label: entry.label.clone(),
+                    });
+                    row.value = Zeroizing::new(String::new());
                     self.credentials_vault
                         .bind_protocol_var(dir, &row.env_var, &entry.id, None)
                         .map_err(|e| e.to_string())?;
@@ -349,13 +372,27 @@ impl MeridianApp {
             self.open_secrets = OpenSecrets::default();
             return;
         };
+        let manifest = stamp(&dir.join(arc::spec::MANIFEST_FILENAME));
+        // Another folder or another manifest may name other `.env` files.
+        let same_manifest = self
+            .open_secrets
+            .key
+            .as_ref()
+            .is_some_and(|key| key.dir == dir && key.manifest == manifest);
+        if !same_manifest {
+            self.open_secrets.dotenv_files = crate::secret_check::dotenv_files(&dir);
+        }
         let key = OpenKey {
-            manifest: std::fs::metadata(dir.join(arc::spec::MANIFEST_FILENAME))
-                .ok()
-                .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())),
+            manifest,
             bindings: self.credentials_vault.bindings_for_protocol(&dir).cloned(),
             entries: self.credentials_vault.entries().len(),
             restricted: self.restricted.is_some(),
+            dotenv: self
+                .open_secrets
+                .dotenv_files
+                .iter()
+                .map(|path| stamp(path))
+                .collect(),
             dir,
         };
         if self.open_secrets.key.as_ref() == Some(&key) {

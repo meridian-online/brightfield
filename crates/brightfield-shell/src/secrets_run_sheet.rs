@@ -12,8 +12,9 @@
 //! Secrets whose consumers share a `group_hint` (the key id, secret and account of one R2 bucket,
 //! say) are drawn together, and a saved credential set of that kind binds the group in one click
 //! (`run_gate_groups_sibling_slots_and_binds_a_saved_set_in_one_click`). **Continue & run** goes
-//! on once each secret has an answer; **Cancel** and Esc leave the Protocol unrun, touching
-//! neither the Keychain nor `credentials.json`.
+//! on once each secret has an answer; **Cancel** and Esc leave the Protocol unrun, writing
+//! nothing to the Keychain or `credentials.json` beyond what a failed Continue & run had already
+//! saved, which the sheet then shows as bound.
 
 use std::path::PathBuf;
 
@@ -140,7 +141,21 @@ impl SecretRow {
 pub struct SecretGroup {
     /// The hint the rows share, when two or more do.
     pub hint: Option<String>,
+    /// Where the rows are read and the hint they share: the slots of one credential set.
+    key: Option<(String, String)>,
     pub rows: Vec<SecretRow>,
+}
+
+/// What groups `entry` with its siblings: the place of its first consumer that carries a
+/// credential-set hint, and that hint. The `single` hint arc gives a lone variable groups
+/// nothing, and two sets of one kind read in different places stay apart.
+fn group_key(entry: &CheckEntry) -> Option<(String, String)> {
+    entry.consumers.iter().find_map(|c| {
+        c.group_hint
+            .as_deref()
+            .filter(|hint| *hint != "single")
+            .map(|hint| (c.where_used.clone(), hint.to_string()))
+    })
 }
 
 /// What the sheet's buttons ask for.
@@ -168,27 +183,27 @@ impl SecretsRunSheet {
         let mut groups: Vec<SecretGroup> = Vec::new();
         for entry in missing {
             let row = SecretRow::from_entry(entry);
-            let hint = row.group_hint.clone();
-            let shares = hint.is_some()
+            let key = group_key(entry);
+            let shares = key.is_some()
                 && missing
                     .iter()
-                    .filter(|other| {
-                        other.consumers.iter().find_map(|c| c.group_hint.as_ref()) == hint.as_ref()
-                    })
+                    .filter(|other| group_key(other) == key)
                     .count()
                     > 1;
             if shares {
-                if let Some(group) = groups.iter_mut().find(|g| g.hint == hint) {
+                if let Some(group) = groups.iter_mut().find(|g| g.key == key) {
                     group.rows.push(row);
                     continue;
                 }
                 groups.push(SecretGroup {
-                    hint,
+                    hint: key.as_ref().map(|(_, hint)| hint.clone()),
+                    key,
                     rows: vec![row],
                 });
             } else {
                 groups.push(SecretGroup {
                     hint: None,
+                    key: None,
                     rows: vec![row],
                 });
             }
@@ -501,6 +516,32 @@ mod tests {
                 group_hint: hint.map(str::to_string),
             }],
         }
+    }
+
+    fn entry_at(env: &str, slot: &str, hint: &str, at: &str) -> CheckEntry {
+        let mut e = entry(env, slot, Some(hint));
+        e.consumers[0].where_used = at.to_string();
+        e
+    }
+
+    #[test]
+    fn lone_variables_and_two_sets_of_one_kind_do_not_group_together() {
+        let a = entry_at("TOKEN_A", "env", "single", "step:a");
+        let b = entry_at("TOKEN_B", "env", "single", "step:b");
+        let k1 = entry_at("LAKE1_KEY", "key_id", "s3_r2", "secret:lake1");
+        let s1 = entry_at("LAKE1_SECRET", "secret", "s3_r2", "secret:lake1");
+        let k2 = entry_at("LAKE2_KEY", "key_id", "s3_r2", "secret:lake2");
+        let s2 = entry_at("LAKE2_SECRET", "secret", "s3_r2", "secret:lake2");
+        let sheet = SecretsRunSheet::new(PathBuf::from("/p"), &[&a, &b, &k1, &s1, &k2, &s2]);
+        let shapes: Vec<(Option<&str>, usize)> = sheet
+            .groups
+            .iter()
+            .map(|g| (g.hint.as_deref(), g.rows.len()))
+            .collect();
+        assert_eq!(
+            shapes,
+            vec![(None, 1), (None, 1), (Some("s3_r2"), 2), (Some("s3_r2"), 2)]
+        );
     }
 
     #[test]

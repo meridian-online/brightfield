@@ -1649,9 +1649,10 @@ pub struct Reopened {
 }
 
 /// Run the preview an open of the Protocol in `dir` makes ([`run_preview`]), carrying on past a
-/// step file in the Protocol's folder that the system refused to read: the file is answered, and
-/// the open goes on over the tables the last run made, so a file whose permissions were changed
-/// does not keep the explorer out of the whole Protocol.
+/// step file in the Protocol's folder that the system refused to read, and past a step that reads
+/// a secret: the file is answered, and the open goes on over the tables the last run made, so a
+/// file whose permissions were changed, or a secret only Run asks for, does not keep the explorer
+/// out of the whole Protocol.
 ///
 /// # Errors
 ///
@@ -1659,6 +1660,10 @@ pub struct Reopened {
 pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBuf>, String> {
     match run_preview(dir, runner) {
         Ok(()) => Ok(None),
+        // A step that reads a secret waits for the analyst's Run; the open goes on over the
+        // tables the last run made, as it does past a refused step file
+        // (`an_own_files_protocol_reading_a_secret_still_reopens`).
+        Err(log) if log == crate::secret_check::NEEDS_SECRETS_PREVIEW => Ok(None),
         Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
     }
 }

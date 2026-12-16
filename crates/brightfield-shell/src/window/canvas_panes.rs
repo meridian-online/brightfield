@@ -1280,17 +1280,17 @@ fn draw_inline_missing_packs_banner(
         .inner
 }
 
-/// Draw either the restricted-Protocol banner or the banner naming missing packs and secrets
-/// (one band for both) inline at the top of `CentralPanel`, handing the remaining canvas rect to
-/// `body`. When neither banner is active, `body` draws directly into `ui` with no wrapper.
-/// What the canvas banner names over a trusted Protocol: the large packs it lacks, the secrets
-/// nothing supplies, and why Run is greyed, when it is.
+/// What the canvas banner names over a trusted Protocol: the large packs it lacks, the unsupplied
+/// secrets, and why Run is greyed, when it is.
 pub(super) type CanvasNeeds = (
     Vec<crate::assets::PreflightPack>,
     Vec<String>,
     Option<String>,
 );
 
+/// Draw either the restricted-Protocol banner or the banner naming missing packs and secrets
+/// (one band for both) inline at the top of `CentralPanel`, handing the remaining canvas rect to
+/// `body`. When neither banner is active, `body` draws directly into `ui` with no wrapper.
 pub(super) fn with_canvas_banner(
     ui: &mut egui::Ui,
     restricted: Option<&Restricted>,

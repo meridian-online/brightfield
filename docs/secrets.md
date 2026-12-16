@@ -4,7 +4,7 @@ A Protocol names the secrets its steps read in `arcform.yaml`, by environment-va
 
 ## On open
 
-`secret_check::open_status` reads which required secrets nothing supplies: in-process, from the manifest, the process environment, the keys of the manifest's `.env` files and `credentials.json`'s index. It reads no Keychain value and starts no subprocess, so opening a Protocol never raises a Keychain prompt. `window/secret_gate.rs` reads it again whenever the window shows another folder, the manifest's modification time or length changes, the Protocol's bindings change, or its trust does. A restricted Protocol is not checked until it is trusted.
+`secret_check::open_status` reads which required secrets nothing supplies: in-process, from the manifest, the process environment, the keys of the manifest's `.env` files and `credentials.json`'s index. It reads no Keychain value and starts no subprocess, so opening a Protocol never raises a Keychain prompt. `window/secret_gate.rs` reads it again whenever the window shows another folder, the manifest's modification time or length changes, the Protocol's bindings change, a `.env` file it names changes, or its trust does. A restricted Protocol is not checked until it is trusted.
 
 When something is missing, the canvas banner names it in the same band as missing packs: `Needs 2 secrets (A, B)`, or `Needs <pack> (<size>) and a secret (A)` when both are missing, so two banners never stack. It offers **Configure & run**, which is a Run, and **Manage credentials**, which opens the Credentials sheet. Nothing opens on its own.
 
@@ -18,7 +18,7 @@ A required secret of a step that would run, which neither the environment, a `.e
 - **Save new**: a label and a masked value, saved to the Keychain and bound.
 - **Use once**: a masked value held in memory for this run only.
 
-Secrets whose consumers share a `group_hint` (an R2 bucket's key id and secret, say) are drawn together, and a saved credential set of that kind binds them all with one click. **Continue & run** is greyed, with its reason, until every secret has an answer. It records the bindings and new secrets, then hands the run to the pack gate carrying the one-time values. `launch_run` resolves the bound values from the Keychain at that moment only, merges the one-time values, and `Run::begin_with_secrets` writes them to `arc run --secrets-stdin` and wipes them. **Cancel**, Esc, a click on the backdrop or a sheet that something else replaces leave the Protocol unrun, touching neither the Keychain nor `credentials.json`. **Manage credentials** lets the run go and opens the Credentials sheet.
+Secrets read in one place under one credential-set `group_hint` (an R2 bucket's key id and secret, say) are drawn together; the `single` hint `arc` gives a lone variable groups nothing, and two buckets of one kind stay apart. A saved credential set of that kind binds a group with one click. **Continue & run** is greyed, with its reason, until every secret has an answer. It records the bindings and new secrets, then hands the run to the pack gate carrying the one-time values. `launch_run` resolves the bound values from the Keychain at that moment only, merges the one-time values, and `Run::begin_with_secrets` writes them to `arc run --secrets-stdin` and wipes them. A write that fails keeps the sheet open, saying why; a secret saved before it is shown as bound to what was saved, so a retry binds it again rather than saving a second copy. **Cancel**, Esc, a click on the backdrop or a sheet that something else replaces leave the Protocol unrun, writing nothing to the Keychain or `credentials.json` beyond what such a failed attempt had already saved. **Manage credentials** lets the run go and opens the Credentials sheet.
 
 While the check runs, Run reads as under way and a second press is the same press. A held run of a Protocol the window has left is let go, and its sheet closed. A check that fails hands the run on unchanged, so `arc` says what is wrong in its own words.
 
@@ -27,7 +27,7 @@ While the check runs, Run reads as under way and a second press is the same pres
 The window's own runs never run a step that reads a secret, and never read a Keychain value:
 
 - A node no run reached (`window/preview_run.rs`): a plain preview asks `arc secrets check --runnable --json` first, and a sample checks the steps the node stands on in the manifest, since a sample's fresh copy skips nothing. If any would read a secret, supplied or not, the pane says **Needs secrets - click Run** and offers Run.
-- `own_files::run_preview`, behind a model edit, a load and a chart's preview, answers the same words as its refusal.
+- `own_files::run_preview`, behind a model edit, a load and a chart's preview, answers the same words as its refusal. Reopening an own-files Protocol carries on past it over the tables the last run made, as it does past a refused step file.
 - The model window's Run hands `arc` no secret, so it refuses a Protocol with a secret-bearing step that would run and says to run it from its Protocol window.
 
 A table an earlier run made is read from the database as before, and a Protocol that declares no secret previews as before.
