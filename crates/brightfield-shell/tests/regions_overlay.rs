@@ -420,6 +420,8 @@ fn text_profile(name: &str) -> ColumnProfile {
         top: None,
         example: None,
         moments: None,
+        distinct_approximate: false,
+        top_values: Vec::new(),
     }
 }
 

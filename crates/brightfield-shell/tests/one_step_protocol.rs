@@ -1008,6 +1008,8 @@ fn a_labelled_column_sends_its_leaf_to_the_rail_and_its_whole_label_to_the_inspe
         top: None,
         example: None,
         moments: None,
+        distinct_approximate: false,
+        top_values: Vec::new(),
     };
     let path = Path::new("/data/california_housing.parquet");
     let dashboard = Dashboard::of(path, std::slice::from_ref(&profile));

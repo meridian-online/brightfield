@@ -52,6 +52,8 @@ fn col(name: &str, type_name: &str) -> ColumnProfile {
         temporal: None,
         top: None,
         example: None,
+        distinct_approximate: false,
+        top_values: Vec::new(),
     }
 }
 

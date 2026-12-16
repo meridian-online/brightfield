@@ -59,8 +59,8 @@ pub use preview::{
     PreviewStop, WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 pub use profile::{
-    Bars, ColumnMoments, ColumnProfile, Distribution, ProfileOutcome, ScanTally, SourceProfile,
-    StatementScans,
+    Bars, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
+    ScanTally, SourceProfile, StatementScans, TemporalDistribution, TemporalQuantiles, TopValue,
 };
 pub use rows::{CellLiteral, DistinctValues, RegionReader, RowsView, Unmatched, UNMATCHED_BLANK};
 pub use semantic::{SemanticType, TypeSource, ValueCheck};

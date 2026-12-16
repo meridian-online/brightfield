@@ -9,7 +9,9 @@
 //!
 //! [`Session::profile_sources`]: crate::Session::profile_sources
 
-use duckdb::arrow::array::{Array, Int64Array, StringArray};
+use duckdb::arrow::array::{
+    Array, Int64Array, LargeListArray, LargeStringArray, ListArray, StringArray,
+};
 use duckdb::arrow::record_batch::RecordBatch;
 
 use crate::semantic::SemanticType;
@@ -53,11 +55,17 @@ pub struct ColumnProfile {
     pub non_null: u64,
     /// Rows where the column is null (`row_count - non_null`).
     pub nulls: u64,
-    /// Distinct count: exact for numeric columns (`count(DISTINCT)`), columns
-    /// with at most one non-null row, and non-numeric columns whose initial
-    /// estimate is at or below [`EXACT_DISTINCT_CEILING`]; `approx_count_distinct`
-    /// for wider non-numeric columns.
+    /// Distinct count, clamped to `non_null.min(row_count)`
+    /// (`distinct_count_is_clamped_to_non_null_rows`): exact for numeric
+    /// columns (`count(DISTINCT)`), columns with at most one non-null row,
+    /// constant temporal columns, and non-numeric columns whose initial
+    /// estimate is at or below [`EXACT_DISTINCT_CEILING`]; clamped
+    /// `approx_count_distinct` for wider non-numeric columns.
     pub distinct: u64,
+    /// `true` when [`ColumnProfile::distinct`] comes from `approx_count_distinct`
+    /// past [`EXACT_DISTINCT_CEILING`] without an exact follow-up pass; `false`
+    /// whenever `distinct` is exact.
+    pub distinct_approximate: bool,
     /// Minimum, rendered by DuckDB via `CAST(min(...) AS VARCHAR)`. Present
     /// only for numeric/temporal columns; `None` for non-gated types or an
     /// all-null column (SQL NULL).
@@ -82,22 +90,137 @@ pub struct ColumnProfile {
     /// other column, and for a temporal one with no non-null row.
     pub temporal: Option<TemporalQuantiles>,
     /// The most frequent value of a column that is neither numeric nor
-    /// temporal, as text. `None` for numeric and temporal columns, for nested
-    /// types, and for a column with no non-null row.
-    ///
-    /// Approximate: it is the first of DuckDB's `approx_top_k` over ten, whose
-    /// state stays small however many distinct values the column has. A value
-    /// over about a thirtieth of the rows is named reliably; below that, or
-    /// where two values tie, it may name another, and in
-    /// a column whose values are each different it names an arbitrary one of
-    /// them, so a reader should weigh it against [`ColumnProfile::distinct`].
+    /// temporal, as text. Derived from [`ColumnProfile::top_values`]'s leading
+    /// entry when present; `None` for numeric and temporal columns, for nested
+    /// and binary types, and for a column with no non-null row.
     pub top: Option<String>,
+    /// Up to 10 most frequent non-null values for a categorical/text/boolean
+    /// column, each carrying its exact row count from the profile's follow-up
+    /// pass. Ordered descending by [`TopValue::count`], then ascending by
+    /// [`TopValue::value`] on ties. Empty for numeric, temporal, nested, binary,
+    /// and all-null columns.
+    pub top_values: Vec<TopValue>,
     /// One value from the column, as text: the first non-null value the
     /// profile's scan reached (DuckDB's `any_value`), which on a table read in
     /// one thread is the first row's. The column list shows it in place of a
     /// sparkline to give the sense of the data a row gives. `None` for nested
     /// and binary types, and for a column with no non-null row.
     pub example: Option<String>,
+}
+
+/// One categorical value and its exact row count from the profile's follow-up pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopValue {
+    /// The value rendered as text (`CAST("col" AS VARCHAR)`).
+    pub value: String,
+    /// Exact count of rows equal to `value`.
+    pub count: u64,
+}
+
+/// Equal-width 24-bin histogram over a temporal column's epoch-microsecond
+/// `[min_us, max_us]` span, computed in the profile's follow-up pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemporalDistribution {
+    /// Minimum finite value as epoch microseconds (or microseconds since
+    /// midnight for `TIME` / `TIMETZ`).
+    pub min_us: i64,
+    /// Maximum finite value as epoch microseconds (or microseconds since
+    /// midnight for `TIME` / `TIMETZ`).
+    pub max_us: i64,
+    /// Row counts across [`DISPLAY_BINS`] equal-width buckets spanning
+    /// `min_us..=max_us`.
+    pub bins: [u64; DISPLAY_BINS],
+}
+
+/// Transformed numeric scale supported by on-demand single-column re-binning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RebinScale {
+    /// Natural logarithm `ln(v)` over strictly positive finite values (`v > 0`).
+    Log,
+    /// Symmetric logarithm `sign(v) * ln(1 + |v|)` over all finite values.
+    Symlog,
+}
+
+impl RebinScale {
+    /// Transform a finite data-space value into this scale's axis coordinate.
+    /// Returns `None` for non-finite values or non-positive values under [`RebinScale::Log`].
+    #[must_use]
+    pub fn forward(self, value: f64) -> Option<f64> {
+        if !value.is_finite() {
+            return None;
+        }
+        match self {
+            Self::Log => (value > 0.0).then(|| value.ln()),
+            Self::Symlog => {
+                if value == 0.0 {
+                    Some(0.0)
+                } else {
+                    Some(value.signum() * value.abs().ln_1p())
+                }
+            }
+        }
+    }
+
+    /// Map a transformed axis coordinate back into data space.
+    #[must_use]
+    pub fn inverse(self, transformed: f64) -> f64 {
+        match self {
+            Self::Log => transformed.exp(),
+            Self::Symlog => {
+                if transformed == 0.0 {
+                    0.0
+                } else {
+                    transformed.signum() * transformed.abs().exp_m1()
+                }
+            }
+        }
+    }
+}
+
+/// On-demand transformed histogram of one numeric column in [`DISPLAY_BINS`]
+/// equal-width transformed-space buckets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NumericRebin {
+    /// The transform used to lay out the bins.
+    pub scale: RebinScale,
+    /// [`DISPLAY_BINS`] + 1 bin boundaries in original data space (`edges[i]..=edges[i + 1]`).
+    pub edges: [f64; DISPLAY_BINS + 1],
+    /// Row counts in each of the [`DISPLAY_BINS`] equal-width transformed buckets.
+    pub bins: [u64; DISPLAY_BINS],
+    /// Total rows counted into `bins` (`bins.iter().sum()`).
+    pub included: u64,
+    /// Finite non-null rows with `v <= 0` omitted from [`RebinScale::Log`];
+    /// `0` for [`RebinScale::Symlog`]
+    /// (`rebin_numeric_column_handles_log_and_symlog`).
+    pub excluded_non_positive: u64,
+    /// Minimum transformed coordinate across included rows (`0.0` when `included == 0`).
+    pub t_min: f64,
+    /// Maximum transformed coordinate across included rows (`0.0` when `included == 0`).
+    pub t_max: f64,
+}
+
+impl NumericRebin {
+    /// Whether no rows entered the transformed histogram.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.included == 0
+    }
+
+    /// Where a data-space `value` falls along the transformed axis in `0.0..=1.0`,
+    /// or `None` if `self` is empty or `value` cannot be transformed under `self.scale`.
+    #[must_use]
+    pub fn position_of(&self, value: f64) -> Option<f64> {
+        if self.included == 0 {
+            return None;
+        }
+        let t = self.scale.forward(value)?;
+        let span = self.t_max - self.t_min;
+        if span <= 0.0 {
+            Some(0.0)
+        } else {
+            Some(((t - self.t_min) / span).clamp(0.0, 1.0))
+        }
+    }
 }
 
 /// Where a date, time or timestamp column's values fall, picked from the values
@@ -115,6 +238,10 @@ pub struct TemporalQuantiles {
     pub p75: String,
     /// The 95th percentile.
     pub p95: String,
+    /// 24-bin distribution across the finite epoch-microsecond span, computed in
+    /// the profile's follow-up pass. `None` when the column has no finite
+    /// microsecond bounds.
+    pub distribution: Option<TemporalDistribution>,
 }
 
 /// How many equal-width buckets the distribution pass counts a numeric column
@@ -136,9 +263,10 @@ pub const DISPLAY_BINS: usize = 24;
 ///
 /// Three, and each one is a statement: the DESCRIBE that names the columns,
 /// the one aggregate SELECT that counts and measures every one of them, and
-/// the one follow-up pass that counts every numeric column's distribution and
-/// re-checks exact distinct counts for low-cardinality non-numeric columns
-/// together. The third used to be one statement per numeric column — a read
+/// the one follow-up pass that counts numeric distributions, temporal 24-bin
+/// distributions, exact counts for Pass-2 top-10 categorical candidates, and
+/// exact distinct counts for low-cardinality non-numeric columns together. The
+/// third used to be one statement per numeric column — a read
 /// apiece, so a table's distributions cost whatever its numeric column count
 /// happened to be — and this number is what keeps it from becoming that
 /// again. No count is quoted here on purpose: the figure would be a property
@@ -441,6 +569,53 @@ pub(crate) fn read_count(batch: &RecordBatch, col: usize) -> u64 {
         .filter(|a| !a.is_null(0))
         .map(|a| a.value(0).max(0) as u64)
         .unwrap_or(0)
+}
+
+/// Read a signed BIGINT cell from row 0, preserving negative values (such as
+/// pre-1970 epoch microseconds). Returns `None` on SQL NULL or a non-Int64 array.
+pub(crate) fn read_i64(batch: &RecordBatch, col: usize) -> Option<i64> {
+    let arr = batch.column(col).as_any().downcast_ref::<Int64Array>()?;
+    (!arr.is_null(0)).then(|| arr.value(0))
+}
+
+/// Read a nullable `VARCHAR[]` list cell from row 0, deduplicating entries while
+/// preserving order. Returns an empty `Vec` on SQL NULL or an unexpected array type.
+pub(crate) fn read_text_list(batch: &RecordBatch, col: usize) -> Vec<String> {
+    let array = batch.column(col);
+    let values = if let Some(list) = array.as_any().downcast_ref::<ListArray>() {
+        if list.is_null(0) {
+            return Vec::new();
+        }
+        list.value(0)
+    } else if let Some(list) = array.as_any().downcast_ref::<LargeListArray>() {
+        if list.is_null(0) {
+            return Vec::new();
+        }
+        list.value(0)
+    } else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(strings) = values.as_any().downcast_ref::<StringArray>() {
+        for i in 0..strings.len() {
+            if !strings.is_null(i) {
+                let s = strings.value(i);
+                if !out.iter().any(|existing: &String| existing == s) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    } else if let Some(strings) = values.as_any().downcast_ref::<LargeStringArray>() {
+        for i in 0..strings.len() {
+            if !strings.is_null(i) {
+                let s = strings.value(i);
+                if !out.iter().any(|existing: &String| existing == s) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Read a nullable VARCHAR cell (min/max cast to VARCHAR) from row 0. `None`

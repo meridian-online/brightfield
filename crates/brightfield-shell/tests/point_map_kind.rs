@@ -107,6 +107,8 @@ fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
         top: None,
         example: None,
         moments: None,
+        distinct_approximate: false,
+        top_values: Vec::new(),
     }
 }
 

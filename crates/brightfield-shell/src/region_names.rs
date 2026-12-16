@@ -854,6 +854,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let display = FinetypeDisplays::vendored()
             .get("finance.currency.amount")
@@ -994,6 +996,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 

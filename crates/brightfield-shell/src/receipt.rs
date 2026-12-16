@@ -583,6 +583,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -600,6 +602,8 @@ mod tests {
             temporal: Some(quantiles),
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -645,6 +649,7 @@ mod tests {
                 median: "2024-07-01 00:00:00".to_owned(),
                 p75: "2024-10-01 00:00:00".to_owned(),
                 p95: "2024-12-13 00:00:00".to_owned(),
+                distribution: None,
             },
         );
         temp.non_null = 999;
@@ -663,6 +668,8 @@ mod tests {
             temporal: None,
             top: Some("Oakland".to_owned()),
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
 
         for (profile, expected_valid) in [(&num, "80%"), (&temp, "99.9%"), (&text, "100%")] {
@@ -751,6 +758,8 @@ mod tests {
             temporal: None,
             top: Some("U".to_owned()),
             example: Some("U".to_owned()),
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         assert_eq!(invalid_values(&text_col), 0);
         assert_eq!(valid_share_text(&text_col), "100%");
@@ -775,6 +784,7 @@ mod tests {
                 median: "2024-07-01 15:20:00".to_owned(),
                 p75: "2024-10-01 09:10:00".to_owned(),
                 p95: "2024-12-13 21:00:00".to_owned(),
+                distribution: None,
             },
         );
         assert_eq!(
@@ -798,6 +808,7 @@ mod tests {
                 median: "2024-05-10 11:30:00".to_owned(),
                 p75: "2024-05-10 13:15:00".to_owned(),
                 p95: "2024-05-10 14:30:00".to_owned(),
+                distribution: None,
             },
         );
         assert_eq!(
@@ -814,6 +825,7 @@ mod tests {
                 median: "2024-05-10 14:22:30".to_owned(),
                 p75: "2024-05-10 14:33:00".to_owned(),
                 p95: "2024-05-10 14:43:00".to_owned(),
+                distribution: None,
             },
         );
         assert_eq!(
@@ -840,6 +852,8 @@ mod tests {
             temporal: None,
             top: Some("harbour-north".to_owned()),
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         assert_eq!(
             receipt_lines(&profile),
@@ -893,6 +907,7 @@ mod tests {
                 median: "2026-02-07 11:30:00".to_owned(),
                 p75: "2026-02-07 13:15:00".to_owned(),
                 p95: "2026-02-07 14:30:00".to_owned(),
+                distribution: None,
             },
         );
         let full_timestamp = temporal_profile(
@@ -904,6 +919,7 @@ mod tests {
                 median: "2026-02-07 14:38:30".to_owned(),
                 p75: "2026-02-07 14:41:50".to_owned(),
                 p95: "2026-02-07 14:44:25".to_owned(),
+                distribution: None,
             },
         );
 
@@ -1014,6 +1030,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         assert_eq!(
             receipt_lines(&all_null),
@@ -1088,6 +1106,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         assert_eq!(
             range_text(&dt),
@@ -1107,6 +1127,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         assert_eq!(
             receipt_lines(&fallback_text),

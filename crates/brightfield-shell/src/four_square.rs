@@ -934,6 +934,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 

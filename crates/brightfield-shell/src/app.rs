@@ -2568,6 +2568,8 @@ vconcat:
                 top: None,
                 example: None,
                 moments: None,
+                distinct_approximate: false,
+                top_values: Vec::new(),
             },
         )];
         assert!(doc.supports_plot_placements());

@@ -175,6 +175,8 @@ mod tests {
             top: None,
             example: None,
             moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         }
     }
 
@@ -206,6 +208,7 @@ mod tests {
             median: median.to_string(),
             p75: median.to_string(),
             p95: median.to_string(),
+            distribution: None,
         });
         c
     }

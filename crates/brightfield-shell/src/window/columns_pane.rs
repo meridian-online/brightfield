@@ -1611,6 +1611,8 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
         temporal: None,
         top: None,
         example: None,
+        distinct_approximate: false,
+        top_values: Vec::new(),
     }
 }
 
@@ -1806,6 +1808,8 @@ mod tests {
             temporal: None,
             top: Some("/tmp/airports.csv".to_owned()),
             example: Some("/tmp/airports.csv".to_owned()),
+            distinct_approximate: false,
+            top_values: Vec::new(),
         });
         assert_eq!(unusable.label, None);
         assert_eq!(unusable.invalid, 0);
@@ -1833,6 +1837,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         });
         assert_eq!(labelled.invalid, 5);
         assert_eq!(
@@ -1962,6 +1968,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
         assert_eq!(

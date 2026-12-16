@@ -1602,6 +1602,8 @@ mod tests {
             temporal: None,
             top: None,
             example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
         };
         let narrowed = band.narrowed(&[profile(800)]);
         let kept = narrowed.by_name.get("n").expect("the column");
