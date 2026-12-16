@@ -15,9 +15,10 @@ use super::{
     chart_rename_sheet, console_tab_of, declared_sentence, place_move_verb, CanvasHolds, Leaving,
     MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE, CYCLE_SPINE_WIDTH,
     EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER,
-    NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB,
-    QUICK_OPEN, QUIT, RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV,
-    SAVE_ROWS_EXCEL, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+    NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES,
+    OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL,
+    SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE,
+    UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -330,6 +331,10 @@ impl MeridianApp {
                 // open-downloaded-assets opens the Downloaded assets sheet from either palette.
                 Request::Verb(verb) if verb.as_str() == OPEN_DOWNLOADED_ASSETS => {
                     self.open_downloaded_assets(ctx);
+                }
+                // open-credentials opens the Credentials sheet from either palette.
+                Request::Verb(verb) if verb.as_str() == OPEN_CREDENTIALS => {
+                    self.open_credentials(ctx);
                 }
                 Request::Verb(verb) if verb.as_str() == RENAME_PROTOCOL => {
                     self.open_place_field(PlaceField::Name);

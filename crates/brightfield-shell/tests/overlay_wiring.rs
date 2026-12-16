@@ -1216,9 +1216,11 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "relate" => relate_brings_the_model_back,
         "next-place" | "prev-place" => place_walk_moves,
         "close-place" => close_place_closes,
-        "quick-open" | "new-protocol" | "open-preferences" | "open-downloaded-assets" => {
-            opens_its_overlay
-        }
+        "quick-open"
+        | "new-protocol"
+        | "open-preferences"
+        | "open-downloaded-assets"
+        | "open-credentials" => opens_its_overlay,
         "open" => open_raises_the_picker,
         "rename-protocol" => rename_opens_the_name_field,
         "untrust-protocol" => untrust_reopens_restricted,
@@ -1246,7 +1248,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        25,
+        26,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1436,6 +1438,7 @@ fn opens_its_overlay(verb: &str) {
     let want = match verb {
         "open-preferences" => "preferences",
         "open-downloaded-assets" => "downloaded-assets",
+        "open-credentials" => "credentials",
         other => other,
     };
     assert_eq!(

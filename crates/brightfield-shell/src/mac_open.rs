@@ -19,10 +19,11 @@
 //! draft. The quit event's handler is replaced with one that asks the window to quit on its queue
 //! ([`OpenQueue::ask_quit`]), and so is the menu item's action once the menu exists
 //! ([`route_menu_quit`]). The window then asks, and closes itself once answered, which ends the
-//! app as closing its one window always has. The same call adds Preferences… on Cmd+, and
-//! Downloaded Assets… below it to the app menu, which ask the window to open Preferences or
-//! Downloaded assets on its queue ([`OpenQueue::ask_preferences`],
-//! [`OpenQueue::ask_downloaded_assets`]).
+//! app as closing its one window always has. The same call adds Preferences… on Cmd+,,
+//! Downloaded Assets… below it, and Credentials… below that to the app menu, which ask the
+//! window to open Preferences, Downloaded assets, or Credentials on its queue
+//! ([`OpenQueue::ask_preferences`], [`OpenQueue::ask_downloaded_assets`],
+//! [`OpenQueue::ask_credentials`]).
 //!
 //! **Becoming the default app comes here too**, since it is the crate's other Objective-C call:
 //! [`ask_default_app`] asks the workspace to make the app the default for a content type, which
@@ -138,6 +139,12 @@ define_class!(
         #[unsafe(method(downloadedAssetsFromMenu:))]
         fn downloaded_assets_from_menu(&self, _sender: Option<&AnyObject>) {
             self.ivars().queue.ask_downloaded_assets();
+            (self.ivars().wake)();
+        }
+
+        #[unsafe(method(credentialsFromMenu:))]
+        fn credentials_from_menu(&self, _sender: Option<&AnyObject>) {
+            self.ivars().queue.ask_credentials();
             (self.ivars().wake)();
         }
 
@@ -323,7 +330,8 @@ pub fn route_menu_quit(
     unsafe {
         let entries: isize = msg_send![&*app_menu, numberOfItems];
         let mut prefs_index: Option<isize> = None;
-        let mut assets_present = false;
+        let mut assets_index: Option<isize> = None;
+        let mut credentials_present = false;
         for j in 0..entries {
             let entry: Option<Retained<AnyObject>> = msg_send![&*app_menu, itemAtIndex: j];
             if let Some(entry) = entry {
@@ -331,7 +339,10 @@ pub fn route_menu_quit(
                 if action == Some(sel!(preferencesFromMenu:)) {
                     prefs_index = Some(j);
                 }
-                assets_present |= action == Some(sel!(downloadedAssetsFromMenu:));
+                if action == Some(sel!(downloadedAssetsFromMenu:)) {
+                    assets_index = Some(j);
+                }
+                credentials_present |= action == Some(sel!(credentialsFromMenu:));
             }
         }
         if prefs_index.is_none() {
@@ -350,12 +361,22 @@ pub fn route_menu_quit(
                 if let Some(separator) = separator {
                     let () = msg_send![&*app_menu, insertItem: &*separator, atIndex: at];
                     prefs_index = Some(at + 1);
+                    if let Some(ref mut idx) = assets_index {
+                        if *idx >= at {
+                            *idx += 2;
+                        }
+                    }
                 } else {
                     prefs_index = Some(at);
+                    if let Some(ref mut idx) = assets_index {
+                        if *idx >= at {
+                            *idx += 1;
+                        }
+                    }
                 }
             }
         }
-        if !assets_present {
+        if assets_index.is_none() {
             let title = NSString::from_str("Downloaded Assets\u{2026}");
             let key = NSString::from_str("");
             let downloaded_assets: Option<Retained<AnyObject>> = msg_send![class!(NSMenuItem), new];
@@ -367,6 +388,22 @@ pub fn route_menu_quit(
                 let count: isize = msg_send![&*app_menu, numberOfItems];
                 let at = prefs_index.map_or(count.min(1), |idx| (idx + 1).min(count));
                 let () = msg_send![&*app_menu, insertItem: &*downloaded_assets, atIndex: at];
+                assets_index = Some(at);
+            }
+        }
+        if !credentials_present {
+            let title = NSString::from_str("Credentials\u{2026}");
+            let key = NSString::from_str("");
+            let credentials: Option<Retained<AnyObject>> = msg_send![class!(NSMenuItem), new];
+            if let Some(credentials) = credentials {
+                let () = msg_send![&*credentials, setTitle: &*title];
+                let () = msg_send![&*credentials, setAction: sel!(credentialsFromMenu:)];
+                let () = msg_send![&*credentials, setKeyEquivalent: &*key];
+                let () = msg_send![&*credentials, setTarget: &*handler];
+                let count: isize = msg_send![&*app_menu, numberOfItems];
+                let after = assets_index.or(prefs_index);
+                let at = after.map_or(count.min(1), |idx| (idx + 1).min(count));
+                let () = msg_send![&*app_menu, insertItem: &*credentials, atIndex: at];
             }
         }
     }
@@ -953,6 +990,17 @@ mod tests {
             queue.take_downloaded_assets(),
             "Downloaded Assets… reached the queue"
         );
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn credentials_menu_action_asks_the_window_to_open_credentials() {
+        let queue = OpenQueue::default();
+        let (woken, wake) = counter();
+        let handler = handler_for_test(queue.clone(), wake);
+        let no_sender: Option<&AnyObject> = None;
+        let () = unsafe { msg_send![&*handler, credentialsFromMenu: no_sender] };
+        assert!(queue.take_credentials(), "Credentials… reached the queue");
         assert_eq!(woken.load(Ordering::SeqCst), 1);
     }
 

@@ -220,6 +220,10 @@ pub const OPEN_PREFERENCES: &str = "open-preferences";
 /// palette and the window's `apply` intercept.
 pub const OPEN_DOWNLOADED_ASSETS: &str = "open-downloaded-assets";
 
+/// The `open-credentials` verb's longname: the registry's, spelled once here for the command
+/// palette and the window's `apply` intercept.
+pub const OPEN_CREDENTIALS: &str = "open-credentials";
+
 /// The `quit` verb's longname: the registry's, spelled once here for the
 /// window's key and dispatch.
 pub const QUIT: &str = "quit";
@@ -701,6 +705,12 @@ pub struct MeridianApp {
     missing_packs: Option<(PathBuf, Vec<crate::assets::PreflightPack>)>,
     /// Heap-allocated Downloaded assets state (list/inspect/action jobs and sheet transfers).
     assets_manager: Option<Box<downloaded_assets_state::AssetsManager>>,
+    /// Local credential metadata index and Keychain store (in-memory in headless tests; production
+    /// `credentials.json` + macOS Keychain wired at app launch in `main.rs`).
+    credentials_vault: crate::secrets::CredentialsVault,
+    /// Load error captured when reading `credentials.json` at app launch, surfaced on the
+    /// Credentials sheet instead of hiding a corrupt index as an empty vault.
+    credentials_load_error: Option<String>,
     /// When the last run of each Protocol folder ended, for a folder whose last run ended without
     /// a record: refused before `arc` reached its steps, or not started. No record says it
     /// happened, so the window keeps it, for [`MeridianApp::last_run`] to say the run failed
@@ -1691,6 +1701,8 @@ impl MeridianApp {
             asset_check: asset_gate::OpenCheck::default(),
             missing_packs: None,
             assets_manager: None,
+            credentials_vault: credentials_state::default_headless_vault(),
+            credentials_load_error: None,
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,
@@ -2257,6 +2269,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
         }
+        self.refresh_credentials_protocol_context();
         if clear_report_cache {
             if matches!(self.overlay, Some(Overlay::ExportReportConfirm(_))) {
                 self.overlay = None;
@@ -3494,6 +3507,8 @@ mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
 mod columns_pane;
+mod credentials_state;
+pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
 mod draft_save;

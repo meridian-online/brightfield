@@ -1656,6 +1656,16 @@ fn main() -> Result<(), String> {
                 &brightfield_shell::protocols_dir::root(),
             );
             brightfield_shell::apply_mode_without_unaligned_marker(&cc.egui_ctx, initial_mode);
+            let (credentials_vault, credentials_load_error) = if shot_after.is_none() {
+                brightfield_shell::window::load_production_credentials_vault()
+            } else {
+                (
+                    brightfield_shell::secrets::CredentialsVault::in_memory(std::sync::Arc::new(
+                        brightfield_shell::secrets::MemorySecretStore::new(),
+                    )),
+                    None,
+                )
+            };
             Ok(Box::new(BrightfieldApp {
                 // `allowing_dialogs` here and nowhere else: this is the one
                 // construction with an operating-system window behind it and a
@@ -1668,6 +1678,8 @@ fn main() -> Result<(), String> {
                     protocol_host,
                     initial_mode,
                 )
+                .with_credentials_vault(credentials_vault)
+                .with_credentials_load_error(credentials_load_error)
                 .with_appearance(appearance)
                 .with_initial_system_mode(initial_system_mode)
                 .with_system_mode_reader(brightfield_shell::appearance::system_mode)

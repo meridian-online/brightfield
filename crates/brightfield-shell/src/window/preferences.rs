@@ -160,6 +160,9 @@ impl MeridianApp {
             crate::preferences::PreferencesAction::OpenDownloadedAssets => {
                 self.open_downloaded_assets(ctx);
             }
+            crate::preferences::PreferencesAction::OpenCredentials => {
+                self.open_credentials(ctx);
+            }
         }
     }
 
