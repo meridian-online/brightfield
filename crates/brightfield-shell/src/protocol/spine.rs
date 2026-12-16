@@ -485,16 +485,13 @@ pub(crate) fn with_pending_step(
         spine.rows.len()
     };
     if let Some(next_row) = spine.rows.get(insert_at) {
-        let mut through: BTreeSet<u8> = next_row
+        let through: BTreeSet<u8> = next_row
             .lanes
             .through
             .iter()
             .chain(&next_row.lanes.from_above)
             .copied()
             .collect();
-        if let Some(own) = row.lanes.node {
-            through.remove(&own);
-        }
         row.lanes.through = through.into_iter().collect();
     }
     spine.rows.insert(insert_at, row);
@@ -1543,7 +1540,7 @@ steps:
         use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker, SpineRow};
         use crate::spine::{PendingSpineStep, PendingStepKind};
 
-        let table_a = SpineRow::plain(PlainSpineRow {
+        let mut table_a = SpineRow::plain(PlainSpineRow {
             label: "orders".to_string(),
             kind: "table".to_string(),
             depth: 0,
@@ -1554,7 +1551,8 @@ steps:
             view: None,
             struck: false,
         });
-        let table_b = SpineRow::plain(PlainSpineRow {
+        table_a.lanes.node = Some(0);
+        let mut table_b = SpineRow::plain(PlainSpineRow {
             label: "customers".to_string(),
             kind: "table".to_string(),
             depth: 0,
@@ -1565,6 +1563,7 @@ steps:
             view: None,
             struck: false,
         });
+        table_b.lanes.from_above = vec![0];
         let spine = Spine {
             rows: vec![table_a, table_b],
             join_curves: vec![(0, 1)],
@@ -1578,6 +1577,7 @@ steps:
         assert_eq!(next.rows.len(), 3);
         assert_eq!(next.rows[0].label, "orders");
         assert_eq!(next.rows[1].role, SpineRole::Pending);
+        assert_eq!(next.rows[1].lanes.through, vec![0]);
         assert_eq!(next.rows[2].label, "customers");
         assert_eq!(next.join_curves, vec![(0, 2)]);
     }

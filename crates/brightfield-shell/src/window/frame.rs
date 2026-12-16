@@ -429,6 +429,7 @@ impl MeridianApp {
         self.protocol.doc.thin_marks.clear();
         self.protocol.doc.rail_graph_nodes.clear();
         self.protocol.doc.rail_graph_rect = None;
+        self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;
         self.protocol.doc.pending_step = self.pending_spine_step();
         // …and the canvas's record of the chips it drew, for the same reason.

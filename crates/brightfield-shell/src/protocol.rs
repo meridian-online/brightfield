@@ -856,6 +856,10 @@ pub struct ProtocolDoc {
     /// navigator was in [`crate::spine::SpineWidth::Graph`] width. Cleared at the head of
     /// each frame.
     pub rail_graph_rect: Option<egui::Rect>,
+    /// Drawn rect and summary text of the pending-draft strip beneath the rail
+    /// DAG in [`crate::spine::SpineWidth::Graph`] width, when one was drawn.
+    /// Cleared at the head of each frame.
+    pub graph_pending_strip: Option<(egui::Rect, String)>,
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
     /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
     rail_graph: RailGraphSlot,
@@ -1351,6 +1355,7 @@ impl ProtocolDoc {
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
+            graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
         }
     }
@@ -1387,6 +1392,7 @@ impl ProtocolDoc {
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
+            graph_pending_strip: None,
             rail_graph: RailGraphSlot::default(),
         }
     }

@@ -133,9 +133,11 @@ impl Item<ProtocolDoc> for OutlinePane {
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
                     strip_ui.shrink_clip_rect(strip_rect);
-                    draw_graph_pending_strip(&mut strip_ui, pending, cx.mode);
+                    doc.graph_pending_strip =
+                        Some(draw_graph_pending_strip(&mut strip_ui, pending, cx.mode));
                     clicked
                 } else {
+                    doc.graph_pending_strip = None;
                     doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode)
                 };
                 if let Some(id) = clicked {
@@ -1252,38 +1254,56 @@ pub fn spine_thin_ui(
                 let mark = row
                     .state
                     .map_or_else(|| marker_mark(row.marker), spine_state_mark);
+                let state_word = meridian_design::marks::word(mark);
                 let focused = focused_row == Some(idx);
-                let (resp, kind, shown, tooltip) = if let Some(q) = quarantine {
-                    let tip = q.thin_tooltip();
-                    let resp = ui
-                        .horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(spacing::SPACE_2);
-                            thin_quarantine_diamond(ui, focused, mode)
-                        })
-                        .inner
-                        .on_hover_text(tip.clone());
-                    (resp, ThinMarkKind::Quarantine, q.table_name, tip)
-                } else {
-                    let state_word = meridian_design::marks::word(mark);
-                    let tip = match asset_row {
-                        Some(asset) if asset.output.is_some() => format!(
-                            "{} \u{b7} {} \u{b7} {} ({state_word})",
-                            row.shown(),
-                            asset.shown(),
-                            asset.output.as_deref().unwrap_or_default()
-                        ),
-                        _ => format!("{} ({state_word})", row.shown()),
-                    };
-                    let resp = ui
-                        .horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(spacing::SPACE_2);
-                            meridian_egui::step_mark(ui, mark, focused)
-                        })
-                        .inner
-                        .on_hover_text(tip.clone());
-                    (resp, ThinMarkKind::Step, row.shown().to_string(), tip)
+                let (resp, kind, shown, tooltip) = match quarantine {
+                    // Draw the warning diamond only when the step itself is Ok, so a
+                    // stale, failed, running, or unrun quarantine step always keeps its
+                    // real run-state mark visible in the Thin column.
+                    Some(q) if mark == meridian_egui::StepMark::Ok => {
+                        let tip = format!("{} ({state_word})", q.thin_tooltip());
+                        let resp = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(spacing::SPACE_2);
+                                thin_quarantine_diamond(ui, focused, mode)
+                            })
+                            .inner
+                            .on_hover_text(tip.clone());
+                        (resp, ThinMarkKind::Quarantine, q.table_name, tip)
+                    }
+                    Some(q) => {
+                        let tip = format!("{} ({state_word})", q.thin_tooltip());
+                        let resp = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(spacing::SPACE_2);
+                                meridian_egui::step_mark(ui, mark, focused)
+                            })
+                            .inner
+                            .on_hover_text(tip.clone());
+                        (resp, ThinMarkKind::Step, q.table_name, tip)
+                    }
+                    None => {
+                        let tip = match asset_row {
+                            Some(asset) if asset.output.is_some() => format!(
+                                "{} \u{b7} {} \u{b7} {} ({state_word})",
+                                row.shown(),
+                                asset.shown(),
+                                asset.output.as_deref().unwrap_or_default()
+                            ),
+                            _ => format!("{} ({state_word})", row.shown()),
+                        };
+                        let resp = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(spacing::SPACE_2);
+                                meridian_egui::step_mark(ui, mark, focused)
+                            })
+                            .inner
+                            .on_hover_text(tip.clone());
+                        (resp, ThinMarkKind::Step, row.shown().to_string(), tip)
+                    }
                 };
                 if resp.clicked() {
                     clicked = Some(idx);
@@ -1499,13 +1519,25 @@ fn pending_spine_row(ui: &mut egui::Ui, row: &SpineRow, gutter: f32, mode: Mode)
     let mark_x = rect.left() + b.pad_x + gutter + lane_idx * t.gutter_lane + t.step_mark / 2.0;
     let mark_y = rect.center().y;
     let r = t.step_mark / 2.0;
-    paint_dashed_vertical(
-        painter,
-        mark_x,
-        rect.top(),
-        mark_y - r - t.step_mark_stroke,
-        egui::Stroke::new(1.25, accent),
-    );
+    let node_continues = row
+        .lanes
+        .node
+        .is_some_and(|lane| row.lanes.through.contains(&lane));
+    if !node_continues {
+        paint_dashed_vertical(
+            painter,
+            mark_x,
+            rect.top(),
+            mark_y - r - t.step_mark_stroke,
+            egui::Stroke::new(1.25, accent),
+        );
+    }
+    let circle_fill = if response.hovered() {
+        sem.rows.hover_background
+    } else {
+        sem.surfaces.sidebar
+    };
+    painter.circle_filled(egui::pos2(mark_x, mark_y), r, chrome::colour(circle_fill));
     paint_dashed_circle(
         painter,
         egui::pos2(mark_x, mark_y),
@@ -1558,7 +1590,7 @@ fn draw_graph_pending_strip(
     ui: &mut egui::Ui,
     pending: &crate::spine::PendingSpineStep,
     mode: Mode,
-) {
+) -> (egui::Rect, String) {
     use meridian_egui::MeridianUi;
     let sem = semantic(mode.is_dark());
     let b = control::binding(spacing::ROW_DENSE);
@@ -1599,6 +1631,7 @@ fn draw_graph_pending_strip(
             trailing_ink: accent,
         },
     );
+    (rect, pending.summary.clone())
 }
 
 /// The asset id a click on step row `step_idx` focuses: the first asset row

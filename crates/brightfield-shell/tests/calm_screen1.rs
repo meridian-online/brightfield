@@ -670,13 +670,41 @@ fn keep_as_filter_appends_pending_mark_on_thin_spine_and_turns_solid_on_save() {
             .any(|r| r.role == SpineRole::Pending),
         "List spine should display the pending draft row while unrecorded"
     );
-    // Cycle Graph -> Thin back to Thin.
+    // Cycle Graph -> Thin back to Thin, verifying the Graph pending strip renders
+    // cleanly below the rail DAG without overlapping it.
     app.open_queue().ask_verb("cycle-spine-width");
     settle(&mut app);
     assert_eq!(app.spine_width(), SpineWidth::Graph);
+    let (strip_rect, strip_summary) = app
+        .graph_pending_strip()
+        .cloned()
+        .expect("Graph width should draw the pending draft strip beneath the DAG");
+    assert!(
+        strip_rect.is_positive(),
+        "Graph pending strip rect must have positive area: {strip_rect:?}"
+    );
+    assert!(
+        strip_summary.contains("house_age"),
+        "Graph pending strip should summarise the filter, got {strip_summary:?}"
+    );
+    let dag_rect = app
+        .rail_graph_rect()
+        .expect("Graph width should record rail_graph_rect above the pending strip");
+    let rail = app
+        .region_rect(NAVIGATOR_RAIL)
+        .expect("navigator rail should draw in Graph width");
+    assert!(
+        strip_rect.top() >= dag_rect.bottom() - 0.5 && strip_rect.bottom() <= rail.bottom() + 0.5,
+        "Graph pending strip {strip_rect:?} should sit cleanly below DAG {dag_rect:?} inside rail {rail:?}"
+    );
     app.open_queue().ask_verb("cycle-spine-width");
     settle(&mut app);
     assert_eq!(app.spine_width(), SpineWidth::Thin);
+    assert_eq!(
+        app.graph_pending_strip(),
+        None,
+        "leaving Graph width must clear graph_pending_strip"
+    );
 
     // Clearing the filter removes the pending mark immediately.
     app.chart_doc_mut().apply_grid_view(RowsView::default());
@@ -821,6 +849,7 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         run_out.stdout, run_out.stderr
     );
 
+    let own_for_stale = own.clone();
     let mut app = MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(run_bin));
     app.adopt_own_protocol(&ctx, own)
         .expect("adopt Protocol with failed rows");
@@ -841,8 +870,9 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         });
     assert!(
         warn_mark.tooltip.contains("clean_readings__failed")
-            && warn_mark.tooltip.contains("2 rows"),
-        "quarantine mark tooltip should name table and row count, got {:?}",
+            && warn_mark.tooltip.contains("2 rows")
+            && warn_mark.tooltip.contains("ok"),
+        "quarantine mark tooltip should name table, row count, and state, got {:?}",
         warn_mark.tooltip
     );
 
@@ -961,4 +991,47 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         }
         other => panic!("expected Grid view of clean_readings after Back link, got {other:?}"),
     }
+
+    // 6. When the failed-rows step becomes stale (edited SQL on disk after a run),
+    //    the Thin spine keeps its real Stale run-state mark and names "stale" in
+    //    the tooltip instead of hiding it behind the Ok warning diamond.
+    std::fs::write(
+        &failed_sql,
+        "CREATE OR REPLACE TABLE \"clean_readings__failed\" AS \
+         SELECT 'clean_readings.csv' AS \"__source_file\", NULL::VARCHAR AS \"__source_part\", \
+         15::BIGINT AS \"__source_row\", 'day' AS \"column\", '2026-02-31' AS \"value\";\n",
+    )
+    .expect("edit failed rows sql to make step stale");
+    let mut stale_app =
+        MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner()));
+    stale_app
+        .adopt_own_protocol(&ctx, own_for_stale)
+        .expect("adopt stale Protocol");
+    settle(&mut stale_app);
+    let stale_mark = stale_app
+        .thin_marks()
+        .iter()
+        .find(|m| m.step == "failed_clean_readings")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected failed_clean_readings mark on thin spine; marks={:?}",
+                stale_app.thin_marks()
+            )
+        });
+    assert_eq!(
+        stale_mark.mark,
+        meridian_egui::StepMark::Stale,
+        "edited quarantine step should carry StepMark::Stale"
+    );
+    assert_eq!(
+        stale_mark.kind,
+        ThinMarkKind::Step,
+        "stale quarantine step must draw its real Stale step mark instead of the Ok diamond"
+    );
+    assert!(
+        stale_mark.tooltip.contains("stale"),
+        "stale quarantine tooltip must name its state, got {:?}",
+        stale_mark.tooltip
+    );
 }
