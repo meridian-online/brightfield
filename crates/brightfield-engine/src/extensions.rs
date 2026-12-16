@@ -112,7 +112,7 @@ pub struct ExtensionStatement {
     /// and no trailing clauses such as `VERSION`.
     core_install: bool,
     /// Whether this statement uses the combined `INSTALL AND LOAD` form, so
-    /// [`skip_built_in_installs`] blanks only the `INSTALL ... AND ` prefix
+    /// [`skip_built_in_installs`] blanks the `INSTALL` through `AND` prefix
     /// before `LOAD` rather than the whole statement
     /// (`skip_built_in_installs_blanks_matched_spans_preserving_lines_and_comments`).
     and_load: bool,
@@ -187,7 +187,7 @@ pub fn refused_when_built_in(sql: &str) -> Option<ExtensionStatement> {
 /// `sql` with each standalone `INSTALL <name>` and `INSTALL <name> FROM core`
 /// of an extension in [`BUILT_IN`] blanked out with ASCII spaces, and each
 /// standalone `INSTALL AND LOAD <name>` or `INSTALL AND LOAD <name> FROM core`
-/// of one rewritten by blanking only the `INSTALL ... AND ` prefix so `LOAD`
+/// of one rewritten by blanking the `INSTALL` through `AND` prefix so `LOAD`
 /// remains intact (preserving `\n` and `\r` so line numbers stay aligned;
 /// `skip_built_in_installs_blanks_matched_spans_preserving_lines_and_comments`),
 /// matching the skip rule arc applies before running a Protocol's SQL step.
