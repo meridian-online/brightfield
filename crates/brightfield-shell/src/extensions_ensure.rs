@@ -1394,4 +1394,94 @@ mod tests {
             assert_eq!(err, PreviewRefusal::ExtensionRefused(msg.to_string()));
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_inside_gate_with_ensure_releases_preview_gate_during_install() {
+        let dir = TempDir::new("gate-release");
+        let started = dir.path().join("started.flag");
+        let release = dir.path().join("release.flag");
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, time\n\
+             print(json.dumps({{'event':'installing','extension':'webbed','source':'community'}}), flush=True)\n\
+             open({started:?}, 'w').close()\n\
+             deadline = time.time() + 10\n\
+             while not os.path.exists({release:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.01)\n\
+             print(json.dumps({{'event':'ready','extension':'webbed','source':'community','status':'installed','pinned':False}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':True}}), flush=True)\n",
+            started = started.to_string_lossy(),
+            release = release.to_string_lossy(),
+        );
+        let runner = write_stub_script(dir.path(), "stub-arc", &script);
+        let hooks = crate::data_grid::PreviewHooks::isolated();
+        let sibling = hooks.beside_the_grid();
+        let coord = ExtensionEnsureCoordinator::new();
+        let stop = PreviewStop::default();
+        let statuses: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let worker_hooks = hooks.clone();
+        let worker_coord = coord.clone();
+        let worker_stop = stop.clone();
+        let worker_statuses = Arc::clone(&statuses);
+        let worker_dir = dir.path().to_path_buf();
+        let worker = std::thread::spawn(move || {
+            let ctx = EnsureContext {
+                runner: Some(&runner),
+                protocol_dir: Some(&worker_dir),
+                protocol_trusted: true,
+                edition: Edition::Full,
+            };
+            let reqs = vec![PreviewExtensionRequest {
+                name: "webbed".to_string(),
+                pin_sha256: None,
+            }];
+            let attempts = AtomicUsize::new(0);
+            let mut on_status = |msg: &str| {
+                worker_statuses.lock().unwrap().push(msg.to_string());
+            };
+            run_inside_gate_with_ensure(
+                &worker_hooks,
+                &worker_coord,
+                &ctx,
+                &reqs,
+                &worker_stop,
+                &mut on_status,
+                |_| {
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Err(PreviewRefusal::ExtensionsMissing(
+                            vec!["webbed".to_string()],
+                        ))
+                    } else {
+                        Ok(42_u32)
+                    }
+                },
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "stub never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // While the worker is blocked in `arc extensions ensure`, the preview
+        // gate must be released so another reader on the same gate proceeds.
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "preview gate must not be held during arc extensions ensure"
+        );
+        let sibling_answer = sibling.read_inside_until(|| false, || 99_u32);
+        assert_eq!(sibling_answer, Some(99));
+
+        std::fs::write(&release, "go").expect("release stub");
+        let outcome = worker.join().expect("worker join");
+        assert_eq!(outcome, Some(Ok(42)));
+        assert_eq!(
+            *statuses.lock().unwrap(),
+            vec!["Installing webbed\u{2026}".to_string()]
+        );
+    }
 }

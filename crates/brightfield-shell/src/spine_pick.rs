@@ -443,19 +443,24 @@ pub(crate) fn read_columns(
     let worker = (!asked.is_empty()).then(|| {
         std::thread::spawn(move || {
             for (table, from) in asked {
-                let Some(columns) = worker_hooks.read_inside_until(
-                    || stop.is_stopped(),
-                    || match &from {
-                        CandidateSource::Step => source
-                            .as_ref()
-                            .map(|source| step_columns(source, &table, &stop))
-                            .unwrap_or_default(),
-                        CandidateSource::ModelTable { .. } => copies
-                            .as_ref()
-                            .and_then(|p| crate::own_files::grid_columns(p, &table).ok())
-                            .unwrap_or_default(),
+                if stop.is_stopped() {
+                    return;
+                }
+                let Some(columns) = (match &from {
+                    CandidateSource::Step => match source.as_ref() {
+                        Some(source) => step_columns(source, &table, &stop, &worker_hooks),
+                        None => Some(Vec::new()),
                     },
-                ) else {
+                    CandidateSource::ModelTable { .. } => worker_hooks.read_inside_until(
+                        || stop.is_stopped(),
+                        || {
+                            copies
+                                .as_ref()
+                                .and_then(|p| crate::own_files::grid_columns(p, &table).ok())
+                                .unwrap_or_default()
+                        },
+                    ),
+                }) else {
                     return;
                 };
                 if tell.send((table, columns)).is_err() {
@@ -478,7 +483,12 @@ pub(crate) fn read_columns(
 ///
 /// They are read as rows: the last step of the chain describes the table, one
 /// row a column, so a step that makes no rows still answers with its columns.
-fn step_columns(source: &TypedSource, table: &str, stop: &PreviewStop) -> Vec<String> {
+fn step_columns(
+    source: &TypedSource,
+    table: &str,
+    stop: &PreviewStop,
+    hooks: &crate::data_grid::PreviewHooks,
+) -> Option<Vec<String>> {
     let (root, mut chain) = source.read_over(source.chain_reading(&[table.to_string()]));
     chain.push((
         format!("{table}__columns"),
@@ -490,7 +500,8 @@ fn step_columns(source: &TypedSource, table: &str, stop: &PreviewStop) -> Vec<St
     let hidden = source.raw_columns();
     let required = source.extensions_for_chain(&chain, &[], None);
     let ctx = source.ensure_context();
-    let Ok(batches) = crate::extensions_ensure::run_with_extension_ensure(
+    let result = crate::extensions_ensure::run_inside_gate_with_ensure(
+        hooks,
         &source.extensions.coordinator,
         &ctx,
         &required,
@@ -507,8 +518,9 @@ fn step_columns(source: &TypedSource, table: &str, stop: &PreviewStop) -> Vec<St
                 preview_exts,
             )
         },
-    ) else {
-        return Vec::new();
+    )?;
+    let Ok(batches) = result else {
+        return Some(Vec::new());
     };
     let mut columns = Vec::new();
     for batch in &batches {
@@ -521,7 +533,7 @@ fn step_columns(source: &TypedSource, table: &str, stop: &PreviewStop) -> Vec<St
             }
         }
     }
-    columns
+    Some(columns)
 }
 
 /// The most columns of a step the pick reads: more than a table holds.

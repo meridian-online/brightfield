@@ -4825,4 +4825,146 @@ mod tests {
             "worker still live after PreviewReads dropped"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_reads_streams_ensure_status_and_clears_on_completion() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(prev) => std::env::set_var("HOME", prev),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&fake_home).expect("create fake home");
+        let _home_guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", &fake_home);
+
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "v\n1\n2\n").expect("write csv");
+        let release = dir.path().join("release.flag");
+        let stub_path = dir.path().join("stub-arc");
+        let refusal_msg =
+            "DuckDB extension fts is not installed and offline mode forbids downloads.";
+        let script = format!(
+            "#!/usr/bin/env python3\n\
+             import json, os, sys, time\n\
+             print(json.dumps({{'event':'installing','extension':'fts','source':'core'}}), flush=True)\n\
+             deadline = time.time() + 10\n\
+             while not os.path.exists({gate:?}) and time.time() < deadline:\n\
+             \x20   time.sleep(0.01)\n\
+             print(json.dumps({{'event':'refused','extension':'fts','code':'offline_missing','message':{msg:?}}}), flush=True)\n\
+             print(json.dumps({{'event':'done','ok':False}}), flush=True)\n\
+             sys.exit(1)\n",
+            gate = release.to_string_lossy(),
+            msg = refusal_msg,
+        );
+        std::fs::write(&stub_path, script).expect("write stub");
+        let mut perms = std::fs::metadata(&stub_path)
+            .expect("stub metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_path, perms).expect("chmod stub");
+
+        let hooks = PreviewHooks::isolated();
+        let mut reads = PreviewReads::default();
+        reads.hooks = hooks.clone();
+        let request = PreviewRequest {
+            step: "stemmed".to_owned(),
+            data: csv,
+            root_table: "items".to_owned(),
+            chain: vec![(
+                "stemmed".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "SELECT stem('running', 'english') AS s FROM items".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+            extensions: vec![brightfield_engine::PreviewExtensionRequest {
+                name: "fts".to_owned(),
+                pin_sha256: None,
+            }],
+            protocol_dir: Some(dir.path().to_path_buf()),
+            runner: Some(crate::run::Runner::at(&stub_path)),
+            extension_config: crate::extensions_ensure::PreviewExtensionConfig {
+                protocol_trusted: true,
+                edition: crate::edition::Edition::Full,
+                coordinator: crate::extensions_ensure::ExtensionEnsureCoordinator::new(),
+                ..Default::default()
+            },
+        };
+        let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let ctx = egui::Context::default();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut saw_installing = false;
+        while std::time::Instant::now() < deadline {
+            let shown = reads.shown(&key, &request, &ctx);
+            let preview = GridPreview {
+                request: request.clone(),
+                key: key.clone(),
+                shown,
+                said: false,
+                typed: false,
+                draft: None,
+                statistics: None,
+            };
+            if preview.reading_label() == Some("Installing fts\u{2026}") {
+                assert_eq!(
+                    hooks.gate_live_count(),
+                    0,
+                    "grid preview worker must release preview gate while installing"
+                );
+                saw_installing = true;
+                break;
+            }
+            if preview.refusal().is_some() || preview.page().is_some() {
+                panic!(
+                    "preview settled before streaming install status: refusal={:?}",
+                    preview.refusal()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(saw_installing, "never observed Installing fts status");
+
+        std::fs::write(&release, "go").expect("release stub");
+        let mut final_preview = None;
+        while std::time::Instant::now() < deadline {
+            let shown = reads.shown(&key, &request, &ctx);
+            let preview = GridPreview {
+                request: request.clone(),
+                key: key.clone(),
+                shown,
+                said: false,
+                typed: false,
+                draft: None,
+                statistics: None,
+            };
+            if !preview.is_reading() {
+                final_preview = Some(preview);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let preview = final_preview.expect("preview never settled after releasing stub");
+        assert_eq!(preview.reading_label(), None);
+        assert_eq!(
+            preview.refusal(),
+            Some(&brightfield_engine::PreviewRefusal::ExtensionRefused(
+                refusal_msg.to_owned()
+            ))
+        );
+    }
 }

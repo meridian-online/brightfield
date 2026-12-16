@@ -137,14 +137,14 @@ use std::time::{Duration, Instant};
 
 use brightfield_engine::{
     preview_row_count_stoppable, statement_reading, FileReader, PreviewBounds,
-    PreviewExtensionRequest, PreviewOp, PreviewRefusal, PreviewStop, StatementReading, WarmPreview,
-    PREVIEW_FILE_LIMIT_BYTES,
+    PreviewExtensionRequest, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
+    StatementReading, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
 use crate::extensions_ensure::{
-    collect_preview_extensions, run_inside_gate_with_ensure, run_with_extension_ensure,
-    EnsureContext, PreviewExtensionConfig,
+    collect_preview_extensions, preview_mode, run_inside_gate_with_ensure, vetted_policy,
+    EnsureContext, EnsureError, PreviewExtensionConfig,
 };
 use crate::generated::{
     declared_extensions_for_chain, sql_step_name_for, GeneratedStep, StepEffect,
@@ -611,70 +611,132 @@ struct Warm {
 /// worker takes it inside the preview gate, so one read uses it at a time.
 type WarmSlot = Arc<Mutex<Option<Warm>>>;
 
-/// **Run `read` on the warm connection over `root` and `upstream`**, opening it
-/// first when `slot` holds none over them: a statement that reads the tables
-/// the last one read finds them made, and one that reads others drops the
-/// connection and loads the file again. An open refused for any reason but
-/// `stop` is kept, so each read of the same tables answers with it at once.
+struct WarmAsk<'a> {
+    hooks: &'a PreviewHooks,
+    slot: &'a WarmSlot,
+    source: &'a TypedSource,
+    root: &'a str,
+    upstream: &'a [(String, PreviewOp)],
+    required_extensions: &'a [PreviewExtensionRequest],
+    over: &'a PreviewStop,
+    stop: &'a PreviewStop,
+    only_if_empty: bool,
+}
+
+/// **Run `read` on the warm connection over `ask.root` and `ask.upstream`**,
+/// opening it first inside `ask.hooks`'s preview gate when `ask.slot` holds
+/// none over them. When `WarmPreview::open_stoppable` reports missing
+/// extensions, both `ask.slot` and the preview gate are released while
+/// `arc extensions ensure` runs, then re-acquired for a single retry. An open
+/// refused for any reason other than `stop` or a refusal from `ensure` is kept,
+/// so each read of the same tables answers with it at once.
 fn on_warm<T>(
-    slot: &WarmSlot,
-    source: &TypedSource,
-    root: &str,
-    upstream: &[(String, PreviewOp)],
-    required_extensions: &[PreviewExtensionRequest],
-    stop: &PreviewStop,
-    read: impl FnOnce(&mut WarmPreview) -> Result<T, PreviewRefusal>,
+    ask: &WarmAsk<'_>,
+    mut read: impl FnMut(&mut WarmPreview) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
+    let is_stopped = || ask.over.is_stopped() || ask.stop.is_stopped();
     // A read the text has moved past leaves the connection, and the tables a
     // newer read made on it, as they are.
-    if stop.is_stopped() {
+    if is_stopped() {
         return Err(PreviewRefusal::Superseded);
     }
-    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let fits = held.as_ref().is_some_and(|warm| {
-        warm.root == root
-            && warm.upstream == upstream
-            && match &warm.preview {
-                Ok(preview) => preview.has_extensions(required_extensions),
-                Err(_) => warm.extensions == required_extensions,
-            }
-    });
-    if !fits {
-        // The old connection's memory goes before the new one loads.
-        *held = None;
-        let ctx = source.ensure_context();
-        let preview = run_with_extension_ensure(
-            &source.extensions.coordinator,
-            &ctx,
-            required_extensions,
-            stop,
-            &mut |_| {},
-            |preview_exts| {
-                WarmPreview::open_stoppable(
-                    &source.data,
-                    source.reader,
-                    root,
-                    upstream,
-                    PREVIEW_FILE_LIMIT_BYTES,
-                    stop,
-                    preview_exts,
-                )
-            },
-        );
-        if preview.as_ref().err() == Some(&PreviewRefusal::Superseded) {
-            return Err(PreviewRefusal::Superseded);
-        }
-        *held = Some(Warm {
-            root: root.to_owned(),
-            upstream: upstream.to_vec(),
-            extensions: required_extensions.to_vec(),
-            preview,
-        });
+    let ctx = ask.source.ensure_context();
+    let preview_exts = PreviewExtensions {
+        requests: ask.required_extensions,
+        vetted: vetted_policy(),
+        mode: preview_mode(ctx.edition),
+    };
+
+    enum Attempt<T> {
+        Done(Result<T, PreviewRefusal>),
+        NeedsEnsure(Vec<String>),
     }
-    match held.as_mut().map(|warm| &mut warm.preview) {
-        Some(Ok(preview)) => read(preview),
-        Some(Err(why)) => Err(why.clone()),
-        None => unreachable!("the slot was filled above"),
+
+    let try_once =
+        |allow_ensure: bool,
+         read: &mut dyn FnMut(&mut WarmPreview) -> Result<T, PreviewRefusal>| {
+            ask.hooks.read_inside_until(is_stopped, || {
+                let mut held = ask.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                if ask.only_if_empty && held.is_some() {
+                    return Attempt::Done(Err(PreviewRefusal::Superseded));
+                }
+                let fits = held.as_ref().is_some_and(|warm| {
+                    warm.root == ask.root
+                        && warm.upstream == ask.upstream
+                        && match &warm.preview {
+                            Ok(preview) => preview.has_extensions(ask.required_extensions),
+                            Err(_) => warm.extensions == ask.required_extensions,
+                        }
+                });
+                if !fits {
+                    // The old connection's memory goes before the new one loads.
+                    *held = None;
+                    let preview = WarmPreview::open_stoppable(
+                        &ask.source.data,
+                        ask.source.reader,
+                        ask.root,
+                        ask.upstream,
+                        PREVIEW_FILE_LIMIT_BYTES,
+                        ask.stop,
+                        preview_exts,
+                    );
+                    match preview {
+                        Err(PreviewRefusal::ExtensionsMissing(missing)) if allow_ensure => {
+                            return Attempt::NeedsEnsure(missing);
+                        }
+                        Err(PreviewRefusal::Superseded) => {
+                            return Attempt::Done(Err(PreviewRefusal::Superseded));
+                        }
+                        other => {
+                            *held = Some(Warm {
+                                root: ask.root.to_owned(),
+                                upstream: ask.upstream.to_vec(),
+                                extensions: ask.required_extensions.to_vec(),
+                                preview: other,
+                            });
+                        }
+                    }
+                }
+                let answer = match held.as_mut().map(|warm| &mut warm.preview) {
+                    Some(Ok(preview)) => read(preview),
+                    Some(Err(why)) => Err(why.clone()),
+                    None => unreachable!("the slot was filled above"),
+                };
+                Attempt::Done(answer)
+            })
+        };
+
+    match try_once(true, &mut read) {
+        None => Err(PreviewRefusal::Superseded),
+        Some(Attempt::Done(res)) => res,
+        Some(Attempt::NeedsEnsure(missing)) => {
+            if is_stopped() {
+                return Err(PreviewRefusal::Superseded);
+            }
+            match ask.source.extensions.coordinator.ensure_extensions(
+                &ctx,
+                &missing,
+                ask.stop,
+                &mut |_| {},
+            ) {
+                Ok(()) => {
+                    if is_stopped() {
+                        return Err(PreviewRefusal::Superseded);
+                    }
+                    match try_once(false, &mut read) {
+                        None => Err(PreviewRefusal::Superseded),
+                        Some(Attempt::Done(res)) => res,
+                        Some(Attempt::NeedsEnsure(_)) => {
+                            unreachable!("second attempt disables ensure")
+                        }
+                    }
+                }
+                Err(EnsureError::Cancelled) => Err(PreviewRefusal::Superseded),
+                Err(EnsureError::Refused { message, .. }) => {
+                    Err(PreviewRefusal::ExtensionRefused(message))
+                }
+            }
+        }
     }
 }
 
@@ -769,20 +831,22 @@ impl TypedReads {
             }
             let (root, upstream) =
                 source.read_over(source.chain_reading(std::slice::from_ref(&source.root_table)));
-            hooks.read_inside_until(
-                || over.is_stopped(),
-                || {
-                    // A read that went in first has opened the connection it
-                    // needs, which this one would only replace.
-                    let opened = slot
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .is_some();
-                    if !opened {
-                        let exts = source.extensions_for_chain(&upstream, &[], None);
-                        let _ = on_warm(&slot, &source, &root, &upstream, &exts, &over, |_| Ok(()));
-                    }
+            let exts = source.extensions_for_chain(&upstream, &[], None);
+            // A read that went in first has opened the connection it needs,
+            // which this one would only replace (`only_if_empty: true`).
+            let _ = on_warm(
+                &WarmAsk {
+                    hooks: &hooks,
+                    slot: &slot,
+                    source: &source,
+                    root: &root,
+                    upstream: &upstream,
+                    required_extensions: &exts,
+                    over: &over,
+                    stop: &over,
+                    only_if_empty: true,
                 },
+                |_| Ok(()),
             );
         });
         self.workers.push(worker);
@@ -883,12 +947,8 @@ impl TypedReads {
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let Some((result, profile_of)) = hooks
-                .read_inside_until(
-                    || over.is_stopped() || stopped.is_stopped(),
-                    || read_typed(&source, &warm, &text, &stopped),
-                )
-                .flatten()
+            let Some((result, profile_of)) =
+                read_typed(&hooks, &source, &warm, &text, &over, &stopped)
             else {
                 return;
             };
@@ -900,12 +960,7 @@ impl TypedReads {
             let Some(of) = profile_of else {
                 return;
             };
-            if let Some(profile) = hooks
-                .read_inside_until(
-                    || over.is_stopped() || stopped.is_stopped(),
-                    || profile_rows(&source, &warm, &of, &held, &stopped),
-                )
-                .flatten()
+            if let Some(profile) = profile_rows(&hooks, &source, &warm, &of, &held, &over, &stopped)
             {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
@@ -1016,21 +1071,15 @@ impl TypedReads {
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            if let Some(profile) = hooks
-                .read_inside_until(
-                    || over.is_stopped() || stopped.is_stopped(),
-                    || {
-                        profile_rows(
-                            &source,
-                            &warm,
-                            &profile_of(&source, &text, statement_reading(&text).as_ref()),
-                            &held,
-                            &stopped,
-                        )
-                    },
-                )
-                .flatten()
-            {
+            if let Some(profile) = profile_rows(
+                &hooks,
+                &source,
+                &warm,
+                &profile_of(&source, &text, statement_reading(&text).as_ref()),
+                &held,
+                &over,
+                &stopped,
+            ) {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
@@ -1271,14 +1320,16 @@ fn profile_of<E>(
 /// reader's warm connection under the preview's limits, leaving out the columns
 /// the applied grid hides, once `held` is off. `None` when it was stopped.
 fn profile_rows(
+    hooks: &PreviewHooks,
     source: &TypedSource,
     warm: &WarmSlot,
     of: &ProfileOf,
     held: &AtomicBool,
+    over: &PreviewStop,
     stop: &PreviewStop,
 ) -> Option<TypedProfile> {
     while held.load(Ordering::SeqCst) {
-        if stop.is_stopped() {
+        if over.is_stopped() || stop.is_stopped() {
             return None;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -1287,12 +1338,17 @@ fn profile_rows(
     let (upstream, statement) = split_chain(&of.chain, 1);
     let required = source.extensions_for_chain(&of.chain, &[], None);
     match on_warm(
-        warm,
-        source,
-        &of.root,
-        upstream,
-        &required,
-        stop,
+        &WarmAsk {
+            hooks,
+            slot: warm,
+            source,
+            root: &of.root,
+            upstream,
+            required_extensions: &required,
+            over,
+            stop,
+            only_if_empty: false,
+        },
         |preview| preview.chain_profile(statement, &of.table, stop),
     ) {
         Ok((_, columns)) => Some(TypedProfile::Read(
@@ -1316,25 +1372,32 @@ fn profile_rows(
 /// after only the steps it reads and theirs. A statement DuckDB cannot parse
 /// is read after no step, and its preview refuses it in DuckDB's words.
 fn read_typed(
+    hooks: &PreviewHooks,
     source: &TypedSource,
     warm: &WarmSlot,
     text: &str,
+    over: &PreviewStop,
     stop: &PreviewStop,
 ) -> Option<(TypedResult, Option<ProfileOf>)> {
     let parsed = statement_reading(text);
-    if stop.is_stopped() {
+    if over.is_stopped() || stop.is_stopped() {
         return None;
     }
     let of = profile_of(source, text, parsed.as_ref());
     let (upstream, statement) = split_chain(&of.chain, 1);
     let required = source.extensions_for_chain(&of.chain, &[], Some(text));
     let page = match on_warm(
-        warm,
-        source,
-        &of.root,
-        upstream,
-        &required,
-        stop,
+        &WarmAsk {
+            hooks,
+            slot: warm,
+            source,
+            root: &of.root,
+            upstream,
+            required_extensions: &required,
+            over,
+            stop,
+            only_if_empty: false,
+        },
         |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
     ) {
         Ok(batches) => {
@@ -1343,7 +1406,7 @@ fn read_typed(
         Err(PreviewRefusal::Superseded) => return None,
         Err(refusal) => return Some((Err((text.to_string(), refusal.to_string())), None)),
     };
-    if stop.is_stopped() {
+    if over.is_stopped() || stop.is_stopped() {
         return None;
     }
     let reading = parsed.unwrap_or_default();
@@ -1352,7 +1415,7 @@ fn read_typed(
         .as_ref()
         .and_then(|runner| recognise(runner, text).ok())
         .unwrap_or(Recognised::Other);
-    if stop.is_stopped() {
+    if over.is_stopped() || stop.is_stopped() {
         return None;
     }
     let (filter_rows, filter_page) = match &recognised {
@@ -1368,12 +1431,17 @@ fn read_typed(
             let (upstream, steps) = split_chain(&counted, 1);
             let filter_exts = source.extensions_for_chain(&counted, &[], None);
             let rows = match on_warm(
-                warm,
-                source,
-                &root,
-                upstream,
-                &filter_exts,
-                stop,
+                &WarmAsk {
+                    hooks,
+                    slot: warm,
+                    source,
+                    root: &root,
+                    upstream,
+                    required_extensions: &filter_exts,
+                    over,
+                    stop,
+                    only_if_empty: false,
+                },
                 |preview| preview.chain_row_count(steps, stop),
             ) {
                 Ok(rows) => Some(rows),
@@ -1394,12 +1462,17 @@ fn read_typed(
             let (upstream, steps) = split_chain(&filter, ordered);
             let filter_page_exts = source.extensions_for_chain(&filter, &[], None);
             let page = match on_warm(
-                warm,
-                source,
-                &root,
-                upstream,
-                &filter_page_exts,
-                stop,
+                &WarmAsk {
+                    hooks,
+                    slot: warm,
+                    source,
+                    root: &root,
+                    upstream,
+                    required_extensions: &filter_page_exts,
+                    over,
+                    stop,
+                    only_if_empty: false,
+                },
                 |preview| preview.chain_page(steps, PREVIEW_ROWS, stop),
             ) {
                 Ok(batches) => Some(crate::data_grid::page_of_hiding(
