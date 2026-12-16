@@ -2,7 +2,7 @@
 //! glyph, name, picture, summary and share of rows not valid.
 
 use brightfield_engine::profile::{TemporalDistribution, DISPLAY_BINS};
-use brightfield_engine::{ColumnMoments, Distribution, TemporalQuantiles, TopValue};
+use brightfield_engine::{ColumnMoments, Distribution, TopValue};
 use brightfield_workbench::chrome;
 use meridian_design::{control, spacing};
 
@@ -10,7 +10,7 @@ use crate::receipt::fitted_temporal_bounds;
 use crate::text_ink;
 
 use super::words::{
-    compact_count, not_valid_share, range_summary, span_words, value_label, ALL_VALID,
+    compact_count, not_valid_share, plain_dashes, range_summary, span_words, value_label, ALL_VALID,
 };
 use super::{
     card, figure_font, is_known_sentinel, listed, name_font, paint, ColumnExplorerDrawn,
@@ -114,8 +114,8 @@ pub(super) enum Shape<'p> {
     Constant { family: Family },
     /// A numeric column's moments and counted shape.
     Numeric(&'p ColumnMoments),
-    /// A temporal column's quantiles and its binned span.
-    Temporal(&'p TemporalQuantiles, &'p TemporalDistribution),
+    /// A temporal column's binned span.
+    Temporal(&'p TemporalDistribution),
     /// A temporal column with no finite span to bin.
     TemporalUnbinned,
     /// A leading value holding at least one row in twenty.
@@ -172,7 +172,7 @@ pub(super) fn shape_of<'p>(column: &ExplorerColumn<'p>) -> Shape<'p> {
         return temporal
             .distribution
             .as_ref()
-            .map_or(Shape::TemporalUnbinned, |d| Shape::Temporal(temporal, d));
+            .map_or(Shape::TemporalUnbinned, Shape::Temporal);
     }
     match p.top_values.first() {
         Some(top) if top.count.saturating_mul(TOP_SHARE_FROM) >= column.rows() => {
@@ -412,7 +412,7 @@ fn said(column: &ExplorerColumn<'_>, shape: Shape<'_>) -> Said {
         Shape::Temporal(..) => plain(VisualKind::TemporalHistogram, String::new()),
         Shape::TemporalUnbinned => {
             let (lo, hi) = crate::receipt::range_text(column.profile);
-            plain(VisualKind::Words, format!("{lo}..{hi}"))
+            plain(VisualKind::Words, plain_dashes(&format!("{lo}..{hi}")))
         }
         Shape::TopShare(top) => {
             let share = crate::receipt::share_text(top.count, column.rows());
@@ -431,7 +431,10 @@ fn said(column: &ExplorerColumn<'_>, shape: Shape<'_>) -> Said {
         }
         Shape::Cardinality => plain(
             VisualKind::Cardinality,
-            compact_count(column.profile.distinct, column.profile.distinct_approximate),
+            compact_count(
+                column.profile.distinct.min(column.profile.non_null),
+                column.profile.distinct_approximate,
+            ),
         ),
     }
 }
@@ -487,7 +490,7 @@ fn draw_row(
     let s = slots(rect, share_w);
     let shape = shape_of(column);
     let mut say = said(column, shape);
-    if let Shape::Temporal(_, d) = shape {
+    if let Shape::Temporal(d) = shape {
         say.summary = temporal_summary(&painter, column, d, s.summary.width());
     }
     let example = if examples && !matches!(say.visual, VisualKind::Words) {
@@ -726,7 +729,7 @@ fn draw_visual(
             }
             marks
         }
-        Shape::Temporal(_, distribution) => {
+        Shape::Temporal(distribution) => {
             let plot = slot.shrink2(egui::vec2(0.0, spacing::SPACE_2 + 1.0));
             mini_histogram(
                 painter,

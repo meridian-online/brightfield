@@ -223,7 +223,9 @@ pub fn explorer_columns<'a>(
                 label,
                 leaf,
                 title: fact.and_then(|f| f.title.clone()),
-                invalid: fact.map_or(0, |f| f.invalid).min(profile.non_null),
+                invalid: fact
+                    .map_or_else(|| crate::receipt::invalid_values(profile), |f| f.invalid)
+                    .min(profile.non_null),
                 representation: fact.map(|f| f.representation.clone()).unwrap_or_default(),
             }
         })
@@ -1761,5 +1763,107 @@ mod tests {
         assert_eq!(cols[1].source_index, 2);
         assert_eq!(cols[1].invalid, 0);
         assert_eq!(cols[1].heading, "opened");
+    }
+
+    #[test]
+    fn a_column_no_fact_names_takes_its_failures_from_its_profile() {
+        let mut checked = numeric("revenue", 1.0, 9.0);
+        checked.semantic = brightfield_engine::SemanticType::Labelled {
+            label: "finance.currency.amount".to_owned(),
+            confidence: 1.0,
+            check: brightfield_engine::ValueCheck::Checked {
+                checked: 10,
+                failed: 2,
+            },
+        };
+        let profiles = vec![checked];
+        let cols = explorer_columns(&profiles, &ColumnBandFacts::default(), None);
+        assert_eq!(cols[0].invalid, 20, "a fifth of the checked sample failed");
+    }
+
+    #[test]
+    fn other_never_counts_more_values_than_the_rows_it_holds() {
+        let profiles = vec![text("code", 60, 0, 900, &[("a", 50), ("b", 7)])];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("code".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Categorical(rows) = &card(&drawn, "code").parts else {
+            panic!("categorical");
+        };
+        let other = rows.last().expect("an Other row");
+        assert_eq!(other.value, CategoryValue::Other { values: 3 });
+        assert_eq!(other.label, "Other (3 values)");
+    }
+
+    #[test]
+    fn a_categorical_card_lists_at_most_ten_values() {
+        let tops: Vec<(String, u64)> = (0..12).map(|i| (format!("v{i}"), 10)).collect();
+        let tops: Vec<(&str, u64)> = tops.iter().map(|(v, n)| (v.as_str(), *n)).collect();
+        let profiles = vec![text("code", 200, 0, 40, &tops)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 1200.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("code".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Categorical(rows) = &card(&drawn, "code").parts else {
+            panic!("categorical");
+        };
+        let values = rows
+            .iter()
+            .filter(|r| matches!(r.value, CategoryValue::Value(_)))
+            .count();
+        assert_eq!(values, 10);
+        let total: u64 = rows.iter().map(|r| r.count).sum();
+        assert_eq!(total, 200, "the values past ten fold into Other");
+    }
+
+    #[test]
+    fn a_cardinality_summary_never_counts_more_values_than_rows() {
+        let mut p = text("id", 100, 0, 104, &[("x", 1)]);
+        p.distinct_approximate = true;
+        let profiles = vec![p];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 400.0);
+        let mut state = ColumnExplorerState::default();
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let r = row(&drawn, "id");
+        assert_eq!(r.visual, VisualKind::Cardinality);
+        assert_eq!(r.summary, "~100");
+    }
+
+    #[test]
+    fn a_missing_bound_or_quantile_reads_as_a_plain_dash() {
+        let mut number = numeric("balance", 1.0, 9.0);
+        if let Some(m) = number.moments.as_mut() {
+            m.p5 = None;
+        }
+        let mut when = temporal("opened");
+        when.max = None;
+        if let Some(t) = when.temporal.as_mut() {
+            t.distribution = None;
+        }
+        let profiles = vec![number, when];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 1200.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("balance".to_owned());
+        state.open.insert("opened".to_owned());
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Numeric(n) = &card(&drawn, "balance").parts else {
+            panic!("numeric");
+        };
+        let p5 = n.stats.iter().find(|(l, _)| *l == "p5").expect("p5");
+        assert_eq!(p5.1, "-");
+        let r = row(&drawn, "opened");
+        assert!(r.summary.ends_with("..-"), "{}", r.summary);
+        let CardParts::Words(w) = &card(&drawn, "opened").parts else {
+            panic!("an unbinned temporal card says its range");
+        };
+        assert!(w.ends_with("to -"), "{w}");
+        for text in bench.texts.borrow().iter() {
+            assert!(!text.text.contains('\u{2014}'), "{}", text.text);
+        }
     }
 }

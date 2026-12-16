@@ -3,7 +3,7 @@
 //! picture.
 
 use brightfield_engine::profile::{TemporalDistribution, BIN_RESOLUTION, DISPLAY_BINS};
-use brightfield_engine::{ColumnMoments, NumericRebin, RebinScale, TemporalQuantiles};
+use brightfield_engine::{ColumnMoments, NumericRebin, RebinScale};
 use brightfield_spec::layout::ScaleType;
 use brightfield_workbench::chrome;
 use brightfield_workbench::persist::GridScale;
@@ -15,12 +15,15 @@ use crate::receipt::{receipt_lines, share_text};
 use crate::text_ink;
 
 use super::row::{display_bins, shape_of, Family, Shape};
-use super::words::{count_text, span_words, value_label, NULL_LABEL};
+use super::words::{count_text, plain_dashes, span_words, value_label, NULL_LABEL};
 use super::{
     figure_font, is_known_sentinel, name_font, paint, rebin_scale, resolved_scale,
     ColumnExplorerDrawn, ColumnExplorerState, ExplorerColumn, ExplorerInput, Palette, RebinState,
     INSET_X,
 };
+
+/// The most values a categorical card lists before the rest fold into `Other`.
+const CATEGORY_VALUES: usize = 10;
 
 /// One line of a card's text.
 const LINE: f32 = 15.0;
@@ -240,7 +243,7 @@ pub struct CardDrawn {
 /// What a card's body draws, read off the column's shape.
 enum Body<'p> {
     Numeric(&'p ColumnMoments),
-    Temporal(&'p TemporalQuantiles, Option<&'p TemporalDistribution>),
+    Temporal(Option<&'p TemporalDistribution>),
     Categorical,
     Words(String),
 }
@@ -253,13 +256,13 @@ fn body_of<'p>(column: &ExplorerColumn<'p>) -> Body<'p> {
         Shape::Storage => Body::Words(format!("{} values have no picture", column.storage)),
         Shape::TemporalUnbinned => {
             let (lo, hi) = crate::receipt::range_text(p);
-            Body::Words(format!("From {lo} to {hi}"))
+            Body::Words(plain_dashes(&format!("From {lo} to {hi}")))
         }
         Shape::Numeric(m) => Body::Numeric(m),
-        Shape::Temporal(q, d) => Body::Temporal(q, Some(d)),
+        Shape::Temporal(d) => Body::Temporal(Some(d)),
         Shape::Constant { family } => match (family, &p.moments, &p.temporal) {
             (Family::Numeric, Some(m), _) => Body::Numeric(m),
-            (Family::Temporal, _, Some(q)) => Body::Temporal(q, q.distribution.as_ref()),
+            (Family::Temporal, _, Some(q)) => Body::Temporal(q.distribution.as_ref()),
             _ => Body::Categorical,
         },
         Shape::TopShare(_) | Shape::Cardinality => Body::Categorical,
@@ -293,8 +296,8 @@ fn stat_rows_height(count: usize, columns: usize) -> f32 {
 /// row, then the nulls.
 fn category_rows(column: &ExplorerColumn<'_>) -> Vec<(CategoryValue, String, u64, bool)> {
     let p = column.profile;
-    let mut rows: Vec<(CategoryValue, String, u64, bool)> = p
-        .top_values
+    let tops = &p.top_values[..p.top_values.len().min(CATEGORY_VALUES)];
+    let mut rows: Vec<(CategoryValue, String, u64, bool)> = tops
         .iter()
         .map(|t| {
             (
@@ -305,10 +308,14 @@ fn category_rows(column: &ExplorerColumn<'_>) -> Vec<(CategoryValue, String, u64
             )
         })
         .collect();
-    let listed: u64 = p.top_values.iter().map(|t| t.count).sum();
+    let listed: u64 = tops.iter().map(|t| t.count).sum();
     let rest = p.non_null.saturating_sub(listed);
     if rest > 0 {
-        let values = (p.distinct.saturating_sub(p.top_values.len() as u64)).max(1);
+        let values = p
+            .distinct
+            .saturating_sub(tops.len() as u64)
+            .max(1)
+            .min(rest);
         let noun = if values == 1 { "value" } else { "values" };
         rows.push((
             CategoryValue::Other { values },
@@ -393,9 +400,7 @@ pub(super) fn draw_card(
             };
             CardParts::Numeric(draw_numeric(&mut ctx, body, m))
         }
-        Body::Temporal(q, d) => {
-            CardParts::Temporal(draw_temporal(&painter, body, column, q, d, palette))
-        }
+        Body::Temporal(d) => CardParts::Temporal(draw_temporal(&painter, body, column, d, palette)),
         Body::Categorical => {
             CardParts::Categorical(draw_categories(ui, clip, body, column, palette))
         }
@@ -696,7 +701,7 @@ fn draw_numeric(
             let value = lines
                 .iter()
                 .find(|(l, _)| l == label)
-                .map_or_else(String::new, |(_, v)| v.clone());
+                .map_or_else(String::new, |(_, v)| plain_dashes(v));
             (*label, value)
         })
         .collect();
@@ -1011,7 +1016,6 @@ fn draw_temporal(
     painter: &egui::Painter,
     body: egui::Rect,
     column: &ExplorerColumn<'_>,
-    _quantiles: &TemporalQuantiles,
     distribution: Option<&TemporalDistribution>,
     palette: &Palette,
 ) -> TemporalCardDrawn {
@@ -1057,7 +1061,7 @@ fn draw_temporal(
             let value = lines
                 .iter()
                 .find(|(l, _)| l == key)
-                .map_or_else(String::new, |(_, v)| v.clone());
+                .map_or_else(String::new, |(_, v)| plain_dashes(v));
             (*word, value)
         })
         .collect();

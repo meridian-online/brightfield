@@ -19,6 +19,13 @@ pub const EMPTY_LABEL: &str = "(empty)";
 /// The label of the row counting SQL NULLs in a categorical card.
 pub const NULL_LABEL: &str = "NULL";
 
+/// `text` with the receipt's long dash for a missing bound or quantile
+/// written as [`ALL_VALID`]'s plain dash, as the explorer writes every
+/// missing figure.
+pub fn plain_dashes(text: &str) -> String {
+    text.replace('\u{2014}', ALL_VALID)
+}
+
 /// Whether `value` is a literal string sources commonly write for a missing
 /// value: `\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`, `-` or the empty
 /// string. Matched exactly, so `none` or `n/a` are data.
