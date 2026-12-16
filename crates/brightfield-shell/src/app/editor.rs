@@ -504,6 +504,7 @@ impl ChartDoc {
         name: &str,
         request: crate::operation::StepRequest,
         model: String,
+        extensions: Vec<String>,
         patch: Option<crate::typed_sql::PatchStep>,
     ) {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
@@ -513,6 +514,7 @@ impl ChartDoc {
         step.statement = model;
         step.reads = crate::typed_sql::tables_read(&request);
         step.operation = Some(request);
+        step.extensions = extensions;
         step.patch = patch;
         for step in &mut self.typed[at..] {
             step.rows = None;

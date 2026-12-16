@@ -38,12 +38,13 @@ use std::sync::Arc;
 
 use brightfield_engine::{
     preview_ddl_stoppable, preview_local_model_stoppable, preview_standalone_model_stoppable,
-    DdlPreview, PreviewBounds, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
+    DdlPreview, PreviewBounds, PreviewExtensionRequest, PreviewOp, PreviewRefusal, PreviewStop,
     WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use super::draft::{draft_model, DraftModel};
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
+use crate::extensions_ensure::run_inside_gate_with_ensure;
 use crate::operation::StepRequest;
 use crate::typed_sql::TypedSource;
 
@@ -79,15 +80,19 @@ struct Ask {
     stop: PreviewStop,
 }
 
-/// What the worker sends back for the request `number`: the answer, or why it
-/// was refused. A read that was stopped sends no answer.
-type Told = (u64, Result<Box<DraftAnswer>, String>);
+/// What the worker sends back: calm progress updates while installing a missing
+/// DuckDB extension, or the final answer / refusal for `number`. A read that
+/// was stopped sends no answer.
+enum WorkerMsg {
+    Status(u64, Option<String>),
+    Answer(u64, Result<Box<DraftAnswer>, String>),
+}
 
 /// **The reads of one draft**, from its start to its being kept or dropped.
 /// Dropping it ends the worker and closes the preview connection.
 pub struct DraftReads {
     asks: Option<Sender<Ask>>,
-    told: Receiver<Told>,
+    told: Receiver<WorkerMsg>,
     /// The number of the newest request sent; 0 before the first.
     newest: u64,
     /// The newest request sent, with its name, optional prelude SQL, and the
@@ -96,6 +101,12 @@ pub struct DraftReads {
     current: Option<DraftAnswer>,
     shown: Option<DraftAnswer>,
     refusal: Option<String>,
+    /// Calm non-blocking progress message while Studio installs a missing
+    /// DuckDB extension (for example `"Installing webbed…"`).
+    status: Option<String>,
+    /// Status from the worker's initial warm-connection open (`number == 0`),
+    /// kept visible across edits until the initial open finishes.
+    warming_status: Option<String>,
     read_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Stopped when the reads are dropped: it ends the open, if the table is
     /// still loading, and tells the worker to read no more.
@@ -110,14 +121,19 @@ impl std::fmt::Debug for DraftReads {
             .field("newest", &self.newest)
             .field("answered", &self.current.is_some())
             .field("refusal", &self.refusal)
+            .field("status", &self.status)
             .finish_non_exhaustive()
     }
 }
 
-/// The warm connection, once it has been asked for: open, or why it is not.
+/// The warm connection, once it has been asked for: open, closed pending
+/// reopen (for example after an extension growth refusal on an earlier edit),
+/// or why it cannot preview.
 enum Warm {
     /// Boxed, as a connection is much larger than a reason.
     Open(Box<WarmPreview>),
+    /// Closed so the next edit reopens with its required extensions.
+    Closed,
     /// The table cannot be previewed, and a read answers with no rows and
     /// this reason.
     Unread(String),
@@ -176,18 +192,47 @@ impl DraftReads {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (asks, asked) = channel::<Ask>();
-        let (tell, told) = channel::<Told>();
+        let (tell, told) = channel::<WorkerMsg>();
         let over = PreviewStop::default();
         let dropped = over.clone();
         let read_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = read_count.clone();
         let worker_hooks = hooks.clone();
         let worker = std::thread::spawn(move || {
-            let Some(mut warm) = worker_hooks.read_inside_until(
-                || dropped.is_stopped(),
-                || open(&source, &upstream_of, file_limit, &dropped),
-            ) else {
+            let emit_status = |number: u64, msg: Option<String>| {
+                let _ = tell.send(WorkerMsg::Status(number, msg));
+                wake();
+            };
+            let initial_upstream = source.chain_reading(&upstream_of);
+            let initial_exts = source.extensions_for_chain(&initial_upstream, &[], None);
+            let worker_ctx = DraftWorkerCtx {
+                source: &source,
+                upstream_of: &upstream_of,
+                file_limit,
+                dropped: &dropped,
+                hooks: &worker_hooks,
+            };
+            let Some(initial_open) =
+                open_warm_with_ensure(&worker_ctx, &initial_exts, &dropped, &mut |msg| {
+                    emit_status(0, Some(msg.to_owned()))
+                })
+            else {
                 return;
+            };
+            emit_status(0, None);
+            let mut warm = match initial_open {
+                OpenWarm::Open(preview) => Warm::Open(preview),
+                OpenWarm::Unread(why) => Warm::Unread(why),
+                // Keep transient extension refusals (e.g. offline install
+                // failure) as `Warm::Closed` so subsequent edits retry once the
+                // analyst reconnects or installs the extension.
+                OpenWarm::Refused {
+                    transient: true, ..
+                } => Warm::Closed,
+                OpenWarm::Refused {
+                    why,
+                    transient: false,
+                } => Warm::Refused(why),
             };
             if dropped.is_stopped() {
                 return;
@@ -208,14 +253,12 @@ impl DraftReads {
                     return;
                 }
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let answer = worker_hooks
-                    .read_inside_until(
-                        || dropped.is_stopped() || ask.stop.is_stopped(),
-                        || read(&source, &mut warm, &ask, file_limit),
-                    )
-                    .flatten();
+                let ask_number = ask.number;
+                let answer = read(&worker_ctx, &mut warm, &ask, &mut |msg| {
+                    emit_status(ask_number, Some(msg.to_owned()))
+                });
                 if let Some(answer) = answer {
-                    if tell.send((ask.number, answer)).is_err() {
+                    if tell.send(WorkerMsg::Answer(ask.number, answer)).is_err() {
                         return;
                     }
                     wake();
@@ -230,6 +273,8 @@ impl DraftReads {
             current: None,
             shown: None,
             refusal: None,
+            status: None,
+            warming_status: None,
             read_count,
             over,
             hooks,
@@ -258,6 +303,7 @@ impl DraftReads {
         self.newest += 1;
         self.current = None;
         self.refusal = None;
+        self.status = None;
         let stop = PreviewStop::default();
         self.asked = Some((
             name.to_string(),
@@ -279,27 +325,52 @@ impl DraftReads {
     }
 
     /// Take what the worker has answered. `true` when what [`Self::current`],
-    /// [`Self::shown`] or [`Self::refusal`] answers has changed.
+    /// [`Self::shown`], [`Self::refusal`], or [`Self::status`] answers has changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((number, answer)) = self.told.try_recv() {
-            if number != self.newest {
-                continue;
-            }
-            changed = true;
-            match answer {
-                Ok(answer) => {
-                    self.shown = Some((*answer).clone());
-                    self.current = Some(*answer);
-                    self.refusal = None;
+        while let Ok(msg) = self.told.try_recv() {
+            match msg {
+                WorkerMsg::Status(0, status) => {
+                    if self.warming_status != status {
+                        self.warming_status = status;
+                        changed = true;
+                    }
                 }
-                Err(why) => {
-                    self.current = None;
-                    self.refusal = Some(why);
+                WorkerMsg::Status(number, status) => {
+                    if number == self.newest && self.status != status {
+                        self.status = status;
+                        changed = true;
+                    }
+                }
+                WorkerMsg::Answer(number, answer) => {
+                    self.warming_status = None;
+                    if number != self.newest {
+                        continue;
+                    }
+                    changed = true;
+                    self.status = None;
+                    match answer {
+                        Ok(answer) => {
+                            self.shown = Some((*answer).clone());
+                            self.current = Some(*answer);
+                            self.refusal = None;
+                        }
+                        Err(why) => {
+                            self.current = None;
+                            self.refusal = Some(why);
+                        }
+                    }
                 }
             }
         }
         changed
+    }
+
+    /// Calm progress text while Studio installs a missing DuckDB extension for
+    /// the current draft read (for example `"Installing webbed…"`).
+    #[must_use]
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref().or(self.warming_status.as_deref())
     }
 
     /// The answer for the request as it stands, once it has come.
@@ -369,34 +440,90 @@ impl Drop for DraftReads {
 /// What a draft that reads a local CSV or Parquet file says in place of rows.
 pub const READ_WHEN_KEPT: &str = "The file's rows are read once the step is kept.";
 
-/// Open the warm connection over `source` and the steps that make `tables`.
-fn open(source: &TypedSource, tables: &[String], file_limit: u64, stop: &PreviewStop) -> Warm {
-    let (root, upstream) = source.read_over(source.chain_reading(tables));
-    match WarmPreview::open_stoppable(
-        &source.data,
-        source.reader,
-        &root,
-        &upstream,
-        file_limit,
-        stop,
-        PreviewExtensions::none(),
-    ) {
-        Ok(warm) => Warm::Open(Box::new(warm)),
-        Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
-            Warm::Unread(why.to_string())
-        }
-        Err(why) => Warm::Refused(why.to_string()),
-    }
+/// Shared worker inputs passed to [`open_warm_with_ensure`] and [`read`].
+struct DraftWorkerCtx<'a> {
+    source: &'a TypedSource,
+    upstream_of: &'a [String],
+    file_limit: u64,
+    dropped: &'a PreviewStop,
+    hooks: &'a PreviewHooks,
 }
 
-/// Read `ask`: arc's model for it, then that model run on `warm`. `None` when
-/// the read was stopped, since its request has changed.
+enum OpenWarm {
+    Open(Box<WarmPreview>),
+    Unread(String),
+    Refused { why: String, transient: bool },
+}
+
+/// Open the warm connection over `worker.source` and `worker.upstream_of`,
+/// pre-loading `extensions` (and auto-installing missing extensions via `arc`
+/// on trusted Studio Protocols, releasing the preview gate during install).
+/// Returns `None` when stopped via `stop`.
+fn open_warm_with_ensure(
+    worker: &DraftWorkerCtx<'_>,
+    extensions: &[PreviewExtensionRequest],
+    stop: &PreviewStop,
+    on_status: &mut dyn FnMut(&str),
+) -> Option<OpenWarm> {
+    let source = worker.source;
+    let (root, upstream) = source.read_over(source.chain_reading(worker.upstream_of));
+    let ctx = source.ensure_context();
+    let result = run_inside_gate_with_ensure(
+        worker.hooks,
+        &source.extensions.coordinator,
+        &ctx,
+        extensions,
+        stop,
+        on_status,
+        |preview_exts| {
+            WarmPreview::open_stoppable(
+                &source.data,
+                source.reader,
+                &root,
+                &upstream,
+                worker.file_limit,
+                stop,
+                preview_exts,
+            )
+        },
+    )?;
+    Some(match result {
+        Ok(warm) => OpenWarm::Open(Box::new(warm)),
+        Err(PreviewRefusal::Superseded) => return None,
+        Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
+            OpenWarm::Unread(why.to_string())
+        }
+        Err(why @ (PreviewRefusal::ExtensionsMissing(_) | PreviewRefusal::ExtensionRefused(_))) => {
+            OpenWarm::Refused {
+                why: why.to_string(),
+                transient: true,
+            }
+        }
+        Err(why) => OpenWarm::Refused {
+            why: why.to_string(),
+            transient: false,
+        },
+    })
+}
+
+/// Read `ask`: arc's model for it, then that model run on `warm` (reopening
+/// `warm` automatically when `model.extensions` adds an extension not yet
+/// loaded on the warm connection). `None` when the read was stopped.
 fn read(
-    source: &TypedSource,
+    worker: &DraftWorkerCtx<'_>,
     warm: &mut Warm,
     ask: &Ask,
-    file_limit: u64,
+    on_status: &mut dyn FnMut(&str),
 ) -> Option<Result<Box<DraftAnswer>, String>> {
+    let source = worker.source;
+    let upstream_of = worker.upstream_of;
+    let file_limit = worker.file_limit;
+    let dropped = worker.dropped;
+    let hooks = worker.hooks;
+    let is_stopped = || dropped.is_stopped() || ask.stop.is_stopped();
+    if is_stopped() {
+        return None;
+    }
     let Some(runner) = &source.runner else {
         return Some(Err(
             "An operation is recorded through arc, and this window was started without it."
@@ -407,7 +534,7 @@ fn read(
         Ok(model) => model,
         Err(why) => return Some(Err(why)),
     };
-    if ask.stop.is_stopped() {
+    if is_stopped() {
         return None;
     }
     let answer = |page: GridPage, rows, rows_in, missing, unread| {
@@ -447,6 +574,15 @@ fn read(
         deadline: PREVIEW_DEADLINE,
         stop: &ask.stop,
     };
+    let draft_sql = match &ask.prelude {
+        Some(prelude) => format!("{prelude}\n{}", model.model),
+        None => model.model.clone(),
+    };
+    let upstream_chain = source.chain_reading(upstream_of);
+    let required_extensions =
+        source.extensions_for_chain(&upstream_chain, &model.extensions, Some(&draft_sql));
+    let ctx = source.ensure_context();
+
     // A draft that reads a file makes its table from that file, which the
     // warm connection, shut since it opened, cannot reach. It answers with
     // arc's model and no rows, and says when the rows are read.
@@ -471,13 +607,25 @@ fn read(
         if let PreviewOp::NotPreviewed(why) = op {
             return answer(empty(), 0, 0, Vec::new(), Some(why));
         }
-        return match preview_local_model_stoppable(
-            &ask.name,
-            &op,
-            PREVIEW_ROWS,
-            bounds,
-            PreviewExtensions::none(),
-        ) {
+        let local_exts = crate::extensions_ensure::collect_preview_extensions(
+            model.extensions.clone(),
+            &[],
+            Some(&model.model),
+            None,
+            &source.extensions.pins,
+        );
+        let result = run_inside_gate_with_ensure(
+            hooks,
+            &source.extensions.coordinator,
+            &ctx,
+            &local_exts,
+            &ask.stop,
+            on_status,
+            |preview_exts| {
+                preview_local_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds, preview_exts)
+            },
+        )?;
+        return match result {
             Ok(page) => answer_page(page),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -491,13 +639,31 @@ fn read(
     // file exceeds the preview size limit.
     if ask.request.long_name == "generate-rows" {
         let op = PreviewOp::Model(model.model.clone());
-        return match preview_standalone_model_stoppable(
-            &ask.name,
-            &op,
-            PREVIEW_ROWS,
-            bounds,
-            PreviewExtensions::none(),
-        ) {
+        let standalone_exts = crate::extensions_ensure::collect_preview_extensions(
+            model.extensions.clone(),
+            &[],
+            Some(&model.model),
+            None,
+            &source.extensions.pins,
+        );
+        let result = run_inside_gate_with_ensure(
+            hooks,
+            &source.extensions.coordinator,
+            &ctx,
+            &standalone_exts,
+            &ask.stop,
+            on_status,
+            |preview_exts| {
+                preview_standalone_model_stoppable(
+                    &ask.name,
+                    &op,
+                    PREVIEW_ROWS,
+                    bounds,
+                    preview_exts,
+                )
+            },
+        )?;
+        return match result {
             Ok(Some(page)) => answer_page(page),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), None),
             Err(PreviewRefusal::Superseded) => None,
@@ -521,37 +687,83 @@ fn read(
         };
         let tables = crate::typed_sql::tables_read(&ask.request);
         let result = if tables.is_empty() {
-            preview_standalone_model_stoppable(
-                &ask.name,
-                &op,
-                PREVIEW_ROWS,
-                bounds,
-                PreviewExtensions::none(),
-            )
+            let standalone_exts = crate::extensions_ensure::collect_preview_extensions(
+                model.extensions.clone(),
+                &[],
+                Some(&model.model),
+                None,
+                &source.extensions.pins,
+            );
+            run_inside_gate_with_ensure(
+                hooks,
+                &source.extensions.coordinator,
+                &ctx,
+                &standalone_exts,
+                &ask.stop,
+                on_status,
+                |preview_exts| {
+                    preview_standalone_model_stoppable(
+                        &ask.name,
+                        &op,
+                        PREVIEW_ROWS,
+                        bounds,
+                        preview_exts,
+                    )
+                },
+            )?
         } else {
-            match warm {
-                Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => {
-                    warm.read_ddl(&op, PREVIEW_ROWS, &ask.stop)
+            if matches!(warm, Warm::Closed)
+                || matches!(warm, Warm::Open(p) if !p.has_extensions(&required_extensions))
+            {
+                *warm = Warm::Closed;
+                match open_warm_with_ensure(worker, &required_extensions, &ask.stop, on_status)? {
+                    OpenWarm::Open(reopened) => *warm = Warm::Open(reopened),
+                    OpenWarm::Unread(why) => {
+                        *warm = Warm::Unread(why.clone());
+                        return answer(empty(), 0, 0, Vec::new(), Some(why));
+                    }
+                    OpenWarm::Refused { why, .. } => return Some(Err(why)),
                 }
+            }
+            match warm {
+                Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => hooks
+                    .read_inside_until(is_stopped, || {
+                        warm.read_ddl(&op, PREVIEW_ROWS, &ask.stop)
+                    })?,
                 Warm::Unread(why) => {
                     return answer(empty(), 0, 0, Vec::new(), Some(why.clone()));
                 }
                 Warm::Refused(why) => {
                     return Some(Err(why.clone()));
                 }
-                Warm::Open(_) => {
+                Warm::Open(_) | Warm::Closed => {
                     let (root, upstream) = source.read_over(source.chain_reading(&tables));
-                    preview_ddl_stoppable(DdlPreview {
-                        data: &source.data,
-                        reader: source.reader,
-                        root_table: &root,
-                        upstream: &upstream,
-                        name: &ask.name,
-                        op: &op,
-                        limit: PREVIEW_ROWS,
-                        bounds,
-                        extensions: PreviewExtensions::none(),
-                    })
+                    let ddl_exts = source.extensions_for_chain(
+                        &upstream,
+                        &model.extensions,
+                        Some(&model.model),
+                    );
+                    run_inside_gate_with_ensure(
+                        hooks,
+                        &source.extensions.coordinator,
+                        &ctx,
+                        &ddl_exts,
+                        &ask.stop,
+                        on_status,
+                        |preview_exts| {
+                            preview_ddl_stoppable(DdlPreview {
+                                data: &source.data,
+                                reader: source.reader,
+                                root_table: &root,
+                                upstream: &upstream,
+                                name: &ask.name,
+                                op: &op,
+                                limit: PREVIEW_ROWS,
+                                bounds,
+                                extensions: preview_exts,
+                            })
+                        },
+                    )?
                 }
             }
         };
@@ -565,22 +777,42 @@ fn read(
             Err(why) => Some(Err(why.to_string())),
         };
     }
+
+    // Reopen `WarmPreview` automatically when a draft edit adds an extension
+    // not yet loaded before the warm connection locked (or if an earlier
+    // extension growth left `warm` closed). Edits that add no new extension
+    // reuse the existing connection with zero reopen cost.
+    if matches!(warm, Warm::Closed)
+        || matches!(warm, Warm::Open(preview) if !preview.has_extensions(&required_extensions))
+    {
+        *warm = Warm::Closed;
+        match open_warm_with_ensure(worker, &required_extensions, &ask.stop, on_status)? {
+            OpenWarm::Open(reopened) => *warm = Warm::Open(reopened),
+            OpenWarm::Unread(why) => {
+                *warm = Warm::Unread(why.clone());
+                return answer(empty(), 0, 0, Vec::new(), Some(why));
+            }
+            OpenWarm::Refused { why, .. } => return Some(Err(why)),
+        }
+    }
+
     let warm = match warm {
         Warm::Open(warm) => warm,
         Warm::Unread(why) => return answer(empty(), 0, 0, Vec::new(), Some(why.clone())),
         Warm::Refused(why) => return Some(Err(why.clone())),
+        Warm::Closed => return None,
     };
-    let op = match &ask.prelude {
-        Some(prelude) => PreviewOp::Model(format!("{prelude}\n{}", model.model)),
-        None => PreviewOp::Model(model.model.clone()),
-    };
-    match warm.read(
-        &ask.name,
-        ask.request.on.as_deref(),
-        &op,
-        PREVIEW_ROWS,
-        &ask.stop,
-    ) {
+    let op = PreviewOp::Model(draft_sql);
+    let read_result = hooks.read_inside_until(is_stopped, || {
+        warm.read(
+            &ask.name,
+            ask.request.on.as_deref(),
+            &op,
+            PREVIEW_ROWS,
+            &ask.stop,
+        )
+    })?;
+    match read_result {
         Ok(page) => answer_page(page),
         Err(PreviewRefusal::Superseded) => None,
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -613,12 +845,15 @@ mod tests {
                 on: "california_housing".to_owned(),
                 reads: vec!["california_housing".to_owned()],
                 argument: "select count(*) as n from range(1000000) a, range(1000000) b".to_owned(),
+                extensions: Vec::new(),
             }],
             order: None,
             runner: None,
             shown: crate::data_grid::Shown::new(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
         };
         let hooks = PreviewHooks::isolated();
         let reads = DraftReads::start_behind(source, vec!["slow".to_owned()], hooks.clone(), || {});

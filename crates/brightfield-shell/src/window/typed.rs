@@ -120,6 +120,21 @@ impl MeridianApp {
         self.typed = Some(typed);
     }
 
+    /// Extension preview policy for the open Protocol: manifest pins (when
+    /// present), trust state (`self.restricted.is_none() && self.held_untrusted().is_none()`),
+    /// active edition, and the shared install coordinator.
+    pub(super) fn preview_extension_config(
+        &self,
+        pins: Option<&crate::extensions_ensure::ExtensionPins>,
+    ) -> crate::extensions_ensure::PreviewExtensionConfig {
+        crate::extensions_ensure::PreviewExtensionConfig {
+            pins: pins.cloned().unwrap_or_default(),
+            protocol_trusted: self.restricted.is_none() && self.held_untrusted().is_none(),
+            edition: crate::edition::current(),
+            coordinator: crate::extensions_ensure::shared_coordinator(),
+        }
+    }
+
     /// What a statement on the statement form is read against: the window's
     /// data file and the table it loads as, with the steps the Protocol
     /// generated after the load as the steps the statement may read; each
@@ -130,10 +145,8 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let source = model.source()?;
         let reader = brightfield_engine::FileReader::for_path(&source.data)?;
-        let mut steps = model
-            .generated()
-            .map(|generated| generated.steps.clone())
-            .unwrap_or_default();
+        let generated = model.generated();
+        let mut steps = generated.map(|g| g.steps.clone()).unwrap_or_default();
         if let Some(replacing) = replacing {
             let later: BTreeSet<&str> = self
                 .charts
@@ -146,6 +159,10 @@ impl MeridianApp {
                 .collect();
             steps.retain(|step| !later.contains(step.name.as_str()));
         }
+        let load_extensions = generated
+            .map(|g| g.load_extensions.clone())
+            .unwrap_or_default();
+        let extensions = self.preview_extension_config(generated.map(|g| &g.extension_pins));
         Some(TypedSource {
             data: source.data.clone(),
             reader,
@@ -160,6 +177,8 @@ impl MeridianApp {
             // Protocol's database last changed. The spine writes the copy of each table an
             // operation takes.
             file_roots: self.current_model_file_roots(),
+            load_extensions,
+            extensions,
         })
     }
 
@@ -465,6 +484,7 @@ impl MeridianApp {
                 operation: None,
                 check: None,
                 patch: None,
+                extensions: Vec::new(),
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -488,17 +508,18 @@ impl MeridianApp {
         request: crate::operation::StepRequest,
         model: String,
     ) -> bool {
-        self.keep_draft_with_patch(ctx, name, request, model, None)
+        self.keep_draft_with_extras(ctx, name, request, model, Vec::new(), None)
     }
 
-    /// [`Self::keep_draft`], carrying an optional [`crate::typed_sql::PatchStep`]
-    /// for grid-edited `patch-rows` steps.
-    pub(crate) fn keep_draft_with_patch(
+    /// [`Self::keep_draft`], carrying declared `step.extensions` and an
+    /// optional [`crate::typed_sql::PatchStep`] for grid-edited `patch-rows` steps.
+    pub(crate) fn keep_draft_with_extras(
         &mut self,
         ctx: &egui::Context,
         name: String,
         request: crate::operation::StepRequest,
         model: String,
+        extensions: Vec<String>,
         patch: Option<crate::typed_sql::PatchStep>,
     ) -> bool {
         if !self.charts.doc.views_are_steps() {
@@ -573,7 +594,9 @@ impl MeridianApp {
             return false;
         }
         if kept {
-            self.charts.doc.replace_draft(&name, request, model, patch);
+            self.charts
+                .doc
+                .replace_draft(&name, request, model, extensions, patch);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -583,6 +606,7 @@ impl MeridianApp {
                 operation: Some(request),
                 check: None,
                 patch,
+                extensions,
             });
         }
         self.bring_kept_to_front(ctx, &name);
@@ -677,13 +701,15 @@ impl MeridianApp {
                     data: source.data.clone(),
                     reader,
                     root_table: source.name.clone(),
-                    steps: Vec::new(),
+                    steps: generated.steps.clone(),
                     order: None,
-                    runner: None,
+                    runner: self.runner.clone(),
                     shown: crate::data_grid::Shown::new(),
                     casts: source.casts.clone(),
                     // The chain handed over already loads the tables the spine picked.
                     file_roots: Vec::new(),
+                    load_extensions: generated.load_extensions.clone(),
+                    extensions: self.preview_extension_config(Some(&generated.extension_pins)),
                 },
                 chain.clone(),
                 self.charts.doc.preview_hooks().beside_the_grid(),

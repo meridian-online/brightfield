@@ -49,6 +49,8 @@ fn housing_source() -> TypedSource {
         shown: Default::default(),
         casts: Vec::new(),
         file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
     }
 }
 
@@ -172,6 +174,8 @@ fn an_unordered_filter_previews_the_page_the_applied_view_reads() {
         shown: Default::default(),
         casts: Vec::new(),
         file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
     };
     let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
     answer(&mut r, "select * from tally where v > 100");
@@ -331,6 +335,7 @@ fn sql_step(name: &str, statement: &str, reads: &[&str]) -> GeneratedStep {
         on: reads.first().map(|r| (*r).to_string()).unwrap_or_default(),
         reads: reads.iter().map(|r| (*r).to_string()).collect(),
         argument: statement.into(),
+        extensions: Vec::new(),
     }
 }
 
@@ -350,6 +355,7 @@ fn a_statement_over_the_loaded_table_previews_past_a_failing_step() {
             on: "california_housing".into(),
             reads: vec!["california_housing".into()],
             argument: "house_age > 28".into(),
+            extensions: Vec::new(),
         },
         sql_step(
             "old_by_age",
@@ -467,6 +473,8 @@ fn the_file_is_loaded_once_while_the_form_is_open() {
         shown: Default::default(),
         casts: Vec::new(),
         file_roots: Vec::new(),
+        load_extensions: Vec::new(),
+        extensions: Default::default(),
     };
     let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
     r.warm_up();
@@ -510,6 +518,8 @@ fn the_file_is_loaded_once_while_the_form_is_open() {
             shown: Default::default(),
             casts: Vec::new(),
             file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: Default::default(),
         },
         TYPED_PAUSE,
         || {},

@@ -244,14 +244,25 @@ impl ByExampleSampleRead {
                 let chain = source.chain_reading(std::slice::from_ref(&table));
                 let (root, chain) = source.read_over(chain);
                 let bounds = brightfield_engine::PreviewBounds::new(&worker_stop);
-                let sample = match brightfield_engine::preview_first_page_stoppable(
-                    &source.data,
-                    source.reader,
-                    &root,
-                    &chain,
-                    crate::by_example::MAX_SAMPLE_ROWS as u64,
-                    bounds,
-                    brightfield_engine::PreviewExtensions::none(),
+                let required = source.extensions_for_chain(&chain, &[], None);
+                let ensure_ctx = source.ensure_context();
+                let sample = match crate::extensions_ensure::run_with_extension_ensure(
+                    &source.extensions.coordinator,
+                    &ensure_ctx,
+                    &required,
+                    &worker_stop,
+                    &mut |_| {},
+                    |preview_exts| {
+                        brightfield_engine::preview_first_page_stoppable(
+                            &source.data,
+                            source.reader,
+                            &root,
+                            &chain,
+                            crate::by_example::MAX_SAMPLE_ROWS as u64,
+                            bounds,
+                            preview_exts,
+                        )
+                    },
                 ) {
                     Ok(batches) => {
                         let page = crate::data_grid::page_of(&batches, &source.shown);
@@ -1403,11 +1414,12 @@ impl MeridianApp {
             });
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
-        if !self.keep_draft_with_patch(
+        if !self.keep_draft_with_extras(
             ctx,
             answer.name,
             answer.request,
             answer.model.model,
+            answer.model.extensions,
             patch_step,
         ) {
             return false;
@@ -1806,7 +1818,14 @@ impl MeridianApp {
                     // there is no draft to leave open.
                     let done = kept_at_once_words(&making.draft, &answer.name);
                     let (name, request) = (answer.name.clone(), answer.request.clone());
-                    if self.keep_draft(ctx, answer.name, answer.request, answer.model.model) {
+                    if self.keep_draft_with_extras(
+                        ctx,
+                        answer.name,
+                        answer.request,
+                        answer.model.model,
+                        answer.model.extensions,
+                        None,
+                    ) {
                         // An operation with a form opens its kept step in it, to refine
                         // it in place: a dedupe's key and order.
                         if making.spec.form.is_some() {
@@ -1989,6 +2008,9 @@ impl MeridianApp {
         }
         let making = self.charts.doc.making()?;
         let reads = self.operation.reads.as_ref()?;
+        if let Some(status) = reads.status() {
+            return Some(entry(status.to_string(), Tone::Neutral));
+        }
         if let Some(why) = reads.refusal() {
             return Some(entry(why.to_string(), Tone::Warning));
         }
@@ -3011,6 +3033,7 @@ impl MeridianApp {
             operation: None,
             check: Some(crate::typed_sql::CheckStep { risk, severity }),
             patch: None,
+            extensions: Vec::new(),
         });
         self.drop_check_form(ctx);
         self.lay_out_typed_steps();
@@ -3595,7 +3618,14 @@ impl MeridianApp {
             self.say_operation(ctx, why);
             return false;
         };
-        if self.keep_draft(ctx, answer.name.clone(), answer.request, answer.model.model) {
+        if self.keep_draft_with_extras(
+            ctx,
+            answer.name.clone(),
+            answer.request,
+            answer.model.model,
+            answer.model.extensions,
+            None,
+        ) {
             self.drop_by_example_form(ctx);
             self.say_operation(
                 ctx,
