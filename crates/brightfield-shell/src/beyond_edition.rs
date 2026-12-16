@@ -14,10 +14,11 @@
 //! - an operator that starts a program from outside the app, such as `uv` for the operators that
 //!   run a pinned Python script, with one exception: FineType's CLI, which the managed edition
 //!   ships as a helper of its own, so arc's FineType operators run;
-//! - a step that installs a DuckDB extension other than a standalone `INSTALL <name>` or
-//!   `INSTALL <name> FROM core` of an extension built into the app (which arc skips before running
-//!   the step against the managed DuckDB, leaving the Protocol file unchanged; `docs/managed-duckdb.md`),
-//!   or that runs `FORCE INSTALL` or `UPDATE EXTENSIONS`, which would download code;
+//! - a step that installs a DuckDB extension other than a standalone `INSTALL [AND LOAD] <name>` or
+//!   `INSTALL [AND LOAD] <name> FROM core` of an extension built into the app (which arc skips before
+//!   running the step against the managed DuckDB, leaving the Protocol file unchanged;
+//!   `docs/managed-duckdb.md`), or that runs `FORCE INSTALL`, `FORCE INSTALL AND LOAD`, or
+//!   `UPDATE EXTENSIONS`, which would download code;
 //! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file,
 //!   or declares one in `extensions:`;
 //! - a step or top-level `connections:` entry (or a non-DuckDB `engine:`) whose database type
@@ -127,8 +128,8 @@ pub const EDITION_TITLE: &str = "This edition can't run this Protocol";
 pub const NEWER_TITLE: &str = "This Brightfield can't run this Protocol";
 
 /// The DuckDB extensions built into the managed edition, which a step may load (and whose
-/// standalone `INSTALL <name>` / `INSTALL <name> FROM core` arc skips): the engine's list, since
-/// the engine reads with the same library.
+/// standalone `INSTALL [AND LOAD] <name>` / `INSTALL [AND LOAD] <name> FROM core` arc skips): the
+/// engine's list, since the engine reads with the same library.
 pub use brightfield_engine::extensions::BUILT_IN as BUILT_IN_EXTENSIONS;
 
 /// The program FineType's operators start, which the managed edition ships as a helper.
@@ -569,5 +570,94 @@ mod tests {
             sql_extension_beyond("update extensions;"),
             Some(Reason::UpdateExtensions)
         );
+        assert_eq!(sql_extension_beyond("INSTALL AND LOAD spatial;"), None);
+        assert_eq!(
+            sql_extension_beyond("INSTALL AND LOAD spatial FROM core;"),
+            None
+        );
+        assert_eq!(
+            sql_extension_beyond("INSTALL AND LOAD h3 FROM community;"),
+            Some(Reason::Install("h3".to_string()))
+        );
+        assert_eq!(
+            sql_extension_beyond("FORCE INSTALL AND LOAD spatial;"),
+            Some(Reason::Install("spatial".to_string()))
+        );
+    }
+
+    #[test]
+    fn step_and_hook_extensions_are_checked_in_managed_edition() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+        std::fs::write(
+            dir.path().join("models/step.sql"),
+            "CREATE TABLE out AS SELECT 1 AS x;\n",
+        )
+        .expect("step sql");
+
+        // Step declaring an unbundled extension (with no INSTALL/LOAD in SQL) is beyond Managed
+        // and allowed in Full.
+        let webbed_manifest = Manifest::from_yaml_str(
+            "name: ext_webbed\nengine: duckdb\nsteps:\n  - name: parse_xml\n    sql: models/step.sql\n    extensions: [webbed]\n",
+        )
+        .expect("webbed manifest parses");
+        assert_eq!(
+            beyond_edition(dir.path(), &webbed_manifest, Edition::Managed),
+            Some(BeyondEdition {
+                step: "parse_xml".to_string(),
+                reason: Reason::Extension("webbed".to_string()),
+            })
+        );
+        assert_eq!(
+            beyond_edition(dir.path(), &webbed_manifest, Edition::Full),
+            None
+        );
+
+        // Steps declaring built-in extensions (including spatial and finetype) are allowed in
+        // Managed.
+        for ext in ["spatial", "finetype"] {
+            let yaml = format!(
+                "name: ext_builtin\nengine: duckdb\nsteps:\n  - name: work\n    sql: models/step.sql\n    extensions: [{ext}]\n"
+            );
+            let manifest = Manifest::from_yaml_str(&yaml).expect("builtin manifest parses");
+            assert_eq!(
+                beyond_edition(dir.path(), &manifest, Edition::Managed),
+                None,
+                "built-in extension {ext} should be allowed in Managed"
+            );
+        }
+
+        // Case-insensitive match still holds for in-memory manifests.
+        let mut upper_manifest = Manifest::from_yaml_str(
+            "name: ext_upper\nengine: duckdb\nsteps:\n  - name: work\n    sql: models/step.sql\n    extensions: [spatial]\n",
+        )
+        .expect("upper manifest base parses");
+        upper_manifest.steps[0].extensions = vec!["SPATIAL".to_string()];
+        assert_eq!(
+            beyond_edition(dir.path(), &upper_manifest, Edition::Managed),
+            None
+        );
+
+        // Lifecycle hooks declaring an unbundled extension (fts) are also beyond Managed and
+        // allowed in Full.
+        for hook in ["on_init", "on_success", "on_failure", "on_exit"] {
+            let yaml = format!(
+                "name: ext_hook\nengine: duckdb\nsteps:\n  - name: plain\n    sql: models/step.sql\nhooks:\n  {hook}:\n    name: index_{hook}\n    sql: models/step.sql\n    extensions: [fts]\n"
+            );
+            let manifest = Manifest::from_yaml_str(&yaml).expect("hook manifest parses");
+            assert_eq!(
+                beyond_edition(dir.path(), &manifest, Edition::Managed),
+                Some(BeyondEdition {
+                    step: format!("index_{hook}"),
+                    reason: Reason::Extension("fts".to_string()),
+                }),
+                "hook {hook} with extensions: [fts] should be beyond Managed"
+            );
+            assert_eq!(
+                beyond_edition(dir.path(), &manifest, Edition::Full),
+                None,
+                "hook {hook} with extensions: [fts] should be allowed in Full"
+            );
+        }
     }
 }

@@ -185,7 +185,7 @@ fn installing_a_built_in_from_core_is_runnable_while_force_other_repos_and_updat
         UNBUNDLED,
         &[(
             "models/cells.sql",
-            "INSTALL spatial;\nINSTALL spatial FROM core;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+            "INSTALL spatial;\nINSTALL spatial FROM core;\nINSTALL AND LOAD spatial;\nINSTALL AND LOAD spatial FROM core;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
         )],
     );
     assert_eq!(found(&dir, Edition::Managed), None);
@@ -196,8 +196,16 @@ fn installing_a_built_in_from_core_is_runnable_while_force_other_repos_and_updat
             "FORCE INSTALL spatial;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
         ),
         (
+            "force_install_and_load_built_in",
+            "FORCE INSTALL AND LOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+        ),
+        (
             "install_built_in_community",
             "INSTALL spatial FROM community;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+        ),
+        (
+            "install_and_load_built_in_community",
+            "INSTALL AND LOAD spatial FROM community;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
         ),
         (
             "install_built_in_version",
