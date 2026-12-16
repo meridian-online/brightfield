@@ -786,13 +786,14 @@ impl MeridianApp {
             }
             Err(e) => {
                 self.model = Some(model);
+                eprintln!("could not open these rows in the grid: {e}");
                 self.notifications.raise(
                     Notification::new(
                         NotificationId::new("open-model-grid"),
                         Severity::Error,
                         "Could not open these rows in the grid",
                     )
-                    .body(e),
+                    .body(super::notices::banner_error(&e)),
                 );
                 ctx.request_repaint();
                 false

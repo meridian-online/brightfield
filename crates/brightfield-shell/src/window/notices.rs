@@ -17,6 +17,30 @@ pub const REFUSED_BANNER: &str = "refused-access";
 /// That banner's title.
 pub const REFUSED_TITLE: &str = "Brightfield was refused access";
 
+/// The most characters of an engine's error a banner's body says.
+pub(crate) const BANNER_ERROR_CHARS: usize = 200;
+
+/// **An engine's error as a banner's body says it**: its first line, cut to
+/// [`BANNER_ERROR_CHARS`] characters. A DuckDB error runs on past its first
+/// line (the bindings it would take, the statement with its place marked),
+/// and a banner drawn from all of it ran from the top of the window to below
+/// its foot, over the rail, taking the clicks meant for the rail's rows.
+/// The whole text stays where the window keeps it: written to the log where
+/// the error is raised, and for a node's rows also said in that node's pane.
+#[must_use]
+pub(crate) fn banner_error(error: &str) -> String {
+    let line = error
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() <= BANNER_ERROR_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(BANNER_ERROR_CHARS - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
 impl MeridianApp {
     /// Raise a banner for everything the chart document's load had to say,
     /// and take down whatever the previous document's load had said.
@@ -189,8 +213,10 @@ impl MeridianApp {
             // until the spec is edited.
             Some(fault) if self.last_chart_fault.as_ref() != Some(&fault) => {
                 self.last_chart_fault = Some(fault.clone());
-                self.notifications
-                    .raise(Notification::new(id, Severity::Error, fault.title).body(fault.detail));
+                self.notifications.raise(
+                    Notification::new(id, Severity::Error, fault.title)
+                        .body(banner_error(&fault.detail)),
+                );
             }
             Some(_) => {}
             None => {
@@ -392,5 +418,25 @@ impl MeridianApp {
     #[must_use]
     pub fn refused(&self) -> &[crate::refusal::Refusal] {
         &self.refused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{banner_error, BANNER_ERROR_CHARS};
+
+    #[test]
+    fn a_banner_says_an_errors_first_line_cut_short() {
+        let error = "\nBinder Error: Referenced column \"x\" not found\n\
+                     Candidate bindings: \"y\"\n\nLINE 1: SELECT ...";
+        assert_eq!(
+            banner_error(error),
+            "Binder Error: Referenced column \"x\" not found"
+        );
+        let long = "e".repeat(BANNER_ERROR_CHARS * 3);
+        let said = banner_error(&long);
+        assert_eq!(said.chars().count(), BANNER_ERROR_CHARS);
+        assert!(said.ends_with('\u{2026}'), "{said}");
+        assert_eq!(banner_error("short"), "short");
     }
 }

@@ -579,7 +579,7 @@ impl MeridianApp {
                         Severity::Error,
                         format!("The rows of {label} could not be read"),
                     )
-                    .body(e),
+                    .body(super::notices::banner_error(&e)),
                 );
             }
         }

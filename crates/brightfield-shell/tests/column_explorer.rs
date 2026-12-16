@@ -1420,7 +1420,8 @@ fn a_log_card_reads_the_rows_the_where_keeps() {
     assert_eq!(included, Ok(count_where(&path, "pos <= 40")));
 
     // A where whose rows cannot be read shows the whole table's profiles,
-    // and the open card's picture is read again over the whole table.
+    // and a card opened then is read over the whole table: the banner
+    // saying the engine refused the where leaves the rail's rows to click.
     win.app
         .chart_doc_mut()
         .apply_grid_view(brightfield_engine::RowsView {
@@ -1429,27 +1430,60 @@ fn a_log_card_reads_the_rows_the_where_keeps() {
         });
     await_rows(&mut win);
     assert_eq!(win.app.column_explorer_said(), Some(WHOLE_TABLE_NOTICE));
-    let started = std::time::Instant::now();
-    while !win
+    toggle_card(&mut win, "skewed");
+    assert!(
+        win.app.column_explorer_state().open.contains("skewed"),
+        "the click on the rail's row opened no card"
+    );
+    await_picture(&mut win, "skewed");
+    let (rows, included) = kept_answer(&win, "skewed", brightfield_engine::RebinScale::Log);
+    assert_eq!(rows.condition, None);
+    assert_eq!(included, Ok(100));
+}
+
+/// **The banner over a `where` the engine refused stays a banner**: it says
+/// the error's first line, short enough to stay inside the window and end
+/// above most of the rail, whose rows it would otherwise cover and take
+/// the clicks of.
+#[test]
+fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    let path = rebin_file("refused-banner", 100);
+    let mut win = rebin_window(&path);
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("no_such_column > 1".to_string()),
+            order: None,
+        });
+    await_rows(&mut win);
+    let body = win
         .app
-        .explorer_rebins()
-        .kept()
-        .any(|(key, _)| key.column == "pos" && key.rows.condition.is_none())
-    {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "the whole table's picture was never read"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        win.run(vec![Vec::new()]);
-    }
-    let whole = win
-        .app
-        .explorer_rebins()
-        .kept()
-        .find(|(key, _)| key.column == "pos" && key.rows.condition.is_none())
-        .map(|(_, answer)| answer.as_ref().map(|r| r.included).map_err(Clone::clone));
-    assert_eq!(whole, Some(Ok(100)));
+        .notifications()
+        .iter()
+        .find(|n| n.title.contains("refused to query"))
+        .map(|n| n.body.clone().unwrap_or_default())
+        .unwrap_or_else(|| panic!("no refused banner: {}", win.said()));
+    assert!(body.contains("no_such_column"), "{body}");
+    assert!(!body.contains('\n'), "the body is more than a line: {body}");
+    assert!(
+        body.chars().count() <= 240,
+        "{} characters",
+        body.chars().count()
+    );
+    let rail = win.app.region_rect(INSPECTOR_RAIL).expect("the rail drew");
+    let bottom = win
+        .drawn
+        .iter()
+        .filter(|(_, text)| text.contains("refused to query") || body.contains(text.as_str()))
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(rect, _)| rect.bottom())
+        .fold(f32::MIN, f32::max);
+    assert!(bottom > f32::MIN, "the banner drew no text");
+    assert!(
+        bottom <= win.screen.bottom() && bottom < rail.top() + rail.height() / 2.0,
+        "the banner ends at {bottom}, over the rail {rail:?}"
+    );
 }
 
 /// **An answer to the last document's card is dropped**: what was kept is
