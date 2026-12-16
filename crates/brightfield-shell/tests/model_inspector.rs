@@ -1027,6 +1027,94 @@ fn the_retype_picker_closes_when_another_column_is_selected() {
     );
 }
 
+/// **Closing Retype's picker puts the rail back as the reader left it**:
+/// shut, on Columns, with the Column section at the reader's setting,
+/// whether a type was chosen or another column was selected instead.
+#[test]
+fn closing_the_retype_picker_puts_the_rail_back() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_shell::model_inspector::ModelPicker;
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    for choose in [true, false] {
+        let _held = folder_lock();
+        let mut win = Window::over_retail();
+        let ctx = win.ctx.clone();
+        assert!(win
+            .app
+            .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+        win.frame(Vec::new());
+        win.app.set_right_rail_tab(RightRailTab::Columns);
+        if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+            win.toggle_inspector();
+        }
+        win.app.chart_doc_mut().select_column("name");
+        win.frame(Vec::new());
+        assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+
+        assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+        win.frame(Vec::new());
+        assert!(
+            !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "the rail opened"
+        );
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+        assert_eq!(win.app.inspector_section_set(Section::Column), Some(true));
+
+        if choose {
+            win.app.inspector_retype().with_picker(|picker| {
+                if let ModelPicker::Retype { finetype, .. } = picker {
+                    *finetype = INTEGER.to_string();
+                }
+            });
+            for _ in 0..8 {
+                win.frame(Vec::new());
+            }
+            let drawn = win.app.inspector_retype().drawn();
+            let at = drawn
+                .picker
+                .iter()
+                .position(|label| label == "Retype")
+                .unwrap_or_else(|| panic!("no Retype button: {drawn:?}"));
+            win.click(drawn.picker_rects[at].center());
+        } else {
+            let other = win
+                .app
+                .chart_doc()
+                .tile_columns()
+                .iter()
+                .map(|c| c.column.clone())
+                .find(|c| c != "name")
+                .expect("customers has another tiled column");
+            win.app.chart_doc_mut().select_column(&other);
+        }
+        for _ in 0..4 {
+            win.frame(Vec::new());
+        }
+        assert!(
+            win.app.inspector_retype().picker().is_none(),
+            "choose {choose}: the picker closed"
+        );
+        assert!(
+            win.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "choose {choose}: the rail stayed open"
+        );
+        assert_eq!(
+            win.app.right_rail_tab(),
+            RightRailTab::Columns,
+            "choose {choose}: canvas {:?}, selected {:?}",
+            win.app.canvas_holds(),
+            win.app.protocol_model().selected()
+        );
+        assert_eq!(
+            win.app.inspector_section_set(Section::Column),
+            None,
+            "choose {choose}: the Column section was left as Retype set it"
+        );
+    }
+}
+
 /// **Retype chosen from a menu shows its picker, or opens nothing.** With the inspector rail shut
 /// and the Column section closed, it opens both, so the picker is drawn; with no column selected
 /// it opens no picker.

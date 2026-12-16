@@ -253,8 +253,8 @@ fn escape_closes_the_operation_section() {
     );
 }
 
-/// **Esc leaves open a rail that was open before the key**, and Enter leaves
-/// the rail as it is.
+/// **Esc leaves open a rail that was open before the key**, and Enter, which
+/// ends the asking as Esc does, shuts again a rail the key opened.
 #[test]
 fn escape_leaves_an_already_open_rail_open() {
     let mut win = Window::housing(Some(runner()));
@@ -270,9 +270,8 @@ fn escape_leaves_an_already_open_rail_open() {
         "Esc shut a rail the key did not open"
     );
 
-    // Enter leaves the rail open, even one the key opened. The Operation
-    // section goes with the asking, since nothing is asked once the operation
-    // is applied.
+    // Enter puts back a rail the key opened, as Esc does: the asking is over
+    // however it ended.
     let mut win = Window::housing(Some(runner()));
     collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
@@ -280,8 +279,8 @@ fn escape_leaves_an_already_open_rail_open() {
     win.key(egui::Key::Enter);
     assert_eq!(win.doc().foot_asking(), None);
     assert!(
-        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "Enter shut the rail the key opened"
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "Enter left open the rail the key opened"
     );
 }
 

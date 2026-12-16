@@ -36,16 +36,25 @@ impl ManifestMark {
     }
 }
 
-/// How the Inspector rail stood before a key opened its Operation section.
-#[derive(Clone, Copy, Debug)]
+/// How the right rail stood before an ask opened it: an operation's field or
+/// form on the Operation section, or Retype's picker on the Column section.
+/// Written by the first ask alone, so an ask begun during another puts the
+/// rail back as the reader left it, not as the first ask did.
+#[derive(Clone, Debug)]
 pub(super) struct RailBeforeAsk {
     /// Whether it was collapsed.
     collapsed: bool,
     /// Which of its tabs it showed.
     tab: super::RightRailTab,
-    /// Whether the reader had set the Operation section open or closed, or
-    /// left it at its default.
-    operation_open: Option<bool>,
+    /// Each section an ask opened, and whether the reader had set it open or
+    /// closed, or left it at its default.
+    sections: Vec<(crate::inspector::Section, Option<bool>)>,
+    /// Whether an operation is among the asks: the rail goes back once none
+    /// is asked or being made.
+    operation: bool,
+    /// Whether Retype's picker is among the asks: the rail goes back once it
+    /// has closed, with or without a choice.
+    retype: bool,
 }
 
 /// The pane of the console a tab's verb opens it on, for each of the console's
@@ -710,14 +719,29 @@ impl MeridianApp {
     /// back. The section is drawn at the top of the rail's Inspector tab while
     /// an operation is in hand.
     pub(super) fn open_operation_section(&mut self) {
+        self.open_rail_for_ask(crate::inspector::Section::Operation);
+    }
+
+    /// Open the rail on its Inspector tab with `section` open, for an ask,
+    /// remembering how it stood unless an earlier ask already has.
+    pub(super) fn open_rail_for_ask(&mut self, section: crate::inspector::Section) {
+        let collapsed = self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
         let tab = std::mem::replace(&mut self.explorer.tab, super::RightRailTab::Inspector);
-        self.rail_before_ask = Some(RailBeforeAsk {
-            collapsed: self.collapsed.remove(&arrangement::INSPECTOR_RAIL),
+        let was = self.inspector_open.insert(section, true);
+        let held = self.rail_before_ask.get_or_insert_with(|| RailBeforeAsk {
+            collapsed,
             tab,
-            operation_open: self
-                .inspector_open
-                .insert(crate::inspector::Section::Operation, true),
+            sections: Vec::new(),
+            operation: false,
+            retype: false,
         });
+        if !held.sections.iter().any(|(s, _)| *s == section) {
+            held.sections.push((section, was));
+        }
+        match section {
+            crate::inspector::Section::Column => held.retype = true,
+            _ => held.operation = true,
+        }
     }
 
     /// **Open the Inspector rail on its Operation section**, for a key that
@@ -742,19 +766,26 @@ impl MeridianApp {
             return;
         };
         self.explorer.tab = before.tab;
-        match before.operation_open {
-            Some(open) => {
-                self.inspector_open
-                    .insert(crate::inspector::Section::Operation, open);
-            }
-            None => {
-                self.inspector_open
-                    .remove(&crate::inspector::Section::Operation);
+        for (section, was) in before.sections {
+            match was {
+                Some(open) => {
+                    self.inspector_open.insert(section, open);
+                }
+                None => {
+                    self.inspector_open.remove(&section);
+                }
             }
         }
         if before.collapsed {
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         }
+    }
+
+    /// Whether the reader, or an ask, has set `section` open or closed:
+    /// `None` while it is at its default.
+    #[must_use]
+    pub fn inspector_section_set(&self, section: crate::inspector::Section) -> Option<bool> {
+        self.inspector_open.get(&section).copied()
     }
 
     /// Open or close one of the inspector's sections, as a click or Enter on
@@ -790,21 +821,23 @@ impl MeridianApp {
         use crate::operation::{DescriptionState, Descriptions};
         use crate::operation_panel::Described;
         let Some(hand) = self.charts.doc.operation_in_hand() else {
-            // Nothing is asked, however the asking ended, so a later Esc from
-            // a field opened some other way moves no rail. An operation being
-            // made with a form holds the rail it opened until it is kept or
-            // dropped. The tab the ask moved the rail off is shown again.
-            if self
+            // Nothing is asked, however the asking ended (Esc, Enter applying a
+            // field, Keep or Cancel), so the rail goes back as it stood, and
+            // a later Esc from a field opened some other way moves no rail.
+            // An operation being made with a form holds the rail it opened
+            // until it is kept or dropped, and Retype's picker until it closes.
+            let operation_done = self
                 .charts
                 .doc
                 .making()
                 .is_none_or(|making| making.form().is_none())
                 && self.charts.doc.making_check().is_none()
-                && self.charts.doc.making_by_example().is_none()
-            {
-                if let Some(before) = self.rail_before_ask.take() {
-                    self.explorer.tab = before.tab;
-                }
+                && self.charts.doc.making_by_example().is_none();
+            let retype_done = self.charts.inspector_retype.picker().is_none();
+            if self.rail_before_ask.as_ref().is_some_and(|before| {
+                (!before.operation || operation_done) && (!before.retype || retype_done)
+            }) {
+                self.restore_rail_after_ask();
             }
             self.charts.doc.set_described(Described::Nothing);
             return;
