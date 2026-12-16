@@ -3175,7 +3175,7 @@ impl MeridianApp {
 
 impl MeridianApp {
     /// Derive the pending draft spine step from unrecorded grid-footer `where`
-    /// and/or `order by` clauses, or `None` when nothing is unrecorded.
+    /// and/or `order by` clauses, or `None` when the grid view is clean.
     fn pending_spine_step(&self) -> Option<crate::spine::PendingSpineStep> {
         if self.front_door_is_live() || !self.charts.doc.grid_view_unrecorded() {
             return None;
