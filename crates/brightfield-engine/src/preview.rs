@@ -274,8 +274,11 @@ pub struct PreviewExtensions<'a> {
     pub requests: &'a [PreviewExtensionRequest],
     /// Vetted third-party allowlist and pinned Query.Farm repository metadata.
     pub vetted: &'a VettedPolicy,
-    /// Whether this edition may load installed external extensions or only
-    /// built-in ones ([`Extensions::BuiltIn`]).
+    /// Extension acquisition mode for this preview connection: installable
+    /// extensions ([`Extensions::Installable`]) or built-in extensions
+    /// ([`Extensions::BuiltIn`], enforced by
+    /// `built_in_mode_refuses_non_built_in_and_loads_built_in_without_file_pin`
+    /// in `tests/preview_extensions.rs`).
     pub mode: Extensions,
 }
 
