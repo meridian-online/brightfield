@@ -360,7 +360,13 @@ fn run_mode(
         let trace_path = staging
             .traces_dir
             .join(format!("{mode_name}-run-{run_idx}.json"));
+        let stderr_path = staging
+            .traces_dir
+            .join(format!("{mode_name}-run-{run_idx}.stderr"));
         let _ = std::fs::remove_file(&trace_path);
+        let _ = std::fs::remove_file(&stderr_path);
+        let stderr_file = std::fs::File::create(&stderr_path)
+            .map_err(|e| format!("create {}: {e}", stderr_path.display()))?;
 
         let mut cmd = Command::new(&bundle.executable_path);
         if let Some(arg) = positional_arg {
@@ -376,15 +382,16 @@ fn run_mode(
             .env_remove(brightfield_shell::run::RUNNER_ENV)
             .env_remove(brightfield_shell::discovery::DOVETAIL_ENV)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr_file));
 
-        let (status, stderr) = run_child_with_timeout(cmd, watchdog).map_err(|e| {
+        let status = run_child_with_timeout(cmd, watchdog).map_err(|e| {
             format!(
                 "cold-launch {mode_name} launch {run_idx} failed ({}): {e}",
                 bundle.executable_path.display()
             )
         })?;
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
 
         if !trace_path.is_file() {
             let detail = stderr.trim();
@@ -436,18 +443,12 @@ fn run_mode(
 fn run_child_with_timeout(
     mut cmd: Command,
     timeout: Duration,
-) -> Result<(std::process::ExitStatus, String), String> {
+) -> Result<std::process::ExitStatus, String> {
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|e| format!("collect output failed: {e}"))?;
-                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-                return Ok((output.status, stderr));
-            }
+            Ok(Some(status)) => return Ok(status),
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     let _ = child.kill();

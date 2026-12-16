@@ -30,6 +30,13 @@ fn emit_git_commit() {
             return;
         }
     }
+    // Only stamp the git HEAD in release builds (which package `.app` bundles and run
+    // bare-metal benchmarks); watching git refs in debug builds would force a full
+    // recompile of `brightfield-shell` and its test suites on every `git commit`.
+    if std::env::var("PROFILE").as_deref() != Ok("release") {
+        println!("cargo:rustc-env=BRIGHTFIELD_GIT_COMMIT=dev");
+        return;
+    }
     let watch_git_path = |rel: &str| {
         if let Some(path) = git_stdout(&["rev-parse", "--git-path", rel]) {
             if std::path::Path::new(&path).exists() {

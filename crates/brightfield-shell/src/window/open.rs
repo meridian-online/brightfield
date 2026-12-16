@@ -195,10 +195,17 @@ impl MeridianApp {
     }
 
     /// Whether an asynchronous open queued at startup is still in flight (`open_queue` non-empty,
-    /// `pending_open` waiting for a frame, or a protocol worker `opening` still running).
+    /// `pending_open` waiting for a frame, a protocol worker `opening` still running, or an open
+    /// held behind a grant / Protocols-folder / Which Protocol sheet).
     #[must_use]
     pub fn has_pending_startup_open(&self) -> bool {
-        !self.open_queue.is_empty() || self.pending_open.is_some() || self.opening.is_some()
+        !self.open_queue.is_empty()
+            || self.pending_open.is_some()
+            || self.opening.is_some()
+            || self.grant_ask.is_some()
+            || self.protocols_folder_ask.is_some()
+            || !self.held_for_question.is_empty()
+            || matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
     }
 
     /// Open the data file at `chosen` into the chart document: the file as a
