@@ -103,6 +103,9 @@ pub(super) enum Overlay {
     /// The Credentials sheet: **This Protocol** explicit bindings and machine-wide saved
     /// Keychain credentials ([`crate::credentials_sheet`]).
     Credentials(Box<crate::credentials_sheet::CredentialsSheet>),
+    /// Secrets for this run: the sheet a Run raises when a step it would execute reads an
+    /// unsupplied secret ([`crate::secrets_run_sheet`]).
+    SecretsForRun(Box<crate::secrets_run_sheet::SecretsRunSheet>),
     /// Confirmation modal before exporting a bound report PDF when narrative premise checks
     /// failed or did not run.
     ExportReportConfirm(Box<ExportReportConfirmSheet>),
@@ -614,6 +617,7 @@ impl MeridianApp {
         let mut downloaded_assets_action = None;
         let mut downloaded_assets_inspect = None;
         let mut credentials_action = None;
+        let mut secrets_run_answer = None;
         let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
@@ -979,6 +983,20 @@ impl MeridianApp {
                 downloaded_assets_inspect = out.inspect_opened;
                 close = dismissed;
             }
+            Overlay::SecretsForRun(sheet) => {
+                let chrome = ModalChrome::new()
+                    .title(crate::secrets_run_sheet::TITLE)
+                    .esc_hint("cancel");
+                let vault = &self.credentials_vault;
+                let shown = ModalLayer::show(ctx, "bf-overlay-secrets-for-run", &chrome, |ui| {
+                    crate::secrets_run_sheet::body(ui, sheet, vault)
+                });
+                // Esc and a click on the backdrop are Cancel: the run is let go unrun.
+                secrets_run_answer = shown.inner.or(shown
+                    .dismissed
+                    .then_some(crate::secrets_run_sheet::SecretsRunAction::Cancel));
+                close = false;
+            }
             Overlay::Credentials(sheet) => {
                 let (act, dismissed) = credentials_state::draw_credentials_overlay(
                     ctx,
@@ -1181,6 +1199,9 @@ impl MeridianApp {
         if let Some(answer) = asset_answer {
             self.answer_asset_confirm(ctx, answer);
         }
+        if let Some(answer) = secrets_run_answer {
+            self.answer_secrets_for_run(ctx, answer);
+        }
         if share_managed_datasets {
             self.apply(
                 ctx,
@@ -1241,6 +1262,7 @@ impl MeridianApp {
             Overlay::AssetConfirm(_) => "asset-confirm",
             Overlay::DownloadedAssets(_) => "downloaded-assets",
             Overlay::Credentials(_) => "credentials",
+            Overlay::SecretsForRun(_) => "secrets-for-run",
             Overlay::ExportReportConfirm(_) => "export-report-confirm",
         })
     }

@@ -102,6 +102,10 @@ pub enum BannerAction {
     DownloadAndRun,
     /// Open the Downloaded assets sheet.
     ManageAssets,
+    /// Start a Run, which asks for the missing secrets first.
+    ConfigureAndRun,
+    /// Open the Credentials sheet.
+    ManageCredentials,
 }
 
 /// What a run needs done about packs before it is handed to `arc`.
@@ -280,25 +284,43 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
 }
 
 /// Draw the inline banner's contents at the top of the canvas for a Protocol that needs the large
-/// `packs` it does not have: what it needs, Download & run (greyed with `refused` where Run cannot
-/// act on the Protocol), and Manage downloaded assets.
+/// `packs` it does not have, the `secrets` nothing supplies, or both, in one band: what it needs,
+/// Configure & run when a secret is missing and Download & run otherwise (greyed with `refused`
+/// where Run cannot act on the Protocol), and the sheets that manage each.
 pub fn banner_ui(
     ui: &mut egui::Ui,
     packs: &[PreflightPack],
+    secrets: &[String],
     refused: Option<&str>,
 ) -> Option<BannerAction> {
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
-    ui.label(egui::RichText::new(banner_headline(packs)).strong());
-    ui.label(
-        egui::RichText::new(
+    ui.label(egui::RichText::new(combined_headline(packs, secrets)).strong());
+    let body = match (packs.is_empty(), secrets.is_empty()) {
+        (false, true) => {
             "Its steps read data this computer has not downloaded yet. Nothing downloads until \
-             you say so.",
-        )
-        .color(chrome::colour(sem.text.secondary)),
-    );
+             you say so."
+        }
+        (true, false) => {
+            "Its steps read secrets nothing supplies yet. Run asks for them first; nothing is \
+             read from your Keychain until then."
+        }
+        _ => {
+            "Its steps read secrets nothing supplies yet and data this computer has not \
+             downloaded. Run asks for both first."
+        }
+    };
+    ui.label(egui::RichText::new(body).color(chrome::colour(sem.text.secondary)));
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
-        let mut button = meridian_egui::Button::new(DOWNLOAD_AND_RUN);
+        let (run_label, run_action) = if secrets.is_empty() {
+            (DOWNLOAD_AND_RUN, BannerAction::DownloadAndRun)
+        } else {
+            (
+                crate::secrets_run_sheet::CONFIGURE_AND_RUN,
+                BannerAction::ConfigureAndRun,
+            )
+        };
+        let mut button = meridian_egui::Button::new(run_label);
         if let Some(reason) = refused {
             button = button.unavailable(reason);
         }
@@ -313,19 +335,55 @@ pub fn banner_ui(
             );
         }
         if drawn.clicked {
-            action = Some(BannerAction::DownloadAndRun);
+            action = Some(run_action);
         }
-        if meridian_egui::button(
-            ui,
-            meridian_egui::Button::new(MANAGE_DOWNLOADED_ASSETS)
-                .weight(meridian_egui::Weight::Quiet),
-        )
-        .clicked
+        if !secrets.is_empty()
+            && meridian_egui::button(
+                ui,
+                meridian_egui::Button::new(crate::credentials_sheet::MANAGE_LABEL)
+                    .weight(meridian_egui::Weight::Quiet),
+            )
+            .clicked
+        {
+            action = Some(BannerAction::ManageCredentials);
+        }
+        if !packs.is_empty()
+            && meridian_egui::button(
+                ui,
+                meridian_egui::Button::new(MANAGE_DOWNLOADED_ASSETS)
+                    .weight(meridian_egui::Weight::Quiet),
+            )
+            .clicked
         {
             action = Some(BannerAction::ManageAssets);
         }
     });
     action
+}
+
+/// The canvas banner's headline for a Protocol missing `secrets`: `Needs 2 secrets (A, B)`, or
+/// `Needs a secret (A)`.
+#[must_use]
+pub fn secrets_headline(secrets: &[String]) -> String {
+    match secrets {
+        [] => String::new(),
+        [one] => format!("Needs a secret ({one})"),
+        many => format!("Needs {} secrets ({})", many.len(), many.join(", ")),
+    }
+}
+
+/// One headline for what the banner names: the packs, the secrets, or both joined.
+#[must_use]
+pub fn combined_headline(packs: &[PreflightPack], secrets: &[String]) -> String {
+    match (packs.is_empty(), secrets.is_empty()) {
+        (false, true) => banner_headline(packs),
+        (true, _) => secrets_headline(secrets),
+        (false, false) => format!(
+            "{} and {}",
+            banner_headline(packs),
+            secrets_headline(secrets).trim_start_matches("Needs ")
+        ),
+    }
 }
 
 /// Which part of a pack's download is under way.

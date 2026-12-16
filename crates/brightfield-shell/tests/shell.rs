@@ -254,6 +254,7 @@ mod save_records_operation;
 mod saved_protocol_working_directory;
 mod screen_lock_guard;
 mod secrets_bridge;
+mod secrets_preflight_flow;
 mod share_archive;
 mod share_bring_in;
 mod share_door;
