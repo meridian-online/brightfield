@@ -3,12 +3,13 @@
 //!
 //! Two sections keep secret storage separate from Protocol grants:
 //!
-//! - **This Protocol** (shown only when an open Protocol declares at least one secret via
+//! - **This Protocol** (shown when an open Protocol declares at least one secret via
 //!   `arc::spec::required_secrets`): lists each declared environment variable, its consumer(s),
 //!   its live status (`Keychain: <label>`, `Keychain: <label> (<slot>)`, `.env`, `Environment`,
 //!   or `Missing`), and explicit **Bind / Change / Unbind** controls. Opening or drawing this
-//!   section reads only non-secret metadata (`credentials.json`, process env existence, and
-//!   declared dotenv key names) and never touches macOS Keychain values.
+//!   section reads non-secret metadata (`credentials.json`, process env existence, and declared
+//!   dotenv key names) without reading macOS Keychain values
+//!   (`credentials_sheet_manages_single_and_grouped_entries_and_explicit_bindings`).
 //! - **Saved credentials** (always shown): lists single secrets and grouped credential sets
 //!   (expandable to show slot names, never values), with **Add secret**, **Add credential set**,
 //!   **Edit** (masked by default with explicit **Reveal** per field), **Rename**, and **Delete**

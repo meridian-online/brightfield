@@ -1153,8 +1153,8 @@ impl CredentialsVault {
 /// environment-variable names that have non-empty values, without retaining secret values in
 /// memory.
 ///
-/// Paths that resolve outside `protocol_dir` or cannot be read are skipped so inspecting a
-/// Protocol never reads arbitrary host files or prompts macOS Keychain.
+/// Paths that resolve outside `protocol_dir` or cannot be read are skipped
+/// (`dotenv_defined_keys_handles_export_quotes_overrides_and_outside_paths`).
 #[must_use]
 pub fn dotenv_defined_keys(protocol_dir: &Path, dotenv_paths: &[String]) -> BTreeSet<String> {
     let Ok(canon_dir) = std::fs::canonicalize(protocol_dir) else {
