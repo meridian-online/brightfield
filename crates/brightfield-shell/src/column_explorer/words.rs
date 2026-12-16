@@ -144,7 +144,8 @@ pub fn value_label(value: &str) -> String {
 
 /// The share of `rows` that are not valid, `nulls` and `invalid` of them:
 /// [`ALL_VALID`] when none, else a percentage by [`share_text`]'s rounding,
-/// which never prints `0%` or `100%` unless it is exactly that.
+/// which `the_share_not_valid_is_a_dash_when_none_and_never_rounds_to_an_end`
+/// holds to never printing `0%` or `100%` unless it is exactly that.
 #[must_use]
 pub fn not_valid_share(rows: u64, nulls: u64, invalid: u64) -> String {
     let bad = nulls.saturating_add(invalid).min(rows);

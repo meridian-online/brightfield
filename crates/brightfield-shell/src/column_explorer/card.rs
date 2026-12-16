@@ -231,8 +231,9 @@ pub struct CardDrawn {
     pub header: CardHeaderDrawn,
     /// Its body.
     pub parts: CardParts,
-    /// The lowest y any of its parts reached, which is never below
-    /// [`Self::rect`]'s bottom.
+    /// The lowest y any of its parts reached, which
+    /// `at_the_rail_s_narrowest_nothing_overlaps_or_clips_to_nothing` holds
+    /// to never below [`Self::rect`]'s bottom.
     pub content_bottom: f32,
 }
 
