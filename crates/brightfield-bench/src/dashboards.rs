@@ -32,7 +32,6 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -46,7 +45,7 @@ use brightfield_shell::capture::{
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{LiveDashboard, TileTiming};
 use brightfield_shell::protocol_panels;
-use brightfield_shell::run::{ENGINE_ENV, RUNNER_ENV};
+use brightfield_shell::run::{bench_arc_run_command, ENGINE_ENV};
 use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
 use brightfield_shell::window::Boot;
 use brightfield_spec::analysis::{
@@ -733,24 +732,33 @@ fn copy_dir_filtered(src: &Path, dst: &Path, include_build: bool) -> Result<(), 
     Ok(())
 }
 
-/// Run the embedded `arc` runner subprocess (`BRIGHTFIELD_RUN_AS_ARC=1`) on
-/// `protocol_dir`, matching how `brightfield-shell` executes Protocols.
-fn run_arc_subprocess(protocol_dir: &Path, repo_root: &Path) -> Result<f64, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let mut cmd = Command::new(&exe);
-    cmd.arg("run")
-        .current_dir(protocol_dir)
-        .env(RUNNER_ENV, "1")
-        .env_remove("BRIGHTFIELD_RUN_AS_DOVETAIL")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null());
-
-    if std::env::var_os(ENGINE_ENV).is_none() {
+/// Build the embedded `arc run --no-download-assets` subprocess command for
+/// `protocol_dir` through `brightfield_shell::run::bench_arc_run_command`,
+/// falling back to `target/duckdb-cli/duckdb` when no engine override is set
+/// (`arc_subprocess_command_passes_no_download_assets_and_runner_env`).
+fn build_arc_subprocess_command(
+    exe: &Path,
+    protocol_dir: &Path,
+    repo_root: &Path,
+) -> std::process::Command {
+    let mut cmd = bench_arc_run_command(exe, protocol_dir);
+    let has_engine_override = std::env::var_os(ENGINE_ENV).is_some()
+        || cmd.get_envs().any(|(k, v)| k == ENGINE_ENV && v.is_some());
+    if !has_engine_override {
         let pinned_duckdb = repo_root.join("target/duckdb-cli/duckdb");
         if pinned_duckdb.is_file() {
             cmd.env(ENGINE_ENV, pinned_duckdb);
         }
     }
+    cmd
+}
+
+/// Run the embedded `arc` runner subprocess on `protocol_dir` using the shell's
+/// `arc_command` configuration (including `--no-download-assets` so missing
+/// asset packs fail loudly instead of fetching over the network).
+fn run_arc_subprocess(protocol_dir: &Path, repo_root: &Path) -> Result<f64, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let mut cmd = build_arc_subprocess_command(&exe, protocol_dir, repo_root);
 
     let started = Instant::now();
     let output = cmd.output().map_err(|e| {
@@ -1747,7 +1755,7 @@ fn round3(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn multi_tile_dashboard_spec_parses_and_has_five_linked_tiles() {
@@ -1895,6 +1903,47 @@ mod tests {
         assert!(
             ensure_crossfilter_reduced("synthetic-5-tile", 10_000, 4_000, 3).is_ok(),
             "valid row reduction with affected marks must succeed"
+        );
+    }
+
+    #[test]
+    fn arc_subprocess_command_passes_no_download_assets_and_runner_env() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("repo root");
+        let exe = Path::new("/tmp/brightfield-bench-test");
+        let dir = root.join("examples/starts/palmer-penguins");
+        let cmd = build_arc_subprocess_command(exe, &dir, root);
+
+        let args: Vec<&str> = cmd
+            .get_args()
+            .map(|a| a.to_str().expect("utf-8 arg"))
+            .collect();
+        assert_eq!(
+            args,
+            vec!["run", "--no-download-assets"],
+            "arc subprocess must pass --no-download-assets to prevent implicit network fetches"
+        );
+        assert_eq!(cmd.get_current_dir(), Some(dir.as_path()));
+
+        let envs: BTreeMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get(brightfield_shell::run::RUNNER_ENV),
+            Some(&Some("1".to_string()))
+        );
+        assert_eq!(envs.get("NO_COLOR"), Some(&Some("1".to_string())));
+        assert_eq!(
+            envs.get("ARCFORM_HISTORY_WAY"),
+            Some(&Some("brightfield".to_string()))
         );
     }
 }
