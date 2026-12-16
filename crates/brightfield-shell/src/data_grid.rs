@@ -2928,6 +2928,16 @@ impl GridPreview {
                 "The preview was stopped",
                 format!("{refusal}. {way_on}"),
             ),
+            brightfield_engine::PreviewRefusal::ExtensionsMissing(names) => EmptyState::new(
+                ICON_DATA,
+                "This step needs a DuckDB extension",
+                format!("Install {} to preview it. {way_on}", names.join(", ")),
+            ),
+            brightfield_engine::PreviewRefusal::ExtensionRefused(msg) => EmptyState::new(
+                ICON_DATA,
+                "This step cannot be previewed",
+                format!("{msg}. {way_on}"),
+            ),
         }
     }
 }
@@ -2956,6 +2966,7 @@ fn read_preview(
             deadline: brightfield_engine::PREVIEW_DEADLINE,
             stop,
         },
+        brightfield_engine::PreviewExtensions::none(),
     )?;
     Ok(page_of(&batches, &request.shown))
 }

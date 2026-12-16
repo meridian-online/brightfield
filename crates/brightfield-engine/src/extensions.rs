@@ -27,6 +27,7 @@
 //! tested in every build.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 /// The DuckDB extensions built into the managed edition's DuckDB, by the names
 /// a statement may give them: those `scripts/duckdb-managed/extensions.cmake`
@@ -46,6 +47,14 @@ pub const BUILT_IN: &[&str] = &[
     "spatial",
     "finetype",
 ];
+
+/// Whether `name` matches an extension in [`BUILT_IN`] by plain name (not a
+/// path or address), compared ASCII case-insensitively.
+#[must_use]
+pub fn is_built_in(name: &str) -> bool {
+    let is_path = name.contains(['.', '/', '\\']);
+    !is_path && BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(name))
+}
 
 /// Where a session's DuckDB extensions come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +237,67 @@ pub fn skip_built_in_installs(sql: &str) -> Cow<'_, str> {
     // Only ASCII bytes outside `\n`/`\r` inside complete token ranges (which
     // start and end on UTF-8 char boundaries) were replaced with `b' '`.
     Cow::Owned(String::from_utf8(bytes).expect("blanking statement spans preserves UTF-8"))
+}
+
+/// Rewrite standalone `LOAD <ext> FROM query_farm` statements in `sql` for
+/// extensions in `preloaded` (already verified and loaded from `query_farm`
+/// before external access was shut) by blanking the `FROM query_farm` clause to
+/// ASCII spaces (preserving `\n` and `\r` so line numbers stay aligned).
+///
+/// DuckDB v2.0.1 re-reads `query_farm.duckdb_extension.repo.json` on disk when
+/// executing `LOAD <ext> FROM query_farm` even if `<ext>` is already loaded,
+/// which fails after `SET enable_external_access = false`, whereas plain
+/// `LOAD <ext>` succeeds as a no-op once `<ext>` was loaded pre-lock.
+/// Statements naming extensions not in `preloaded` are left untouched so DuckDB
+/// continues to refuse them after the lock.
+#[must_use]
+pub fn strip_preloaded_query_farm_from<'a>(
+    sql: &'a str,
+    preloaded: &BTreeSet<String>,
+) -> Cow<'a, str> {
+    if preloaded.is_empty() {
+        return Cow::Borrowed(sql);
+    }
+    let ranges: Vec<(usize, usize)> = statement_spans(sql)
+        .into_iter()
+        .filter_map(|span| {
+            if span.words.len() != 4 {
+                return None;
+            }
+            let word = |i: usize| span.words[i].text.as_str();
+            let is_kw =
+                |i: usize, kw: &str| !is_quoted(word(i)) && word(i).eq_ignore_ascii_case(kw);
+            if !is_kw(0, "load") || !is_kw(2, "from") {
+                return None;
+            }
+            let name = word(1);
+            let repo = word(3);
+            if !is_name_token(name) || repo.starts_with('\'') || !is_name_token(repo) {
+                return None;
+            }
+            if !unquote(repo).eq_ignore_ascii_case("query_farm") {
+                return None;
+            }
+            if !preloaded.contains(&unquote(name).to_ascii_lowercase()) {
+                return None;
+            }
+            let start = span.words[2].start;
+            let end = span.words[3].start + span.words[3].text.len();
+            Some((start, end))
+        })
+        .collect();
+    if ranges.is_empty() {
+        return Cow::Borrowed(sql);
+    }
+    let mut bytes = sql.as_bytes().to_vec();
+    for (start, end) in ranges {
+        for b in &mut bytes[start..end] {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+    }
+    Cow::Owned(String::from_utf8(bytes).expect("blanking FROM query_farm preserves UTF-8"))
 }
 
 /// The statements in `sql` that install, load or update extensions, in order.
@@ -757,5 +827,26 @@ mod tests {
             "This edition can't install the DuckDB extension h3: it runs only the DuckDB \
              extensions built into it."
         );
+    }
+
+    #[test]
+    fn strip_preloaded_query_farm_from_rewrites_only_preloaded_statements() {
+        let preloaded = BTreeSet::from(["textplot".to_string()]);
+        assert_eq!(
+            strip_preloaded_query_farm_from(
+                "LOAD textplot FROM query_farm;\nSELECT 1;\n",
+                &preloaded
+            ),
+            "LOAD textplot                ;\nSELECT 1;\n"
+        );
+        assert_eq!(
+            strip_preloaded_query_farm_from("LOAD textplot\nFROM query_farm;\n", &preloaded),
+            "LOAD textplot\n               ;\n"
+        );
+        let untouched = "LOAD stochastic FROM query_farm; SELECT 'LOAD textplot FROM query_farm;';";
+        assert!(matches!(
+            strip_preloaded_query_farm_from(untouched, &preloaded),
+            Cow::Borrowed(_)
+        ));
     }
 }

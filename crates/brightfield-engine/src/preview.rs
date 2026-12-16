@@ -65,14 +65,17 @@
 //! reads a local file is loaded with the data file, before the connection is
 //! shut, and held to the same size limit.
 
+use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duckdb::Connection;
+use sha2::{Digest, Sha256};
 
-use crate::RecordBatch;
+use crate::{Extensions, RecordBatch};
 
 /// The largest data file a preview reads, in bytes on disk: 256 MiB.
 pub const PREVIEW_FILE_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
@@ -231,6 +234,69 @@ impl<'a> PreviewBounds<'a> {
     }
 }
 
+/// A DuckDB extension requested for a preview connection, optionally carrying
+/// the Protocol manifest's pinned SHA-256 hex digest for the active DuckDB
+/// version and platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewExtensionRequest {
+    /// Plain lowercase extension name (for example `"fts"`, `"webbed"`, or `"textplot"`).
+    pub name: String,
+    /// Expected lowercase hex SHA-256 of the on-disk `.duckdb_extension` file
+    /// when pinned in the Protocol manifest for this DuckDB version and platform.
+    pub pin_sha256: Option<String>,
+}
+
+/// The vetted third-party repository an admitted DuckDB extension installs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VettedSource {
+    /// DuckDB's community extension registry (`FROM community`).
+    Community,
+    /// Query.Farm's extension repository (`FROM query_farm`).
+    QueryFarm,
+}
+
+/// Pure, read-only vetted-extension policy passed into preview reads by callers
+/// so `brightfield-engine` remains free of any `arc` Cargo dependency.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VettedPolicy {
+    /// Admitted third-party extensions paired with their repository source.
+    pub entries: Vec<(String, VettedSource)>,
+    /// Expected URL prefix of the pinned `query_farm` repository.
+    pub query_farm_prefix: String,
+    /// Expected `sha256:<hex>` signing-key fingerprints registered on `query_farm`.
+    pub query_farm_key_fingerprints: Vec<String>,
+}
+
+/// Extension pre-loading configuration for a preview read or warm connection.
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewExtensions<'a> {
+    /// Extensions to verify and load before locking the preview connection.
+    pub requests: &'a [PreviewExtensionRequest],
+    /// Vetted third-party allowlist and pinned Query.Farm repository metadata.
+    pub vetted: &'a VettedPolicy,
+    /// Whether this edition may load installed external extensions or only
+    /// built-in ones ([`Extensions::BuiltIn`]).
+    pub mode: Extensions,
+}
+
+static EMPTY_VETTED_POLICY: VettedPolicy = VettedPolicy {
+    entries: Vec::new(),
+    query_farm_prefix: String::new(),
+    query_farm_key_fingerprints: Vec::new(),
+};
+
+impl PreviewExtensions<'_> {
+    /// No extensions requested, under the linked DuckDB's extension mode.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            requests: &[],
+            vetted: &EMPTY_VETTED_POLICY,
+            mode: Extensions::linked(),
+        }
+    }
+}
+
 /// Why a preview has no rows to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewRefusal {
@@ -251,6 +317,13 @@ pub enum PreviewRefusal {
     /// The read's [`PreviewStop`] was stopped, because the text it previews
     /// changed, and its connection was interrupted.
     Superseded,
+    /// One or more core or vetted extensions (or the pinned `query_farm`
+    /// repository registration they need) are missing locally and must be
+    /// installed before previewing.
+    ExtensionsMissing(Vec<String>),
+    /// An extension was refused: invalid name, unvetted extension, manifest
+    /// SHA-256 pin mismatch, or outside the managed edition's built-in set.
+    ExtensionRefused(String),
 }
 
 impl std::fmt::Display for PreviewRefusal {
@@ -266,6 +339,12 @@ impl std::fmt::Display for PreviewRefusal {
             ),
             Self::Engine(msg) => f.write_str(msg),
             Self::Superseded => f.write_str("the preview was stopped because the text changed"),
+            Self::ExtensionsMissing(names) => write!(
+                f,
+                "required DuckDB extension(s) are not installed locally: {}",
+                names.join(", ")
+            ),
+            Self::ExtensionRefused(msg) => f.write_str(msg),
         }
     }
 }
@@ -362,17 +441,23 @@ pub fn preview_first_page_within(
             deadline,
             stop: &stop,
         },
+        PreviewExtensions::none(),
     )
 }
 
 /// [`preview_first_page_within`] that also ends when `bounds.stop` is stopped:
 /// the connection is interrupted within about ten milliseconds of the stop, as
 /// it is at the deadline, and the read ends as [`PreviewRefusal::Superseded`].
+/// Any extensions named in `extensions` are verified and loaded before files
+/// are read and before configuration is locked.
 ///
 /// # Errors
 ///
-/// As [`preview_first_page_within`], and [`PreviewRefusal::Superseded`] for a
-/// read stopped through `bounds.stop`.
+/// As [`preview_first_page_within`], [`PreviewRefusal::Superseded`] for a
+/// read stopped through `bounds.stop`, [`PreviewRefusal::ExtensionsMissing`]
+/// when a core or vetted extension (or pinned `query_farm` repository) is not
+/// ready locally, and [`PreviewRefusal::ExtensionRefused`] for an unvetted,
+/// pin-mismatched, or non-built-in extension.
 pub fn preview_first_page_stoppable(
     data: &Path,
     reader: FileReader,
@@ -380,12 +465,17 @@ pub fn preview_first_page_stoppable(
     chain: &[(String, PreviewOp)],
     limit: u64,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
     with_chain(
-        data,
-        reader,
-        root_table,
-        chain,
+        ChainInput {
+            data,
+            reader,
+            root_table,
+            steps: chain,
+            file_limit_bytes: bounds.file_limit_bytes,
+            extensions,
+        },
         bounds,
         |conn, last, refused, _| {
             first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
@@ -492,12 +582,17 @@ pub fn preview_row_count_stoppable(
     root_table: &str,
     chain: &[(String, PreviewOp)],
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<u64, PreviewRefusal> {
     with_chain(
-        data,
-        reader,
-        root_table,
-        chain,
+        ChainInput {
+            data,
+            reader,
+            root_table,
+            steps: chain,
+            file_limit_bytes: bounds.file_limit_bytes,
+            extensions,
+        },
         bounds,
         |conn, last, refused, _| {
             if let Some((
@@ -538,12 +633,17 @@ pub fn preview_profile_stoppable(
     chain: &[(String, PreviewOp)],
     table: &str,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<(u64, Vec<crate::ColumnProfile>), PreviewRefusal> {
     with_chain(
-        data,
-        reader,
-        root_table,
-        chain,
+        ChainInput {
+            data,
+            reader,
+            root_table,
+            steps: chain,
+            file_limit_bytes: bounds.file_limit_bytes,
+            extensions,
+        },
         bounds,
         |conn, last, _, refused_in| {
             let target = match chain.last() {
@@ -565,16 +665,34 @@ pub fn preview_profile_stoppable(
     )
 }
 
-/// Loads `data`, shuts and locks the connection, makes each step of `chain`
-/// as a table, and hands `read` the connection, the last table's name, the
-/// map from a DuckDB error to a refusal, and the same map from DuckDB's words.
-/// One watch of `bounds.deadline` and `bounds.stop`
+/// Inputs that travel together into [`with_chain`] and [`load_and_shut`].
+struct ChainInput<'a> {
+    data: &'a Path,
+    reader: FileReader,
+    root_table: &'a str,
+    steps: &'a [(String, PreviewOp)],
+    file_limit_bytes: u64,
+    extensions: PreviewExtensions<'a>,
+}
+
+/// Extensions verified and loaded pre-lock on a preview connection.
+#[derive(Debug, Default)]
+struct LoadedPreviewExtensions {
+    /// Every requested extension loaded pre-lock (lowercased).
+    all: BTreeSet<String>,
+    /// Subset loaded via `LOAD <ext> FROM query_farm;` (lowercased), so
+    /// post-lock step SQL can strip `FROM query_farm` on those statements
+    /// without re-reading the repository file on disk.
+    query_farm: BTreeSet<String>,
+}
+
+/// Loads extensions and `input.data`, shuts and locks the connection, makes
+/// each step of `input.steps` as a table, and hands `read` the connection, the
+/// last table's name, the map from a DuckDB error to a refusal, and the same
+/// map from DuckDB's words. One watch of `bounds.deadline` and `bounds.stop`
 /// covers the load, the steps and `read`.
 fn with_chain<T>(
-    data: &Path,
-    reader: FileReader,
-    root_table: &str,
-    chain: &[(String, PreviewOp)],
+    input: ChainInput<'_>,
     bounds: PreviewBounds<'_>,
     read: impl FnOnce(
         &Connection,
@@ -586,7 +704,7 @@ fn with_chain<T>(
     if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
     }
-    let bytes = size_within(data, bounds.file_limit_bytes)?;
+    let bytes = size_within(input.data, bounds.file_limit_bytes)?;
     let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
     // Taken before any SQL runs, and dropped (stopping the watch) on every
     // way out of this function.
@@ -597,19 +715,11 @@ fn with_chain<T>(
             .unwrap_or_else(|| refusal(msg, bytes))
     };
     let refused = |e: duckdb::Error| refused_in(&e.to_string());
-    load_and_shut(
-        &conn,
-        data,
-        reader,
-        root_table,
-        chain,
-        bounds.file_limit_bytes,
-        &refused,
-    )?;
+    let loaded = load_and_shut(&conn, &input, &refused, || watch.refusal(bounds.deadline))?;
 
-    let mut previous = root_table.to_owned();
-    for (name, op) in chain {
-        make_step(&conn, &previous, name, op, &refused)?;
+    let mut previous = input.root_table.to_owned();
+    for (name, op) in input.steps {
+        make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
         match op {
             PreviewOp::Ddl {
                 inspect: Some(target),
@@ -640,25 +750,24 @@ fn size_within(file: &Path, limit: u64) -> Result<u64, PreviewRefusal> {
     Ok(bytes)
 }
 
-/// Sets the connection's limits, loads `data` as `root_table`, each
-/// [`PreviewOp::ReadFile`] of `steps`, and each AST-validated
-/// [`PreviewOp::ReadDelimited`] or [`PreviewOp::ListFiles`] model
-/// ([`validate_local_file_model`]), then shuts the connection to what is
-/// outside it and locks it shut. Every other step's text runs after the shut.
+/// Sets the connection's limits, verifies and loads declared extensions, loads
+/// `input.data` as `input.root_table`, each [`PreviewOp::ReadFile`] of
+/// `input.steps`, and each AST-validated [`PreviewOp::ReadDelimited`] or
+/// [`PreviewOp::ListFiles`] model ([`validate_local_file_model`]), then shuts
+/// the connection to what is outside it and locks it shut. Every other step's
+/// text runs after the shut.
 fn load_and_shut(
     conn: &Connection,
-    data: &Path,
-    reader: FileReader,
-    root_table: &str,
-    steps: &[(String, PreviewOp)],
-    file_limit_bytes: u64,
+    input: &ChainInput<'_>,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
-) -> Result<(), PreviewRefusal> {
+    watch_refusal: impl Fn() -> Option<PreviewRefusal>,
+) -> Result<LoadedPreviewExtensions, PreviewRefusal> {
     // The limit and the spill before the load, so the load is held to them.
     conn.execute_batch(&format!(
         "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(refused)?;
+    let loaded = load_preview_extensions(conn, input.extensions, refused, watch_refusal)?;
     let load = |table: &str, file: &Path, reader: FileReader| {
         let path = file.to_string_lossy().replace('\'', "''");
         conn.execute_batch(&format!(
@@ -668,15 +777,15 @@ fn load_and_shut(
         ))
         .map_err(refused)
     };
-    load(root_table, data, reader)?;
-    for (name, op) in steps {
+    load(input.root_table, input.data, input.reader)?;
+    for (name, op) in input.steps {
         match op {
             PreviewOp::ReadFile { path, reader } => {
-                size_within(path, file_limit_bytes)?;
+                size_within(path, input.file_limit_bytes)?;
                 load(name, path, *reader)?;
             }
             PreviewOp::ReadDelimited { path, model } => {
-                size_within(path, file_limit_bytes)?;
+                size_within(path, input.file_limit_bytes)?;
                 let validated =
                     validate_local_file_model(conn, name, model, &["read_csv", "read_text"], path)?;
                 conn.execute_batch(&validated.sql).map_err(refused)?;
@@ -688,7 +797,12 @@ fn load_and_shut(
             PreviewOp::ListFiles { path, model } => {
                 let validated = validate_local_file_model(conn, name, model, &["read_blob"], path)?;
                 if validated.selects_content {
-                    check_list_files_size(conn, &validated.reader_arg, file_limit_bytes, refused)?;
+                    check_list_files_size(
+                        conn,
+                        &validated.reader_arg,
+                        input.file_limit_bytes,
+                        refused,
+                    )?;
                 }
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
@@ -700,8 +814,506 @@ fn load_and_shut(
         }
     }
     // Shut, and locked shut, before any other step's text runs.
-    conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")
-        .map_err(refused)
+    lock_preview_connection(conn, refused)?;
+    Ok(loaded)
+}
+
+/// Shut external access, automatic extension install/load, and lock
+/// configuration on `conn`.
+fn lock_preview_connection(
+    conn: &Connection,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<(), PreviewRefusal> {
+    conn.execute_batch(
+        "SET autoload_known_extensions = false; \
+         SET autoinstall_known_extensions = false; \
+         SET enable_external_access = false; \
+         SET lock_configuration = true;",
+    )
+    .map_err(refused)
+}
+
+/// Core extensions statically compiled into DuckDB releases.
+const STATIC_CORE_EXTENSIONS: &[&str] = &[
+    "core_functions",
+    "icu",
+    "json",
+    "parquet",
+    "autocomplete",
+    "shell",
+];
+
+/// Classified repository source of one requested preview extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClassifiedSource {
+    Core,
+    Community,
+    QueryFarm,
+}
+
+/// One row from `system.main.duckdb_extensions()`.
+#[derive(Debug)]
+struct CatalogExtension {
+    name: String,
+    aliases: Vec<String>,
+    installed: bool,
+    install_mode: String,
+    installed_from: String,
+    install_path: Option<PathBuf>,
+}
+
+/// One row from `system.main.duckdb_extension_repositories()`.
+#[derive(Debug)]
+struct CatalogRepository {
+    name: String,
+    prefix: String,
+    key_fingerprints: Vec<String>,
+}
+
+/// Extension search roots resolved from `conn`'s DuckDB settings.
+#[derive(Debug)]
+struct RepoSearchPaths {
+    version: String,
+    platform: String,
+    roots: Vec<PathBuf>,
+}
+
+/// Whether `name` is a plain lowercase ASCII DuckDB extension identifier
+/// (`[a-z][a-z0-9_]*`).
+fn is_plain_extension_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn find_catalog_extension<'a>(
+    catalog: &'a [CatalogExtension],
+    name: &str,
+) -> Option<&'a CatalogExtension> {
+    catalog.iter().find(|ext| {
+        ext.name.eq_ignore_ascii_case(name)
+            || ext.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+    })
+}
+
+fn read_extension_catalog(
+    conn: &Connection,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<CatalogExtension>, PreviewRefusal> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT extension_name, \
+                    installed, \
+                    coalesce(install_mode, ''), \
+                    coalesce(installed_from, ''), \
+                    coalesce(install_path, ''), \
+                    array_to_string(coalesce(aliases, []::VARCHAR[]), ',') \
+             FROM system.main.duckdb_extensions()",
+        )
+        .map_err(refused)?;
+    let rows = stmt
+        .query_map([], |r| {
+            let name: String = r.get(0)?;
+            let installed: bool = r.get(1)?;
+            let install_mode: String = r.get(2)?;
+            let installed_from: String = r.get(3)?;
+            let install_path_raw: String = r.get(4)?;
+            let aliases_raw: String = r.get(5)?;
+            let aliases = aliases_raw
+                .split(',')
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string)
+                .collect();
+            let install_path = if install_path_raw.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(install_path_raw))
+            };
+            Ok(CatalogExtension {
+                name,
+                aliases,
+                installed,
+                install_mode,
+                installed_from,
+                install_path,
+            })
+        })
+        .map_err(refused)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(refused)?;
+    Ok(rows)
+}
+
+fn read_extension_repositories(
+    conn: &Connection,
+    watch_refusal: &dyn Fn() -> Option<PreviewRefusal>,
+) -> Result<Vec<CatalogRepository>, PreviewRefusal> {
+    let query = || -> Result<Vec<CatalogRepository>, duckdb::Error> {
+        let mut stmt = conn.prepare(
+            "SELECT repository_name, \
+                    coalesce(prefix, ''), \
+                    array_to_string(coalesce(key_fingerprints, []::VARCHAR[]), ',') \
+             FROM system.main.duckdb_extension_repositories()",
+        )?;
+        stmt.query_map([], |r| {
+            let name: String = r.get(0)?;
+            let prefix: String = r.get(1)?;
+            let keys_raw: String = r.get(2)?;
+            let key_fingerprints = keys_raw
+                .split(',')
+                .map(str::trim)
+                .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("null"))
+                .map(str::to_string)
+                .collect();
+            Ok(CatalogRepository {
+                name,
+                prefix,
+                key_fingerprints,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()
+    };
+    match query() {
+        Ok(repos) => Ok(repos),
+        Err(_) => {
+            if let Some(why) = watch_refusal() {
+                return Err(why);
+            }
+            // A corrupt or unreadable repository JSON file fails closed as an
+            // empty repository list so `query_farm` reports ExtensionsMissing
+            // and the shell bridge can heal it via `arc extensions ensure`.
+            Ok(Vec::new())
+        }
+    }
+}
+
+fn expand_home_dir(dir: &str, home: Option<&str>) -> PathBuf {
+    if let Some(home) = home {
+        if dir == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(dir)
+}
+
+fn read_repo_search_paths(
+    conn: &Connection,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Option<RepoSearchPaths>, PreviewRefusal> {
+    let version: String = conn
+        .query_row("SELECT version()", [], |r| r.get(0))
+        .map_err(refused)?;
+    let platform: String = conn
+        .query_row("SELECT platform FROM pragma_platform()", [], |r| r.get(0))
+        .map_err(refused)?;
+    let mut ext_dirs: Vec<String> = Vec::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT unnest(current_setting('extension_directories')::VARCHAR[])")
+    {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for dir in rows.flatten() {
+                if !dir.trim().is_empty() {
+                    ext_dirs.push(dir);
+                }
+            }
+        }
+    }
+    let ext_dir_legacy: Option<String> = conn
+        .query_row(
+            "SELECT coalesce(current_setting('extension_directory'), '')",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let home_dir: Option<String> = conn
+        .query_row(
+            "SELECT coalesce(current_setting('home_directory'), '')",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let env_home = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+    let home = home_dir.as_deref().or(env_home.as_deref());
+    let roots: Vec<PathBuf> = if !ext_dirs.is_empty() {
+        ext_dirs
+            .iter()
+            .map(|dir| expand_home_dir(dir, home))
+            .collect()
+    } else if let Some(dir) = ext_dir_legacy {
+        vec![expand_home_dir(&dir, home)]
+    } else if let Some(home) = home {
+        vec![PathBuf::from(home).join(".duckdb").join("extensions")]
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(RepoSearchPaths {
+        version,
+        platform,
+        roots,
+    }))
+}
+
+fn query_farm_repo_valid(repos: &[CatalogRepository], vetted: &VettedPolicy) -> bool {
+    if vetted.query_farm_prefix.is_empty() {
+        return false;
+    }
+    let expected_keys: BTreeSet<String> = vetted
+        .query_farm_key_fingerprints
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    if expected_keys.is_empty() {
+        return false;
+    }
+    repos.iter().any(|repo| {
+        if !repo.name.eq_ignore_ascii_case("query_farm") || repo.prefix != vetted.query_farm_prefix
+        {
+            return false;
+        }
+        let actual_keys: BTreeSet<String> = repo
+            .key_fingerprints
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        actual_keys == expected_keys
+    })
+}
+
+fn repo_extension_path(paths: &RepoSearchPaths, repo_alias: &str, name: &str) -> Option<PathBuf> {
+    let file_name = format!("{name}.duckdb_extension");
+    paths
+        .roots
+        .iter()
+        .map(|root| {
+            root.join(&paths.version)
+                .join(&paths.platform)
+                .join("repositories")
+                .join(repo_alias)
+                .join(&file_name)
+        })
+        .find(|candidate| candidate.is_file())
+}
+
+fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn verify_extension_pin(name: &str, path: &Path, expected_pin: &str) -> Result<(), PreviewRefusal> {
+    let actual = hash_file_sha256(path).map_err(|e| {
+        PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension {name}: could not read installed file {} to verify its pin: {e}",
+            path.display()
+        ))
+    })?;
+    if !actual.eq_ignore_ascii_case(expected_pin) {
+        return Err(PreviewRefusal::ExtensionRefused(format!(
+            "DuckDB extension {name}: pinned {expected_pin}, and the installed file {} hashes to \
+             {actual}; run `arc upgrade {name}` to install and pin the current build",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Classify, verify, and load every extension requested in `extensions` on
+/// `conn` before any data file is read and before configuration is locked.
+fn load_preview_extensions(
+    conn: &Connection,
+    extensions: PreviewExtensions<'_>,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    watch_refusal: impl Fn() -> Option<PreviewRefusal>,
+) -> Result<LoadedPreviewExtensions, PreviewRefusal> {
+    if extensions.mode == Extensions::BuiltIn {
+        conn.execute_batch(
+            "SET autoinstall_known_extensions = false; SET autoload_known_extensions = false;",
+        )
+        .map_err(refused)?;
+        if extensions.requests.is_empty() {
+            return Ok(LoadedPreviewExtensions::default());
+        }
+        let mut to_load: Vec<String> = Vec::with_capacity(extensions.requests.len());
+        for req in extensions.requests {
+            let lower = req.name.to_ascii_lowercase();
+            if !is_plain_extension_name(&lower) || !crate::extensions::is_built_in(&lower) {
+                return Err(PreviewRefusal::ExtensionRefused(format!(
+                    "This edition can't load the DuckDB extension {}: it runs only the DuckDB \
+                     extensions built into it.",
+                    req.name
+                )));
+            }
+            if !to_load.contains(&lower) {
+                to_load.push(lower);
+            }
+        }
+        let mut loaded = BTreeSet::new();
+        for name in to_load {
+            conn.execute_batch(&format!("LOAD {name};"))
+                .map_err(refused)?;
+            loaded.insert(name);
+        }
+        return Ok(LoadedPreviewExtensions {
+            all: loaded,
+            query_farm: BTreeSet::new(),
+        });
+    }
+
+    if extensions.requests.is_empty() {
+        return Ok(LoadedPreviewExtensions::default());
+    }
+
+    conn.execute_batch("SET autoinstall_known_extensions = false;")
+        .map_err(refused)?;
+
+    let catalog = read_extension_catalog(conn, refused)?;
+
+    // Phase 1: Classify every requested extension before checking readiness or loading.
+    let mut classified: Vec<(String, ClassifiedSource, Option<&str>)> =
+        Vec::with_capacity(extensions.requests.len());
+    for req in extensions.requests {
+        let lower = req.name.to_ascii_lowercase();
+        if !is_plain_extension_name(&lower) {
+            return Err(PreviewRefusal::ExtensionRefused(format!(
+                "DuckDB extension '{}' is not a plain extension name and is not on the vetted list.",
+                req.name
+            )));
+        }
+        let source = if let Some((_, src)) = extensions
+            .vetted
+            .entries
+            .iter()
+            .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&lower))
+        {
+            match src {
+                VettedSource::Community => ClassifiedSource::Community,
+                VettedSource::QueryFarm => ClassifiedSource::QueryFarm,
+            }
+        } else if STATIC_CORE_EXTENSIONS.contains(&lower.as_str())
+            || find_catalog_extension(&catalog, &lower).is_some_and(|ext| {
+                ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED")
+                    || !ext.installed
+                    || ext.installed_from.eq_ignore_ascii_case("core")
+            })
+        {
+            ClassifiedSource::Core
+        } else {
+            return Err(PreviewRefusal::ExtensionRefused(format!(
+                "DuckDB extension '{}' is not a DuckDB core extension and is not on the vetted list.",
+                req.name
+            )));
+        };
+        classified.push((lower, source, req.pin_sha256.as_deref()));
+    }
+
+    let needs_query_farm = classified.iter().any(|(name, source, _)| {
+        *source == ClassifiedSource::QueryFarm
+            && !find_catalog_extension(&catalog, name)
+                .is_some_and(|ext| ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED"))
+    });
+    let (qf_valid, repo_paths) = if needs_query_farm {
+        let repos = read_extension_repositories(conn, &watch_refusal)?;
+        let valid = query_farm_repo_valid(&repos, extensions.vetted);
+        let paths = read_repo_search_paths(conn, refused)?;
+        (valid, paths)
+    } else {
+        (false, None)
+    };
+
+    // Phase 2: Check local readiness and SHA-256 pins without hitting the network.
+    let mut missing: Vec<String> = Vec::new();
+    let mut ready_to_load: Vec<(String, ClassifiedSource, bool)> = Vec::new();
+    for (name, source, pin) in classified {
+        let cat = find_catalog_extension(&catalog, &name);
+        let is_static =
+            cat.is_some_and(|ext| ext.install_mode.eq_ignore_ascii_case("STATICALLY_LINKED"));
+        if is_static {
+            if !ready_to_load.iter().any(|(n, _, _)| n == &name) {
+                ready_to_load.push((name, source, true));
+            }
+            continue;
+        }
+        let local_path: Option<PathBuf> = match source {
+            ClassifiedSource::Core => cat
+                .filter(|ext| ext.installed && ext.installed_from.eq_ignore_ascii_case("core"))
+                .and_then(|ext| match &ext.install_path {
+                    Some(p) if p.is_file() => Some(p.clone()),
+                    None => Some(PathBuf::new()),
+                    Some(_) => None,
+                }),
+            ClassifiedSource::Community => cat
+                .filter(|ext| ext.installed && ext.installed_from.eq_ignore_ascii_case("community"))
+                .and_then(|ext| ext.install_path.as_ref().filter(|p| p.is_file()).cloned()),
+            ClassifiedSource::QueryFarm => {
+                if qf_valid {
+                    repo_paths
+                        .as_ref()
+                        .and_then(|paths| repo_extension_path(paths, "query_farm", &name))
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(path) = local_path else {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+            continue;
+        };
+        if let Some(expected_pin) = pin {
+            if !path.as_os_str().is_empty() {
+                verify_extension_pin(&name, &path, expected_pin)?;
+            }
+        }
+        if !ready_to_load.iter().any(|(n, _, _)| n == &name) {
+            ready_to_load.push((name, source, false));
+        }
+    }
+
+    if !missing.is_empty() {
+        return Err(PreviewRefusal::ExtensionsMissing(missing));
+    }
+
+    // Phase 3: Load every verified extension before file reads and lock.
+    let mut loaded = LoadedPreviewExtensions::default();
+    for (name, source, is_static) in ready_to_load {
+        if source == ClassifiedSource::QueryFarm && !is_static {
+            conn.execute_batch(&format!("LOAD {name} FROM query_farm;"))
+                .map_err(refused)?;
+            loaded.query_farm.insert(name.clone());
+        } else {
+            conn.execute_batch(&format!("LOAD {name};"))
+                .map_err(refused)?;
+        }
+        loaded.all.insert(name);
+    }
+    Ok(loaded)
 }
 
 /// Makes the step `name` as a table: `op` over `previous`, the table made just
@@ -712,6 +1324,7 @@ fn make_step(
     previous: &str,
     name: &str,
     op: &PreviewOp,
+    loaded_query_farm: &BTreeSet<String>,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<(), PreviewRefusal> {
     let create = match op {
@@ -740,9 +1353,13 @@ fn make_step(
             format!("CREATE TABLE {} AS\n{sql}", quote(name))
         }
         // arc's model names the table it makes and the tables it reads.
-        PreviewOp::Model(model) => model.clone(),
+        PreviewOp::Model(model) => {
+            crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm)
+                .into_owned()
+        }
         PreviewOp::Ddl { model, inspect, .. } => {
-            conn.execute_batch(model).map_err(refused)?;
+            let sql = crate::extensions::strip_preloaded_query_farm_from(model, loaded_query_farm);
+            conn.execute_batch(&sql).map_err(refused)?;
             if let Some(target) = inspect {
                 made_its_table(conn, target).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -817,6 +1434,12 @@ pub struct WarmPreview {
     /// asked for, the newest last. A table none of them asked for is
     /// dropped.
     asked: std::collections::VecDeque<Vec<String>>,
+    /// The DuckDB extensions verified and loaded before this connection was
+    /// locked (lowercased).
+    loaded_extensions: BTreeSet<String>,
+    /// Subset of `loaded_extensions` loaded from `query_farm` (lowercased), so
+    /// post-lock draft SQL can strip `FROM query_farm` on those statements.
+    loaded_query_farm: BTreeSet<String>,
 }
 
 /// How many of the last chain reads are looked at for the tables they asked
@@ -893,6 +1516,7 @@ impl WarmPreview {
             upstream,
             file_limit,
             &PreviewStop::default(),
+            PreviewExtensions::none(),
         )
     }
 
@@ -900,12 +1524,15 @@ impl WarmPreview {
     /// [`PreviewRefusal::Superseded`]: a draft dropped while its table is
     /// still loading lets go of the load
     /// (`an_open_that_is_stopped_ends_as_superseded` in
-    /// `tests/warm_preview.rs`).
+    /// `tests/warm_preview.rs`). Any extensions named in `extensions` are
+    /// verified and loaded before files are read and before configuration is
+    /// locked.
     ///
     /// # Errors
     ///
-    /// As [`WarmPreview::open`], and [`PreviewRefusal::Superseded`] for an open
-    /// stopped through `stop`.
+    /// As [`WarmPreview::open`], [`PreviewRefusal::Superseded`] for an open
+    /// stopped through `stop`, [`PreviewRefusal::ExtensionsMissing`], and
+    /// [`PreviewRefusal::ExtensionRefused`].
     pub fn open_stoppable(
         data: &Path,
         reader: FileReader,
@@ -913,6 +1540,7 @@ impl WarmPreview {
         upstream: &[(String, PreviewOp)],
         file_limit: u64,
         stop: &PreviewStop,
+        extensions: PreviewExtensions<'_>,
     ) -> Result<Self, PreviewRefusal> {
         if stop.is_stopped() {
             return Err(PreviewRefusal::Superseded);
@@ -922,18 +1550,25 @@ impl WarmPreview {
         let mut previous = root_table.to_owned();
         let mut made: std::collections::BTreeSet<String> =
             std::iter::once(root_table.to_lowercase()).collect();
-        {
+        let loaded = {
             let watch = Watchdog::start(&conn, PREVIEW_DEADLINE, stop.clone());
             let refused = |e: duckdb::Error| {
                 watch
                     .refusal(PREVIEW_DEADLINE)
                     .unwrap_or_else(|| refusal(&e.to_string(), bytes))
             };
-            load_and_shut(
-                &conn, data, reader, root_table, upstream, file_limit, &refused,
-            )?;
+            let input = ChainInput {
+                data,
+                reader,
+                root_table,
+                steps: upstream,
+                file_limit_bytes: file_limit,
+                extensions,
+            };
+            let loaded =
+                load_and_shut(&conn, &input, &refused, || watch.refusal(PREVIEW_DEADLINE))?;
             for (name, op) in upstream {
-                make_step(&conn, &previous, name, op, &refused)?;
+                make_step(&conn, &previous, name, op, &loaded.query_farm, &refused)?;
                 match op {
                     PreviewOp::Ddl {
                         inspect: Some(target),
@@ -952,7 +1587,8 @@ impl WarmPreview {
             if let Some(why) = watch.refusal(PREVIEW_DEADLINE) {
                 return Err(why);
             }
-        }
+            loaded
+        };
         if upstream
             .iter()
             .any(|(_, op)| matches!(op, PreviewOp::Ddl { .. }))
@@ -971,6 +1607,25 @@ impl WarmPreview {
             top,
             extras: Vec::new(),
             asked: std::collections::VecDeque::new(),
+            loaded_extensions: loaded.all,
+            loaded_query_farm: loaded.query_farm,
+        })
+    }
+
+    /// The DuckDB extensions verified and loaded before this warm connection
+    /// was locked, in lowercase canonical order.
+    #[must_use]
+    pub fn loaded_extensions(&self) -> &BTreeSet<String> {
+        &self.loaded_extensions
+    }
+
+    /// Whether every extension in `required` was already loaded on this warm
+    /// connection before it was locked (compared ASCII case-insensitively).
+    #[must_use]
+    pub fn has_extensions(&self, required: &[PreviewExtensionRequest]) -> bool {
+        required.iter().all(|req| {
+            self.loaded_extensions
+                .contains(&req.name.to_ascii_lowercase())
         })
     }
 
@@ -1115,7 +1770,14 @@ impl WarmPreview {
             });
             if !made {
                 self.drop_extra(name, refused)?;
-                make_step(&self.conn, &previous, name, op, refused)?;
+                make_step(
+                    &self.conn,
+                    &previous,
+                    name,
+                    op,
+                    &self.loaded_query_farm,
+                    refused,
+                )?;
                 self.extras.push(Extra {
                     name: name.clone(),
                     op: op.clone(),
@@ -1279,7 +1941,14 @@ impl WarmPreview {
         self.drafted = Some(name.to_owned());
         drop_relation(&self.conn, name, refused)?;
         let previous = on.unwrap_or(&self.root_table).to_owned();
-        make_step(&self.conn, &previous, name, op, refused)?;
+        make_step(
+            &self.conn,
+            &previous,
+            name,
+            op,
+            &self.loaded_query_farm,
+            refused,
+        )?;
 
         warm_page_of(&self.conn, name, on, limit, refused)
     }
@@ -1331,7 +2000,11 @@ impl WarmPreview {
                 self.conn
                     .execute_batch("BEGIN TRANSACTION;")
                     .map_err(&refused)?;
-                self.conn.execute_batch(model).map_err(&refused)?;
+                let sql = crate::extensions::strip_preloaded_query_farm_from(
+                    model,
+                    &self.loaded_query_farm,
+                );
+                self.conn.execute_batch(&sql).map_err(&refused)?;
                 match inspect {
                     Some(target) => {
                         made_its_table(&self.conn, target).map_err(|e| match e {
@@ -1375,6 +2048,8 @@ pub struct DdlPreview<'a> {
     pub limit: u64,
     /// Resource and cancellation bounds.
     pub bounds: PreviewBounds<'a>,
+    /// Extensions to verify and load before locking the preview connection.
+    pub extensions: PreviewExtensions<'a>,
 }
 
 /// Run a local acquisition draft (`read-delimited` or `list-files`) on a
@@ -1389,6 +2064,7 @@ pub fn preview_local_model_stoppable(
     op: &PreviewOp,
     limit: u64,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<WarmPage, PreviewRefusal> {
     if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
@@ -1414,6 +2090,9 @@ pub fn preview_local_model_stoppable(
         "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(&refused)?;
+    let _loaded = load_preview_extensions(&conn, extensions, &refused, || {
+        watch.refusal(bounds.deadline)
+    })?;
     match op {
         PreviewOp::ReadDelimited { path, model } => {
             let validated =
@@ -1434,8 +2113,7 @@ pub fn preview_local_model_stoppable(
         }
         _ => unreachable!(),
     }
-    conn.execute_batch("SET enable_external_access = false; SET lock_configuration = true;")
-        .map_err(&refused)?;
+    lock_preview_connection(&conn, &refused)?;
     made_its_table(&conn, name).map_err(|e| match e {
         Some(e) => refused(e),
         None => PreviewRefusal::Engine(no_table_of_its_name(name)),
@@ -1459,6 +2137,7 @@ pub fn preview_standalone_model_stoppable(
     op: &PreviewOp,
     limit: u64,
     bounds: PreviewBounds<'_>,
+    extensions: PreviewExtensions<'_>,
 ) -> Result<Option<WarmPage>, PreviewRefusal> {
     if bounds.stop.is_stopped() {
         return Err(PreviewRefusal::Superseded);
@@ -1471,13 +2150,17 @@ pub fn preview_standalone_model_stoppable(
             .unwrap_or_else(|| refusal(&e.to_string(), 0))
     };
     conn.execute_batch(&format!(
-        "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B'; \
-         SET enable_external_access = false; SET lock_configuration = true;"
+        "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(&refused)?;
+    let loaded = load_preview_extensions(&conn, extensions, &refused, || {
+        watch.refusal(bounds.deadline)
+    })?;
+    lock_preview_connection(&conn, &refused)?;
     let page = match op {
         PreviewOp::Model(model) => {
-            conn.execute_batch(model).map_err(&refused)?;
+            let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            conn.execute_batch(&sql).map_err(&refused)?;
             made_its_table(&conn, name).map_err(|e| match e {
                 Some(e) => refused(e),
                 None => PreviewRefusal::Engine(no_table_of_its_name(name)),
@@ -1485,7 +2168,8 @@ pub fn preview_standalone_model_stoppable(
             Some(warm_page_of(&conn, name, None, limit, &refused)?)
         }
         PreviewOp::Ddl { model, inspect, .. } => {
-            conn.execute_batch(model).map_err(&refused)?;
+            let sql = crate::extensions::strip_preloaded_query_farm_from(model, &loaded.query_farm);
+            conn.execute_batch(&sql).map_err(&refused)?;
             match inspect.as_deref() {
                 Some(target) => {
                     made_its_table(&conn, target).map_err(|e| match e {
@@ -1532,10 +2216,14 @@ pub fn preview_ddl_stoppable(params: DdlPreview<'_>) -> Result<Option<WarmPage>,
     let mut chain = params.upstream.to_vec();
     chain.push((params.name.to_owned(), params.op.clone()));
     with_chain(
-        params.data,
-        params.reader,
-        params.root_table,
-        &chain,
+        ChainInput {
+            data: params.data,
+            reader: params.reader,
+            root_table: params.root_table,
+            steps: &chain,
+            file_limit_bytes: params.bounds.file_limit_bytes,
+            extensions: params.extensions,
+        },
         params.bounds,
         |conn, _last, refused, _| match inspect.as_deref() {
             Some(target) => warm_page_of(conn, target, None, params.limit, refused).map(Some),

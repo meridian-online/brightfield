@@ -17,8 +17,8 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
 use brightfield_engine::{
-    read_only_statement, statement_reading, PreviewOp, PreviewRefusal, PreviewStop, WarmPreview,
-    PREVIEW_FILE_LIMIT_BYTES,
+    read_only_statement, statement_reading, PreviewExtensions, PreviewOp, PreviewRefusal,
+    PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES,
 };
 use brightfield_workbench::{chrome, Tone};
 use meridian_design::{semantic, spacing};
@@ -428,6 +428,7 @@ fn open_warm(source: &TypedSource, tables: &[String], stop: &PreviewStop) -> Ope
         &upstream,
         PREVIEW_FILE_LIMIT_BYTES,
         stop,
+        PreviewExtensions::none(),
     ) {
         Ok(preview) => OpenOutcome::Ready(Warm::Open {
             preview: Box::new(preview),

@@ -38,8 +38,8 @@ use std::sync::Arc;
 
 use brightfield_engine::{
     preview_ddl_stoppable, preview_local_model_stoppable, preview_standalone_model_stoppable,
-    DdlPreview, PreviewBounds, PreviewOp, PreviewRefusal, PreviewStop, WarmPreview,
-    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    DdlPreview, PreviewBounds, PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop,
+    WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use super::draft::{draft_model, DraftModel};
@@ -379,6 +379,7 @@ fn open(source: &TypedSource, tables: &[String], file_limit: u64, stop: &Preview
         &upstream,
         file_limit,
         stop,
+        PreviewExtensions::none(),
     ) {
         Ok(warm) => Warm::Open(Box::new(warm)),
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -470,7 +471,13 @@ fn read(
         if let PreviewOp::NotPreviewed(why) = op {
             return answer(empty(), 0, 0, Vec::new(), Some(why));
         }
-        return match preview_local_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds) {
+        return match preview_local_model_stoppable(
+            &ask.name,
+            &op,
+            PREVIEW_ROWS,
+            bounds,
+            PreviewExtensions::none(),
+        ) {
             Ok(page) => answer_page(page),
             Err(PreviewRefusal::Superseded) => None,
             Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
@@ -484,7 +491,13 @@ fn read(
     // file exceeds the preview size limit.
     if ask.request.long_name == "generate-rows" {
         let op = PreviewOp::Model(model.model.clone());
-        return match preview_standalone_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds) {
+        return match preview_standalone_model_stoppable(
+            &ask.name,
+            &op,
+            PREVIEW_ROWS,
+            bounds,
+            PreviewExtensions::none(),
+        ) {
             Ok(Some(page)) => answer_page(page),
             Ok(None) => answer(empty(), 0, 0, Vec::new(), None),
             Err(PreviewRefusal::Superseded) => None,
@@ -508,7 +521,13 @@ fn read(
         };
         let tables = crate::typed_sql::tables_read(&ask.request);
         let result = if tables.is_empty() {
-            preview_standalone_model_stoppable(&ask.name, &op, PREVIEW_ROWS, bounds)
+            preview_standalone_model_stoppable(
+                &ask.name,
+                &op,
+                PREVIEW_ROWS,
+                bounds,
+                PreviewExtensions::none(),
+            )
         } else {
             match warm {
                 Warm::Open(warm) if tables.iter().all(|t| warm.has_table(t)) => {
@@ -531,6 +550,7 @@ fn read(
                         op: &op,
                         limit: PREVIEW_ROWS,
                         bounds,
+                        extensions: PreviewExtensions::none(),
                     })
                 }
             }

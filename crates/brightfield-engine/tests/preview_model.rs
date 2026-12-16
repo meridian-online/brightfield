@@ -157,7 +157,8 @@ fn a_step_that_is_not_previewed_refuses_in_its_own_words() {
 #[test]
 fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
     use brightfield_engine::{
-        preview_local_model_stoppable, PreviewBounds, PreviewStop, PREVIEW_DEADLINE,
+        preview_local_model_stoppable, PreviewBounds, PreviewExtensions, PreviewStop,
+        PREVIEW_DEADLINE,
     };
     let dir = TempDir::new("local-model-gate");
     let src = dir.csv();
@@ -194,7 +195,7 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         deadline: PREVIEW_DEADLINE,
         stop: &stop,
     };
-    let refused = preview_local_model_stoppable("m", &op, 10, bounds)
+    let refused = preview_local_model_stoppable("m", &op, 10, bounds, PreviewExtensions::none())
         .expect_err("draft local preview must also refuse trailing COPY");
     assert!(engine(refused).contains("2 statements"));
     assert!(!out.exists(), "no file was written by local draft preview");
@@ -209,7 +210,7 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         path: src.clone(),
         model: ok_model,
     };
-    let page = preview_local_model_stoppable("m", &ok_op, 10, bounds)
+    let page = preview_local_model_stoppable("m", &ok_op, 10, bounds, PreviewExtensions::none())
         .expect("valid ReadDelimited previews cleanly");
     assert_eq!(page.rows, 2);
     let list_glob = dir.path().join("*.csv");
@@ -220,8 +221,9 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             list_glob.display()
         ),
     };
-    let list_page = preview_local_model_stoppable("f", &list_op, 10, bounds)
-        .expect("valid ListFiles previews cleanly");
+    let list_page =
+        preview_local_model_stoppable("f", &list_op, 10, bounds, PreviewExtensions::none())
+            .expect("valid ListFiles previews cleanly");
     assert_eq!(list_page.rows, 1);
     let tiny = PreviewBounds {
         file_limit_bytes: 1,
@@ -229,7 +231,7 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         stop: &stop,
     };
     assert!(matches!(
-        preview_local_model_stoppable("m", &ok_op, 10, tiny),
+        preview_local_model_stoppable("m", &ok_op, 10, tiny, PreviewExtensions::none()),
         Err(PreviewRefusal::TooLarge { .. })
     ));
 
@@ -245,7 +247,9 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         path: src.clone(),
         model: cr_model,
     };
-    assert!(preview_local_model_stoppable("m", &cr_op, 10, bounds).is_err());
+    assert!(
+        preview_local_model_stoppable("m", &cr_op, 10, bounds, PreviewExtensions::none()).is_err()
+    );
     assert!(
         !cr_target.exists(),
         "CR-hidden COPY must not run before external access is shut"
@@ -261,7 +265,14 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             other_path.display()
         ),
     };
-    assert!(preview_local_model_stoppable("m", &bad_path_op, 10, bounds).is_err());
+    assert!(preview_local_model_stoppable(
+        "m",
+        &bad_path_op,
+        10,
+        bounds,
+        PreviewExtensions::none()
+    )
+    .is_err());
 
     let bad_table_op = PreviewOp::ReadDelimited {
         path: src.clone(),
@@ -270,7 +281,14 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             src.display()
         ),
     };
-    assert!(preview_local_model_stoppable("m", &bad_table_op, 10, bounds).is_err());
+    assert!(preview_local_model_stoppable(
+        "m",
+        &bad_table_op,
+        10,
+        bounds,
+        PreviewExtensions::none()
+    )
+    .is_err());
 
     let bad_func_op = PreviewOp::ReadDelimited {
         path: src.clone(),
@@ -279,7 +297,14 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             src.display()
         ),
     };
-    assert!(preview_local_model_stoppable("m", &bad_func_op, 10, bounds).is_err());
+    assert!(preview_local_model_stoppable(
+        "m",
+        &bad_func_op,
+        10,
+        bounds,
+        PreviewExtensions::none()
+    )
+    .is_err());
 
     // `ListFiles` with `content` enforces `file_limit_bytes` via glob metadata before reading bytes.
     let list_with_content = PreviewOp::ListFiles {
@@ -290,7 +315,7 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
         ),
     };
     assert!(matches!(
-        preview_local_model_stoppable("f", &list_with_content, 10, tiny),
+        preview_local_model_stoppable("f", &list_with_content, 10, tiny, PreviewExtensions::none()),
         Err(PreviewRefusal::TooLarge { .. })
     ));
 
@@ -304,7 +329,10 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             list_glob.display()
         ),
     };
-    assert!(preview_local_model_stoppable("f", &decoy_expr, 10, bounds).is_err());
+    assert!(
+        preview_local_model_stoppable("f", &decoy_expr, 10, bounds, PreviewExtensions::none())
+            .is_err()
+    );
     assert!(preview_first_page(
         &src,
         FileReader::Csv,
@@ -322,7 +350,14 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             other_path.display()
         ),
     };
-    assert!(preview_local_model_stoppable("f", &decoy_other_literal, 10, bounds).is_err());
+    assert!(preview_local_model_stoppable(
+        "f",
+        &decoy_other_literal,
+        10,
+        bounds,
+        PreviewExtensions::none(),
+    )
+    .is_err());
     assert!(preview_first_page(
         &src,
         FileReader::Csv,
@@ -343,7 +378,14 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             other_path.display(),
         ),
     };
-    assert!(preview_local_model_stoppable("m", &shadowed_cte, 10, bounds).is_err());
+    assert!(preview_local_model_stoppable(
+        "m",
+        &shadowed_cte,
+        10,
+        bounds,
+        PreviewExtensions::none()
+    )
+    .is_err());
     assert!(preview_first_page(
         &src,
         FileReader::Csv,
@@ -363,7 +405,14 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             other_path.display(),
         ),
     };
-    assert!(preview_local_model_stoppable("m", &self_ref_cte, 10, bounds).is_err());
+    assert!(preview_local_model_stoppable(
+        "m",
+        &self_ref_cte,
+        10,
+        bounds,
+        PreviewExtensions::none()
+    )
+    .is_err());
 
     // Valid lexically scoped chained CTEs (like fixed-width `read_text`) still preview.
     let valid_cte = PreviewOp::ReadDelimited {
@@ -373,8 +422,9 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
             src.display(),
         ),
     };
-    let cte_page = preview_local_model_stoppable("m", &valid_cte, 10, bounds)
-        .expect("valid lexically scoped CTE over read_text previews cleanly");
+    let cte_page =
+        preview_local_model_stoppable("m", &valid_cte, 10, bounds, PreviewExtensions::none())
+            .expect("valid lexically scoped CTE over read_text previews cleanly");
     assert_eq!(cte_page.rows, 3);
 }
 
@@ -382,7 +432,7 @@ fn a_read_delimited_model_with_extra_statement_is_refused_and_writes_no_file() {
 fn ddl_preview_supports_views_renames_and_drop_validation() {
     use brightfield_engine::{
         preview_ddl_stoppable, preview_profile_stoppable, preview_row_count_stoppable, DdlPreview,
-        PreviewBounds, PreviewStop,
+        PreviewBounds, PreviewExtensions, PreviewStop,
     };
     let dir = TempDir::new("ddl-preview");
     let stop = PreviewStop::default();
@@ -403,6 +453,7 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
         op: &view_op,
         limit: 10,
         bounds,
+        extensions: PreviewExtensions::none(),
     })
     .expect("create_view previews")
     .expect("create_view yields a page");
@@ -423,6 +474,7 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
         op: &rename_op,
         limit: 10,
         bounds,
+        extensions: PreviewExtensions::none(),
     })
     .expect("rename_table previews")
     .expect("rename_table yields a page");
@@ -444,6 +496,7 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
         op: &drop_op,
         limit: 10,
         bounds,
+        extensions: PreviewExtensions::none(),
     })
     .expect("drop_table validates")
     .is_none());
@@ -455,8 +508,15 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
         want
     );
     assert_eq!(
-        preview_row_count_stoppable(&dir.csv(), FileReader::Csv, "t", &drop_chain, bounds)
-            .expect_err("drop_table row count returns summary"),
+        preview_row_count_stoppable(
+            &dir.csv(),
+            FileReader::Csv,
+            "t",
+            &drop_chain,
+            bounds,
+            PreviewExtensions::none(),
+        )
+        .expect_err("drop_table row count returns summary"),
         want
     );
     assert_eq!(
@@ -466,7 +526,8 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
             "t",
             &drop_chain,
             "drop_t",
-            bounds
+            bounds,
+            PreviewExtensions::none(),
         )
         .expect_err("drop_table profile returns summary"),
         want
@@ -488,6 +549,7 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
         &alter_chain,
         "table_ddl_alter_table",
         bounds,
+        PreviewExtensions::none(),
     )
     .expect("alter_table profile reads the altered relation");
     assert_eq!(rows, 2);

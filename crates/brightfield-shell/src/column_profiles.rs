@@ -596,6 +596,7 @@ impl ColumnProfiles {
                         &chain,
                         &table,
                         brightfield_engine::PreviewBounds::new(&stopped),
+                        brightfield_engine::PreviewExtensions::none(),
                     )
                     .map(|(_, columns)| {
                         let profiles: Vec<ColumnProfile> = columns
@@ -813,7 +814,8 @@ mod tests {
     #[test]
     fn profile_key_builds_chain_for_step_named_and_custom_target_manage_ddl() {
         use brightfield_engine::{
-            preview_profile_stoppable, FileReader, PreviewBounds, PreviewRefusal, PreviewStop,
+            preview_profile_stoppable, FileReader, PreviewBounds, PreviewExtensions,
+            PreviewRefusal, PreviewStop,
         };
         let dir = std::env::temp_dir().join(format!(
             "bf-ddl-profile-key-{}-{}",
@@ -866,6 +868,7 @@ mod tests {
             &alter_key.chain.1,
             &alter_key.table,
             bounds,
+            PreviewExtensions::none(),
         )
         .expect("alter_table profiles via step name");
         assert_eq!(rows, 2);
@@ -882,6 +885,7 @@ mod tests {
                 &k.chain.1,
                 &k.table,
                 bounds,
+                PreviewExtensions::none(),
             )
             .unwrap_or_else(|e| panic!("view profiles via {label}: {e}"));
             assert_eq!(rows, 2);
@@ -899,6 +903,7 @@ mod tests {
                 &drop_key.chain.1,
                 &drop_key.table,
                 bounds,
+                PreviewExtensions::none(),
             )
             .expect_err("drop_table returns calm summary"),
             PreviewRefusal::Engine("DDL validated; Run drops the table.".to_string())
@@ -917,6 +922,7 @@ mod tests {
             &root_k.chain.1,
             &root_k.table,
             bounds,
+            PreviewExtensions::none(),
         )
         .expect("root_key profiles live unmutated root table");
         assert_eq!(rows, 2);
@@ -945,6 +951,7 @@ mod tests {
             &filtered_k.chain.1,
             &filtered_k.table,
             bounds,
+            PreviewExtensions::none(),
         )
         .expect("pre-DDL step profiles without running later truncate_table");
         assert_eq!(rows, 1);
@@ -970,6 +977,7 @@ mod tests {
             &exact_k.chain.1,
             &exact_k.table,
             bounds,
+            PreviewExtensions::none(),
         )
         .expect("key_for_step profiles earlier filtered step without unsaved replacement");
         assert_eq!(rows, 1);
@@ -1042,6 +1050,7 @@ mod tests {
             &replaced_k.chain.1,
             &replaced_k.table,
             bounds,
+            PreviewExtensions::none(),
         )
         .expect("recorded replacing DDL on root_table profiles the replacement schema");
         let replaced_names: Vec<&str> = replaced_cols.iter().map(|c| c.name.as_str()).collect();
