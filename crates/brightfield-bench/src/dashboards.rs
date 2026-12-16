@@ -65,7 +65,7 @@ use serde::Serialize;
 use crate::data;
 use crate::frame_ink::{self, FrameInk, Picture};
 use crate::machine::MachineProfile;
-use crate::scenario::{brush_interval, Drag};
+use crate::scenario::Drag;
 use crate::stats::Stats;
 
 /// Schema identifier for multi-chart dashboard benchmark records.
@@ -921,8 +921,6 @@ fn measure_arrow_bytes(spec_text: &str, base_dir: Option<&Path>) -> Result<u64, 
 
 /// Discovered interactive binding and step generator for crossfilter benchmarking.
 struct CrossfilterDriver {
-    selection: String,
-    contributor: ComponentPath,
     sibling_mark_index: usize,
     steps: Vec<Interaction>,
 }
@@ -1076,8 +1074,6 @@ fn build_crossfilter_driver(
     };
 
     Ok(CrossfilterDriver {
-        selection: binding.selection.clone(),
-        contributor: binding.parent_plot.clone(),
         sibling_mark_index,
         steps,
     })
@@ -1117,13 +1113,16 @@ fn build_distinct_toggle_subsets(
         ));
     }
 
+    if step_count == 0 {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(step_count);
     // Singletons first (canonical single-bar clicks).
     for v in values {
+        out.push(vec![v.clone()]);
         if out.len() == step_count {
             return Ok(out);
         }
-        out.push(vec![v.clone()]);
     }
     // Pairs next, then higher-cardinality proper subsets (strictly < n).
     let usable_bits = n.min(20);
@@ -1280,9 +1279,6 @@ fn measure_crossfilter(
         .ok_or_else(|| format!("dashboard `{name}` measured 0 coordinator_apply steps"))?;
     let live_apply = Stats::from_ms(live_ms)
         .ok_or_else(|| format!("dashboard `{name}` measured 0 live_apply steps"))?;
-
-    // Reference `brush_interval`, `selection`, `contributor` invariants cleanly.
-    let _ = (brush_interval(0), &driver.selection, &driver.contributor);
 
     Ok(CrossfilterResult {
         steps: driver.steps.len(),
@@ -1854,6 +1850,13 @@ mod tests {
         );
 
         let six: Vec<String> = (0..6).map(|i| format!("c{i}")).collect();
+        let exact = build_distinct_toggle_subsets("six-card", "category", &six, 6)
+            .expect("6 categories yield 6 singletons when step_count == values.len()");
+        assert_eq!(exact.len(), 6);
+        assert!(
+            exact.iter().all(|s| s.len() == 1),
+            "exact-match step_count must return singletons immediately"
+        );
         let subsets = build_distinct_toggle_subsets("six-card", "category", &six, 35)
             .expect("6 categories yield 62 distinct proper subsets");
         assert_eq!(subsets.len(), 35);

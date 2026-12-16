@@ -436,6 +436,10 @@ impl Args {
                     .into(),
             );
         }
+        let dashboards_suite_active = matches!(args.suite, Some(Suite::Dashboards | Suite::All));
+        if !args.protocol_dirs.is_empty() && !dashboards_suite_active {
+            return Err("--protocol-dir requires --suite dashboards (or --suite all)".into());
+        }
         validate_iterations(args.iterations)?;
         validate_frame_steps(args.warmup_frames, args.measured_frames)?;
         Ok(args)
@@ -3354,6 +3358,9 @@ mod tests {
             dash.protocol_dirs,
             vec![PathBuf::from("starts/a"), PathBuf::from("starts/b")]
         );
+        // `--protocol-dir` fails loudly when routed to an unrelated suite.
+        assert!(parse(&["--suite", "scale-10m", "--protocol-dir", "starts/a"]).is_err());
+        assert!(parse(&["--protocol-dir", "starts/a"]).is_err());
 
         assert!(parse(&["--suite", "nonexistent"]).is_err());
     }
