@@ -180,23 +180,30 @@ pub fn preview_needs_secrets(runner: &Runner, dir: &Path) -> bool {
     check_runnable(runner, dir).map_or(true, |report| !report.secrets.is_empty())
 }
 
-/// **Whether a sample of a node standing on `steps` would run a step that reads a secret**, read
-/// off the manifest alone: a step among `steps` (every step when `steps` is empty) that consumes
-/// a declared secret, or a hook, connection, notification or service secret, which every run
-/// reads. A sample runs in a fresh copy, so none of its steps is skipped as fresh.
+/// **Whether a sample of a node standing on `needs` would run a step that reads a secret**, read
+/// off the manifest alone: a step the node needs, by its name or a file it writes (every step
+/// when nothing is known of the node), that consumes a declared secret, or a hook, connection,
+/// notification or service secret, which every run reads. A sample runs in a fresh copy, so none
+/// of its steps is skipped as fresh.
 #[must_use]
-pub fn sample_needs_secrets(dir: &Path, steps: &BTreeSet<String>) -> bool {
+pub fn sample_needs_secrets(dir: &Path, needs: &crate::node_preview::Upstream) -> bool {
     let Ok(manifest) = arc::spec::Manifest::load(dir) else {
         return false;
     };
     let Ok(declared) = arc::spec::required_secrets(&manifest) else {
         return true;
     };
+    let needed: BTreeSet<&str> = manifest
+        .steps
+        .iter()
+        .filter(|step| needs.needs(&step.name, crate::node_preview::written_by(step).as_deref()))
+        .map(|step| step.name.as_str())
+        .collect();
     declared
         .iter()
         .flat_map(|s| &s.consumers)
         .any(|consumer| match consumer.kind.as_str() {
-            "step" | "operator" => steps.is_empty() || steps.contains(&consumer.step_name),
+            "step" | "operator" => needed.contains(consumer.step_name.as_str()),
             _ => true,
         })
 }
@@ -302,12 +309,28 @@ mod tests {
 
     #[test]
     fn sample_needs_secrets_only_for_a_step_the_node_stands_on() {
+        use crate::node_preview::Upstream;
         let dir = protocol(TWO_STEPS);
-        let tally: BTreeSet<String> = ["tally".to_string()].into();
-        let fetch: BTreeSet<String> = ["fetch".to_string(), "tally".to_string()].into();
+        let tally = Upstream::new(["tally".to_string()], Vec::<String>::new());
+        let fetch = Upstream::new(
+            ["fetch".to_string(), "tally".to_string()],
+            Vec::<String>::new(),
+        );
         assert!(!sample_needs_secrets(dir.path(), &tally));
         assert!(sample_needs_secrets(dir.path(), &fetch));
-        assert!(sample_needs_secrets(dir.path(), &BTreeSet::new()));
+        assert!(sample_needs_secrets(dir.path(), &Upstream::default()));
+    }
+
+    #[test]
+    fn sample_needs_secrets_follows_a_file_the_node_stands_on_to_the_step_writing_it() {
+        use crate::node_preview::Upstream;
+        let dir = protocol(
+            "name: files\nengine: duckdb\nsteps:\n  - name: fetch\n    op: http_fetch@1\n    with:\n      url: http://127.0.0.1:9/data.csv\n      out: raw/data.csv\n      headers_env:\n        X-Api-Key: BF_CHECK_FILE_KEY\n  - name: clean\n    command: echo ok\n",
+        );
+        let by_file = Upstream::new(["clean".to_string()], ["./raw/data.csv".to_string()]);
+        let clean_only = Upstream::new(["clean".to_string()], Vec::<String>::new());
+        assert!(sample_needs_secrets(dir.path(), &by_file));
+        assert!(!sample_needs_secrets(dir.path(), &clean_only));
     }
 
     #[test]

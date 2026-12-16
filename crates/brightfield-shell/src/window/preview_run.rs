@@ -243,7 +243,7 @@ fn spawn(
             // A preview never runs a step that reads a secret: no Keychain value is read and no
             // authenticated call is made until the analyst presses Run.
             let reads_secrets = match &sample {
-                Some(needs) => crate::secret_check::sample_needs_secrets(&dir, needs.steps()),
+                Some(needs) => crate::secret_check::sample_needs_secrets(&dir, needs),
                 None => crate::secret_check::preview_needs_secrets(&runner, &dir),
             };
             if reads_secrets {

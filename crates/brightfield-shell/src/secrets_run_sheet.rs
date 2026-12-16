@@ -92,7 +92,13 @@ impl std::fmt::Debug for SecretRow {
 
 impl SecretRow {
     fn from_entry(entry: &CheckEntry) -> Self {
-        let first = entry.consumers.first();
+        // The consumer that groups the row gives its slot and hint, so a variable also read by a
+        // lone step still binds as the slot of its credential set.
+        let first = entry
+            .consumers
+            .iter()
+            .find(|c| c.group_hint.as_deref().is_some_and(|h| h != "single"))
+            .or_else(|| entry.consumers.first());
         Self {
             env_var: entry.env_var.clone(),
             consumers: entry
@@ -101,7 +107,7 @@ impl SecretRow {
                 .map(|c| c.where_used.clone())
                 .collect(),
             slot: first.map(|c| c.slot.clone()).filter(|s| !s.is_empty()),
-            group_hint: entry.consumers.iter().find_map(|c| c.group_hint.clone()),
+            group_hint: first.and_then(|c| c.group_hint.clone()),
             mode: Mode::Bind,
             picked: None,
             label: entry.env_var.clone(),
@@ -541,6 +547,42 @@ mod tests {
         assert_eq!(
             shapes,
             vec![(None, 1), (None, 1), (Some("s3_r2"), 2), (Some("s3_r2"), 2)]
+        );
+    }
+
+    #[test]
+    fn a_variable_also_read_by_a_lone_step_binds_as_its_sets_slot() {
+        let mut shared = entry_at("LAKE_KEY", "env", "single", "step:a");
+        shared.consumers.push(CheckConsumer {
+            where_used: "secret:lake".to_string(),
+            slot: "key_id".to_string(),
+            group_hint: Some("s3_r2".to_string()),
+        });
+        let secret = entry_at("LAKE_SECRET", "secret", "s3_r2", "secret:lake");
+        let mut sheet = SecretsRunSheet::new(PathBuf::from("/p"), &[&shared, &secret]);
+        assert_eq!(sheet.groups.len(), 1);
+        let mut vault = CredentialsVault::in_memory(Arc::new(MemorySecretStore::new()));
+        let set = vault
+            .add_group(
+                "Lake",
+                GroupTemplate::S3R2,
+                &BTreeMap::from([
+                    ("key_id".to_string(), "lake-key-0001".to_string()),
+                    ("secret".to_string(), "lake-secret-0001".to_string()),
+                ]),
+            )
+            .unwrap();
+        assert!(sheet.bind_group_to(&vault, "s3_r2", &set.id));
+        assert_eq!(
+            sheet
+                .row_mut("LAKE_KEY")
+                .unwrap()
+                .picked
+                .as_ref()
+                .unwrap()
+                .slot
+                .as_deref(),
+            Some("key_id")
         );
     }
 

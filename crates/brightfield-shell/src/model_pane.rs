@@ -1202,14 +1202,15 @@ impl ModelPane {
     /// Why the run was not started: an edit that does not read, a file or silver steps that could
     /// not be written.
     pub fn run_whole(&mut self) -> Result<crate::run::Finished, String> {
-        // The model window's run hands `arc` no secret, so a step that reads one waits for the
-        // Protocol window's Run, which asks for it.
-        if crate::secret_check::preview_needs_secrets(&self.runner, &self.protocol.dir) {
-            return Err(MODEL_RUN_NEEDS_SECRETS.to_string());
-        }
         self.settle_file_edit()?;
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;
+        // The model window's run hands `arc` no secret, so a step that reads one waits for the
+        // Protocol window's Run, which asks for it. Asked after the silver steps are written, so
+        // it reads the steps this run would execute.
+        if crate::secret_check::preview_needs_secrets(&self.runner, &self.protocol.dir) {
+            return Err(MODEL_RUN_NEEDS_SECRETS.to_string());
+        }
         // This run is the one the edit was owed, so it measures the joins afterwards as that run
         // would have, and so does a run after one that stopped short of measuring them. With
         // neither, the joins were measured over the model's last run, and the model is not
