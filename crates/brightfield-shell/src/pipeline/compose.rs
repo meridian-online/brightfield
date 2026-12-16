@@ -59,7 +59,8 @@ use vello::Scene;
 use super::handles::{hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::{
-    interval_controls, param_controls, unkeyed_outline_fault, Composed, GestureBinding, MarkFault,
+    interval_controls, param_controls, unkeyed_outline_fault, ComposeTimings, Composed,
+    GestureBinding, MarkFault, TileTiming,
 };
 use crate::design::Mode;
 
@@ -228,6 +229,7 @@ pub(super) struct ComposeInputs<'a> {
     /// rows to infer them from (`None` when a caller has no session).
     pub(super) session: Option<&'a Session>,
     pub(super) plot_placements: Option<&'a [PlotPlacement]>,
+    pub(super) mark_query_ms: &'a [f64],
 }
 
 /// Build the composited dashboard from a spec and its per-mark execution
@@ -260,6 +262,7 @@ pub(super) fn compose_from_results(
         mode,
         session,
         plot_placements,
+        mark_query_ms,
     } = *inputs;
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
@@ -387,11 +390,12 @@ pub(super) fn compose_from_results(
         }
     });
     let mut passes = 0;
-    let (placements, plots) = loop {
+    let (placements, plots, per_tile) = loop {
         passes += 1;
         // Own each plot's scene; place them below.
         let mut placements: Vec<(f64, f64, Scene)> = Vec::new();
         let mut plots: Vec<PlotHandle> = Vec::new();
+        let mut per_tile: Vec<TileTiming> = Vec::new();
         let mut tile_atlas_y = 0.0_f64;
         for (plot_idx, plot) in placed.iter().enumerate() {
             let placement = plot_placements.and_then(|ps| ps.get(plot_idx).copied());
@@ -408,6 +412,7 @@ pub(super) fn compose_from_results(
                 ));
                 continue;
             }
+            let plot_started = std::time::Instant::now();
             let appearance = match placement {
                 Some(PlotPlacement::Tile { appearance, .. }) => appearance,
                 _ => PlotAppearance::Full,
@@ -1139,12 +1144,24 @@ pub(super) fn compose_from_results(
                     .as_deref()
                     .map(|title| brightfield_render::axis::plot_title_box(title, rect.width)),
             });
+            let compose_ms = plot_started.elapsed().as_secs_f64() * 1000.0;
+            let query_ms: f64 = group
+                .mark_indices
+                .iter()
+                .map(|&mi| mark_query_ms.get(mi).copied().unwrap_or(0.0))
+                .sum();
+            per_tile.push(TileTiming {
+                tile_id: plot.path.clone(),
+                query_ms,
+                compose_ms,
+                total_ms: query_ms + compose_ms,
+            });
         }
         crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);
         let drawn = crate::legend::right_legend_bands(&plots, &carved);
         if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
-            break (placements, plots);
+            break (placements, plots, per_tile);
         }
         carved = drawn;
     };
@@ -1213,6 +1230,18 @@ pub(super) fn compose_from_results(
         );
     }
 
+    let tile_0_internal_ms = per_tile.first().map_or(0.0, |t| t.total_ms);
+    let (worst_tile_ms, worst_tile_id) = per_tile
+        .iter()
+        .max_by(|a, b| a.total_ms.total_cmp(&b.total_ms))
+        .map_or_else(|| (0.0, String::new()), |t| (t.total_ms, t.tile_id.clone()));
+    let timings = ComposeTimings {
+        tile_0_internal_ms,
+        worst_tile_ms,
+        worst_tile_id,
+        per_tile,
+    };
+
     let title = spec.meta.as_ref().and_then(|m| m.title.clone());
     Ok(Composed {
         scene,
@@ -1245,6 +1274,7 @@ pub(super) fn compose_from_results(
         // `compose_from_results` runs after `execute_all`, over batches
         // already fetched, and has no session to query.
         rows: None,
+        timings,
     })
 }
 
@@ -1800,6 +1830,7 @@ plot:
             mode: Mode::Light,
             session: None,
             plot_placements: None,
+            mark_query_ms: &[],
         };
         let full = compose_from_results(
             &spec,
@@ -1891,6 +1922,7 @@ plot:
                 mode: Mode::Light,
                 session: None,
                 plot_placements: None,
+                mark_query_ms: &[],
             },
             &mut PlotPins::new(),
             &mut None,

@@ -342,6 +342,9 @@ pub struct Session {
     hidden_columns: BTreeSet<String>,
     /// See [`Session::set_geometry_keys`].
     geometry_keys: indexmap::IndexMap<String, GeometryKey>,
+    /// Accumulated per-mark query durations (ms) recorded across `execute_mark`
+    /// calls since the last `clear_mark_query_timings` / `take_mark_query_timings`.
+    last_mark_query_ms: Vec<f64>,
 }
 
 /// A cached SQL string with its binding metadata.
@@ -568,6 +571,28 @@ impl Session {
         self.sql_cache.invalidate();
         self.facts_cache.clear();
         self.preagg_retire_all();
+        self.last_mark_query_ms.clear();
+    }
+
+    /// Clear accumulated per-mark query durations before an interaction or
+    /// presentation cycle.
+    pub fn clear_mark_query_timings(&mut self) {
+        self.last_mark_query_ms.clear();
+    }
+
+    /// Drain and return accumulated per-mark query durations (ms) for
+    /// `0..mark_count`, resetting the internal accumulator for the next cycle.
+    pub fn take_mark_query_timings(&mut self, mark_count: usize) -> Vec<f64> {
+        let mut out = std::mem::take(&mut self.last_mark_query_ms);
+        out.resize(mark_count, 0.0);
+        out
+    }
+
+    pub(crate) fn record_mark_query_ms(&mut self, index: usize, elapsed_ms: f64) {
+        if self.last_mark_query_ms.len() <= index {
+            self.last_mark_query_ms.resize(index + 1, 0.0);
+        }
+        self.last_mark_query_ms[index] += elapsed_ms;
     }
 
     /// The content fingerprint this session last observed for its data, if

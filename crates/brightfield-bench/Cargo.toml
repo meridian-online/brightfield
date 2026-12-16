@@ -11,7 +11,8 @@ description = "Measured performance baseline: repeatable interaction-latency and
 brightfield-engine = { workspace = true }
 brightfield-spec = { workspace = true }
 brightfield-sql = { workspace = true }
-brightfield-shell = { path = "../brightfield-shell" }
+brightfield-shell = { path = "../brightfield-shell", features = ["bench-hooks"] }
+brightfield-workbench = { path = "../brightfield-workbench" }
 brightfield-protocol = { workspace = true }
 # The blank-frame readback: `VelloRenderer::frame_ink` renders a composed scene
 # and reports what reached the target, so a cell is timed only after its picture

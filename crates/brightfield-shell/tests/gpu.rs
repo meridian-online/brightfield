@@ -24,6 +24,8 @@ mod automatic_sample;
 mod axis_vocabulary_rows_past;
 mod banded_bar_ink;
 mod bar_orientation;
+#[cfg(feature = "bench-hooks")]
+mod bench_hooks;
 mod binned_histogram;
 mod close_question_baseline;
 mod colour_literals;

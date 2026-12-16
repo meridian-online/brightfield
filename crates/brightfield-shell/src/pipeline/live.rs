@@ -240,6 +240,7 @@ pub(crate) enum GridAttrTarget {
 type ExecutedMarks = (
     Vec<Result<Vec<RecordBatch>, EngineError>>,
     Vec<Option<MarkFacts>>,
+    Vec<f64>,
 );
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -977,8 +978,12 @@ impl LiveDashboard {
         let mark_count = collect_marks(&self.spec).len();
         let Some(placements) = self.plot_placements.as_deref() else {
             let results = self.coordinator.session_mut().execute_all();
+            let mark_query_ms = self
+                .coordinator
+                .session_mut()
+                .take_mark_query_timings(mark_count);
             let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
-            return (results, facts);
+            return (results, facts, mark_query_ms);
         };
 
         let active_marks = active_marks_for_placements(&self.spec, placements);
@@ -1029,7 +1034,11 @@ impl LiveDashboard {
             };
             facts.push(fact);
         }
-        (results, facts)
+        let mark_query_ms = self
+            .coordinator
+            .session_mut()
+            .take_mark_query_timings(mark_count);
+        (results, facts, mark_query_ms)
     }
 
     /// Composite the CURRENT materialisation into a dashboard scene — the first
@@ -1050,7 +1059,7 @@ impl LiveDashboard {
     /// As [`compose_spec`](super::compose_spec) (returns `Err` when composition fails).
     pub fn present(&mut self) -> Result<Composed, String> {
         self.composes += 1;
-        let (results, facts) = self.execute_for_present();
+        let (results, facts, mark_query_ms) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1088,6 +1097,7 @@ impl LiveDashboard {
                 mode: self.mode,
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
+                mark_query_ms: &mark_query_ms,
             },
             &mut self.pins,
             &mut self.right_legends,
@@ -1274,6 +1284,7 @@ impl LiveDashboard {
             }
             _ => None,
         };
+        self.coordinator.session_mut().clear_mark_query_timings();
         if let Some(placements) = &self.plot_placements {
             let active = active_marks_for_placements(&self.spec, placements);
             self.coordinator.apply_state_for(interaction, &active);

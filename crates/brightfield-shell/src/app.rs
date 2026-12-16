@@ -578,6 +578,16 @@ pub struct ChartDoc {
     /// see [`Authored`]. Written by the open-a-data-file path, cleared by
     /// [`ChartDoc::open`] with the rest of the outgoing document's state.
     authored: Option<Authored>,
+    /// Whether a preview or in-flight load was installed by
+    /// `bench_install_shelf_preview`, so `shelf_release` does not cancel it
+    /// while the harness waits for the worker to settle.
+    #[cfg(feature = "bench-hooks")]
+    bench_preview_pinned: bool,
+    /// Focused plot index set by `bench_focus_tile(Some(idx))`, preserved
+    /// across per-frame `set_plot_placements` resets until `bench_focus_tile(None)`
+    /// or a document swap.
+    #[cfg(feature = "bench-hooks")]
+    bench_focused_tile: Option<usize>,
     /// The spec file this dashboard was composed from, when a named file
     /// composed it — what the spec editor opens beside the live chart.
     /// `None` for the shipped starts and the in-memory composes of the test
@@ -845,6 +855,10 @@ impl ChartDoc {
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
             ),
             authored: None,
+            #[cfg(feature = "bench-hooks")]
+            bench_preview_pinned: false,
+            #[cfg(feature = "bench-hooks")]
+            bench_focused_tile: None,
             spec_path: None,
             protocol_tables: Vec::new(),
             drawn_over: None,
@@ -958,6 +972,10 @@ impl ChartDoc {
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
             ),
             authored: None,
+            #[cfg(feature = "bench-hooks")]
+            bench_preview_pinned: false,
+            #[cfg(feature = "bench-hooks")]
+            bench_focused_tile: None,
             spec_path: None,
             protocol_tables: Vec::new(),
             drawn_over: None,
@@ -1072,6 +1090,11 @@ impl ChartDoc {
             crate::dashboard::COLUMN_TILE_WIDTH as f32,
         );
         self.pane_views = None;
+        #[cfg(feature = "bench-hooks")]
+        {
+            self.bench_preview_pinned = false;
+            self.bench_focused_tile = None;
+        }
         self.table_drawn = None;
         self.tables_filed = 0;
         self.grid_density = None;
@@ -1182,6 +1205,11 @@ impl ChartDoc {
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
         self.forget_shelf_load();
+        #[cfg(feature = "bench-hooks")]
+        {
+            self.bench_preview_pinned = false;
+            self.bench_focused_tile = None;
+        }
         // A keep the replaced page settled was that page's, not this one's.
         self.shelf_keep_landed = false;
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
@@ -1429,11 +1457,63 @@ impl ChartDoc {
         &mut self,
         placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     ) {
+        #[cfg(feature = "bench-hooks")]
+        if self.bench_focused_tile.is_some() {
+            return;
+        }
         self.plot_placements = if self.supports_plot_placements() {
             placements
         } else {
             None
         };
+    }
+
+    /// Benchmark hook focusing a single plot tile (`Some(index)`) or returning
+    /// to all tiles (`None`) on a multi-plot dashboard and recomposing
+    /// immediately.
+    #[cfg(feature = "bench-hooks")]
+    pub fn bench_focus_tile(&mut self, plot: Option<usize>) -> bool {
+        let count = self.composed.plots.len();
+        let next = match plot {
+            Some(idx) if idx < count => Some(
+                (0..count)
+                    .map(|i| {
+                        if i == idx {
+                            crate::pipeline::PlotPlacement::Hero
+                        } else {
+                            crate::pipeline::PlotPlacement::Skip
+                        }
+                    })
+                    .collect(),
+            ),
+            Some(_) => return false,
+            None => None,
+        };
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        self.bench_focused_tile = plot;
+        self.plot_placements = next.clone();
+        if !live.set_plot_placements(next) {
+            return false;
+        }
+        self.activity.begin(Activity::EngineQuery);
+        let presented = live.present();
+        self.activity.end(Activity::EngineQuery);
+        match presented {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault {
+                    title: ENGINE_REFUSED.to_string(),
+                    detail: e,
+                });
+                false
+            }
+        }
     }
 
     /// Window-space rect where plot `index` is drawn, respecting per-plot
@@ -1556,9 +1636,16 @@ impl ChartDoc {
             self.plot_placements = None;
             return false;
         }
-        if view.is_none() && self.tile_columns.len() <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
+        #[cfg(feature = "bench-hooks")]
+        let bench_focused = self.bench_focused_tile.is_some();
+        #[cfg(not(feature = "bench-hooks"))]
+        let bench_focused = false;
+        if view.is_none()
+            && self.tile_columns.len() <= crate::pipeline::WIDE_GRID_TILE_LIMIT
+            && !bench_focused
+        {
             self.plot_placements = None;
-        } else if view.is_some() && self.tile_columns.is_empty() {
+        } else if view.is_some() && self.tile_columns.is_empty() && !bench_focused {
             self.plot_placements = None;
             return false;
         }

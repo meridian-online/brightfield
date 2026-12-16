@@ -958,6 +958,7 @@ dependencies = [
  "brightfield-shell",
  "brightfield-spec",
  "brightfield-sql",
+ "brightfield-workbench",
  "chrono",
  "duckdb",
  "pollster",

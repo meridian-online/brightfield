@@ -470,6 +470,7 @@ impl Session {
             return Ok(batches);
         }
 
+        let started = std::time::Instant::now();
         // Automatic pre-aggregation: when a serve is registered for this mark
         // whose direct SQL matches the emitted SQL byte-for-byte, run the cube
         // re-query instead and cache its (identical) result under the DIRECT
@@ -488,6 +489,7 @@ impl Session {
                 Ok(batches) => {
                     self.preagg.stats.cube_hits += 1;
                     self.sql_cache.insert(sql, batches.clone());
+                    self.record_mark_query_ms(mark_index, started.elapsed().as_secs_f64() * 1000.0);
                     return Ok(batches);
                 }
                 Err(_) => {
@@ -511,6 +513,7 @@ impl Session {
             .map_err(|e| self.classify_query_failure(mark_index, mark_kind, sql.clone(), e))?;
 
         self.sql_cache.insert(sql, batches.clone());
+        self.record_mark_query_ms(mark_index, started.elapsed().as_secs_f64() * 1000.0);
         Ok(batches)
     }
 }
