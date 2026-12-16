@@ -85,10 +85,10 @@ pub(super) enum ExplorerTable {
     Held(Option<AssetId>),
     /// An unrun step's preview, by the step.
     Preview(String),
-    /// The rows of the statement on the statement form, by the answer read
-    /// of them: another statement's answer is another table, while typing
-    /// that has not yet been answered is the same one.
-    Typed(usize),
+    /// The rows of the statement on the statement form, by the serial of
+    /// the answer read of them: another statement's answer is another table,
+    /// while typing that has not yet been answered is the same one.
+    Typed(u64),
     /// The rows of an operation being made, by the step it would be.
     Making(String),
     /// No table.
@@ -161,6 +161,9 @@ pub(super) struct ExplorerRail {
     pub(super) said: Option<String>,
     /// The strip's words on the last frame, in order.
     pub(super) labels: Vec<String>,
+    /// The statement answer the explorer last described, held so its
+    /// allocation is not reused, with its serial.
+    typed_answer: Option<(Arc<[crate::one_step::ColumnFacts]>, u64)>,
 }
 
 impl ExplorerRail {
@@ -332,7 +335,15 @@ impl MeridianApp {
             };
             let feed = match &self.typed_profile_in_grid {
                 Some(profile @ TypedProfile::Read(facts, profiles)) => {
-                    let table = ExplorerTable::Typed(Arc::as_ptr(facts).cast::<u8>() as usize);
+                    let serial = match &self.explorer.typed_answer {
+                        Some((held, serial)) if Arc::ptr_eq(held, facts) => *serial,
+                        held => {
+                            let serial = held.as_ref().map_or(1, |(_, serial)| serial + 1);
+                            self.explorer.typed_answer = Some((Arc::clone(facts), serial));
+                            serial
+                        }
+                    };
+                    let table = ExplorerTable::Typed(serial);
                     if !inputs.draws {
                         return (table, ExplorerFeed::Counted(profiles.len()));
                     }

@@ -1108,6 +1108,9 @@ impl MeridianApp {
             let projection = self.projection.min(projections.len() - 1);
             let ledger_panel = self.ledger_panel.min(ledger_panes.len() - 1);
 
+            // An ask that has ended puts the rail back here, before the
+            // collapse below is read, so this frame draws the rail as it is.
+            self.sync_operation(ui.ctx());
             // Read before the borrows below take this app apart field by
             // field, so each rail's block has a plain `bool` rather than a
             // second borrow of `self`.
@@ -1121,7 +1124,6 @@ impl MeridianApp {
             self.sync_versions(
                 !ledger_collapsed && ledger_panes[ledger_panel] == crate::versions::VERSIONS,
             );
-            self.sync_operation(ui.ctx());
 
             // Each strip's words are the panes' own `Subject` titles, read
             // before the closures below take their borrows of the documents.

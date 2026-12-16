@@ -2331,6 +2331,9 @@ impl MeridianApp {
         // tab is chosen afresh unless the rails are kept as they stood.
         self.explorer
             .document_changed(matches!(rails, RailUpdate::Preserve));
+        // How the rail stood before an ask belongs to the document the ask was
+        // on: another document's first frame must not put it back.
+        self.forget_ask_of_another_document();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();

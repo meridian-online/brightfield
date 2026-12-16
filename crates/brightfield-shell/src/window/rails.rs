@@ -49,13 +49,15 @@ pub(super) struct RailBeforeAsk {
     /// Each section an ask opened, and whether the reader had set it open or
     /// closed, or left it at its default.
     sections: Vec<(crate::inspector::Section, Option<bool>)>,
-    /// Whether an operation is among the asks: the rail goes back once none
-    /// is asked or being made.
-    operation: bool,
-    /// Whether Retype's picker is among the asks: the rail goes back once it
-    /// has closed, with or without a choice.
-    retype: bool,
+    /// The document the ask was made on, by [`MeridianApp::ask_document`]:
+    /// another document drops the record.
+    document: AskDocument,
 }
+
+/// Which document an ask was made on: the Protocol's name and the data file
+/// it loads, when it loads one. The same document adopted again, as rows
+/// opened again after a retype are, keeps the key.
+pub(super) type AskDocument = (String, Option<std::path::PathBuf>);
 
 /// The pane of the console a tab's verb opens it on, for each of the console's
 /// tabs that has a verb. The Editor has none: it is the chart's, opened where
@@ -728,20 +730,54 @@ impl MeridianApp {
         let collapsed = self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
         let tab = std::mem::replace(&mut self.explorer.tab, super::RightRailTab::Inspector);
         let was = self.inspector_open.insert(section, true);
+        let document = self.ask_document();
         let held = self.rail_before_ask.get_or_insert_with(|| RailBeforeAsk {
             collapsed,
             tab,
             sections: Vec::new(),
-            operation: false,
-            retype: false,
+            document,
         });
         if !held.sections.iter().any(|(s, _)| *s == section) {
             held.sections.push((section, was));
         }
-        match section {
-            crate::inspector::Section::Column => held.retype = true,
-            _ => held.operation = true,
+    }
+
+    /// The document an ask is made on now, as [`RailBeforeAsk`] keys it.
+    pub(super) fn ask_document(&self) -> AskDocument {
+        let model = &self.protocol.doc.model;
+        (
+            model.protocol.clone(),
+            model.source().map(|source| source.data.clone()),
+        )
+    }
+
+    /// Drop the record of how the rail stood before an ask when the window
+    /// now holds another document, so that document's first frame does not
+    /// put back a rail its reader never set.
+    pub(super) fn forget_ask_of_another_document(&mut self) {
+        let now = self.ask_document();
+        if self
+            .rail_before_ask
+            .as_ref()
+            .is_some_and(|before| before.document != now)
+        {
+            self.rail_before_ask = None;
         }
+    }
+
+    /// Whether anything still holds the rail an ask opened: a field asking at
+    /// the grid's foot, an operation's form, the check form, the by-example
+    /// form, or Retype's picker.
+    fn rail_still_asked(&self) -> bool {
+        self.charts.doc.foot_asking().is_some()
+            || self
+                .charts
+                .doc
+                .making()
+                .is_some_and(|making| making.form().is_some())
+            || self.charts.doc.making_check().is_some()
+            || self.charts.doc.making_by_example().is_some()
+            || self.charts.inspector_retype.picker().is_some()
     }
 
     /// **Open the Inspector rail on its Operation section**, for a key that
@@ -761,7 +797,14 @@ impl MeridianApp {
     /// stood before the key opened it, for Esc from the field: the section at
     /// whatever the reader had set, the tab it showed, and the rail collapsed,
     /// if it was.
+    ///
+    /// Every way an ask ends comes here, and the rail goes back only once
+    /// nothing still asks: an ask that ends under another leaves the record
+    /// for the last one's end.
     pub(super) fn restore_rail_after_ask(&mut self) {
+        if self.rail_still_asked() {
+            return;
+        }
         let Some(before) = self.rail_before_ask.take() else {
             return;
         };
@@ -821,24 +864,11 @@ impl MeridianApp {
         use crate::operation::{DescriptionState, Descriptions};
         use crate::operation_panel::Described;
         let Some(hand) = self.charts.doc.operation_in_hand() else {
-            // Nothing is asked, however the asking ended (Esc, Enter applying a
-            // field, Keep or Cancel), so the rail goes back as it stood, and
-            // a later Esc from a field opened some other way moves no rail.
-            // An operation being made with a form holds the rail it opened
-            // until it is kept or dropped, and Retype's picker until it closes.
-            let operation_done = self
-                .charts
-                .doc
-                .making()
-                .is_none_or(|making| making.form().is_none())
-                && self.charts.doc.making_check().is_none()
-                && self.charts.doc.making_by_example().is_none();
-            let retype_done = self.charts.inspector_retype.picker().is_none();
-            if self.rail_before_ask.as_ref().is_some_and(|before| {
-                (!before.operation || operation_done) && (!before.retype || retype_done)
-            }) {
-                self.restore_rail_after_ask();
-            }
+            // No operation is in hand, however the asking ended (Esc, Enter
+            // applying a field, Keep or Cancel), so the rail goes back as it
+            // stood once nothing else still asks; a later Esc from a field
+            // opened some other way moves no rail.
+            self.restore_rail_after_ask();
             self.charts.doc.set_described(Described::Nothing);
             return;
         };
