@@ -58,7 +58,6 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `chart_rename_sheet.rs` | Rename chart: the name field over the chart on the canvas and what follows the new name. |
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
 | `column_profiles.rs` | Column profiles: a table's columns as the inspector and the grid's header band read them, and the worker read behind each. |
-| `columns_pane.rs` | The grid's column views: the list and charts layouts, the list beside the rows on a wide pane, and the same views over a step's preview. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
@@ -136,7 +135,7 @@ Code for a region goes in that region's module. What a verb does once its key or
 | `infer.rs` | Single- and multi-layer scale inference, scale unioning, radial range inference, `AxisClass`, and Arrow `Decimal128` conversion helpers. |
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
 
-In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, `draw_plot_with_appearance`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes`, `draw_multi_mark_scene`, and `draw_multi_mark_scene_with_appearance`.
+In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`.
 
 ## The engine crate's modules
 
@@ -215,8 +214,8 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | --- | --- |
 | `compose.rs` | Automatic/resolved sampling, unsampled facts, active-mark filtering, `compose_from_results`, `ComposeInputs`, `PlotAxisSettings`, repeated-colour and crossed-format checks, and `inert_axis_instructions`. |
 | `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
-| `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `wide_hero_placements`, `GridAttrTarget`, `ViewExtents`, `PlotPins`, `view_extent_of`, `WIDE_GRID_TILE_LIMIT`, live re-querying, overlay inking, and committed-selection painting. |
-| `reshape.rs` | Spec geometry helpers for tile heights, grid scale overrides, hero bound spacers, and column-stack path rewriting (`canonical_path_for_stacked`, `stacked_path_for_canonical`). |
+| `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |
+| `reshape.rs` | Spec geometry helpers that set a plot's declared width. |
 
 In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` groups the read-only composition inputs shared by one-shot `compose_with` and `LiveDashboard::present` into `compose_from_results` (keeping `&mut PlotPins` and `&mut Option<Vec<RightBand>>` as explicit mutable parameters), and private `PlotAxisSettings` groups the five resolved per-plot axis instruction values checked by `inert_axis_instructions`.
 
@@ -232,7 +231,6 @@ In `crates/brightfield-shell/src/pipeline/compose.rs`, private `ComposeInputs` g
 ## Other parameter structs
 
 - In `crates/brightfield-shell/src/capture.rs`, `WindowCapture` groups the boot payload, saved layout, theme mode, scale, logical size, destination path, and scripted events shared by `capture_png_at_with_layout`, `capture_png_prepared`, `capture_png_staged`, `capture_png_awaiting`, and private `capture_window`; private `CaptureHost` groups the borrowed egui/wgpu context, renderer, device, queue, screen size, and scale shared by `run_ui_frames` and `finish_capture`.
-- In `crates/brightfield-shell/src/column_list.rs`, `ColumnListView` groups the borrowed column profiles, tile index, sort, scale, brushing flag, and theme mode shared by `draw_column_list`, `draw_column_list_at`, and `draw_column_list_planned`.
 - In `crates/brightfield-shell/src/data_grid.rs`, `TableOptions` groups the column-width policy, header style, reader-dragged widths, and cell cursor passed to `show_table_sized`.
 - In `crates/brightfield-workbench/src/persist.rs`, `SavedLayout::remember` takes `Recent` directly in place of seven positional fields.
 - In `crates/brightfield-sql/src/lower.rs`, private `HexbinInputs` groups the borrowed table, axis columns, bin width, plot dimensions, aggregate, and filter passed to `build_hexbin_plan`.

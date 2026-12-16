@@ -287,9 +287,9 @@ pub enum HoverKind {
 /// answer can come from rows the brush has already excluded from the picture.
 /// Which mark that is comes off the composed spec rather than off a position,
 /// and
-/// `a_brush_on_a_tile_leaves_the_hover_reading_only_what_the_map_still_draws`
-/// is what holds it: it brushes a tile and then asks the map about a row that
-/// brush excluded.
+/// `a_selection_leaves_the_hover_reading_only_what_the_map_still_draws`
+/// is what holds it: it puts another plot's clause on the selection and then
+/// asks the map about a row that clause excluded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverLayer {
     /// The mark's depth-first index — the engine's own mark numbering, so it

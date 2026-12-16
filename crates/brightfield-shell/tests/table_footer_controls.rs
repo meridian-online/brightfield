@@ -8,7 +8,6 @@ use crate::support::harness::{button, housing};
 use brightfield_engine::{RowsAudience, RowsView};
 use brightfield_keys::ribbon::Stage;
 use brightfield_keys::Availability;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::grid_foot::{FootDrawn, FootField};
 use brightfield_shell::operation_ui::{self, Start};
@@ -352,33 +351,12 @@ fn full_grid_view_footer_and_toolbar_filter_and_sort_work_without_prior_cell_cli
     assert!(harness.state().chart_doc().grid_foot().holds_keys());
 }
 
-/// **When the rows footer is absent or `where` is held read-only**, controls
-/// reflect their real availability: non-rows layouts disable Filter/Sort rows
-/// with a plain reason, and a held recorded `where` is non-interactive while
-/// `order by` stays clickable.
+/// **When `where` is held read-only**, controls reflect their real
+/// availability: a held recorded `where` is non-interactive while `order by`
+/// stays clickable.
 #[test]
-fn unavailable_footer_and_non_rows_layout_stay_non_interactive() {
+fn a_held_where_stays_non_interactive_while_order_by_stays_clickable() {
     let mut harness = open_housing();
-
-    // In Charts layout the rows table and its footer are not drawn.
-    harness.state_mut().set_grid_layout(GridLayout::Charts);
-    settle(&mut harness);
-    assert!(harness.state().chart_doc().foot_drawn().is_none());
-    assert_eq!(
-        harness.state().availability_of("filter-rows-at-cursor"),
-        Some(Availability::Missing(
-            "Filter rows needs a table's rows.".to_owned()
-        ))
-    );
-    assert_eq!(
-        harness.state().availability_of("sort-rows-at-cursor"),
-        Some(Availability::Missing(
-            "Sort rows needs a table's rows.".to_owned()
-        ))
-    );
-
-    // Returning to Rows re-enables both toolbar commands immediately.
-    harness.state_mut().set_grid_layout(GridLayout::Rows);
     settle(&mut harness);
     assert_toolbar_filter_and_sort_enabled(&harness);
 

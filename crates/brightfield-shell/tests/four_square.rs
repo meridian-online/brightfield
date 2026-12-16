@@ -466,8 +466,6 @@ fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
 #[test]
 fn a_landed_run_keeps_the_four_square_over_its_draft() {
     let (mut win, _) = drafted();
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     let ctx = win.ctx.clone();
     assert!(win.app.run_protocol(&ctx), "the run did not start");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
@@ -480,11 +478,6 @@ fn a_landed_run_keeps_the_four_square_over_its_draft() {
     assert!(
         win.app.chart_doc().tile_columns().is_empty(),
         "the landed run gave the chart draft the table's tiles"
-    );
-    assert_eq!(
-        win.app.drawn_grid_layout(),
-        brightfield_shell::app::GridLayout::Rows,
-        "the draft's grid is drawn as transposed rows"
     );
     assert!(
         win.app.four_square_cells().is_some(),

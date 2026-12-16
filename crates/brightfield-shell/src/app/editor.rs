@@ -768,9 +768,6 @@ impl ChartDoc {
     pub fn begin_grid_frame(&mut self) {
         self.table_drawn = None;
         self.tables_filed = 0;
-        self.column_rows_drawn.clear();
-        self.column_list_drawn = None;
-        self.rehomed_plots.clear();
     }
 
     /// Where the inspector's Column section drew the selected column's
@@ -780,24 +777,18 @@ impl ChartDoc {
         self.column_bar
     }
 
-    /// Forget the controls the last frame drew on this document — the chart
-    /// pane's list and the grid pane's two switches — before this frame draws
-    /// any.
+    /// Forget the controls the last frame drew on this document before this
+    /// frame draws any.
     ///
     /// Called by the window at the top of each frame, the front door's
-    /// included, because the door and a canvas holding the graph draw neither
-    /// pane, and a record left standing would name a control that is not on
-    /// the screen: without it
-    /// `with_the_graph_on_the_canvas_every_control_still_carries_a_name`
-    /// finds a stale layout-switch state. These three records are read into
+    /// included, because the door and a canvas holding the graph draw no
+    /// chart pane, and a record left standing would name a control that is
+    /// not on the screen. These records are read into
     /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls),
     /// so what they hold is this frame's.
     pub fn begin_controls_frame(&mut self) {
         self.controls.clear();
         self.column_bar = None;
-        self.grid_layout_switch = None;
-        self.grid_scale_switch = None;
-        self.column_heading_strip = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {

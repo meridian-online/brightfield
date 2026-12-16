@@ -170,11 +170,7 @@ impl MeridianApp {
             protocol.table().is_some() || (!door && self.charts.doc.is_live()),
             Selected::Rows,
         );
-        hold(
-            self.drawn_grid_layout() == crate::app::GridLayout::Rows
-                && self.charts.doc.grid_cursor_on_cell(),
-            Selected::GridCell,
-        );
+        hold(self.charts.doc.grid_cursor_on_cell(), Selected::GridCell);
         hold(
             protocol.selected().is_some() || self.canvas_holds.node().is_some(),
             Selected::Asset,
@@ -597,7 +593,7 @@ impl MeridianApp {
     }
 
     /// Open `file`, the file the dashboard reads, again after its record changed, as little as
-    /// that needs, keeping the grid's layout, sort and scale: an own-files Protocol's grid copy is
+    /// that needs, keeping the grid's sort: an own-files Protocol's grid copy is
     /// opened as it is, with no run of the Protocol (its steps, packages and copy are not what
     /// changed); any other file is opened as Reload opens it.
     fn open_for_format(&mut self, ctx: &egui::Context, file: &std::path::Path) {

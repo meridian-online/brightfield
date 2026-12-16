@@ -145,44 +145,6 @@ impl Window {
         egui::pos2(drawn.left() + x as f32, drawn.top() + y as f32)
     }
 
-    /// **Throw the layout switch on the grid pane's header band to its columns
-    /// state**, and settle.
-    ///
-    /// A tiled column's own picture is on screen only with the grid
-    /// transposed: untransposed the grid pane draws a table and each column's
-    /// distribution is a rug in its header band, so a press aimed at a tile
-    /// past the hero lands on the table. `tests/navigator_spine.rs` carries
-    /// the same helper, in the shape its own harness uses.
-    ///
-    /// Aimed at the rect the frame recorded, with the state read back: a miss
-    /// would leave the caller pressing where no bar is and reading the absence
-    /// of a clause as the defect it is testing for.
-    fn transpose_the_grid(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.run(vec![
-            vec![egui::Event::PointerMoved(at), button_at(at, true)],
-            vec![button_at(at, false)],
-        ]);
-        self.settle();
-        assert_eq!(
-            self.app.grid_layout(),
-            brightfield_shell::app::GridLayout::Charts,
-            "the click at {at:?} did not throw the switch, so no tile past the \
-             hero is on screen"
-        );
-    }
-
     /// Press at `from`, move to `to`, release — the frames a real sweep across
     /// plot `index` occupies.
     ///
@@ -801,17 +763,18 @@ fn three_columns_csv() -> String {
     out
 }
 
-/// **Clicking a bar on a timestamp tile leaves the other tiles on the page.**
+/// **Clicking a bar on a timestamp tile publishes a clause the other queries
+/// can read.**
 ///
 /// The bucket column [`brightfield_shell::resample`] derives is named after the
 /// step it counts at, so its name always carries spaces — `observed by hour`,
 /// the ` by ` shape the unit test
 /// `a_derived_name_steps_aside_for_a_column_that_owns_it` pins.
-/// A `toggleX` click publishes that name into the shared selection, every other
-/// tile's query interpolates it into a `WHERE`, and unquoted it is not a column
-/// reference but a syntax error at `by`. The tiles that could not parse it
-/// drew nothing, so the gesture that is supposed to connect three pictures
-/// deleted two of them.
+/// A `toggleX` click publishes that name into the shared selection, every
+/// other query over the table (the row count the status band and the grid
+/// read among them) interpolates it into a `WHERE`, and unquoted it is not a
+/// column reference but a syntax error at `by`. So the count is read: a clause
+/// it could not parse leaves no narrowed count.
 ///
 /// Three arms, and the two controls are what keep the first honest:
 ///
@@ -822,7 +785,7 @@ fn three_columns_csv() -> String {
 /// - **an ordinary column**, clicked the same way, because a fix that quoted
 ///   the spaced name and broke every unspaced one would pass the first arm.
 #[test]
-fn a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page() {
+fn a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads() {
     let dir = TempDir::new("timestamp-click");
     let path = dir.write("three.csv", &three_columns_csv());
 
@@ -863,11 +826,7 @@ fn a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page() {
         "the published clause does not name the bucket column as an \
          identifier, so every tile reading it is parsing `by` as SQL: {held}"
     );
-    assert_eq!(
-        win.app.chart_doc().composed.plots.len(),
-        3,
-        "clicking one tile took the other two off the page: {held}"
-    );
+    assert_narrowed(win.app.chart_doc().composed.rows, &held);
 
     // --- Arm 2: the same column, hand-quoted, through the same seam ---------
     let data_file::OpenedFile {
@@ -890,19 +849,25 @@ fn a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page() {
         "a hand-quoted clause over the same column loses a tile, so the defect \
          is not the one this test names"
     );
+    assert_narrowed(after.rows, "the hand-quoted clause");
 
     // --- Arm 3: the control, an ordinary column -----------------------------
+    let plain = dir.write(
+        "plain.csv",
+        "region,reading
+north,1
+north,2
+south,3
+east,4
+",
+    );
     let mut win = Window::open();
     win.settle();
     let ctx = win.ctx.clone();
-    win.app.open_data_file(&ctx, &path.to_string_lossy());
+    win.app.open_data_file(&ctx, &plain.to_string_lossy());
     win.settle();
-
-    // The control's tile is the second on the page, which is on screen only
-    // with the grid transposed.
-    win.transpose_the_grid();
-    win.click(1, 0.5);
-
+    win.show_chart();
+    win.click(0, 0.5);
     let held = win
         .app
         .chart_doc()
@@ -911,8 +876,25 @@ fn a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page() {
     assert!(held.contains("region"), "{held}");
     assert_eq!(
         win.app.chart_doc().composed.plots.len(),
-        3,
+        win.app.chart_doc().tile_columns().len(),
         "a column whose name needs no quoting lost a tile: {held}"
+    );
+    assert!(
+        win.app.chart_doc().chart_fault().is_none(),
+        "the clause over an ordinary column faulted: {:?}",
+        win.app.chart_doc().chart_fault()
+    );
+}
+
+/// The row count a clause left: some rows and not all of them, so the count
+/// query read the clause and filtered by it.
+fn assert_narrowed(rows: Option<brightfield_shell::pipeline::RowCount>, held: &str) {
+    let rows = rows.unwrap_or_else(|| panic!("no row count after {held}"));
+    assert!(
+        rows.selected > 0 && rows.selected < rows.total,
+        "{held} left {} of {} rows: the count query did not read it",
+        rows.selected,
+        rows.total
     );
 }
 
@@ -920,12 +902,12 @@ fn a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page() {
 /// no amount of renaming the bucket column would have closed it.
 ///
 /// `sales region` is a legal column name in a CSV, in Parquet and in DuckDB.
-/// Before the clause carried an identifier, opening this file drew two tiles
-/// and clicking a bar on either left one — which is the same failure as the
-/// timestamp tile's, arriving through a name the user chose rather than one
-/// this build derived.
+/// Before the clause carried an identifier, clicking a bar on this file's
+/// category tile published a clause no other query could parse, which is the
+/// same failure as the timestamp tile's, arriving through a name the user
+/// chose rather than one this build derived.
 #[test]
-fn a_click_on_a_tile_of_a_column_the_file_named_with_a_space_keeps_its_sibling() {
+fn a_click_on_a_tile_of_a_column_the_file_named_with_a_space_is_read_by_the_count() {
     let dir = TempDir::new("spaced-column");
     let path = dir.write(
         "sales.csv",
@@ -961,11 +943,7 @@ fn a_click_on_a_tile_of_a_column_the_file_named_with_a_space_keeps_its_sibling()
         held.contains("\"sales region\""),
         "the published clause does not name the column as an identifier: {held}"
     );
-    assert_eq!(
-        win.app.chart_doc().composed.plots.len(),
-        2,
-        "the measure's tile went off the page when its sibling was clicked: {held}"
-    );
+    assert_narrowed(win.app.chart_doc().composed.rows, &held);
 }
 
 /// **A file a user opened arrives on screen as a picture**, and each kind a

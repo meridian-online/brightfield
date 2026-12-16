@@ -20,7 +20,6 @@
 
 use crate::support::harness::{button as button_at, click_at, housing};
 use brightfield_protocol::contract_graph::{AssetMeta, SeamStatus};
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{
     GraphChipDrawn, ModelJoins, NodeView, SpineRole, SpineRow, SpineRowDrawn,
@@ -185,38 +184,6 @@ impl Live {
                 let drawn: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
                 panic!("the rail drew no row labelled {label:?}; it drew {drawn:?}")
             })
-    }
-
-    /// **Throw the layout switch on the grid pane's header band to its
-    /// columns state**, and settle.
-    ///
-    /// Each tiled column's own picture is on screen only with the grid
-    /// transposed: untransposed the grid pane draws a table and each column's
-    /// distribution is a rug in its header band, so a click aimed at a tile
-    /// has no tile to land on until this is thrown.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.run(vec![
-            vec![egui::Event::PointerMoved(at), button_at(at, true)],
-            vec![button_at(at, false)],
-        ]);
-        self.settle();
-        assert_eq!(
-            self.app.grid_layout(),
-            GridLayout::Charts,
-            "the click at {at:?} did not throw the switch"
-        );
     }
 
     /// Click where the last frame drew the row labelled `label`.
@@ -2475,21 +2442,17 @@ fn the_closed_inspector_stub_reads_its_own_name_and_paints_no_dot() {
     );
 }
 
-/// **AC2 (recut 2026-09-12) — a tile click selects the column, paints the
-/// stub's dot, and never puts the column's name on the stub.**
+/// **A click on the hero selects its column, paints the stub's dot, and
+/// never puts the column's name on the stub.**
 ///
-/// `composed_plot_rects()[1]` is `median_income`: `plot_order` leads with the
-/// hero — the point map this fixture picks — then the file's own column
-/// order, whose first column in `california_housing_sample.csv` is
-/// `median_income`. Hugh's ruling struck the *Inspector · <selection>* line
-/// the label used to draw: two other places on this same screen already name
-/// a clicked column, so the stub keeps saying only what it is.
+/// The hero is plot 0, the only plot composed, and the column a click on it
+/// selects is the one its tile names. The stub keeps saying only what it is,
+/// because other places on this same screen already name a clicked column.
 #[test]
-fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
+fn clicking_the_hero_paints_the_stub_dot_and_leaves_its_name_alone() {
     let mut win = Live::open(housing_boot());
     win.settle();
     win.show_dashboard();
-    win.transpose();
     // Over the grid the rail opens on its Columns tab; the sections and the
     // stub's pane title read below are its Inspector tab's.
     win.app
@@ -2505,17 +2468,18 @@ fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
         .expect("the inspector rail drew")
         .width();
 
-    win.click_tile(1);
+    let hero_column = win.app.chart_doc().tile_columns()[0].column.clone();
+    win.click_tile(0);
 
     let selected = win
         .app
         .chart_doc()
         .selected_column()
         .cloned()
-        .expect("clicking a tile selects the column it draws");
+        .expect("clicking the hero selects the column it draws");
     assert_eq!(
-        selected.column, "median_income",
-        "the clicked tile's column was not the one this fixture expects"
+        selected.column, hero_column,
+        "the clicked hero's column was not the one its tile names"
     );
 
     let width = win
@@ -2552,10 +2516,9 @@ fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
         "the stub's label is not {name:?} after a tile click: {in_stub:?}"
     );
     assert!(
-        !in_stub.iter().any(|t| t == "median_income"),
-        "the stub drew the selected column's name — Hugh's 2026-09-12 ruling \
-         keeps that off the stub, since the outline row and the grid header \
-         already carry it: {in_stub:?}"
+        !in_stub.iter().any(|t| t == &hero_column),
+        "the stub drew the selected column's name, which other places on the \
+         screen already carry: {in_stub:?}"
     );
 
     let dot = win
@@ -2572,14 +2535,13 @@ fn clicking_a_tile_paints_the_stub_dot_and_leaves_its_name_alone() {
     );
 }
 
-/// **AC3 — the caret reopens the rail at its default width, on the Inspector
-/// pane showing the column a prior tile click selected.**
+/// **The caret reopens the rail at its default width, on the Inspector pane
+/// showing the column a prior click on the hero selected.**
 #[test]
 fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     let mut win = Live::open(housing_boot());
     win.settle();
     win.show_dashboard();
-    win.transpose();
     // Over the grid the rail opens on its Columns tab; the sections and the
     // stub's pane title read below are its Inspector tab's.
     win.app
@@ -2589,7 +2551,8 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     if !win.app.rail_is_collapsed(inspector) {
         win.click_rail_caret(inspector);
     }
-    win.click_tile(1); // median_income — see the AC2 test above for why.
+    let hero_column = win.app.chart_doc().tile_columns()[0].column.clone();
+    win.click_tile(0);
 
     win.click_rail_caret(inspector);
 
@@ -2607,8 +2570,9 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
     let shapes = win.shapes();
     let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _, _)| t).collect();
     assert!(
-        drawn.iter().any(|t| t == "median_income"),
-        "the reopened Inspector pane does not show the clicked column: {drawn:?}"
+        drawn.iter().any(|t| t == &hero_column),
+        "the reopened Inspector pane does not show the clicked column \
+         {hero_column:?}: {drawn:?}"
     );
 }
 
@@ -2628,7 +2592,9 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
 /// derivation agrees with itself, not that the header drew it.
 #[test]
 fn the_pane_header_reads_the_step_and_the_node() {
-    let mut win = Live::open(housing_boot());
+    // Wide enough that the hero pane's header has room for the node's crumbs
+    // beside the chart's own title; narrower, it keeps the title alone.
+    let mut win = Live::at(housing_boot(), (1662.0, 916.0));
     win.settle();
     win.expand_spine();
     win.show_dashboard();

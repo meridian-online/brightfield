@@ -436,7 +436,7 @@ fn a_window_without_a_data_file_reads_select_as_a_search() {
 }
 
 #[test]
-fn the_typed_grid_title_is_cut_short_of_the_layout_switch_in_a_narrow_window() {
+fn the_typed_grid_title_is_cut_short_inside_its_header_in_a_narrow_window() {
     let (mut win, _f) = Window::housing(&TempDir::new("narrow-title"));
     // Switch from the calm Grid opening to the dashboard split view with the
     // inspector rail collapsed so the grid pane sits beside the chart.
@@ -472,16 +472,9 @@ fn the_typed_grid_title_is_cut_short_of_the_layout_switch_in_a_narrow_window() {
             .iter()
             .find(|t| t.text.starts_with("Grid \u{b7}") && header.intersects(t.ink))
             .unwrap_or_else(|| panic!("width={width}: the grid pane's title was not drawn"));
-        let switch = win
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .unwrap_or_else(|| panic!("width={width}: the layout switch was not drawn"))
-            .rect;
         assert!(
-            title.ink.right() < switch.left(),
-            "width={width}: the title {:?} at {:?} runs under the layout switch at {switch:?}",
+            title.ink.right() <= header.right(),
+            "width={width}: the title {:?} at {:?} runs out of its header {header:?}",
             title.text,
             title.ink
         );

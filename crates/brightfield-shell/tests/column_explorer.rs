@@ -920,10 +920,9 @@ fn a_spine_pick_that_leaves_the_grid_shows_the_picked_nodes_details() {
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
 }
 
-/// **A hidden Columns tab starts no read.** Over an unrun step's grid laid
-/// out as rows, too narrow for the side list, only the Columns tab reads the
-/// step's preview profile: with the rail shut it reads nothing, and open on
-/// Columns it counts the preview's columns.
+/// **A hidden Columns tab starts no read.** Over an unrun step's grid, only
+/// the Columns tab reads the step's preview profile: with the rail shut it
+/// reads nothing, and open on Columns it counts the preview's columns.
 ///
 /// The tab behind Inspector is not checked here: the Inspector reads the same
 /// preview profile for the table it describes, and the profiles keep one
@@ -937,14 +936,8 @@ fn a_hidden_columns_tab_starts_no_read() {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Rows);
     let started = win.app.column_profiles_started();
     win.show_grid_of("old");
-    assert_eq!(
-        win.app.grid_layout(),
-        brightfield_shell::app::GridLayout::Rows
-    );
     for _ in 0..20 {
         win.run(Vec::new());
     }
@@ -1251,7 +1244,7 @@ fn numeric_card(
 fn pick_scale(
     win: &mut impl Drives,
     column: &str,
-    scale: brightfield_workbench::persist::GridScale,
+    scale: brightfield_shell::grid_scale::GridScale,
 ) {
     let at = numeric_card(win, column)
         .switch
@@ -1327,7 +1320,7 @@ fn count_where(path: &std::path::Path, condition: &str) -> u64 {
 #[test]
 fn a_log_card_draws_its_column_binned_again_once() {
     use brightfield_shell::column_explorer::Picture;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("log", 100);
     let mut win = rebin_window(&path);
     toggle_card(&mut win, "pos");
@@ -1353,7 +1346,7 @@ fn a_log_card_draws_its_column_binned_again_once() {
 #[test]
 fn a_symlog_card_keeps_the_rows_on_both_sides_of_zero() {
     use brightfield_shell::column_explorer::Picture;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("symlog", 100);
     let mut win = rebin_window(&path);
     toggle_card(&mut win, "signed");
@@ -1373,7 +1366,7 @@ fn a_symlog_card_keeps_the_rows_on_both_sides_of_zero() {
 #[test]
 fn auto_reads_a_skewed_column_on_log_and_two_cards_are_both_answered() {
     use brightfield_shell::column_explorer::Picture;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("auto", 100);
     let mut win = rebin_window(&path);
     toggle_card(&mut win, "skewed");
@@ -1403,7 +1396,7 @@ fn auto_reads_a_skewed_column_on_log_and_two_cards_are_both_answered() {
 /// `where` that cannot be measured, the whole table the card describes.
 #[test]
 fn a_log_card_reads_the_rows_the_where_keeps() {
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("where", 100);
     let mut win = rebin_window(&path);
     win.app
@@ -1473,13 +1466,17 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
         body.chars().count()
     );
     // Every mark over the where failed: the banner says the first, and how
-    // many more did not run.
+    // many more did not run when more than one did.
     let failed = win.app.chart_doc().composed.mark_faults.len();
-    assert!(failed >= 2, "fixture check: {failed} marks failed");
-    assert!(
-        body.ends_with(&format!("({} more marks did not run)", failed - 1)),
-        "{body}"
-    );
+    assert!(failed >= 1, "fixture check: {failed} marks failed");
+    if failed > 1 {
+        assert!(
+            body.ends_with(&format!("({} more marks did not run)", failed - 1)),
+            "{body}"
+        );
+    } else {
+        assert!(!body.contains("more marks did not run"), "{body}");
+    }
     let rail = win.app.region_rect(INSPECTOR_RAIL).expect("the rail drew");
     let bottom = win
         .drawn
@@ -1501,7 +1498,7 @@ fn the_banner_over_a_refused_where_leaves_the_rail_uncovered() {
 /// answered from its own rows.
 #[test]
 fn a_read_under_way_across_a_document_swap_is_dropped() {
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let first = rebin_file("swap", 100);
     let mut win = rebin_window(&first);
     toggle_card(&mut win, "pos");
@@ -1569,7 +1566,7 @@ fn a_read_under_way_across_a_document_swap_is_dropped() {
 /// nothing.
 #[test]
 fn a_hidden_tab_or_a_closed_card_reads_nothing() {
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("hidden", 100);
     let mut win = rebin_window(&path);
     win.app.explorer_rebins().hold(true);
@@ -1624,7 +1621,7 @@ fn a_hidden_tab_or_a_closed_card_reads_nothing() {
 /// copy the window's session holds.
 #[test]
 fn a_log_card_after_a_node_move_reads_that_nodes_rows() {
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let mut win = scenes::two_tables("explorer-rebin-move", &[]);
     scenes::click_grid_under(&mut win, "price_bands");
     toggle_card(&mut win, "total");
@@ -1733,7 +1730,7 @@ fn cast_window() -> Window {
 #[test]
 fn a_cast_columns_symlog_picture_covers_the_rows_its_linear_picture_does() {
     use brightfield_engine::RebinScale;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let mut win = cast_window();
     toggle_card(&mut win, "revenue");
     pick_scale(&mut win, "revenue", GridScale::Symlog);
@@ -1788,7 +1785,7 @@ fn a_cast_columns_symlog_picture_covers_the_rows_its_linear_picture_does() {
 #[test]
 fn auto_stays_linear_and_reads_nothing_below_the_skew_or_at_zero() {
     use brightfield_shell::column_explorer::Picture;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("auto-linear", 100);
     let mut win = rebin_window(&path);
     toggle_card(&mut win, "pos");
@@ -1827,7 +1824,7 @@ fn auto_stays_linear_and_reads_nothing_below_the_skew_or_at_zero() {
 #[test]
 fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
     use brightfield_shell::column_explorer::Picture;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let path = rebin_file("waiting", 100);
     let mut win = rebin_window(&path);
     // `Context::repaint_causes` names what asked for the frame now running,
@@ -1922,7 +1919,7 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
 #[test]
 fn a_statements_card_reads_a_filter_and_says_why_otherwise() {
     use brightfield_shell::explorer_rebin::NO_CONNECTION_STATEMENT;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let mut win = scenes::data_file();
     win.press("cmd-alt-g");
     let table = win.table.clone().expect("the data file's table");
@@ -1978,7 +1975,7 @@ fn a_statements_card_reads_a_filter_and_says_why_otherwise() {
 #[test]
 fn an_unrun_steps_card_says_why_it_stays_linear() {
     use brightfield_shell::explorer_rebin::NO_CONNECTION_PREVIEW;
-    use brightfield_workbench::persist::GridScale;
+    use brightfield_shell::grid_scale::GridScale;
     let mut win = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter);
     win.show_grid_of("old");
     let started = std::time::Instant::now();

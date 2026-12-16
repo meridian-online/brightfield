@@ -294,8 +294,7 @@ struct Drag {
     ///
     /// [`Self::start`] is in this origin and so is [`Self::current`], for as
     /// long as the button is down: the sweep is the difference between them,
-    /// and a difference across two origins is not a distance. See
-    /// `a_brush_across_the_pane_boundary_commits_what_it_swept`.
+    /// and a difference across two origins is not a distance.
     by: egui::Vec2,
     /// **This is a move, not a draw** — `Some` with the committed rectangle
     /// as it stood at the press edge, raster-local and in the same origin as
@@ -335,8 +334,7 @@ impl Drag {
 /// pointer was last frame, and the page origin the press latched.
 ///
 /// The latch is here for the same reason it is on [`Drag`] — the pan's step is
-/// `p - last`, and `last` was read a frame ago. See
-/// `a_pan_across_the_pane_boundary_moves_by_what_the_hand_moved`.
+/// `p - last`, and `last` was read a frame ago.
 #[derive(Clone, Copy, Debug)]
 struct Pan {
     /// The plot index the pan is moving.
@@ -473,28 +471,6 @@ impl ChartItem {
         vec![entry, keep, reset]
     }
 
-    /// The vertical height consumed by the chart toolbar row and run-state pill
-    /// before [`ChartItem::ui`] lays out the dashboard raster beneath them.
-    pub(crate) fn header_height(doc: &ChartDoc, ui: &mut egui::Ui, width: f32, mode: Mode) -> f32 {
-        let entries = Self::toolbar_entries(doc);
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("chart-toolbar-sizing")
-                .max_rect(egui::Rect::from_min_size(
-                    ui.max_rect().min,
-                    egui::vec2(width.max(1.0), ui.max_rect().height().max(1.0)),
-                ))
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .sizing_pass()
-                .invisible(),
-        );
-        let start_y = probe.cursor().min.y;
-        let _ = chrome::Toolbar::new(&entries).show(&mut probe, mode);
-        if let Some(state) = doc.composed.run_state {
-            run_state_pill(&mut probe, state);
-        }
-        (probe.cursor().min.y - start_y).max(0.0)
-    }
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
     /// and the settled navigation's one re-query.
     ///
@@ -522,10 +498,10 @@ impl ChartItem {
         // read its docs for why a frame and a gesture answer differently.
         let at = ctx.input(|i| i.pointer.hover_pos());
         let page_of = |latched: Option<egui::Vec2>| {
-            doc.page_offset_at(raster, latched, at)
+            doc.page_offset_at(latched, at)
                 .map(|by| page_at(raster, by))
         };
-        let frame_by = doc.page_offset_at(raster, None, at);
+        let frame_by = doc.page_offset_at(None, at);
         let frame_page = page_of(None);
         let drag_page = page_of(self.drag.map(|d| d.by));
         let pan_page = page_of(self.pan.map(|p| p.by));
@@ -705,20 +681,7 @@ impl ChartItem {
             // 32 with no further travel), so "the delta is zero" is not the end
             // of a gesture, it is some frames after it. A frame carrying no
             // wheel event is.
-            // **Zero, on a frame whose wheel already has a consumer.** The
-            // canvas takes the wheel when the pointer is over the pane that
-            // scrolls its page — see [`ChartDoc::wheel_taken`] — and one wheel
-            // event read twice is one gesture doing two things: the column
-            // scrolled and the tile under the cursor zoomed out of its own
-            // domain at the same time. The test is
-            // `a_wheel_over_the_column_does_not_zoom_the_tile_under_it`, and
-            // `a_wheel_over_the_map_does_not_scroll_the_column` is the other
-            // direction.
-            let scroll = if doc.wheel_taken {
-                0.0
-            } else {
-                wheel_travel(ctx)
-            };
+            let scroll = wheel_travel(ctx);
             let scrolling = scroll.abs() > f64::EPSILON;
             if scrolling {
                 if let Some(p) = pointer {
@@ -886,11 +849,6 @@ impl ChartItem {
         let page = self
             .drag
             .map_or(frame_page, |d| Some(page_at(raster, d.by)));
-        // What the canvas reads back next frame, before it decides the scroll:
-        // a gesture holding an origin is a gesture the page must not move
-        // under. Both latches, because a pan's step is differenced against a
-        // point read a frame ago in the same way a sweep's is.
-        doc.gesture_latched = self.drag.is_some() || self.pan.is_some();
         (
             repaint,
             GestureFrame {
@@ -1608,7 +1566,7 @@ fn draw_axis_chrome(
     let (Some(plot), Some(raster)) = (doc.composed.plots.get(HERO_PLOT), doc.raster_rect) else {
         return;
     };
-    let hero_rect = doc.plot_window_rect_at(raster, HERO_PLOT, plot);
+    let hero_rect = doc.plot_window_rect_at(raster, plot);
     let area = plot.data_area();
     let data = egui::Rect::from_min_size(
         raster.min + egui::vec2(area.x as f32, area.y as f32),
@@ -1688,12 +1646,8 @@ fn draw_axis_chrome(
 
 /// `raster` moved by `by` — the page as the view with that translation draws it.
 ///
-/// A page drawn in two views has two origins, and a pointer position is only
-/// meaningful against the one it is read in: against the wrong one, a press on
-/// a scrolled tile lands on whichever tile is that far up the page, which is a
-/// brush filtering a column the reader did not touch
-/// (`a_brush_on_a_scrolled_tile_lands_on_the_tile_under_the_pointer`). Which
-/// offset applies is [`crate::app::page_offset`]'s answer.
+/// A pointer position is only meaningful against the origin it is read in.
+/// Which offset applies is [`crate::app::page_offset`]'s answer.
 fn page_at(raster: egui::Rect, by: egui::Vec2) -> egui::Rect {
     raster.translate(by)
 }
@@ -2037,36 +1991,12 @@ impl Item<ChartDoc> for ChartItem {
             if let Some(view) = doc.pane_views {
                 if let Some(texture) = doc.canvas_texture() {
                     let painter = ui.painter().with_clip_rect(view.second);
-                    if !doc.rehomed_plots.is_empty() {
-                        #[allow(clippy::cast_precision_loss)]
-                        let w = (doc.composed.width as f32).max(1.0);
-                        #[allow(clippy::cast_precision_loss)]
-                        let h = (doc.composed.height as f32).max(1.0);
-                        for (i, plot) in doc.composed.plots.iter().enumerate() {
-                            let Some(Some(target_rect)) = doc.rehomed_plots.get(i) else {
-                                continue;
-                            };
-                            if !target_rect.intersects(view.second) {
-                                continue;
-                            }
-                            #[allow(clippy::cast_possible_truncation)]
-                            let uv = egui::Rect::from_min_max(
-                                egui::pos2(plot.rect.x as f32 / w, plot.rect.y as f32 / h),
-                                egui::pos2(
-                                    (plot.rect.x + plot.rect.width) as f32 / w,
-                                    (plot.rect.y + plot.rect.height) as f32 / h,
-                                ),
-                            );
-                            painter.image(texture, *target_rect, uv, egui::Color32::WHITE);
-                        }
-                    } else {
-                        painter.image(
-                            texture,
-                            rect.translate(view.moved(rect)),
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
+                    painter.image(
+                        texture,
+                        rect.translate(view.moved()),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
                 }
             }
             // **Each histogram tile's own scale switch**, drawn over the page
@@ -2172,17 +2102,13 @@ impl Item<ChartDoc> for ChartItem {
                     let overlay_clip = doc.pane_views.map(|views| {
                         let drag_plot = self.drag.map(|d| d.plot);
                         let is_second = drag_plot.is_some_and(|idx| {
-                            if !doc.rehomed_plots.is_empty() {
-                                doc.rehomed_plots.get(idx).and_then(|rect| *rect).is_some()
-                            } else {
-                                #[allow(clippy::cast_possible_truncation)]
-                                let cx = doc
-                                    .composed
-                                    .plots
-                                    .get(idx)
-                                    .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
-                                views.second_draws(cx)
-                            }
+                            #[allow(clippy::cast_possible_truncation)]
+                            let cx = doc
+                                .composed
+                                .plots
+                                .get(idx)
+                                .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
+                            views.second_draws(cx)
                         });
                         if is_second {
                             views.second
@@ -2227,30 +2153,7 @@ impl Item<ChartDoc> for ChartItem {
                                 }
                                 painter.fill_circle(p, 3.0, stroke);
                             };
-                            let crosshair_clip = doc.pane_views.and_then(|views| {
-                                (!doc.rehomed_plots.is_empty()).then(|| {
-                                    let is_second =
-                                        plot_at(&doc.composed.plots, p).is_some_and(|idx| {
-                                            doc.rehomed_plots
-                                                .get(idx)
-                                                .and_then(|rect| *rect)
-                                                .is_some()
-                                        });
-                                    if is_second {
-                                        views.second
-                                    } else {
-                                        views.first
-                                    }
-                                })
-                            });
-                            if let Some(clip) = crosshair_clip {
-                                ui.scope(|ui| {
-                                    ui.shrink_clip_rect(clip);
-                                    paint_crosshair(ui);
-                                });
-                            } else {
-                                paint_crosshair(ui);
-                            }
+                            paint_crosshair(ui);
                         }
                     }
                     set_surface_cursor(ui.ctx(), SurfaceCursor::Grab);
@@ -2364,7 +2267,7 @@ const SCALE_STATE_SEPARATOR: &str = "·";
 /// it re-cuts the bins in the transformed space, which is a thing to offer
 /// where there are bins and nowhere else. The hero point map on the generated
 /// dashboard binds two raw columns and bins neither, so it draws none —
-/// `the_hero_point_map_draws_no_scale_switch`.
+/// `only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box`.
 const SWITCHABLE_TILE: brightfield_workbench::registry::ChartKindId =
     crate::chart_kinds::BINNED_HISTOGRAM;
 
@@ -2407,11 +2310,10 @@ pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
 
 /// The words the control offers on hover: what it is, and which tile's.
 ///
-/// It names the column because nine controls stand on one page and a tooltip
-/// that said only *scale* would read the same over all of them — which is also
-/// a readback that could not tell a control aimed at the wrong plot from one
-/// aimed at the right one. `each_switch_names_its_own_column_in_its_hover_text`
-/// reads nine different strings.
+/// It names the column so the tooltip says which tile the control acts on,
+/// which is also a readback that can tell a control aimed at the wrong plot
+/// from one aimed at the right one.
+/// `the_switch_names_its_own_column_in_its_hover_text` reads it.
 fn scale_switch_hover(column: &str) -> String {
     format!("scale: {column}")
 }
@@ -2524,9 +2426,9 @@ fn draw_scale_switch(
 
     // The head of the tile's own box, at its trailing end — the corner a
     // long-tailed histogram leaves empty. A tile with no room for the control
-    // draws no control rather than drawing one over its neighbour, and the
-    // list `every_histogram_tile_carries_a_scale_switch_inside_its_own_box`
-    // compares is what reddens if a tile ever gets that small.
+    // draws no control rather than drawing one over its neighbour, and
+    // `only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box`
+    // reddens if the hero ever gets that small.
     let inset = spacing::SPACE_2;
     let left = tile.right() - inset - total;
     let top = head_control_top(bounds, left, height, inset, gap)?;
@@ -2757,42 +2659,19 @@ fn draw_normalise_switch(
     ))
 }
 
-/// Resolve whether plot `i`'s overlay switch belongs in the second view (vs
-/// the first/unsplit view) and the pane clip rect it should paint into. Returns
-/// `None` when a re-homed plot is off-screen or its view pane is empty.
-fn plot_switch_clip(
-    doc: &ChartDoc,
-    i: usize,
-    plot: &PlotHandle,
-    laid: egui::Rect,
-) -> Option<(bool, egui::Rect)> {
+/// The pane clip rect a plot's overlay switch paints into: the view that
+/// draws the plot, or `laid` on a page drawn in one view.
+fn plot_switch_clip(doc: &ChartDoc, plot: &PlotHandle, laid: egui::Rect) -> egui::Rect {
     let Some(views) = doc.pane_views else {
-        return Some((false, laid));
+        return laid;
     };
-    if !doc.rehomed_plots.is_empty() {
-        return match doc.rehomed_plots.get(i).and_then(|r| *r) {
-            Some(target) => target
-                .intersects(views.second)
-                .then_some((true, views.second)),
-            None => {
-                #[allow(clippy::cast_possible_truncation)]
-                let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-                (!views.second_draws(centre) && views.first.is_positive())
-                    .then_some((false, views.first))
-            }
-        };
-    }
     #[allow(clippy::cast_possible_truncation)]
     let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-    let is_second = views.second_draws(centre);
-    Some((
-        is_second,
-        if is_second { views.second } else { views.first },
-    ))
-}
-
-fn is_bare_sparkline(plot: &PlotHandle) -> bool {
-    plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
+    if views.second_draws(centre) {
+        views.second
+    } else {
+        views.first
+    }
 }
 
 /// **Every grouped histogram's normalise control on this page**, drawn and
@@ -2819,16 +2698,11 @@ fn draw_normalise_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
-        if is_bare_sparkline(plot) {
-            continue;
-        }
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
-        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
+        let clip = plot_switch_clip(doc, plot, laid);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let scale_rect = switches.iter().find(|s| s.plot == i).map(|s| s.rect);
         let Some((record, picked)) = draw_normalise_switch(
             ui,
@@ -3021,16 +2895,11 @@ fn draw_regions_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
-        if is_bare_sparkline(plot) {
-            continue;
-        }
         if !live.offers_regions_switch(plot) {
             continue;
         }
-        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        let tile = doc.plot_window_rect_at(page, i, plot);
+        let clip = plot_switch_clip(doc, plot, laid);
+        let tile = doc.plot_window_rect_at(page, plot);
         // A count of rows past the end of x drawn at the right is written at
         // the right of this row, where the switch would sit; one at the left
         // leaves the corner free. The low end is at the right on an axis that
@@ -3164,7 +3033,6 @@ fn draw_scale_switches(
     page: egui::Rect,
     mode: Mode,
 ) -> (Vec<ScaleSwitchDrawn>, Option<(usize, PlotAxis, ScaleType)>) {
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
@@ -3172,21 +3040,21 @@ fn draw_scale_switches(
         if facts.tile.as_deref() != Some(SWITCHABLE_TILE.as_str()) {
             continue;
         }
-        let Some(plot) = doc.composed.plots.get(i) else {
+        // A skipped tile is a zero-sized stub: nothing is drawn there, so
+        // no switch is either.
+        let Some(plot) = doc
+            .composed
+            .plots
+            .get(i)
+            .filter(|plot| plot.rect.width > 0.0 && plot.rect.height > 0.0)
+        else {
             continue;
         };
         let Some(axis) = binned_axis(plot, &facts.column) else {
             continue;
         };
-        let Some((is_second, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        if is_second
-            && views.is_some_and(|view| matches!(view.split, crate::app::PaneSplit::Rehomed { .. }))
-        {
-            continue;
-        }
-        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
+        let clip = plot_switch_clip(doc, plot, laid);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let subject = SwitchSubject {
             plot: i,
             column: &facts.column,
@@ -3522,11 +3390,11 @@ fn axis_interval(
 /// its column verbatim, and the names reaching here are file column names and
 /// [`crate::resample`]'s bucket columns — which always carry spaces
 /// (`observed by hour`), so the unquoted form was a parser error that took
-/// every OTHER tile's query down with it. The spaces are the ` by ` a bucket
+/// every OTHER query over the table down with it. The spaces are the ` by ` a bucket
 /// name is built around, pinned by the test
-/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture that
-/// takes the whole page down without the quoting is
-/// `a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page` in
+/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture whose
+/// clause no other query could read without the quoting is
+/// `a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads` in
 /// `tests/data_file.rs`.
 fn point_predicate(
     binding: &GestureBinding,

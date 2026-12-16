@@ -95,12 +95,11 @@ So a new baseline is for a surface or a look. Its test asserts the facts first a
 
 ### The audit
 
-In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table.
+In December 2026 each of the then 206 baselines was read against the test that draws it and given a verdict: keep, or replace with assertions. None was a duplicate of another. 187 were kept outright; of the 19 judged replaceable, the 12 whose facts could be asserted in full, in both themes, were replaced and their PNGs removed, each new assertion seen to fail with its fact broken, and 7 were kept for the reason the table gives. `protocol_steps_light` was since fixed to draw the Steps sheet and moved from `replace, kept` to `keep`, leaving 188 `keep`, 12 `replaced by assertions`, and 6 `replace, kept` rows in the table. Baselines of views the window no longer draws have since been removed with their tests.
 
 Things the audit saw and left alone:
 
 - Four dark legend baselines (`legend_heatmap_density_dark`, `legend_hexbin_count_dark`, `legend_short_chart_dark`, `legend_short_diverging_dark`) draw a light chart inside dark chrome: their tests compose the spec with no theme and pass the theme only to the capture.
-- `site_readings_dashboard_light` and `_dark` do not show the stacked column their doc comment says they pin; other tests hold the time axis.
 - Many baseline tests assert the picture alone, with their facts in a sibling test of the same file.
 
 | Baseline | Drawn by | Verdict | What the picture holds |
@@ -111,18 +110,10 @@ Things the audit saw and left alone:
 | `close_question_light` | `close_question_baseline.rs::the_close_question_light_baseline` | keep | The close question's card over the dimmed window with the edited chart behind it: file, edit list, three answers with key chips. |
 | `column_header_type_dark` | `column_header_type.rs::compact_band_dark_baseline` | keep | The same in dark, with the dark tints. |
 | `column_header_type_light` | `column_header_type.rs::compact_band_light_baseline` | keep | Two compact header cells: mail icon, name, `Email Address` title, validity bar and count on the type-tinted ground; and an unlabelled one with the text icon. |
-| `dashboard_column_list_dark` | `dashboard_baseline.rs::the_column_list_dashboard_dark_baseline` | keep | The list layout in dark. |
-| `dashboard_column_list_light` | `dashboard_baseline.rs::the_column_list_dashboard_light_baseline` | keep | Whole window at 1440x900 with the grid pane in list layout: nine 30-point lines with glyph, sparkline, valid share, median and range. |
 | `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same Chart view in dark, the theme's ink over map, grid and chrome. |
 | `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a data file: hero point map with region outlines beside the rows grid with its compact header band. |
-| `dashboard_side_list_dark` | `dashboard_baseline.rs::the_side_list_dashboard_dark_baseline` | keep | The wide rows pane with side list in dark. |
-| `dashboard_side_list_light` | `dashboard_baseline.rs::the_side_list_dashboard_light_baseline` | keep | Whole window at 2400x900: hero map, rows grid and the 340-point side list side by side. |
-| `dashboard_transposed_dark` | `dashboard_baseline.rs::the_transposed_dashboard_dark_baseline` | keep | The transposed layout in dark, reached through a second pane view. |
-| `dashboard_transposed_light` | `dashboard_baseline.rs::the_transposed_dashboard_light_baseline` | keep | Whole window at 1440x1344 with the grid in charts layout: nine rows each with a stats block, histogram, rug and box mark. |
 | `grid_view_dark` | `dashboard_baseline.rs::the_grid_view_dark_baseline` | keep | The same grid view in dark. |
 | `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: compact header band beside the open right rail and List Protocol spine (expanded by the script before clicking the `grid` row). |
-| `site_readings_dashboard_dark` | `dashboard_baseline.rs::the_site_readings_dashboard_dark_baseline` | keep | The same window in dark. |
-| `site_readings_dashboard_light` | `dashboard_baseline.rs::the_site_readings_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a four-column file with a date: three-dot hero map and a 12-row grid whose band has a date cell with clock glyph and date range. |
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
 | `data_grid_light` | `data_grid.rs::data_grid_light_snapshot` | keep | The grid pane's own golden: header, dense rows, zebra stripes, right-aligned numbers, footer. |
 | `door_tree_dark` | `door_tree.rs::door_tree_dark_surface` | keep | The same in dark. |
@@ -201,8 +192,6 @@ Things the audit saw and left alone:
 | `legend_hero_below_light` | `legend_below_baseline.rs::the_coloured_hero_with_its_legend_below_light_baseline` | keep | Whole window, the hero with the horizontal ramp, name and ends in a band under the plot and nothing at its right. |
 | `legend_ring_below_dark` | `legend_ring_baseline.rs::the_ring_below_dark_baseline` | keep | The same in dark. |
 | `legend_ring_below_light` | `legend_ring_baseline.rs::the_ring_below_light_baseline` | keep | Whole window with the shelf's colour list open and the focus ring round the horizontal legend under the plot. |
-| `legend_ring_right_columns_dark` | `legend_ring_baseline.rs::the_ring_at_the_right_on_columns_dark_baseline` | keep | The same in dark. |
-| `legend_ring_right_columns_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_columns_light_baseline` | keep | The same ring with the grid beside it drawn as column tiles (the charts layout). |
 | `legend_ring_right_rows_dark` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_dark_baseline` | keep | The same in dark. |
 | `legend_ring_right_rows_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_light_baseline` | keep | Ring round the legend at the hero's right, inside the hero's pane, with the grid beside it drawn as rows. |
 | `legend_short_chart_dark` | `legend_short_chart.rs::the_short_chart_legend_dark_baseline` | keep | Dark chrome round the same light-ground short chart (see Notes). |

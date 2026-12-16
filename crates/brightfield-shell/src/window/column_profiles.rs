@@ -4,7 +4,12 @@
 use crate::column_profiles::{ColumnProfiles, PreviewProfilesRead, ProfileRead};
 use crate::inspector::InspectedTable;
 
-use super::{MeridianApp, PREVIEW_REQUIRES_DATA_FILE};
+use super::MeridianApp;
+
+/// What a read of a step's table's columns says outside a Protocol made from
+/// a data file, whose preview has no file to read.
+pub(super) const PREVIEW_REQUIRES_DATA_FILE: &str =
+    "Brightfield reads the columns of a step's table in a Protocol made from a data file.";
 
 /// How a profile of a table is asked for.
 #[derive(Clone, Copy)]

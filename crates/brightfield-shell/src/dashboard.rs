@@ -184,14 +184,6 @@ pub const COLUMN_TILE_WIDTH: u32 = 380;
 /// nine columns would ask for a two-thousand-point window.
 pub const COLUMN_TILE_HEIGHT: u32 = 100;
 
-/// The floor a stacked tile's drawn height is held at, in logical points.
-///
-/// Below this a histogram is a smear rather than a distribution. Read now by
-/// [`MIN_ROW_HEIGHT`], which has to clear it: a transposed row's picture *is*
-/// a tile of that column, so the rows' own floor is the taller of this and
-/// what the numbers beside them measure.
-pub const MIN_COLUMN_TILE_HEIGHT: f32 = 96.0;
-
 /// The gutter between the hero and the column, in logical points, written into
 /// the emitted spec as an `hspace`.
 ///
@@ -209,61 +201,18 @@ pub const MIN_COLUMN_TILE_HEIGHT: f32 = 96.0;
 /// `the_gutter_carries_what_two_pane_frames_would_have` derives it from the
 /// chrome and reddens if either moves.
 ///
-/// The shell subtracts it again on the way in: both of the canvas's layouts
-/// offer the page a box of *hero + gutter + tile* and declare the two widths
-/// they want, so the `hspace` comes off the residual before the split rather
-/// than out of either pane.
+/// The shell subtracts it again on the way in: the canvas offers the page a
+/// box of *hero + gutter + tile* and declares the two widths it wants, so the
+/// `hspace` comes off the residual before the split rather than out of either
+/// pane.
 pub const HERO_GUTTER: u32 = 42;
 
 /// The spacer under the hero, as the emitted spec declares it: **zero**.
 ///
-/// The page is as tall as the transposed layout's rows need —
-/// [`row_stack_extent`] — and an
-/// `hconcat` offers each item that flexes its whole height, so a hero standing
-/// directly in the row is composed at the page's height rather than at the
-/// hero pane's. That is what put its x-axis below the pane's content rect at
-/// 1440 by 900. It stands under a `vspace` instead, which does not flex: the hero takes
-/// the page height less the spacer, so setting the spacer to what the page
-/// overflows the pane by bounds the hero at the pane's own content height.
-///
-/// Zero here because the emitted source is the artefact a reader opens and the
-/// overflow is not a property of the dashboard — it is a property of the window
-/// it is laid out in, which is why [`crate::app::ChartDoc::reflow_to`] writes
-/// the live value on each layout and [`crate::pipeline::LiveDashboard::set_hero_bound`]
-/// is what receives it. A window with room for the whole column overflows by
-/// nothing and leaves this at the value written here.
+/// The hero stands under a `vspace` in the first item of the root `hconcat`.
+/// An `hconcat` offers each item that flexes its whole height, and a spacer
+/// does not flex, so a spacer of zero leaves the hero the page's whole height.
 pub const HERO_BOUND: u32 = 0;
-
-/// The floor a **transposed row's** drawn height is held at, in logical
-/// points — the rule that makes the grid pane scroll rather than compress.
-///
-/// A row has to clear two things at once, and this is the taller of them. Its
-/// histogram is the column's own tile, so it needs at least what a tile in
-/// the column needs for its bars and its axis labels
-/// ([`MIN_COLUMN_TILE_HEIGHT`], 96 points). Beside it the row states the
-/// numbers the full band states, and those are seven stacked rows of text —
-/// `ColumnHeaderFrame::extent` at
-/// [`GridDensity::Row`](crate::column_header::GridDensity::Row) measures
-/// them, the picture row taken out. 128 clears both with the row's
-/// own breathing room, and `a_transposed_row_clears_its_own_floor` holds this
-/// constant to the two measurements rather than to the number written here —
-/// so a face change that grows the summaries reddens a test instead of
-/// quietly overprinting a row.
-pub const MIN_ROW_HEIGHT: f32 = 128.0;
-
-/// The height the composed page needs for `tiles` drawn as **rows**, given
-/// the `offered` height of the grid pane they stand in.
-///
-/// The rows do not compress past [`MIN_ROW_HEIGHT`], so a pane too short for
-/// them is given a taller page and scrolled. The untransposed layout has no
-/// twin of this: its page is the hero alone, bounded to the pane it is drawn
-/// in, so there is nothing for a short canvas to grow.
-#[must_use]
-pub fn row_stack_extent(offered: f32, tiles: usize) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let floor = MIN_ROW_HEIGHT * tiles as f32;
-    offered.max(floor)
-}
 
 /// The crossfilter param every tile drives and reads.
 ///
@@ -3135,19 +3084,6 @@ mod tests {
             "the declared gutter is {declared} where the chrome asks for \
              {derived:.2}: a pane inset of {inset} and a pane gap of {gap}"
         );
-    }
-
-    /// **The transposed rows hold at their floor and the page grows instead** —
-    /// the "or 128 points whichever is greater, scrolling past that" rule, as
-    /// the one number the canvas scrolls a page of.
-    #[test]
-    fn the_transposed_rows_hold_at_their_height_floor() {
-        // Room to spare: the offered box is what the rows share.
-        assert!((row_stack_extent(1000.0, 7) - 1000.0).abs() < f32::EPSILON);
-        // Too short: the page grows to the floor, and the difference is what
-        // there is to scroll.
-        assert!((row_stack_extent(500.0, 7) - 7.0 * MIN_ROW_HEIGHT).abs() < f32::EPSILON);
-        assert!(row_stack_extent(500.0, 7) > 500.0);
     }
 
     /// **One selection, declared once, driven and read by every tile.** This is

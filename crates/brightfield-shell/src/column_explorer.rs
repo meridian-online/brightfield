@@ -30,12 +30,13 @@ use brightfield_engine::semantic::SchemaCatalogue;
 use brightfield_engine::{ColumnProfile, NumericRebin, RebinScale, SemanticType};
 use brightfield_spec::layout::ScaleType;
 use brightfield_workbench::chrome;
-use brightfield_workbench::persist::{GridScale, GridSort, SortField};
+use brightfield_workbench::persist::{GridSort, SortField};
 use meridian_design::colour::Rgba;
 use meridian_design::{control, radius, semantic, spacing, typography};
 
 use crate::column_header::ColumnBandFacts;
 use crate::design::Mode;
+use crate::grid_scale::GridScale;
 use crate::representation::Representation;
 use crate::text_ink;
 use crate::type_glyph::Glyph;
@@ -438,8 +439,6 @@ pub const fn sort_word(field: SortField) -> &'static str {
         SortField::Name => "Name",
         SortField::Valid => "Valid",
         SortField::Distinct => "Distinct",
-        SortField::Median => "Median",
-        SortField::Range => "Range",
     }
 }
 
@@ -450,8 +449,6 @@ const fn sort_hover(field: SortField) -> &'static str {
         SortField::Name => "Sort columns by name",
         SortField::Valid => "Sort columns by the share of valid rows",
         SortField::Distinct => "Sort columns by distinct values",
-        SortField::Median => "Sort columns by median",
-        SortField::Range => "Sort columns by lowest value",
     }
 }
 

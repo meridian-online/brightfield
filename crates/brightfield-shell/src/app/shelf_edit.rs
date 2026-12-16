@@ -62,21 +62,19 @@ pub(super) struct ShelfLoad {
 
 /// **Load a page from `spec`**, set to what the window decided about the page
 /// it replaces: its viewport, ink mode, the profiled columns the region names
-/// read, and whether it is stacked in columns. `dir` is the base the first load
-/// resolved relative `file:` sources against.
+/// read. `dir` is the base the first load resolved relative `file:` sources
+/// against.
 fn load_page(
     spec: brightfield_spec::ast::Spec,
     dir: Option<&std::path::Path>,
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
     region_columns: Vec<crate::regions::KnownColumn>,
-    stacked: bool,
 ) -> LoadedPage {
     LiveDashboard::load(spec, dir).and_then(|mut live| {
         live.set_viewport(viewport);
         live.set_mode(mode);
         live.set_region_columns(region_columns);
-        live.set_column_stacked_flag(stacked);
         live.present().map(|composed| (live, composed))
     })
 }
@@ -89,7 +87,6 @@ struct PageRequest {
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
     region_columns: Vec<crate::regions::KnownColumn>,
-    stacked: bool,
     send: std::sync::mpsc::Sender<LoadedPage>,
 }
 
@@ -197,21 +194,13 @@ impl ShelfWorker {
                     viewport,
                     mode,
                     region_columns,
-                    stacked,
                     send,
                 } = r;
                 // A load that panics fails its own request and no other: the
                 // thread goes on serving the slot, so a keep waiting on a later
                 // load is not left waiting on a thread that has gone.
                 let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load_page(
-                        spec,
-                        dir.as_deref(),
-                        viewport,
-                        mode,
-                        region_columns,
-                        stacked,
-                    )
+                    load_page(spec, dir.as_deref(), viewport, mode, region_columns)
                 }))
                 .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
                 // A request replaced since has dropped its receiver.
@@ -268,9 +257,6 @@ pub(super) struct KeptShelfEdit {
     /// How many of [`ChartDoc::pending_edits`] keeping it added, which undo
     /// takes off the end again.
     pub(super) added: usize,
-    /// Whether the spec snapshot in `before` was stacked by
-    /// [`LiveDashboard::set_column_stack`].
-    pub(super) stacked: bool,
     /// For a step back, the unsaved change it went over, which undo puts back
     /// whole; `None` for a column kept.
     pub(super) unstep: Option<Unstep>,
@@ -591,8 +577,7 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let stacked = live.is_column_stacked();
-        let mut spec = live.spec_without_grid_scales();
+        let mut spec = live.spec().clone();
         let clean_before = spec.clone();
         let edit = edit(path);
         if let Err(reason) = edit::apply(&mut spec, &edit) {
@@ -603,15 +588,14 @@ impl ChartDoc {
         // and that is not an edit: it rebuilds the page and leaves the file
         // exactly as it was.
         let changed = spec != clean_before;
-        match self.rebuild(spec, stacked) {
+        match self.rebuild(spec) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
                 if changed {
-                    let canonical = self.canonicalize_edit(edit);
-                    self.pending_edits.push(canonical);
+                    self.pending_edits.push(edit);
                     // The shelf's snapshots are whole specs, so one older than
                     // this switch would take the switch back with it.
                     self.shelf_undo.seal();
@@ -638,15 +622,13 @@ impl ChartDoc {
 
     /// **Load the page again from `spec`**, with what the window decided about
     /// the page it replaces put back onto it: the viewport, the ink mode, the
-    /// table's profiled columns the region names read, and `stacked` for
-    /// whether `spec` is currently stacked in columns layout.
+    /// table's profiled columns the region names read.
     /// The engine session is the new load's, so a committed selection is not
     /// carried. `Err` with the engine's words for a spec it would not load or
     /// present. The one rebuild the tile switches and the shelf both take.
     pub(super) fn rebuild(
         &mut self,
         spec: brightfield_spec::ast::Spec,
-        stacked: bool,
     ) -> Result<(LiveDashboard, Composed), String> {
         // A column kept while its page loads lands before another page replaces
         // the one it was kept over.
@@ -668,14 +650,7 @@ impl ChartDoc {
         // with the engine's refusal to query a file that is not there.
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         self.activity.begin(Activity::EngineQuery);
-        let rebuilt = load_page(
-            spec,
-            dir.as_deref(),
-            viewport,
-            mode,
-            region_columns,
-            stacked,
-        );
+        let rebuilt = load_page(spec, dir.as_deref(), viewport, mode, region_columns);
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
         if rebuilt.is_ok() {
@@ -734,7 +709,7 @@ impl ChartDoc {
             self.cancel_shelf_load();
             return false;
         }
-        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+        let Some((path, mut spec)) = self.shelf_kept_target(plot) else {
             return false;
         };
         let put = match channel {
@@ -762,7 +737,7 @@ impl ChartDoc {
             // The kept spec already has the column there.
             return self.drop_shelf_preview();
         }
-        self.install_shelf_preview(spec, channel, column.to_string(), None, edits, stacked)
+        self.install_shelf_preview(spec, channel, column.to_string(), None, edits)
     }
 
     /// **Preview `kind` as the mark of `plot`**, without marking the window
@@ -791,7 +766,7 @@ impl ChartDoc {
             self.cancel_shelf_load();
             return false;
         }
-        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+        let Some((path, mut spec)) = self.shelf_kept_target(plot) else {
             return false;
         };
         let edits = match crate::shelf_edit::put_mark(&mut spec, &path, kind) {
@@ -805,14 +780,7 @@ impl ChartDoc {
         if edits.is_empty() {
             return self.drop_shelf_preview();
         }
-        self.install_shelf_preview(
-            spec,
-            ShelfChannel::Mark,
-            wire.to_string(),
-            None,
-            edits,
-            stacked,
-        )
+        self.install_shelf_preview(spec, ShelfChannel::Mark, wire.to_string(), None, edits)
     }
 
     /// The kept page: the one a preview standing replaced, or else the page
@@ -831,22 +799,19 @@ impl ChartDoc {
     fn shelf_kept_target(
         &self,
         plot: usize,
-    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec, bool)> {
+    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec)> {
         match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => preview.kept.1.plots.get(plot).map(|h| {
-                (
-                    ComponentPath(h.path.clone()),
-                    preview.kept.0.spec_without_grid_scales(),
-                    preview.kept.0.is_column_stacked(),
-                )
-            }),
-            (None, Some(live)) => self.composed.plots.get(plot).map(|h| {
-                (
-                    ComponentPath(h.path.clone()),
-                    live.spec_without_grid_scales(),
-                    live.is_column_stacked(),
-                )
-            }),
+            (Some(preview), _) => preview
+                .kept
+                .1
+                .plots
+                .get(plot)
+                .map(|h| (ComponentPath(h.path.clone()), preview.kept.0.spec().clone())),
+            (None, Some(live)) => self
+                .composed
+                .plots
+                .get(plot)
+                .map(|h| (ComponentPath(h.path.clone()), live.spec().clone())),
             (None, None) => None,
         }
     }
@@ -868,12 +833,11 @@ impl ChartDoc {
         column: String,
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
-        stacked: bool,
     ) -> bool {
         if self.shelf_pages_on_a_worker {
-            return self.begin_shelf_load(spec, channel, column, row, edits, stacked);
+            return self.begin_shelf_load(spec, channel, column, row, edits);
         }
-        let rebuilt = self.rebuild(spec, stacked);
+        let rebuilt = self.rebuild(spec);
         self.show_shelf_page(rebuilt, channel, column, row, edits)
     }
 
@@ -967,7 +931,6 @@ impl ChartDoc {
         column: String,
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
-        stacked: bool,
     ) -> bool {
         // A keep under way is never replaced: it lands first.
         self.settle_shelf_keep();
@@ -985,7 +948,6 @@ impl ChartDoc {
             viewport,
             mode,
             region_columns,
-            stacked,
             send,
         });
         if let Err(e) = asked {
@@ -1181,8 +1143,7 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        let before = preview.kept.0.spec_without_grid_scales();
-        let stacked = preview.kept.0.is_column_stacked();
+        let before = preview.kept.0.spec().clone();
         let words = format!(
             "{}{}",
             Self::shelf_words(plot, channel, &preview.kept.1, &before, column),
@@ -1193,16 +1154,10 @@ impl ChartDoc {
             KeptShelfEdit {
                 words,
                 added: preview.edits.len(),
-                stacked,
                 unstep: None,
             },
         );
-        let canonical: Vec<ChartEdit> = preview
-            .edits
-            .into_iter()
-            .map(|e| self.canonicalize_edit_for(e, stacked))
-            .collect();
-        self.pending_edits.extend(canonical);
+        self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
         true
@@ -1237,8 +1192,7 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let stacked = live.is_column_stacked();
-        let before = live.spec_without_grid_scales();
+        let before = live.spec().clone();
         let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
             Ok(Some(written)) => written,
             Ok(None) => return false,
@@ -1260,7 +1214,7 @@ impl ChartDoc {
             String::new()
         };
         let added = applied.len();
-        match self.rebuild(spec, stacked) {
+        match self.rebuild(spec) {
             Ok((live, composed)) => {
                 // The plot is read where the rebuilt page holds it: a legend
                 // moved below wraps the plot in a `vconcat`, and one moved from
@@ -1283,15 +1237,10 @@ impl ChartDoc {
                             edit.row
                         ),
                         added,
-                        stacked,
                         unstep: None,
                     },
                 );
-                let canonical: Vec<ChartEdit> = applied
-                    .into_iter()
-                    .map(|e| self.canonicalize_edit(e))
-                    .collect();
-                self.pending_edits.extend(canonical);
+                self.pending_edits.extend(applied);
                 self.canvas.invalidate();
                 true
             }
@@ -1316,7 +1265,7 @@ impl ChartDoc {
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
         self.settle_shelf_keep();
         self.return_to_now();
-        let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
+        let Some((path, kept_spec)) = self.shelf_kept_target(plot) else {
             return false;
         };
         match Self::axis_row_written(&kept_spec, &path, edit) {
@@ -1326,7 +1275,6 @@ impl ChartDoc {
                 String::new(),
                 Some(edit.row),
                 applied,
-                stacked,
             ),
             Ok(None) => self.drop_shelf_preview(),
             Err(refusal) => {
@@ -1755,7 +1703,7 @@ impl ChartDoc {
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
-        match self.rebuild(before.clone(), edit.stacked) {
+        match self.rebuild(before.clone()) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
@@ -1764,7 +1712,6 @@ impl ChartDoc {
                 let KeptShelfEdit {
                     words,
                     added,
-                    stacked: _,
                     unstep,
                 } = edit;
                 if let Some(unstep) = unstep {

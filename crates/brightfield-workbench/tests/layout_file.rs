@@ -685,32 +685,59 @@ fn the_layout_file_survives_a_restart_and_every_way_it_can_be_broken() {
     a_full_layout_with_missing_or_future_grid_fields_still_restores();
 }
 
+/// **A layout file whose rows carry the grid fields earlier builds wrote
+/// restores whole**: each row keeps its name, run state and time, an order on
+/// a field this build does not sort by reads as source order, and the
+/// window's own settings are kept. The rows are in the shapes earlier builds
+/// wrote: a released build's `grid_layout: columns` beside its `grid_spot`,
+/// and the `list` and `charts` layouts, `grid_scale` and the `median` and
+/// `range` orders that followed it.
 fn a_full_layout_with_missing_or_future_grid_fields_still_restores() {
-    use brightfield_workbench::persist::{GridScale, GridSort, SortField};
-    use brightfield_workbench::{GridLayout, Recent, RunState};
+    use brightfield_workbench::persist::{GridSort, SortField};
+    use brightfield_workbench::{Recent, RunState};
 
     let mut base = defaults();
+    arrange(&mut base, 0.37);
+    base.ribbon_collapsed = false;
+    base.opened = Some("/p/housing/arcform.yaml".to_string());
     base.recents.push(Recent {
         id: "/p/housing/arcform.yaml".to_string(),
         name: "housing".to_string(),
         run: RunState::Fresh,
-        grid_layout: GridLayout::List,
         grid_sort: GridSort {
-            field: SortField::Median,
+            field: SortField::Distinct,
             descending: true,
         },
-        grid_scale: GridScale::Log,
         opened_at: 1_000,
     });
     let mut json: serde_json::Value =
         serde_json::from_str(&base.to_json().expect("serialises")).expect("valid json");
     let recents = json["recents"].as_array_mut().expect("recents array");
     recents.push(serde_json::json!({
-        "id": "/p/older/arcform.yaml",
-        "name": "older",
+        "id": "/p/released/arcform.yaml",
+        "name": "released",
         "run": "Fresh",
         "grid_layout": "columns",
+        "grid_spot": "ledger",
+        "opened_at": 950
+    }));
+    recents.push(serde_json::json!({
+        "id": "/p/list/arcform.yaml",
+        "name": "list",
+        "run": "Failed",
+        "grid_layout": "list",
+        "grid_sort": { "field": "median", "descending": true },
+        "grid_scale": "log",
         "opened_at": 900
+    }));
+    recents.push(serde_json::json!({
+        "id": "/p/charts/arcform.yaml",
+        "name": "charts",
+        "run": "Fresh",
+        "grid_layout": "charts",
+        "grid_sort": { "field": "range", "descending": false },
+        "grid_scale": "symlog",
+        "opened_at": 850
     }));
     recents.push(serde_json::json!({
         "id": "/p/future/arcform.yaml",
@@ -724,30 +751,50 @@ fn a_full_layout_with_missing_or_future_grid_fields_still_restores() {
 
     let (restored, outcome) = persist::from_json(Some(&json.to_string()), defaults);
     assert_eq!(outcome, LoadOutcome::Restored, "{}", outcome.reason());
-    assert_eq!(restored.recents.len(), 3);
-    assert_eq!(restored.recents[0].grid_layout, GridLayout::List);
+    assert!(
+        (share_of(&restored) - 0.37).abs() < 1e-6,
+        "the arrangement was lost"
+    );
+    assert!(!restored.ribbon_collapsed, "the ribbon's state was lost");
+    assert_eq!(restored.opened, base.opened, "what reopens was lost");
+    let rows: Vec<(&str, &str, RunState, u64)> = restored
+        .recents
+        .iter()
+        .map(|r| (r.id.as_str(), r.name.as_str(), r.run, r.opened_at))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("/p/housing/arcform.yaml", "housing", RunState::Fresh, 1_000),
+            ("/p/released/arcform.yaml", "released", RunState::Fresh, 950),
+            ("/p/list/arcform.yaml", "list", RunState::Failed, 900),
+            ("/p/charts/arcform.yaml", "charts", RunState::Fresh, 850),
+            ("/p/future/arcform.yaml", "future", RunState::Fresh, 800),
+        ]
+    );
     assert_eq!(
         restored.recents[0].grid_sort,
         GridSort {
-            field: SortField::Median,
+            field: SortField::Distinct,
             descending: true
         }
     );
-    assert_eq!(restored.recents[0].grid_scale, GridScale::Log);
+    for recent in &restored.recents[1..] {
+        assert_eq!(
+            recent.grid_sort,
+            GridSort::default(),
+            "{} does not open in source order",
+            recent.name
+        );
+    }
 
-    assert_eq!(restored.recents[1].grid_layout, GridLayout::Charts);
-    assert_eq!(restored.recents[1].grid_sort, GridSort::default());
-    assert_eq!(restored.recents[1].grid_scale, GridScale::Auto);
-
-    assert_eq!(restored.recents[2].grid_layout, GridLayout::Rows);
-    assert_eq!(
-        restored.recents[2].grid_sort,
-        GridSort {
-            field: SortField::Index,
-            descending: true
-        }
-    );
-    assert_eq!(restored.recents[2].grid_scale, GridScale::Auto);
+    let written = restored.to_json().expect("serialises");
+    for retired in ["grid_layout", "grid_scale", "grid_spot", "median", "range"] {
+        assert!(
+            !written.contains(retired),
+            "the layout still writes {retired}: {written}"
+        );
+    }
 }
 
 /// **The ribbon defaults collapsed, an explicit open state round-trips, and a
@@ -796,53 +843,6 @@ fn legacy_layout_file_without_ribbon_field_defaults_collapsed(scratch: &Scratch)
     );
 }
 
-/// **A saved grid layout is spelled the way the switch says it.**
-///
-/// `GridLayout::word` is the noun the control on the pane's header band offers
-/// each state as, and it is also what lands in the layout file. Two spellings
-/// of one state is a file that reads `"Columns"` beside a switch that says
-/// *columns*, and — worse — a rename of the variant that silently stops
-/// matching what is already on disk, which reads as every document reverting
-/// to rows.
-///
-/// Both directions, because serde's `rename_all` decides them separately in
-/// principle: what the enum writes, and what a file already carrying that word
-/// parses back to. The words are also asserted to differ from each other, so a
-/// `word` that returned one constant for both states could not pass by writing
-/// the same string twice.
-///
-/// Watched redden, one mutation: dropping `#[serde(rename_all = "lowercase")]`
-/// from `GridLayout` writes `"Rows"` and fails the first assertion at the
-/// first state.
-#[test]
-fn a_saved_grid_layout_is_spelled_the_way_the_switch_says_it() {
-    use brightfield_workbench::GridLayout;
-    let words: Vec<&str> = GridLayout::ALL.iter().map(|s| s.word()).collect();
-    let unique: std::collections::HashSet<&str> = words.iter().copied().collect();
-    assert_eq!(
-        unique.len(),
-        GridLayout::ALL.len(),
-        "two layout states are offered under one word: {words:?}"
-    );
-    for state in GridLayout::ALL {
-        let json = serde_json::to_string(&state).expect("a grid layout serialises");
-        assert_eq!(
-            json,
-            format!("\"{}\"", state.word()),
-            "{state:?} is written to the layout file as {json} where the switch \
-             offers it as {:?}",
-            state.word()
-        );
-        let back: GridLayout = serde_json::from_str(&format!("\"{}\"", state.word()))
-            .expect("the switch's own word parses back");
-        assert_eq!(
-            back, state,
-            "a layout file carrying the switch's word for {state:?} parsed back \
-             as {back:?}"
-        );
-    }
-}
-
 /// A saved column sort is spelled in lowercase words, round-trips through the
 /// layout's own serialiser, and a partial record fills in what it leaves out.
 #[test]
@@ -850,11 +850,11 @@ fn a_saved_column_sort_round_trips_and_a_partial_one_loads() {
     use brightfield_workbench::persist::{GridSort, SortField};
 
     let sort = GridSort {
-        field: SortField::Median,
+        field: SortField::Valid,
         descending: true,
     };
     let json = serde_json::to_string(&sort).unwrap();
-    assert!(json.contains("\"median\""), "{json}");
+    assert!(json.contains("\"valid\""), "{json}");
     assert_eq!(serde_json::from_str::<GridSort>(&json).unwrap(), sort);
 
     let default_json = serde_json::to_string(&GridSort::default()).unwrap();
@@ -876,13 +876,15 @@ fn a_saved_column_sort_round_trips_and_a_partial_one_loads() {
 
 /// **A recent saved while the grid could sit in the ledger still loads.**
 ///
-/// A build that let the grid move to the ledger rail wrote where it was beside
-/// each document's grid layout, as `"grid_spot": "ledger"`. The grid lives on
-/// the canvas now and the field is gone, so the row parses with that field
-/// ignored and keeps everything else it recorded.
+/// A released build let the grid move to the ledger rail and wrote where it
+/// was beside each document's grid layout, as `"grid_spot": "ledger"` and
+/// `"grid_layout": "columns"`. The grid lives on the canvas and draws its
+/// rows, so the row parses with both fields ignored and keeps everything
+/// else it recorded.
 #[test]
 fn a_recent_that_kept_the_grid_in_the_ledger_still_loads() {
-    use brightfield_workbench::{GridLayout, Recent, RunState};
+    use brightfield_workbench::persist::GridSort;
+    use brightfield_workbench::{Recent, RunState};
     let row = r#"{
         "id": "/p/housing/arcform.yaml",
         "name": "housing",
@@ -893,54 +895,23 @@ fn a_recent_that_kept_the_grid_in_the_ledger_still_loads() {
     }"#;
     let recent: Recent = serde_json::from_str(row).expect("a row naming the retired spot parses");
     assert_eq!(recent.id, "/p/housing/arcform.yaml");
-    assert_eq!(recent.grid_layout, GridLayout::Charts);
+    assert_eq!(recent.name, "housing");
     assert_eq!(recent.run, RunState::Fresh);
+    assert_eq!(recent.opened_at, 1000);
+    assert_eq!(recent.grid_sort, GridSort::default());
     let written = serde_json::to_string(&recent).expect("the row serialises");
-    assert!(
-        !written.contains("grid_spot"),
-        "the row still writes the retired field: {written}"
-    );
-}
-
-#[test]
-fn a_saved_columns_layout_opens_on_charts() {
-    use brightfield_workbench::persist::GridScale;
-    use brightfield_workbench::{GridLayout, Recent};
-
-    assert_eq!(
-        GridLayout::ALL,
-        [GridLayout::Rows, GridLayout::List, GridLayout::Charts]
-    );
-    assert_eq!(
-        GridLayout::ALL.map(GridLayout::word),
-        ["rows", "list", "charts"]
-    );
-    assert!(!GridLayout::Rows.is_columns());
-    assert!(GridLayout::List.is_columns());
-    assert!(GridLayout::Charts.is_columns());
-
-    let row = r#"{
-        "id": "/p/housing/arcform.yaml",
-        "name": "housing",
-        "run": "Fresh",
-        "grid_layout": "columns",
-        "opened_at": 1000
-    }"#;
-    let recent: Recent = serde_json::from_str(row).expect("legacy columns layout parses");
-    assert_eq!(recent.grid_layout, GridLayout::Charts);
-    assert_eq!(recent.grid_scale, GridScale::Auto);
-
-    let reserialised = serde_json::to_string(&recent).expect("serialises");
-    assert!(
-        reserialised.contains("\"charts\""),
-        "expected legacy columns layout to re-serialise as charts: {reserialised}"
-    );
+    for retired in ["grid_spot", "grid_layout"] {
+        assert!(
+            !written.contains(retired),
+            "the row still writes {retired}: {written}"
+        );
+    }
 }
 
 #[test]
 fn a_layout_file_with_no_sort_reads_source_order() {
-    use brightfield_workbench::persist::{GridScale, GridSort, SortField};
-    use brightfield_workbench::{GridLayout, Recent};
+    use brightfield_workbench::persist::{GridSort, SortField};
+    use brightfield_workbench::Recent;
 
     let row = r#"{
         "id": "/p/housing/arcform.yaml",
@@ -950,7 +921,6 @@ fn a_layout_file_with_no_sort_reads_source_order() {
         "opened_at": 1000
     }"#;
     let recent: Recent = serde_json::from_str(row).expect("row without sort or scale parses");
-    assert_eq!(recent.grid_layout, GridLayout::List);
     assert_eq!(
         recent.grid_sort,
         GridSort {
@@ -958,30 +928,18 @@ fn a_layout_file_with_no_sort_reads_source_order() {
             descending: false
         }
     );
-    assert_eq!(recent.grid_scale, GridScale::Auto);
 }
 
 #[test]
 fn an_unknown_word_in_sort_scale_or_layout_falls_back_to_default() {
-    use brightfield_workbench::persist::{GridScale, GridSort, SortField};
-    use brightfield_workbench::{GridLayout, Recent};
+    use brightfield_workbench::persist::{GridSort, SortField};
+    use brightfield_workbench::Recent;
 
     assert_eq!(
         serde_json::from_str::<SortField>("\"future_sort\"")
             .expect("unknown sort field falls back"),
         SortField::Index
     );
-    assert_eq!(
-        serde_json::from_str::<GridScale>("\"future_scale\"")
-            .expect("unknown grid scale falls back"),
-        GridScale::Auto
-    );
-    assert_eq!(
-        serde_json::from_str::<GridLayout>("\"future_layout\"")
-            .expect("unknown grid layout falls back"),
-        GridLayout::Rows
-    );
-
     assert_eq!(
         serde_json::from_str::<SortField>("\"distinct\"").expect("distinct is a sort word"),
         SortField::Distinct
@@ -991,8 +949,19 @@ fn an_unknown_word_in_sort_scale_or_layout_falls_back_to_default() {
         "\"distinct\""
     );
     assert!(serde_json::from_str::<SortField>("123").is_err());
-    assert!(serde_json::from_str::<GridScale>("123").is_err());
-    assert!(serde_json::from_str::<GridLayout>("123").is_err());
+    assert!(serde_json::from_str::<GridSort>(r#"{ "field": 123 }"#).is_err());
+
+    // An order on a word this build does not sort by, an earlier build's
+    // or a later one's, reads as source order, ascending.
+    for word in ["median", "range", "importance"] {
+        for descending in [true, false] {
+            let sort: GridSort = serde_json::from_str(&format!(
+                r#"{{ "field": "{word}", "descending": {descending} }}"#
+            ))
+            .expect("an unknown order parses");
+            assert_eq!(sort, GridSort::default(), "{word} descending {descending}");
+        }
+    }
 
     let row = r#"{
         "id": "/p/future/arcform.yaml",
@@ -1004,20 +973,5 @@ fn an_unknown_word_in_sort_scale_or_layout_falls_back_to_default() {
         "opened_at": 1000
     }"#;
     let recent: Recent = serde_json::from_str(row).expect("future words fall back cleanly");
-    assert_eq!(recent.grid_layout, GridLayout::Rows);
-    assert_eq!(
-        recent.grid_sort,
-        GridSort {
-            field: SortField::Index,
-            descending: true
-        }
-    );
-    assert_eq!(recent.grid_scale, GridScale::Auto);
-
-    for scale in GridScale::ALL {
-        let json = serde_json::to_string(&scale).expect("scale serialises");
-        assert_eq!(json, format!("\"{}\"", scale.word()));
-        let back: GridScale = serde_json::from_str(&json).expect("scale round-trips");
-        assert_eq!(back, scale);
-    }
+    assert_eq!(recent.grid_sort, GridSort::default());
 }

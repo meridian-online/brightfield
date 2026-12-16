@@ -119,14 +119,22 @@ fn a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_cho
     let before = income_shown(&win);
     assert_ne!(before.cell_format.as_deref(), Some(",.2f"));
 
-    // A layout other than the one a fresh open gives, which choosing a format keeps.
-    let layout = brightfield_shell::app::GridLayout::List;
-    assert_ne!(win.app.grid_layout(), layout);
-    win.app.set_grid_layout(layout);
+    // A column order other than the one a fresh open gives, which choosing a
+    // format keeps.
+    let order = brightfield_shell::app::GridSort {
+        field: brightfield_shell::app::SortField::Name,
+        descending: true,
+    };
+    assert_ne!(win.app.grid_sort(), order);
+    win.app.set_grid_sort(order);
     win.settle();
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);
-    assert_eq!(win.app.grid_layout(), layout, "the grid keeps its layout");
+    assert_eq!(
+        win.app.grid_sort(),
+        order,
+        "the grid keeps its column order"
+    );
     assert!(
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
         "the inspector stays open"

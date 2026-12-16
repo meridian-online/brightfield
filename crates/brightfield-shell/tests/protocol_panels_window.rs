@@ -1276,18 +1276,7 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
         "the grid lists a table other than the one the panel reads"
     );
 
-    // A panel has no column of tiles to read as rows, so the grid stays a
-    // table when the window's grid layout is the transposed one.
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
-    win.settle();
-    assert_eq!(
-        grid_drew(&win),
-        (countries as u64, 9),
-        "under the transposed layout the panel's grid drew no table"
-    );
-    // …and its foot row takes a filter there, as it does in the rows layout:
-    // an ask opened under the transposed layout outlives the frame.
+    // Its foot row takes a filter, and an ask opened there outlives the frame.
     win.app.chart_doc_mut().foot_offer(
         brightfield_shell::grid_foot::FootField::Where,
         "grouping = 'G7'".into(),
@@ -1296,10 +1285,6 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
     assert!(
         win.app.chart_doc().foot_asking().is_some(),
         "the frame put back the filter being typed in the panel's grid"
-    );
-    assert!(
-        win.app.chart_doc().grid_layout_switch.is_none(),
-        "a panel with no column to read as rows drew the layout switch"
     );
 
     // The committed panel declares no crossfilter selection: a typed filter

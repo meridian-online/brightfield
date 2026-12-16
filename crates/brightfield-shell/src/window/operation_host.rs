@@ -506,8 +506,7 @@ impl MeridianApp {
                 .map(|page| page.columns.iter().map(|c| c.name.clone()).collect())
                 .unwrap_or_default()
         };
-        let drew = doc.grid_drawn().is_some();
-        let rows = drew && self.drawn_grid_layout() == crate::app::GridLayout::Rows;
+        let rows = doc.grid_drawn().is_some();
         let cursor_column = doc.grid_cursor.and_then(|at| columns.get(at.col)).cloned();
         let runnable_step = !loaded
             && self.runner.is_some()

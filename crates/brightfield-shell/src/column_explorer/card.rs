@@ -6,11 +6,11 @@ use brightfield_engine::profile::{TemporalDistribution, BIN_RESOLUTION, DISPLAY_
 use brightfield_engine::{ColumnMoments, NumericRebin, RebinScale};
 use brightfield_spec::layout::ScaleType;
 use brightfield_workbench::chrome;
-use brightfield_workbench::persist::GridScale;
 use meridian_design::colour::Rgba;
 use meridian_design::{control, spacing};
 
 use crate::column_header::{column_header_frame, thousands, GridDensity};
+use crate::grid_scale::GridScale;
 use crate::receipt::{receipt_lines, share_text};
 use crate::text_ink;
 

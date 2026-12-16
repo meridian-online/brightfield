@@ -10,7 +10,6 @@
 
 use crate::support::harness::button;
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::{default_layout, opening_boot};
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -316,9 +315,7 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
         id: spelled.clone(),
         name: "Housing".to_string(),
         run: RunState::NeverRun,
-        grid_layout: GridLayout::Rows,
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at: 1_000,
     });
     let mut value: serde_json::Value =

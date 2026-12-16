@@ -1,14 +1,13 @@
 //! The grid pane: the canvas as one pane holding a table's grid, the grid of a node the window
-//! does not hold, the header's title, notes and switches of layout and scale, the layout, sort
-//! and scale the reader chose, the preview the grid shows, and a selection kept as its filter.
+//! does not hold, the header's title and notes, the column order the reader chose, the preview
+//! the grid shows, and a selection kept as its filter.
 
 use brightfield_protocol::graph::AssetId;
 use brightfield_workbench::{chrome, Request, Subject};
 use meridian_design::{control, radius, semantic, spacing};
 use meridian_egui::{Severity, Toast};
 
-use crate::app::{ChartDoc, CHART};
-use crate::column_profiles::ProfileKey;
+use crate::app::ChartDoc;
 use crate::data_grid::DATA;
 use crate::design::Mode;
 use crate::protocol::{ui_font, NodeView, PreviewedColumn};
@@ -17,28 +16,17 @@ use super::canvas_panes::{
     clear_live_chart_surface, draw_chart_body, pane_body_drawn, pane_header_of, CanvasHeader,
     PaneContext,
 };
-use super::columns_pane::{
-    draw_preview_side_list_in_rows_pane, draw_side_list_divider, draw_side_list_in_rows_pane,
-    split_rows_and_side_list, wide_hero_placements_for, SideListConfig,
-};
 use super::{
-    consume_token, CanvasHolds, CanvasPane, CanvasPanes, ChartView, MeridianApp, ModelDoc, Overlay,
-    KEEP_SELECTION_AS_FILTER, SHOW_STORED_VALUES, SIDE_LIST_FROM,
+    consume_token, CanvasHolds, CanvasPane, CanvasPanes, ChartView, MeridianApp, ModelDoc,
+    KEEP_SELECTION_AS_FILTER, SHOW_STORED_VALUES,
 };
 
-pub(super) fn read_grid_view(
+/// The column order remembered for the document `id`, or source order.
+pub(super) fn read_grid_sort(
     layout: &brightfield_workbench::persist::SavedLayout,
     id: &str,
-) -> (
-    crate::app::GridLayout,
-    crate::app::GridSort,
-    crate::app::GridScale,
-) {
-    (
-        layout.grid_layout_of(id).unwrap_or_default(),
-        layout.grid_sort_of(id).unwrap_or_default(),
-        layout.grid_scale_of(id).unwrap_or_default(),
-    )
+) -> crate::app::GridSort {
+    layout.grid_sort_of(id).unwrap_or_default()
 }
 
 /// Paint the trailing off-screen column count in the grid pane's header band
@@ -48,10 +36,8 @@ pub(super) fn grid_rows_note(
     charts: &ChartView,
     room: egui::Rect,
     grid_right: Option<f32>,
-    switch: Option<egui::Rect>,
     mode: Mode,
 ) -> Option<(egui::Rect, String)> {
-    let rows_band = band_less_switch(room, switch);
     charts
         .doc
         .grid_drawn()
@@ -59,8 +45,8 @@ pub(super) fn grid_rows_note(
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         // Left out, as the lone grid's is, rather than drawn over its own
         // header's title, crumbs or switcher.
-        .filter(|text| grid_right.is_none() || band_note_fits(ui, rows_band, text))
-        .map(|text| (band_note(ui, rows_band, &text, mode), text))
+        .filter(|text| grid_right.is_none() || band_note_fits(ui, room, text))
+        .map(|text| (band_note(ui, room, &text, mode), text))
 }
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
@@ -84,43 +70,6 @@ pub(super) fn grid_pane_body(
     let size_note = drawn.size_note;
     head.keep(drawn, requests);
     (body, right, size_note)
-}
-
-/// Draw the grid pane's layout switch on `band`, record it on the document and
-/// hand back the state a click picked this frame.
-///
-/// Recorded here rather than by the caller so the drawn record and the paint
-/// are one statement — [`crate::app::LayoutSwitchDrawn`] — and written by
-/// each of the two arrangements as it draws: a rect left standing from a
-/// previous frame aims a click at a control that has moved.
-/// `the_layout_switch_reads_its_two_states_and_takes_the_pane_both_ways`
-/// clicks the record in both.
-fn record_layout_switch(
-    ui: &mut egui::Ui,
-    charts: &mut ChartView,
-    band: egui::Rect,
-    layout: crate::app::GridLayout,
-    mode: Mode,
-) -> Option<crate::app::GridLayout> {
-    let drawn = draw_layout_switch(ui, band, layout, mode);
-    let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
-    charts.doc.grid_layout_switch = drawn.map(|(record, _)| record);
-    picked
-}
-
-/// Draw the grid pane's scale switch (`auto · linear · log · symlog`) on
-/// `band`, record it on the document, and return any choice clicked this frame.
-fn record_grid_scale_switch(
-    ui: &mut egui::Ui,
-    charts: &mut ChartView,
-    band: egui::Rect,
-    scale: crate::app::GridScale,
-    mode: Mode,
-) -> Option<crate::app::GridScale> {
-    let drawn = draw_grid_scale_switch(ui, band, scale, mode);
-    let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
-    charts.doc.grid_scale_switch = drawn.map(|(record, _)| record);
-    picked
 }
 
 /// Record of the clickable failed-rows quarantine badge (or back link)
@@ -330,47 +279,8 @@ pub(super) fn draw_quarantine_header_control(
 /// Outcomes reported by [`draw_canvas_grid_pane`] alongside the laid-out panes.
 pub(super) struct GridPaneOutcome {
     pub(super) panes: CanvasPanes,
-    pub(super) picked_layout: Option<crate::app::GridLayout>,
-    pub(super) picked_sort: Option<crate::app::GridSort>,
     pub(super) quarantine_badge: Option<QuarantineBadgeDrawn>,
     pub(super) quarantine_clicked: Option<AssetId>,
-}
-
-/// Trailing header width (in logical points) reserved for the grid pane's
-/// header switches and the node `size_note` when present, so breadcrumbs and
-/// state notes truncate before running into them.
-pub(super) fn grid_trailing_reserve(
-    ui: &egui::Ui,
-    head: Option<&CanvasHeader<'_>>,
-    include_scale: bool,
-) -> u16 {
-    let layout_words: Vec<&str> = crate::app::GridLayout::ALL
-        .iter()
-        .map(|l| l.word())
-        .collect();
-    let mut reserve = word_switch_width(ui, &layout_words) + 2.0 * spacing::SPACE_4;
-    if include_scale {
-        let scale_words: Vec<&str> = crate::app::GridScale::ALL
-            .iter()
-            .map(|s| s.word())
-            .collect();
-        reserve += word_switch_width(ui, &scale_words) + spacing::SPACE_3 + spacing::SPACE_4;
-    }
-    if let Some(note) = head.and_then(|h| h.header.size_note.as_deref()) {
-        reserve += ui
-            .painter()
-            .layout_no_wrap(
-                note.to_owned(),
-                egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0),
-                egui::Color32::PLACEHOLDER,
-            )
-            .size()
-            .x;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16
-    }
 }
 
 /// Span of `header` between the leading header content and the trailing
@@ -390,70 +300,6 @@ pub(super) fn grid_trailing_room(
     room
 }
 
-/// Draw the grid pane's layout switch (`rows · list · charts`) and, when
-/// `scale` is `Some`, its scale switch (`auto · linear · log · symlog`) at the
-/// trailing end of `room`, returning whichever choices a click picked.
-pub(super) fn draw_grid_header_switches(
-    ui: &mut egui::Ui,
-    charts: &mut ChartView,
-    room: egui::Rect,
-    layout: crate::app::GridLayout,
-    scale: Option<crate::app::GridScale>,
-    mode: Mode,
-) -> (
-    Option<crate::app::GridLayout>,
-    Option<crate::app::GridScale>,
-) {
-    let picked_layout = record_layout_switch(ui, charts, room, layout, mode);
-    let picked_scale = scale.and_then(|active| {
-        let layout_rect = charts.doc.grid_layout_switch.as_ref()?.rect;
-        let scale_band = band_less_switch(room, Some(layout_rect));
-        record_grid_scale_switch(ui, charts, scale_band, active, mode)
-    });
-    (picked_layout, picked_scale)
-}
-
-/// What is left of a header band once the layout switch has taken its trailing
-/// end — the box [`band_note`] paints its readout into.
-///
-/// The note is right-aligned and the control stands where it used to start, so
-/// without this the two are drawn into one place. `no_two_texts_are_drawn_into_one_place`
-/// is the exercise that measures that class; this is the seam that keeps the
-/// band out of it.
-fn band_less_switch(band: egui::Rect, switch: Option<egui::Rect>) -> egui::Rect {
-    match switch {
-        Some(rect) => egui::Rect::from_min_max(
-            band.min,
-            egui::pos2(
-                (rect.left() - spacing::SPACE_3).max(band.left()),
-                band.bottom(),
-            ),
-        ),
-        None => band,
-    }
-}
-
-/// The layout, x scale and sort order a grid is drawn in.
-#[derive(Clone, Copy)]
-pub(super) struct GridChoices {
-    /// Which of rows, list and charts the grid is drawn as.
-    pub(super) layout: crate::app::GridLayout,
-    /// The x scale its column histograms are drawn on.
-    pub(super) scale: crate::app::GridScale,
-    /// The order its columns are listed in.
-    pub(super) sort: crate::app::GridSort,
-}
-
-/// A grid's choices, with what its column list keeps from frame to frame.
-pub(super) struct GridViewState<'a> {
-    /// The layout, scale and sort the grid is drawn in.
-    pub(super) choices: GridChoices,
-    /// How far the column list or the chart rows have scrolled, in points.
-    pub(super) scroll: &'a mut f32,
-    /// The names of the columns whose lines are open in the list.
-    pub(super) open_columns: &'a mut std::collections::BTreeSet<String>,
-}
-
 /// The grid pane's frame: where the pane goes, the title on its header band,
 /// and the node header it carries when it has one.
 pub(super) struct GridPaneFrame<'a, 'h> {
@@ -465,19 +311,11 @@ pub(super) struct GridPaneFrame<'a, 'h> {
     pub(super) head: Option<&'a mut CanvasHeader<'h>>,
 }
 
-/// What the grid pane shows: the held table, the preview it may show in the
-/// table's place, and whether it has other layouts to offer.
+/// What the grid pane shows: the held table, or the preview it may show in the
+/// table's place.
 pub(super) struct GridContent<'a> {
-    /// The held table's column profiles.
-    pub(super) table: &'a [brightfield_engine::ColumnProfile],
     /// Whether the grid shows a step's preview.
     pub(super) has_preview: bool,
-    /// The key and source the preview's column profiles are read by, when
-    /// there is one.
-    pub(super) preview_source: Option<&'a (ProfileKey, crate::typed_sql::TypedSource)>,
-    /// Whether the header band offers the layout switch, and a wide pane the
-    /// column list beside its rows.
-    pub(super) offer_switches: bool,
     /// Optional failed-rows quarantine badge or back link for the Grid header.
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
 }
@@ -491,12 +329,13 @@ pub(super) struct GridContent<'a> {
 /// at the same layer. It is not a second grid.
 ///
 /// **What it carries that the grid pane does not** is the column header band
-/// at its full density: the density follows the pane's place, and this is the
-/// place with room for the finetype leaf, the storage type, a bar distribution
-/// and the statistics. The density is written on the document before this is
-/// called, because the item cannot see where it is drawing.
+/// at its full density while the right rail is shut: the density follows the
+/// pane's place, and this is the place with room for the finetype leaf, the
+/// storage type, a bar distribution and the statistics. The density is
+/// written on the document before this is called, because the item cannot
+/// see where it is drawing.
 ///
-/// **And what it now shares with the grid pane** is the `N of M columns` note
+/// **And what it shares with the grid pane** is the `N of M columns` note
 /// at the trailing end of its own header band, through the same
 /// [`band_note`]. The premise for leaving it out was that a grid with the
 /// whole canvas usually fits the table; the full density's 128-point floor
@@ -505,31 +344,20 @@ pub(super) struct GridContent<'a> {
 /// Where the columns do fit, the note is not reached:
 /// `TableDrawn::some_column_is_off_screen` gates it.
 ///
-/// **And the grid's header switches**: when the held table has tiled columns
-/// and is not a preview, [`draw_grid_header_switches`] draws the layout switch
-/// (`rows · list · charts`, via [`record_layout_switch`]) left of the
-/// header's `size_note` (`the_grid_view_header_offers_the_same_switches_as_the_dashboards_grid`).
-/// In `Rows`, column histograms are absent, so [`record_grid_scale_switch`] is
-/// omitted here and drawn beside [`record_layout_switch`] in the
-/// `List`/`Charts` branch of [`MeridianApp::draw`]. [`grid_trailing_reserve`]
-/// and [`grid_trailing_room`] keep the switches clear of breadcrumbs, state
-/// notes and `size_note`, while [`band_less_switch`] bounds `rows_note` to the
-/// space remaining left of the layout switch.
+/// **No plot of the page is composed here.** The page's hero and its column
+/// tiles are drawn in no part of this pane, so each is skipped
+/// ([`crate::pipeline::hero_placements`] with no hero), and the session reads
+/// only the rows.
 pub(super) fn draw_canvas_grid_pane(
     ui: &mut egui::Ui,
     frame: GridPaneFrame<'_, '_>,
     charts: &mut ChartView,
     content: GridContent<'_>,
     context: PaneContext<'_>,
-    view: GridViewState<'_>,
-    side_list_drawn: &mut bool,
 ) -> GridPaneOutcome {
     let GridPaneFrame { rect, title, head } = frame;
     let GridContent {
-        table,
         has_preview,
-        preview_source,
-        offer_switches,
         quarantine,
     } = content;
     let PaneContext {
@@ -539,173 +367,55 @@ pub(super) fn draw_canvas_grid_pane(
         requests,
         affordances,
     } = context;
-    let GridViewState {
-        choices,
-        scroll: side_scroll,
-        open_columns,
-    } = view;
-    let GridChoices { layout, .. } = choices;
     let mut subject = Subject::new(
         title.to_string(),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
     let badge_reserve = quarantine_header_width(ui, quarantine);
-    if offer_switches || badge_reserve > 0.0 {
-        let switches_reserve = if offer_switches {
-            f32::from(grid_trailing_reserve(ui, head.as_deref(), false))
-        } else {
-            0.0
-        };
+    if badge_reserve > 0.0 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let reserve_pts = (switches_reserve + badge_reserve)
-            .clamp(0.0, f32::from(u16::MAX))
-            .ceil() as u16;
+        let reserve_pts = badge_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         subject = subject.with_trailing_reserve(reserve_pts);
     }
     let (body, header_drawn_right, size_note) =
         grid_pane_body(ui, rect, subject, head, requests, mode);
-    let preview_ready = charts
-        .doc
-        .grid_preview()
-        .is_some_and(|p| p.page().is_some());
-    let show_side_list = offer_switches
-        && body.width() >= SIDE_LIST_FROM
-        && (!has_preview || (preview_source.is_some() && preview_ready));
-    let picked_sort = if show_side_list {
-        *side_list_drawn = true;
-        let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(body);
-        let picked_sort = match (has_preview, preview_source) {
-            (true, Some((key, source))) => {
-                clear_live_chart_surface(&mut charts.doc);
-                draw_preview_side_list_in_rows_pane(
-                    ui,
-                    side_rect,
-                    key,
-                    source,
-                    charts,
-                    mode,
-                    GridViewState {
-                        choices,
-                        scroll: side_scroll,
-                        open_columns,
-                    },
-                )
-            }
-            // Preview grids without `preview_source` stay off the live side list (`preview_grid_pane_without_preview_source_does_not_draw_live_side_list`).
-            (true, None) => None,
-            (false, _) => {
-                let has_map_hero = charts
-                    .doc
-                    .tile_columns()
-                    .first()
-                    .is_some_and(|c| c.paired.is_some());
-                let skip = usize::from(has_map_hero);
-                let hero_w =
-                    f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
-                let gutter =
-                    f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-                let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
-                draw_side_list_in_rows_pane(
-                    ui,
-                    SideListConfig {
-                        first_body: egui::Rect::NOTHING,
-                        laid_min: side_rect.min,
-                        laid_clip: side_rect,
-                        side_rect,
-                        hero_w,
-                        from_x,
-                        has_hero: false,
-                        skip,
-                        stack_columns: !has_map_hero,
-                        carve_toolbar: true,
-                        table,
-                    },
-                    charts,
-                    PaneContext {
-                        ws,
-                        mode,
-                        focused,
-                        requests,
-                        affordances,
-                    },
-                    CHART,
-                    GridViewState {
-                        choices,
-                        scroll: side_scroll,
-                        open_columns,
-                    },
-                )
-            }
-        };
-        draw_side_list_divider(ui, body, divider_x, mode);
-        draw_chart_body(
-            ui,
-            rows_rect,
-            rows_rect,
-            charts,
-            PaneContext {
-                ws,
-                mode,
-                focused,
-                requests,
-                affordances,
-            },
-            DATA,
-        );
-        picked_sort
-    } else {
-        if !has_preview {
-            charts
-                .doc
-                .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
-            if charts.doc.set_column_stack(false) {
-                ui.ctx().request_repaint();
-            }
-            if charts.doc.sync_grid_scales(None) {
-                ui.ctx().request_repaint();
-            }
-        }
-        clear_live_chart_surface(&mut charts.doc);
-        charts.doc.wheel_taken = false;
-        draw_chart_body(
-            ui,
-            body,
-            body,
-            charts,
-            PaneContext {
-                ws,
-                mode,
-                focused,
-                requests,
-                affordances,
-            },
-            DATA,
-        );
-        None
-    };
+    if !has_preview {
+        charts
+            .doc
+            .set_plot_placements(hero_placements_for(&charts.doc, false));
+    }
+    clear_live_chart_surface(&mut charts.doc);
+    draw_chart_body(
+        ui,
+        body,
+        body,
+        charts,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
+        DATA,
+    );
     let header = pane_header_of(rect, body);
     let room = grid_trailing_room(header, header_drawn_right, size_note);
     let (room, quarantine_badge, quarantine_clicked) =
         draw_quarantine_header_control(ui, room, quarantine, mode);
-    let picked = if offer_switches {
-        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
-    } else {
-        None
-    };
-    // …and what the grid could not fit, inside what the layout switch and the
-    // node's size note leave of the band. Read off the cells the table drew
-    // this frame, matching the dashboard's grid pane.
-    let rows_band = band_less_switch(room, charts.doc.grid_layout_switch.as_ref().map(|s| s.rect));
+    // …and what the grid could not fit, inside what the node's size note
+    // leaves of the band. Read off the cells the table drew this frame,
+    // matching the dashboard's grid pane.
     let rows_note = charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         // Left out, as the header leaves out its size note, rather than
-        // drawn over the title, the crumbs, the switcher or the layout switch.
-        .filter(|text| band_note_fits(ui, rows_band, text))
-        .map(|text| (band_note(ui, rows_band, &text, mode), text));
+        // drawn over the title, the crumbs or the switcher.
+        .filter(|text| band_note_fits(ui, room, text))
+        .map(|text| (band_note(ui, room, &text, mode), text));
     GridPaneOutcome {
         panes: CanvasPanes {
             panes: vec![CanvasPane {
@@ -716,16 +426,23 @@ pub(super) fn draw_canvas_grid_pane(
                 body,
             }],
             rows_note,
-            page: (show_side_list && !has_preview)
-                .then_some(charts.doc.raster_rect)
-                .flatten(),
+            page: None,
             ..CanvasPanes::default()
         },
-        picked_layout: picked,
-        picked_sort,
         quarantine_badge,
         quarantine_clicked,
     }
+}
+
+/// The placements that compose the page's hero alone, when `has_hero`, and no
+/// column tile: no surface draws a tile. `None` for a document whose page is
+/// not a generated tile grid.
+pub(super) fn hero_placements_for(
+    doc: &ChartDoc,
+    has_hero: bool,
+) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+    doc.supports_plot_placements()
+        .then(|| crate::pipeline::hero_placements(doc.tile_columns().len(), has_hero))
 }
 
 /// A node the engine does not hold, as the canvas shows it.
@@ -964,12 +681,6 @@ pub fn unheld_grid_headline(label: &str) -> String {
 
 /// The grid pane's header title.
 ///
-/// **One noun for both of the grid's layouts**, because they are one pane: it
-/// draws the table's rows as rows, or its columns as rows, and a title that
-/// changed with the switch would read as two panes taking turns in one rect.
-/// Which way round it is drawing is the switch's own business, at the
-/// trailing end of the same band.
-///
 /// A plain noun, where the pane beside it names its columns: what the hero is
 /// of changes with the file, while this pane is the file's grid whatever the
 /// file is. The number that does move here — how much of the table is across — is
@@ -1022,339 +733,32 @@ fn band_note(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) -> egui::R
     egui::Rect::from_min_size(at, size)
 }
 
-/// What stands between the words. The scale switch's own separator, so two
-/// controls a reader meets on one screen read as one kind of control.
-const LAYOUT_STATE_SEPARATOR: &str = "\u{b7}";
-
-/// The words the switch offers on hover: what the pane draws.
-fn layout_switch_hover() -> String {
-    "grid: rows, the column list, or chart rows".to_string()
-}
-
-/// **Draw the grid pane's layout switch on its header band and return what it
-/// drew**, plus the state the pointer picked on this frame.
-///
-/// The tile scale switch's shape at the band: the rects
-/// handed to the painter and to the hit test are the rects recorded, out of
-/// one expression each, so a scripted click aimed at the record lands where a
-/// reader would press. `band` is the pane's own header band —
-/// [`pane_header_of`] — and the control takes its trailing end, which is where
-/// [`band_note`] would otherwise start; the note is drawn inside what this
-/// leaves.
-///
-/// `None` where the band is too short to hold the control, which is a band
-/// drawn at no height: a pane whose frame drew no header.
-fn draw_layout_switch(
-    ui: &mut egui::Ui,
-    band: egui::Rect,
-    active: crate::app::GridLayout,
-    mode: Mode,
-) -> Option<(
-    crate::app::LayoutSwitchDrawn,
-    Option<crate::app::GridLayout>,
-)> {
-    let hover = layout_switch_hover();
-    let states: Vec<_> = crate::app::GridLayout::ALL
-        .iter()
-        .map(|l| (*l, l.word()))
-        .collect();
-    let (rect, states, picked) = draw_word_switch(
-        ui,
-        band,
-        &states,
-        active,
-        "grid-layout-switch",
-        &hover,
-        mode,
-    )?;
-    Some((
-        crate::app::LayoutSwitchDrawn {
-            rect,
-            states,
-            active,
-            hover,
-        },
-        picked,
-    ))
-}
-
-/// **A switch of words at the trailing end of `band`** — the states separated
-/// by the scale switch's own dot, the active one in primary ink — returning the
-/// control's rect, each state's rect, and the state a click picked this frame.
-///
-/// The grid's layout switch is this control. `None` where the band is too
-/// short or too narrow to hold it.
-/// What [`draw_word_switch`] drew: the control's rect, each state's rect, and
-/// the state a click picked this frame.
-fn grid_scale_switch_hover() -> String {
-    "x scale for columns: auto, linear, log, or symlog".to_string()
-}
-
-fn draw_grid_scale_switch(
-    ui: &mut egui::Ui,
-    band: egui::Rect,
-    active: crate::app::GridScale,
-    mode: Mode,
-) -> Option<(
-    crate::app::GridScaleSwitchDrawn,
-    Option<crate::app::GridScale>,
-)> {
-    let hover = grid_scale_switch_hover();
-    let states: Vec<_> = crate::app::GridScale::ALL
-        .iter()
-        .map(|s| (*s, s.word()))
-        .collect();
-    let (rect, states, picked) =
-        draw_word_switch(ui, band, &states, active, "grid-scale-switch", &hover, mode)?;
-    Some((
-        crate::app::GridScaleSwitchDrawn {
-            rect,
-            states,
-            active,
-            hover,
-        },
-        picked,
-    ))
-}
-
-fn word_switch_layout(painter: &egui::Painter, labels: &[&str]) -> (f32, Vec<f32>, f32) {
-    let font = ui_font();
-    let gap = spacing::SPACE_1;
-    let width_of = |text: &str| {
-        painter
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
-    let separator = width_of(LAYOUT_STATE_SEPARATOR);
-    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
-    #[allow(clippy::cast_precision_loss)]
-    let states_less_one = labels.len().saturating_sub(1) as f32;
-    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
-    (total, widths, separator)
-}
-
-fn word_switch_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    word_switch_layout(ui.painter(), labels).0
-}
-
-type WordSwitch<T> = (egui::Rect, Vec<(T, egui::Rect)>, Option<T>);
-
-fn draw_word_switch<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    band: egui::Rect,
-    offered: &[(T, &'static str)],
-    active: T,
-    salt: &'static str,
-    hover: &str,
-    mode: Mode,
-) -> Option<WordSwitch<T>> {
-    use meridian_design::control;
-
-    let sem = semantic(mode.is_dark());
-    let font = ui_font();
-    let gap = spacing::SPACE_1;
-    let painter = ui.painter().clone();
-    let labels: Vec<&str> = offered.iter().map(|(_, word)| *word).collect();
-    let (total, widths, separator) = word_switch_layout(&painter, &labels);
-    let height = control::HEIGHT_XS.min(band.height());
-    if total + spacing::SPACE_4 > band.width() || band.height() <= 0.0 {
-        return None;
-    }
-    let outer = egui::Rect::from_min_size(
-        egui::pos2(
-            band.right() - spacing::SPACE_4 - total,
-            band.center().y - height / 2.0,
-        ),
-        egui::vec2(total, height),
-    );
-
-    let mut states = Vec::with_capacity(labels.len());
-    let mut picked = None;
-    let mut x = outer.left();
-    for (i, label) in labels.iter().enumerate() {
-        if i > 0 {
-            painter.text(
-                egui::pos2(x + gap + separator / 2.0, outer.center().y),
-                egui::Align2::CENTER_CENTER,
-                LAYOUT_STATE_SEPARATOR,
-                font.clone(),
-                chrome::colour(sem.text.placeholder),
-            );
-            x += gap * 2.0 + separator;
-        }
-        let seg =
-            egui::Rect::from_min_size(egui::pos2(x, outer.top()), egui::vec2(widths[i], height));
-        x += widths[i];
-        let state = offered[i].0;
-        let response = ui
-            .interact(seg, egui::Id::new((salt, i)), egui::Sense::click())
-            .on_hover_text(hover.to_owned());
-        if response.clicked() {
-            picked = Some(state);
-        }
-        let ink = if state == active {
-            sem.text.primary
-        } else if response.hovered() {
-            sem.text.secondary
-        } else {
-            sem.text.muted
-        };
-        painter.text(
-            seg.center(),
-            egui::Align2::CENTER_CENTER,
-            *label,
-            font.clone(),
-            chrome::colour(ink),
-        );
-        states.push((state, seg));
-    }
-    Some((outer, states, picked))
-}
-
 impl MeridianApp {
-    /// **Which way the reader chose to lay the grid out** — the state the
-    /// switch on its header band is in. The layout the grid is drawn in can
-    /// differ from it; [`Self::drawn_grid_layout`] answers that.
-    #[must_use]
-    pub const fn grid_layout(&self) -> crate::app::GridLayout {
-        self.grid_layout
-    }
-
-    /// Put the grid pane in `layout`, as a throw of the switch on its header
-    /// band does from the next frame on. For a capture whose script is fixed
-    /// before the window lays out, and so cannot aim a click at the switch.
-    pub fn set_grid_layout(&mut self, layout: crate::app::GridLayout) {
-        self.take_grid_layout(layout, None);
-    }
-
-    /// Put the grid in `layout`. **The foot row is drawn only in the rows
-    /// layout**, so a field of it being asked is put back as Esc puts it back
-    /// when the grid leaves that layout, rail and all, rather than left asking
-    /// where no band draws it. `ctx`, when there is one, takes the keyboard
-    /// back from the field.
-    pub(super) fn take_grid_layout(
-        &mut self,
-        layout: crate::app::GridLayout,
-        ctx: Option<&egui::Context>,
-    ) {
-        if self.drawn_as(layout) != crate::app::GridLayout::Rows
-            && self.charts.doc.foot_asking().is_some()
-        {
-            if let (Some(field), Some(ctx)) = (self.charts.doc.foot_cancel(), ctx) {
-                ctx.memory_mut(|m| m.surrender_focus(field.id()));
-            }
-            self.restore_rail_after_ask();
-        }
-        if self.grid_layout != layout {
-            self.grid_layout = layout;
-            self.sync_open_doc_grid_view();
-        }
-    }
-
-    /// How the columns view orders its columns for the open document.
+    /// How the Columns tab orders its columns for the open document.
     #[must_use]
     pub const fn grid_sort(&self) -> crate::app::GridSort {
         self.grid_sort
     }
 
-    /// Set the columns view sort for the open document and record it on its
+    /// Set the Columns tab's order for the open document and record it on its
     /// remembered entry when one exists.
     pub fn set_grid_sort(&mut self, sort: crate::app::GridSort) {
         if self.grid_sort != sort {
             self.grid_sort = sort;
-            self.sync_open_doc_grid_view();
-        }
-    }
-
-    /// Which x scale the columns view applies for the open document.
-    #[must_use]
-    pub const fn grid_scale(&self) -> crate::app::GridScale {
-        self.grid_scale
-    }
-
-    /// Set the columns view x scale for the open document and record it on its
-    /// remembered entry when one exists.
-    pub fn set_grid_scale(&mut self, scale: crate::app::GridScale) {
-        if self.grid_scale != scale {
-            self.grid_scale = scale;
-            self.sync_open_doc_grid_view();
-        }
-    }
-
-    fn sync_open_doc_grid_view(&mut self) {
-        if let Some(id) = self.open_doc_id.as_deref() {
-            self.layout.live_mut().record_grid_view(
-                id,
-                self.grid_layout,
-                self.grid_sort,
-                self.grid_scale,
-            );
+            if let Some(id) = self.open_doc_id.as_deref() {
+                self.layout.live_mut().record_grid_sort(id, self.grid_sort);
+            }
         }
     }
 
     pub(super) fn restore_grid_view(&mut self, id: &str) {
-        let (layout, sort, scale) = read_grid_view(self.layout.live(), id);
-        self.grid_layout = layout;
-        self.grid_sort = sort;
-        self.grid_scale = scale;
+        self.grid_sort = read_grid_sort(self.layout.live(), id);
         self.open_doc_id = Some(id.to_string());
-        self.dashboard_open_columns.clear();
-        self.node_grid_open_columns.clear();
-        self.side_list_scroll = 0.0;
     }
 
     pub(super) fn reset_grid_view(&mut self) {
-        self.grid_layout = Default::default();
         self.grid_sort = Default::default();
-        self.grid_scale = Default::default();
         self.open_doc_id = None;
-        self.dashboard_open_columns.clear();
-        self.node_grid_open_columns.clear();
-        self.side_list_scroll = 0.0;
-    }
-
-    /// **The layout the grid is drawn in**, which can differ from the one
-    /// chosen ([`Self::grid_layout`]). The transposed layout reads the page's column
-    /// of tiles as rows, so any document with no tile column draws its grid as
-    /// a table whichever layout is chosen; the choice is kept for the next
-    /// document that has one. The foot row, the keys that open it and the
-    /// ledger's opening height all follow this, not the choice.
-    #[must_use]
-    pub fn drawn_grid_layout(&self) -> crate::app::GridLayout {
-        self.drawn_as(self.grid_layout)
-    }
-
-    /// Whether the grid is currently showing rows for a draft operation or a
-    /// live SQL statement rather than the held table or an unrun step preview.
-    fn has_typed_grid_rows(&self) -> bool {
-        self.making_grid_step().is_some()
-            || self
-                .charts
-                .doc
-                .grid_preview()
-                .is_some_and(crate::data_grid::GridPreview::is_typed)
-            || (matches!(self.overlay, Some(Overlay::Statement(_)))
-                && self
-                    .typed
-                    .as_ref()
-                    .and_then(|typed| typed.shown())
-                    .is_some_and(|answer| self.typed_where(answer).is_none()))
-    }
-
-    /// The layout the grid would be drawn in were `layout` chosen.
-    fn drawn_as(&self, layout: crate::app::GridLayout) -> crate::app::GridLayout {
-        if self.has_typed_grid_rows() {
-            return crate::app::GridLayout::Rows;
-        }
-        if self.preview_request().is_some() {
-            return layout;
-        }
-        if self.charts.doc.tile_columns().is_empty() {
-            crate::app::GridLayout::Rows
-        } else {
-            layout
-        }
     }
 
     /// Turn the grid between its stored and its formatted values, where the

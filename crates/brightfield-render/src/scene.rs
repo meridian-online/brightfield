@@ -663,34 +663,12 @@ pub struct DrawnPlot {
     pub rows_past: PastEnds,
 }
 
-/// Whether a plot draws its full axes, gridlines, titles, and notices or
-/// renders bare marks as a compact sparkline.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PlotAppearance {
-    /// Standard full-frame chart with axes, gridlines, titles, and notices.
-    #[default]
-    Full,
-    /// Bare mark-only rendering for compact column list sparklines.
-    Sparkline,
-}
-
 /// [`build_multi_mark_scene_pinned`], keeping which layers laid down no ink.
 ///
 /// A layer's ink is counted as the draw commands it added to the scene, so
 /// asking costs nothing beyond the drawing itself.
 pub fn draw_plot(entries: &[&ChartData<'_>], opts: &PlotOptions<'_>) -> DrawnPlot {
-    draw_plot_with_appearance(entries, opts, PlotAppearance::Full)
-}
-
-/// Draw a plot with explicit [`PlotAppearance`], sharing scale inference,
-/// pinned domains, axis ends, and mark drawing identically between full rows
-/// and bare sparklines.
-pub fn draw_plot_with_appearance(
-    entries: &[&ChartData<'_>],
-    opts: &PlotOptions<'_>,
-    appearance: PlotAppearance,
-) -> DrawnPlot {
-    draw_plot_with_counting(entries, &[], opts, None, appearance)
+    draw_plot_with_counting(entries, &[], opts, None)
 }
 
 /// Infer positional scales, apply unsampled domains and active pins, and count
@@ -739,7 +717,7 @@ fn count_for_scales(
     count_rows_past(&counted, scales, held)
 }
 
-/// [`draw_plot_with_appearance`] counting out-of-range rows from the single
+/// [`draw_plot`] counting out-of-range rows from the single
 /// scale inference pass (or reusing `pre_pinned` when margins did not move), so
 /// axis titles share their row with the counts without inferring scales twice.
 pub fn draw_plot_with_counting(
@@ -747,7 +725,6 @@ pub fn draw_plot_with_counting(
     counts_rows: &[bool],
     opts: &PlotOptions<'_>,
     pre_pinned: Option<(ScaleSet, PastEnds)>,
-    appearance: PlotAppearance,
 ) -> DrawnPlot {
     if entries.is_empty() {
         return DrawnPlot {
@@ -767,11 +744,7 @@ pub fn draw_plot_with_counting(
                 &domains_yielding_to_navigation(opts.domains, entries[0]),
             );
             apply_pinned_domains(&mut scales, &active_pins);
-            let rows_past = if appearance == PlotAppearance::Full {
-                count_for_scales(entries, counts_rows, opts.pins, &scales)
-            } else {
-                PastEnds::default()
-            };
+            let rows_past = count_for_scales(entries, counts_rows, opts.pins, &scales);
             (scales, rows_past)
         }
     };
@@ -796,9 +769,8 @@ pub fn draw_plot_with_counting(
         tick_formats: opts.tick_formats,
         grid: opts.grid,
         rows_past,
-        appearance,
     };
-    let (scene, blank) = draw_multi_mark_scene_with_appearance(entries, &frame, &scales);
+    let (scene, blank) = draw_multi_mark_scene(entries, &frame, &scales);
     DrawnPlot {
         scene,
         scales,
@@ -1469,7 +1441,6 @@ struct FrameOptions<'a> {
     tick_formats: &'a TickFormats,
     grid: GridLines,
     rows_past: PastEnds,
-    appearance: PlotAppearance,
 }
 
 /// Draw a plot's two positional axes into `scene` and say where their parts
@@ -1575,7 +1546,6 @@ pub fn plot_axis_targets_with_rows_past(
         tick_formats,
         grid: GridLines::default(),
         rows_past,
-        appearance: PlotAppearance::Full,
     };
     draw_axes(
         &mut Scene::new(),
@@ -1604,14 +1574,6 @@ fn draw_multi_mark_scene(
     frame: &FrameOptions<'_>,
     scales: &ScaleSet,
 ) -> (Scene, Vec<usize>) {
-    draw_multi_mark_scene_with_appearance(entries, frame, scales)
-}
-
-fn draw_multi_mark_scene_with_appearance(
-    entries: &[&ChartData<'_>],
-    frame: &FrameOptions<'_>,
-    scales: &ScaleSet,
-) -> (Scene, Vec<usize>) {
     let layout = &entries[0].layout;
     // One canvas per plot, read off the scale set the marks will draw against —
     // so the frame's chrome and the ink inside it cannot disagree about the mode.
@@ -1619,7 +1581,6 @@ fn draw_multi_mark_scene_with_appearance(
     let mut scene = Scene::new();
     render_background(&mut scene, layout, ink);
 
-    let full = frame.appearance == PlotAppearance::Full;
     // A frame-suppressing mark (geo — it projects its own coordinate space and
     // reads as a map) drops the grid + axes for the whole plot (geo).
     let suppress_frame = entries
@@ -1627,7 +1588,7 @@ fn draw_multi_mark_scene_with_appearance(
         .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
     // Grid lines (behind marks), on each axis the plot did not switch off.
-    if full && !suppress_frame {
+    if !suppress_frame {
         if let Some(x_scale) = scales.get(Channel::X).filter(|_| frame.grid.x) {
             let x_ticks = compute_ticks_formatted(
                 x_scale,
@@ -1648,11 +1609,7 @@ fn draw_multi_mark_scene_with_appearance(
 
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
-    let graticule = if full {
-        crate::mark::PlotGraticule::of(scales)
-    } else {
-        None
-    };
+    let graticule = crate::mark::PlotGraticule::of(scales);
 
     // Render each mark layer, clipped to the plot area.
     let plot_clip = plot_area_rect(layout);
@@ -1663,22 +1620,7 @@ fn draw_multi_mark_scene_with_appearance(
     let mut blank = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let before = scene.encoding().draw_tags.len();
-        // Compact sparklines draw bare marks with no axes or in-bar text
-        // labels, keeping ranked categorical mini-charts legible inside
-        // 22-point list cells.
-        let bare_cm;
-        let bare_entry;
-        let target = if !full && entry.channel_map.label().is_some() {
-            bare_cm = entry.channel_map.without_label();
-            bare_entry = ChartData {
-                channel_map: &bare_cm,
-                ..**entry
-            };
-            &bare_entry
-        } else {
-            entry
-        };
-        render_entry(&mut scene, target, scales);
+        render_entry(&mut scene, entry, scales);
         // A layer the plot's projection leaves undrawable is named by the
         // parser's `MarkCannotProject`, with the reason that is true; it is not
         // a layer that tried and drew nothing.
@@ -1689,10 +1631,6 @@ fn draw_multi_mark_scene_with_appearance(
         }
     }
     scene.pop_layer();
-
-    if !full {
-        return (scene, blank);
-    }
 
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
@@ -1901,7 +1839,6 @@ pub fn build_multi_mark_scene_anchored(
         tick_formats: &tick_formats,
         grid: GridLines::default(),
         rows_past: PastEnds::default(),
-        appearance: PlotAppearance::Full,
     };
     let (scene, _) = draw_multi_mark_scene(entries, &frame, &anchored);
     (scene, anchored)
@@ -4604,97 +4541,5 @@ mod tests {
                 vec![(Channel::Fill, Unrestorable::SequentialAnchor)]
             );
         }
-    }
-
-    /// A categorical `barX` with `label: count` draws in-bar count glyphs in
-    /// full mode, and omits text glyphs when rendered as a compact sparkline so
-    /// bars stay legible without smeared labels.
-    #[test]
-    fn sparkline_appearance_suppresses_in_bar_labels_on_categorical_bars() {
-        use crate::channel::LabelForm;
-        use crate::mark::{BarAxis, BarRenderer};
-        use arrow::array::{Float64Array, StringArray};
-        use arrow::datatypes::{DataType, Field, Schema};
-
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("dst", DataType::Utf8, false),
-            Field::new("count", DataType::Float64, false),
-        ]));
-        let batch = RecordBatch::try_new(
-            schema,
-            vec![
-                Arc::new(StringArray::from(vec!["E", "A", "U", "S", "O", "Z", "N"])),
-                Arc::new(Float64Array::from(vec![
-                    2500.0, 1800.0, 1400.0, 900.0, 600.0, 300.0, 198.0,
-                ])),
-            ],
-        )
-        .expect("categorical batch");
-        let mut cm = ChannelMap::new();
-        cm.insert(Channel::X, "count".to_string());
-        cm.insert(Channel::Y, "dst".to_string());
-        cm.set_label(LabelForm::Count);
-
-        let renderer = BarRenderer { axis: BarAxis::X };
-        let full_data = ChartData {
-            batch: &batch,
-            channel_map: &cm,
-            layout: ChartLayout::new(360.0, 220.0),
-            renderer: &renderer,
-            highlight: None,
-            view_extent: None,
-            sample: None,
-            beyond_frame: false,
-        };
-        let spark_data = ChartData {
-            layout: ChartLayout::with_margins(
-                96.0,
-                22.0,
-                crate::layout::Margins {
-                    top: 2.0,
-                    right: 2.0,
-                    bottom: 2.0,
-                    left: 2.0,
-                },
-            ),
-            ..full_data
-        };
-
-        let titles = ResolvedTitles::default();
-        let domains = UnsampledDomains::default();
-        let pins = PinnedDomains::default();
-        let tick_formats = TickFormats::default();
-        let colour_override = ColourOverride::default();
-        let opts = PlotOptions {
-            draw_inline_legend: false,
-            titles: &titles,
-            domains: &domains,
-            pins: &pins,
-            tick_counts: TickCounts::default(),
-            tick_formats: &tick_formats,
-            grid: GridLines::default(),
-            axis_ends: AxisEnds::default(),
-            axis_reverse: AxisReverse::default(),
-            colour_override: &colour_override,
-            colour_reverse: false,
-            ink: ChartInk::LIGHT,
-        };
-        let full_plot = draw_plot_with_appearance(&[&full_data], &opts, PlotAppearance::Full);
-        assert!(
-            crate::mark::count_scene_glyphs(&full_plot.scene) > 0,
-            "full categorical bar chart must keep its count labels"
-        );
-
-        let spark_plot =
-            draw_plot_with_appearance(&[&spark_data], &opts, PlotAppearance::Sparkline);
-        assert!(
-            crate::mark::count_scene_paths(&spark_plot.scene) >= 7,
-            "sparkline must still draw every category bar"
-        );
-        assert_eq!(
-            crate::mark::count_scene_glyphs(&spark_plot.scene),
-            0,
-            "sparkline must draw zero text glyphs inside the compact bar box"
-        );
     }
 }

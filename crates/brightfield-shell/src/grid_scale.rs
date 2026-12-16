@@ -1,5 +1,5 @@
-//! **The scale a tile in the grid's columns view is composed on**, resolved
-//! from the pane header's choice and the column's whole-table moments.
+//! **The scale a column card's histogram is drawn on**, resolved from the
+//! card's choice and the column's moments.
 //!
 //! Pure arithmetic with no dependency on egui or window state, so the choice
 //! (`auto`, `linear`, `log`, `symlog`), its skewness threshold, and its zero /
@@ -7,7 +7,37 @@
 
 use brightfield_engine::ColumnMoments;
 use brightfield_spec::layout::ScaleType;
-use brightfield_workbench::persist::GridScale;
+
+/// Which x scale a column card draws its histogram on: the card's own switch,
+/// held for the session and never saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GridScale {
+    /// Pick log for skewed positive columns and linear for the rest.
+    #[default]
+    Auto,
+    /// Draw the column on a linear axis.
+    Linear,
+    /// Draw a positive column on a logarithmic axis.
+    Log,
+    /// Draw the column on a symmetric-logarithmic axis.
+    Symlog,
+}
+
+impl GridScale {
+    /// All scale choices in the order the card's switch offers them.
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Linear, Self::Log, Self::Symlog];
+
+    /// The word the switch offers this scale as.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Linear => "linear",
+            Self::Log => "log",
+            Self::Symlog => "symlog",
+        }
+    }
+}
 
 /// The resolved axis transform for one column tile and an optional short note
 /// for the chart row when the resolved transform differs from a plain linear
@@ -20,7 +50,7 @@ pub struct Resolved {
     pub note: Option<&'static str>,
 }
 
-/// Resolve the x scale for a column tile in the grid's columns view.
+/// Resolve the x scale a column card draws on.
 #[must_use]
 pub fn resolve(chosen: GridScale, moments: Option<&ColumnMoments>) -> Resolved {
     let Some(moments) = moments else {

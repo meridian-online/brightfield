@@ -164,29 +164,6 @@ fn the_palette_opens_sort_rows_in_the_order_by_field() {
 }
 
 #[test]
-fn a_key_off_a_cell_says_why_instead_of_nothing() {
-    let mut win = OpWindow::on_copy_of(SAMPLE);
-    win.cursor_on("house_age");
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
-    win.settle();
-    win.press("w");
-    assert_eq!(win.app.chart_doc().foot_asking(), None);
-    assert_eq!(
-        win.app.operation_said(),
-        Some("Filter rows needs a table's rows.")
-    );
-    // The sentence is on the status band, and goes at the next press.
-    assert!(
-        win.texts.iter().any(|t| t.contains("needs a table's rows")),
-        "{:?}",
-        win.texts
-    );
-    win.key(egui::Key::ArrowDown);
-    assert_eq!(win.app.operation_said(), None);
-}
-
-#[test]
 fn a_window_with_no_protocol_still_opens_the_where_field() {
     let mut win = OpWindow::on_live_chart("scatter.yaml");
     assert!(!win.app.has_protocol_to_save());

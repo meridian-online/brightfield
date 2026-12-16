@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use brightfield_workbench::arrangement::RegionId;
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
-use brightfield_workbench::{arrangement, chrome, PaneKey, Request, Subject, Verb};
+use brightfield_workbench::{arrangement, chrome, PaneKey, Request, Verb};
 use egui::containers::{CentralPanel, Panel};
 use egui_tiles::{Container, Tile};
 use meridian_design::semantic;
@@ -23,32 +23,24 @@ use crate::protocol::{
 };
 
 use super::canvas_panes::{
-    advance_pane_scroll, canvas_head, drag_canvas_split, draw_canvas_chart_pane,
-    draw_canvas_pane_group, draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas,
-    draw_protocol_pane, empty_canvas_words, pane_header_of, with_canvas_banner, CanvasGroup,
-    CanvasHeader, PaneChromeContext, PaneContext,
-};
-use super::columns_pane::{
-    build_charts_placements, columns_pane_profiles, draw_charts_columns_pane,
-    draw_list_columns_pane, draw_preview_columns_pane, draw_transposed_pane_group,
-    list_rehomed_and_placements, transposed_row_count, wide_hero_placements_for, ColumnsPlace,
-    PreparedList, PreviewColumnsInput, TransposedRows,
+    canvas_head, drag_canvas_split, draw_canvas_chart_pane, draw_canvas_pane_group,
+    draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas, draw_protocol_pane,
+    empty_canvas_words, with_canvas_banner, CanvasGroup, CanvasHeader, PaneChromeContext,
+    PaneContext,
 };
 use super::grid_pane::{
-    draw_grid_header_switches, draw_quarantine_header_control, draw_sample_band, draw_unheld_pane,
-    grid_pane_body, grid_trailing_reserve, grid_trailing_room, quarantine_header_width,
-    QuarantineBadgeDrawn, QuarantineHeaderControl, UnheldGrid, UnheldNode,
+    draw_sample_band, draw_unheld_pane, hero_placements_for, QuarantineBadgeDrawn,
+    QuarantineHeaderControl, UnheldGrid, UnheldNode,
 };
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
     draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
     explorer_rail, is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id,
     preview_run, rail_collapse, rail_collapsed, rail_default, rail_min, region_panes,
-    request_paths, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPane, CanvasPanes, GridChoices,
-    GridContent, GridPaneFrame, GridViewState, InlineRestrictedResult, InspectorDocs, Leaving,
-    MeridianApp, Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity,
-    TopBar, EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL,
-    TOGGLE_CONSOLE,
+    request_paths, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPanes, GridContent, GridPaneFrame,
+    InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move, Overlay,
+    ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity, TopBar, EXPORT_REPORT_PDF,
+    HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -1383,8 +1375,6 @@ impl MeridianApp {
 
             let mut regions = std::mem::take(&mut self.regions);
             let mut strips = std::mem::take(&mut self.strips);
-            let mut dashboard_open_columns = std::mem::take(&mut self.dashboard_open_columns);
-            let mut node_grid_open_columns = std::mem::take(&mut self.node_grid_open_columns);
             let mut canvas_panes = CanvasPanes::default();
             let mut head = CanvasHeader {
                 header: &node_header,
@@ -1410,15 +1400,7 @@ impl MeridianApp {
             });
             let grid_focused = self.split_focus == crate::node_activity::NodeActivity::Grid;
             let mut pane_pressed: Option<crate::node_activity::NodeActivity> = None;
-            let mut canvas_scroll = self.canvas_scroll;
-            let mut side_list_scroll = self.side_list_scroll;
-            let mut side_list_drawn = false;
-            let mut grid_layout = self.grid_layout;
             let mut grid_sort = self.grid_sort;
-            let mut grid_scale = self.grid_scale;
-            // Any document with no tile column draws its grid as a table
-            // whichever layout is chosen (see `drawn_grid_layout`).
-            let drawn_layout = self.drawn_grid_layout();
             let mut canvas_split = self.canvas_split;
             let mut picks = RegionPicks::default();
             // **Whether the canvas draws the grid this frame**: as the node's
@@ -1862,8 +1844,6 @@ impl MeridianApp {
                             // so the band is the only thing naming what is on it.
                             if matches!(canvas_holds, CanvasHolds::Report { .. }) {
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
-                                canvas_scroll = 0.0;
                                 report_action = crate::report_view::draw_report_canvas(
                                     ui,
                                     crate::report_view::ReportCanvasContext {
@@ -1883,8 +1863,6 @@ impl MeridianApp {
                                 // the whole canvas. Both documents are empty, so no
                                 // grid and no page stands here.
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
-                                canvas_scroll = 0.0;
                                 let area = ui.max_rect();
                                 tile_action = tiles.ui(
                                     ui,
@@ -1898,7 +1876,6 @@ impl MeridianApp {
                                 // standing from a previous frame is what a stale one
                                 // looks like.
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
                                 let (head, body) = chrome::rail_split(ui.max_rect());
                                 canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
                                 let canvas_item = if protocol.doc.model.show_sheet() {
@@ -1924,8 +1901,6 @@ impl MeridianApp {
                                 );
                             } else if let Some((label, activity, says)) = &unheld {
                                 charts.doc.grid_density = None;
-                                charts.doc.set_column_tile_height(None);
-                                canvas_scroll = 0.0;
                                 let (panes, asked) = draw_unheld_pane(
                                     ui,
                                     ui.max_rect(),
@@ -1941,11 +1916,8 @@ impl MeridianApp {
                                 canvas_panes = panes;
                                 run_in_full |= asked;
                             } else if canvas_holds.view() == Some(NodeView::Grid) {
-                                // **The table's grid, as the canvas.** Either its rows
-                                // or, when toggled to Columns over a table with tiles,
-                                // the stacked column tiles and row summaries filling the
-                                // grid pane cleanly without writing anything into the
-                                // Protocol folder.
+                                // **The table's grid, as the canvas**: its rows under
+                                // the column header band.
                                 let mut body = ui.max_rect();
                                 // Rows of a sampled run say so over the grid, with
                                 // the run that reads the whole of them.
@@ -1960,419 +1932,38 @@ impl MeridianApp {
                                     run_in_full |= draw_sample_band(ui, band, note, mode);
                                     body.min.y = band.max.y;
                                 }
-                                if !previewed
-                                    && drawn_layout.is_columns()
-                                    && !charts.doc.tile_columns().is_empty()
-                                {
-                                    let has_map_hero = charts
-                                        .doc
-                                        .tile_columns()
-                                        .first()
-                                        .is_some_and(|c| c.paired.is_some());
-                                    let skip = usize::from(has_map_hero);
-                                    let mut grid_head = (!grid_typed).then_some(&mut head);
-                                    let switches_reserve = f32::from(grid_trailing_reserve(
-                                        ui,
-                                        grid_head.as_deref(),
-                                        true,
-                                    ));
-                                    let badge_reserve =
-                                        quarantine_header_width(ui, quarantine_control.as_ref());
-                                    #[allow(
-                                        clippy::cast_possible_truncation,
-                                        clippy::cast_sign_loss
-                                    )]
-                                    let reserve_pts = (switches_reserve + badge_reserve)
-                                        .clamp(0.0, f32::from(u16::MAX))
-                                        .ceil()
-                                        as u16;
-                                    let grid_subject = Subject::new(
-                                        grid_title.clone(),
-                                        brightfield_workbench::subject::Icon("table"),
-                                        brightfield_keys::BindingContext::Workspace,
-                                    )
-                                    .with_trailing_reserve(reserve_pts);
-                                    let (grid_body, grid_right, grid_size_note) = grid_pane_body(
-                                        ui,
-                                        body,
-                                        grid_subject,
-                                        grid_head.take(),
-                                        &mut requests,
-                                        mode,
-                                    );
-                                    let hero_w = f32::from(
-                                        u16::try_from(crate::dashboard::HERO_WIDTH)
-                                            .unwrap_or(u16::MAX),
-                                    );
-                                    let gutter = f32::from(
-                                        u16::try_from(crate::dashboard::HERO_GUTTER)
-                                            .unwrap_or(u16::MAX),
-                                    );
-                                    let tile_width =
-                                        crate::column_rows::tile_width_for_width(grid_body.width());
-                                    let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
-                                    let laid_width = from_x + tile_width;
-                                    let toolbar_h = crate::chart_item::ChartItem::header_height(
-                                        &charts.doc,
-                                        ui,
-                                        laid_width,
-                                        mode,
-                                    );
-                                    let rows_body = egui::Rect::from_min_max(
-                                        egui::pos2(
-                                            grid_body.left(),
-                                            (grid_body.top() + toolbar_h).min(grid_body.bottom()),
-                                        ),
-                                        grid_body.max,
-                                    );
-                                    charts.doc.grid_density = None;
-
-                                    let picked_sort = if drawn_layout
-                                        == crate::app::GridLayout::List
-                                    {
-                                        charts.doc.set_min_page_height(0.0);
-                                        charts.doc.set_column_tile_height(None);
-                                        let node_key = match &canvas_holds {
-                                            CanvasHolds::View { node, .. } => node.clone(),
-                                            _ => String::new(),
-                                        };
-                                        let open_columns =
-                                            node_grid_open_columns.entry(node_key).or_default();
-                                        let columns =
-                                            columns_pane_profiles(&charts.doc, skip, &held_table);
-                                        let order = crate::column_order::ordered(
-                                            &columns.profiles,
-                                            grid_sort,
-                                        );
-                                        let reach = crate::column_list::list_scroll_reach(
-                                            rows_body.size(),
-                                            &columns.profiles,
-                                            &order,
-                                            open_columns,
-                                        );
-                                        advance_pane_scroll(
-                                            ui,
-                                            rows_body,
-                                            reach,
-                                            &mut charts.doc,
-                                            &mut canvas_scroll,
-                                        );
-                                        let mut plan = crate::column_list::plan_list_layout(
-                                            rows_body,
-                                            &columns.profiles,
-                                            &order,
-                                            open_columns,
-                                            canvas_scroll,
-                                        );
-                                        plan.examples = crate::column_list::shows_examples_in(
-                                            ui.ctx(),
-                                            plan.heading_rect,
-                                        );
-                                        let (rehomed, placements) = list_rehomed_and_placements(
-                                            &charts.doc,
-                                            false,
-                                            &columns.tile_indices,
-                                            &plan,
-                                        );
-                                        charts.doc.set_plot_placements(placements);
-                                        if charts.doc.set_column_stack(!has_map_hero) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        if charts.doc.sync_grid_scales(Some((
-                                            grid_scale,
-                                            skip,
-                                            &held_table,
-                                        ))) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        draw_list_columns_pane(
-                                            ui,
-                                            ColumnsPlace {
-                                                first_body: egui::Rect::NOTHING,
-                                                laid_min: grid_body.min,
-                                                laid_clip: grid_body,
-                                                pane_area: rows_body,
-                                                from_x,
-                                                hero_w,
-                                                scroll: canvas_scroll,
-                                            },
-                                            charts,
-                                            PaneContext {
-                                                ws,
-                                                mode,
-                                                focused,
-                                                requests: &mut requests,
-                                                affordances,
-                                            },
-                                            CHART,
-                                            GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            PreparedList {
-                                                columns: &columns,
-                                                plan: &plan,
-                                                rehomed,
-                                                open_columns,
-                                                brush_enabled: true,
-                                            },
-                                        )
-                                    } else {
-                                        let tiled_count =
-                                            charts.doc.tile_columns().len().saturating_sub(skip);
-                                        let row_count = transposed_row_count(
-                                            charts.doc.tile_columns(),
-                                            &held_table,
-                                            skip,
-                                        );
-                                        let tile_h = crate::column_rows::tile_height_for_width(
-                                            rows_body.width(),
-                                        );
-                                        #[allow(clippy::cast_precision_loss)]
-                                        let min_page = (tiled_count as f32 * tile_h).ceil();
-                                        charts.doc.set_min_page_height(min_page);
-                                        charts.doc.set_column_tile_height(Some(tile_h));
-                                        let reach = crate::column_rows::scroll_reach(
-                                            rows_body.width(),
-                                            rows_body.height(),
-                                            row_count,
-                                        );
-                                        advance_pane_scroll(
-                                            ui,
-                                            rows_body,
-                                            reach,
-                                            &mut charts.doc,
-                                            &mut canvas_scroll,
-                                        );
-                                        let columns =
-                                            columns_pane_profiles(&charts.doc, skip, &held_table);
-                                        let order = crate::column_order::ordered(
-                                            &columns.profiles,
-                                            grid_sort,
-                                        );
-                                        let charts_placements = build_charts_placements(
-                                            &charts.doc,
-                                            false,
-                                            &columns.tile_indices,
-                                            &order,
-                                            rows_body,
-                                            canvas_scroll,
-                                        );
-                                        charts.doc.set_plot_placements(charts_placements);
-                                        if charts.doc.set_column_stack(!has_map_hero) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        if charts.doc.sync_grid_scales(Some((
-                                            grid_scale,
-                                            skip,
-                                            &held_table,
-                                        ))) {
-                                            ui.ctx().request_repaint();
-                                        }
-                                        draw_charts_columns_pane(
-                                            ui,
-                                            ColumnsPlace {
-                                                first_body: egui::Rect::NOTHING,
-                                                laid_min: grid_body.min,
-                                                laid_clip: grid_body,
-                                                pane_area: rows_body,
-                                                from_x,
-                                                hero_w,
-                                                scroll: canvas_scroll,
-                                            },
-                                            charts,
-                                            PaneContext {
-                                                ws,
-                                                mode,
-                                                focused,
-                                                requests: &mut requests,
-                                                affordances,
-                                            },
-                                            CHART,
-                                            GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            &columns,
-                                        )
-                                    };
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    let header = pane_header_of(body, grid_body);
-                                    let room =
-                                        grid_trailing_room(header, grid_right, grid_size_note);
-                                    let (room, q_drawn, q_clicked) = draw_quarantine_header_control(
-                                        ui,
-                                        room,
-                                        quarantine_control.as_ref(),
-                                        mode,
-                                    );
-                                    quarantine_drawn = q_drawn;
-                                    quarantine_clicked = q_clicked;
-                                    let (picked, picked_scale) = draw_grid_header_switches(
-                                        ui,
-                                        charts,
-                                        room,
-                                        drawn_layout,
-                                        Some(grid_scale),
-                                        mode,
-                                    );
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_scale.filter(|next| *next != grid_scale)
-                                    {
-                                        grid_scale = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    canvas_panes = CanvasPanes {
-                                        panes: vec![CanvasPane {
-                                            name: "grid",
-                                            activity: crate::node_activity::NodeActivity::Grid,
-                                            rect: body,
-                                            header,
-                                            body: grid_body,
-                                        }],
-                                        page: charts.doc.raster_rect,
-                                        ..CanvasPanes::default()
-                                    };
-                                } else if has_preview && drawn_layout.is_columns() {
-                                    let node_key = match &canvas_holds {
-                                        CanvasHolds::View { node, .. } => node.clone(),
-                                        _ => String::new(),
-                                    };
-                                    let open_columns =
-                                        node_grid_open_columns.entry(node_key).or_default();
-                                    let outcome = draw_preview_columns_pane(
-                                        ui,
-                                        GridPaneFrame {
-                                            rect: body,
-                                            title: &grid_title,
-                                            head: (!grid_typed).then_some(&mut head),
-                                        },
-                                        charts,
-                                        mode,
-                                        GridViewState {
-                                            choices: GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            scroll: &mut canvas_scroll,
-                                            open_columns,
-                                        },
-                                        PreviewColumnsInput {
-                                            preview_source: preview_source.as_ref(),
-                                            quarantine: quarantine_control.as_ref(),
-                                        },
-                                        &mut requests,
-                                    );
-                                    canvas_panes = outcome.panes;
-                                    quarantine_drawn = outcome.quarantine_badge;
-                                    quarantine_clicked = outcome.quarantine_clicked;
-                                    let picked = outcome.picked_layout;
-                                    let picked_scale = outcome.picked_scale;
-                                    let picked_sort = outcome.picked_sort;
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_scale.filter(|next| *next != grid_scale)
-                                    {
-                                        grid_scale = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
+                                // Use compact distribution headers while the right rail is open
+                                // beside the Grid, and full headers when the Grid has the whole
+                                // canvas with the right rail collapsed.
+                                charts.doc.grid_density = Some(if inspector_collapsed {
+                                    GridDensity::Full
                                 } else {
-                                    charts.doc.set_column_tile_height(None);
-                                    charts.doc.set_min_page_height(0.0);
-                                    // Use compact distribution headers while the right rail is open
-                                    // beside the Grid, and full headers when the Grid has the whole
-                                    // canvas with the right rail collapsed.
-                                    charts.doc.grid_density = Some(if inspector_collapsed {
-                                        GridDensity::Full
-                                    } else {
-                                        GridDensity::Compact
-                                    });
-                                    canvas_scroll = 0.0;
-                                    let offer_switches = has_preview
-                                        || (!previewed && !charts.doc.tile_columns().is_empty());
-                                    let node_key = match &canvas_holds {
-                                        CanvasHolds::View { node, .. } => node.clone(),
-                                        _ => String::new(),
-                                    };
-                                    let open_columns =
-                                        node_grid_open_columns.entry(node_key).or_default();
-                                    let outcome = draw_canvas_grid_pane(
-                                        ui,
-                                        GridPaneFrame {
-                                            rect: body,
-                                            title: &grid_title,
-                                            head: (!grid_typed).then_some(&mut head),
-                                        },
-                                        charts,
-                                        GridContent {
-                                            table: &held_table,
-                                            has_preview,
-                                            preview_source: preview_source.as_ref(),
-                                            offer_switches,
-                                            quarantine: quarantine_control.as_ref(),
-                                        },
-                                        PaneContext {
-                                            ws,
-                                            mode,
-                                            focused,
-                                            requests: &mut requests,
-                                            affordances,
-                                        },
-                                        GridViewState {
-                                            choices: GridChoices {
-                                                layout: drawn_layout,
-                                                scale: grid_scale,
-                                                sort: grid_sort,
-                                            },
-                                            scroll: &mut side_list_scroll,
-                                            open_columns,
-                                        },
-                                        &mut side_list_drawn,
-                                    );
-                                    canvas_panes = outcome.panes;
-                                    quarantine_drawn = outcome.quarantine_badge;
-                                    quarantine_clicked = outcome.quarantine_clicked;
-                                    let picked = outcome.picked_layout;
-                                    let picked_sort = outcome.picked_sort;
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                }
+                                    GridDensity::Compact
+                                });
+                                let outcome = draw_canvas_grid_pane(
+                                    ui,
+                                    GridPaneFrame {
+                                        rect: body,
+                                        title: &grid_title,
+                                        head: (!grid_typed).then_some(&mut head),
+                                    },
+                                    charts,
+                                    GridContent {
+                                        has_preview,
+                                        quarantine: quarantine_control.as_ref(),
+                                    },
+                                    PaneContext {
+                                        ws,
+                                        mode,
+                                        focused,
+                                        requests: &mut requests,
+                                        affordances,
+                                    },
+                                );
+                                canvas_panes = outcome.panes;
+                                quarantine_drawn = outcome.quarantine_badge;
+                                quarantine_clicked = outcome.quarantine_clicked;
                             } else {
-                                if charts.doc.set_column_stack(false) {
-                                    ui.ctx().request_repaint();
-                                }
                                 let mut body = ui.max_rect();
                                 // A tile open as the chart: the way back to every tile,
                                 // in a band above it, and the chart in what is left.
@@ -2439,100 +2030,16 @@ impl MeridianApp {
                                 // so a document that moves from one to the other
                                 // cannot draw the band the previous shape wanted.
                                 //
-                                // Transposed there is no table under the band at all:
-                                // the pane draws the columns as rows, and a density
-                                // left standing would have the grid item paint a band
-                                // over them on the next frame it is asked for one.
-                                //
                                 // And with the split closed, the hero has the canvas
-                                // to itself, whichever way the grid reads.
+                                // to itself.
                                 let grid_here = canvas_draws_grid;
-                                let transposed = grid_here && drawn_layout.is_columns();
                                 if grid_here {
-                                    charts.doc.grid_density = (stacked.is_some() && !transposed)
-                                        .then_some(GridDensity::Compact);
+                                    charts.doc.grid_density =
+                                        stacked.is_some().then_some(GridDensity::Compact);
                                 }
-                                if !(transposed && stacked.is_some()) {
-                                    // …and the rows the transposed layout drew are a
-                                    // record of a pane this frame is not drawing. Left
-                                    // standing they would report a layout the reader
-                                    // has already switched away from.
-                                    charts.doc.transposed_rows.clear();
-                                    charts.doc.set_column_tile_height(None);
-                                }
-                                if let Some(tiles) = stacked {
+                                if stacked.is_some() {
                                     let split = canvas_split;
                                     let rects = canvas_pane_rects(body, split);
-                                    let inset = chrome::header_band_height()
-                                        + 2.0 * chrome::pane_content_inset();
-                                    let ((floor, reach), prepared_list) = if transposed {
-                                        let pane_w = (rects.grid.width()
-                                            - 2.0 * chrome::pane_content_inset())
-                                        .max(1.0);
-                                        let rows_room = (rects.grid.height() - inset).max(0.0);
-                                        if drawn_layout == crate::app::GridLayout::List {
-                                            charts.doc.set_column_tile_height(None);
-                                            let columns =
-                                                columns_pane_profiles(&charts.doc, 1, &held_table);
-                                            let order = crate::column_order::ordered(
-                                                &columns.profiles,
-                                                grid_sort,
-                                            );
-                                            let reach = crate::column_list::list_scroll_reach(
-                                                egui::vec2(pane_w, rows_room),
-                                                &columns.profiles,
-                                                &order,
-                                                &dashboard_open_columns,
-                                            );
-                                            ((0.0, reach), Some((columns, order)))
-                                        } else {
-                                            let row_count = transposed_row_count(
-                                                charts.doc.tile_columns(),
-                                                &held_table,
-                                                1,
-                                            );
-                                            let tile_h =
-                                                crate::column_rows::tile_height_for_width(pane_w);
-                                            charts.doc.set_column_tile_height(Some(tile_h));
-                                            #[allow(clippy::cast_precision_loss)]
-                                            let min_page = (tiles as f32 * tile_h).ceil();
-                                            let reach = crate::column_rows::scroll_reach(
-                                                pane_w, rows_room, row_count,
-                                            );
-                                            ((min_page, reach), None)
-                                        }
-                                    } else {
-                                        ((0.0, 0.0), None)
-                                    };
-                                    charts.doc.set_min_page_height(floor);
-                                    // **The wheel belongs to the pane under the
-                                    // pointer, and to one of them.** Over the rows it
-                                    // scrolls them, and the chart's own wheel zoom
-                                    // stands down for the frame; over the hero it is
-                                    // the chart's, and the rows do not move.
-                                    let over_grid =
-                                        transposed && ui.rect_contains_pointer(rects.grid);
-                                    charts.doc.wheel_taken = over_grid;
-                                    // **A gesture holding a page origin pins the
-                                    // rows.** A drag reads every frame's pointer
-                                    // against the origin the page was drawn at when
-                                    // the button went down, so a page that moves
-                                    // under it keeps resolving to the tile the press
-                                    // landed on while the reader watches the picture
-                                    // slide — the ink and the clause part company and
-                                    // the clause is the one that gets committed. The
-                                    // clamp is skipped with it: a resize mid-gesture
-                                    // re-clamps to a new reach, which moves the page
-                                    // for exactly the same reason a wheel does.
-                                    let latched = charts.doc.gesture_latched;
-                                    let wheel = if reach > 0.0 && over_grid && !latched {
-                                        ui.input(|i| i.smooth_scroll_delta.y)
-                                    } else {
-                                        0.0
-                                    };
-                                    if !latched {
-                                        canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
-                                    }
                                     let table: &[brightfield_engine::ColumnProfile] = &held_table;
                                     charts.shelf.list_state =
                                         protocol.doc.model.column_list().map(|l| {
@@ -2564,71 +2071,26 @@ impl MeridianApp {
                                         Some((chart, grid)) => (chart, Some(grid)),
                                         None => (&mut head, None),
                                     };
-                                    let (mut drawn, picked, picked_scale, picked_sort) =
-                                        if transposed {
-                                            draw_transposed_pane_group(
-                                                ui,
-                                                CanvasGroup {
-                                                    body,
-                                                    table,
-                                                    item,
-                                                    split,
-                                                    head: hero_head,
-                                                    grid_head,
-                                                },
-                                                charts,
-                                                PaneContext {
-                                                    ws,
-                                                    mode,
-                                                    focused,
-                                                    requests: &mut requests,
-                                                    affordances,
-                                                },
-                                                GridChoices {
-                                                    layout: drawn_layout,
-                                                    scale: grid_scale,
-                                                    sort: grid_sort,
-                                                },
-                                                TransposedRows {
-                                                    scroll: canvas_scroll,
-                                                    prepared_list,
-                                                    open_columns: &mut dashboard_open_columns,
-                                                },
-                                            )
-                                        } else {
-                                            let (panes, picked, picked_sort) =
-                                                draw_canvas_pane_group(
-                                                    ui,
-                                                    CanvasGroup {
-                                                        body,
-                                                        table,
-                                                        item,
-                                                        split,
-                                                        head: hero_head,
-                                                        grid_head,
-                                                    },
-                                                    charts,
-                                                    PaneContext {
-                                                        ws,
-                                                        mode,
-                                                        focused,
-                                                        requests: &mut requests,
-                                                        affordances,
-                                                    },
-                                                    GridViewState {
-                                                        choices: GridChoices {
-                                                            layout: drawn_layout,
-                                                            scale: grid_scale,
-                                                            sort: grid_sort,
-                                                        },
-                                                        scroll: &mut side_list_scroll,
-                                                        open_columns: &mut dashboard_open_columns,
-                                                    },
-                                                    &mut side_list_drawn,
-                                                    grid_here,
-                                                );
-                                            (panes, picked, None, picked_sort)
-                                        };
+                                    let mut drawn = draw_canvas_pane_group(
+                                        ui,
+                                        CanvasGroup {
+                                            body,
+                                            table,
+                                            item,
+                                            split,
+                                            head: hero_head,
+                                            grid_head,
+                                        },
+                                        charts,
+                                        PaneContext {
+                                            ws,
+                                            mode,
+                                            focused,
+                                            requests: &mut requests,
+                                            affordances,
+                                        },
+                                        grid_here,
+                                    );
                                     if let Some((chart, grid)) = split_heads {
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
@@ -2672,34 +2134,9 @@ impl MeridianApp {
                                     if grid_here {
                                         canvas_split = drag_canvas_split(ui, body, split);
                                     }
-                                    // The throw takes effect on the next frame, and it
-                                    // takes the scroll with it: the two arrangements
-                                    // scroll different panes over different pages, so
-                                    // a reach carried across would start the new one
-                                    // part way down.
-                                    if let Some(next) = picked.filter(|next| *next != grid_layout) {
-                                        grid_layout = next;
-                                        canvas_scroll = 0.0;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_scale.filter(|next| *next != grid_scale)
-                                    {
-                                        grid_scale = next;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    if let Some(next) =
-                                        picked_sort.filter(|next| *next != grid_sort)
-                                    {
-                                        grid_sort = next;
-                                        ui.ctx().request_repaint();
-                                    }
                                 } else if standalone_split && item == CHART {
-                                    charts.doc.set_min_page_height(0.0);
                                     charts.doc.pane_views = None;
-                                    charts.doc.wheel_taken = false;
                                     charts.doc.grid_density = Some(GridDensity::Compact);
-                                    canvas_scroll = 0.0;
                                     let split = canvas_split;
                                     canvas_panes = draw_canvas_standalone_split(
                                         ui,
@@ -2721,18 +2158,11 @@ impl MeridianApp {
                                     );
                                     canvas_split = drag_canvas_split(ui, body, split);
                                 } else {
-                                    charts.doc.set_plot_placements(wide_hero_placements_for(
+                                    charts.doc.set_plot_placements(hero_placements_for(
                                         &charts.doc,
                                         true,
                                     ));
-                                    if charts.doc.sync_grid_scales(None) {
-                                        ui.ctx().request_repaint();
-                                    }
-                                    charts.doc.set_column_tile_height(None);
-                                    charts.doc.set_min_page_height(0.0);
                                     charts.doc.pane_views = None;
-                                    charts.doc.wheel_taken = false;
-                                    canvas_scroll = 0.0;
                                     draw_canvas_chart_pane(
                                         ui,
                                         body,
@@ -2813,18 +2243,8 @@ impl MeridianApp {
 
             self.regions = regions;
             self.strips = strips;
-            self.dashboard_open_columns = dashboard_open_columns;
-            self.node_grid_open_columns = node_grid_open_columns;
             self.canvas_panes = canvas_panes;
-            self.canvas_scroll = canvas_scroll;
-            self.side_list_scroll = if side_list_drawn {
-                side_list_scroll
-            } else {
-                0.0
-            };
-            self.take_grid_layout(grid_layout, Some(ui.ctx()));
             self.set_grid_sort(grid_sort);
-            self.set_grid_scale(grid_scale);
             self.canvas_split = canvas_split;
             // …and into the arrangement the shell saves, in the same
             // sentence. A drag that moved the edge and stopped there would be
