@@ -134,3 +134,30 @@ fn the_reader_sees_a_materialised_source() {
     let sql = session.region_rows_sql(0).expect("emits");
     assert_eq!(count_through_reader(&session, &sql), 8_502);
 }
+
+/// **A column binned again through the reader sees the session's rows**, on
+/// its own thread, as the session's own re-bin does: the same answer, and a
+/// condition narrows both alike.
+#[test]
+fn the_reader_bins_a_column_again_as_the_session_does() {
+    use brightfield_engine::RebinScale;
+    let session = session_for(
+        "data:\n  t: \"SELECT pow(10.0, CAST(i AS DOUBLE) / 20.0) AS skewed FROM range(0, 100) AS r(i)\"\n\
+plot:\n  - mark: dot\n    data: { from: t }\n    x: skewed\n    y: skewed\n",
+    );
+    for (condition, rows) in [(None, 100), (Some("skewed < 10"), 20)] {
+        let own = session
+            .rebin_numeric_column("t", "skewed", condition, RebinScale::Log)
+            .expect("the session bins it");
+        let reader = session.region_reader().expect("a reader opens");
+        let condition = condition.map(str::to_owned);
+        let read = std::thread::spawn(move || {
+            reader.rebin_numeric_column("t", "skewed", condition.as_deref(), RebinScale::Log)
+        })
+        .join()
+        .expect("the reader thread did not panic")
+        .expect("the reader bins it");
+        assert_eq!(read.included, rows);
+        assert_eq!(read, own);
+    }
+}

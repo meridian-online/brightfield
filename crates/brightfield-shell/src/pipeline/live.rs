@@ -525,6 +525,38 @@ impl LiveDashboard {
         &self.spec
     }
 
+    /// **The source the rows at [`Self::rows_mark`] are read from**, by its
+    /// name in the session: the table whose columns the grid's band and the
+    /// column explorer describe. `None` for a rows mark with inline data.
+    #[must_use]
+    pub fn rows_source(&self) -> Option<&str> {
+        let marks = collect_marks(&self.spec);
+        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
+            Some(MarkData::From { source, .. }) => Some(source.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The serial of the session behind this dashboard: another session is
+    /// another set of rows, whatever its tables are called.
+    #[must_use]
+    pub fn serial(&self) -> u64 {
+        self.coordinator.serial()
+    }
+
+    /// A reader on a second connection to this dashboard's session, for a
+    /// worker ([`brightfield_engine::Session::region_reader`]).
+    ///
+    /// # Errors
+    ///
+    /// Why DuckDB would not open the second connection.
+    pub fn region_reader(&self) -> Result<brightfield_engine::RegionReader, String> {
+        self.coordinator
+            .session()
+            .region_reader()
+            .map_err(|e| e.to_string())
+    }
+
     /// The box the next composite will be laid out into.
     #[must_use]
     pub fn viewport(&self) -> Rect {

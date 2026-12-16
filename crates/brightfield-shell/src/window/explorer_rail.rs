@@ -22,6 +22,10 @@ use crate::column_explorer::{
 use crate::column_header::ColumnBandFacts;
 use crate::column_profiles::{PreviewProfilesRead, ProfileKey};
 use crate::design::Mode;
+use crate::explorer_rebin::{
+    ExplorerRebins, RebinFrom, SessionRows, NO_CONNECTION_HELD, NO_CONNECTION_PREVIEW,
+    NO_CONNECTION_STATEMENT,
+};
 use crate::typed_sql::{TypedProfile, TypedSource};
 
 use super::overlay::Overlay;
@@ -97,11 +101,13 @@ pub(super) enum ExplorerTable {
 
 /// What the Columns tab draws this frame, worked out before the rail draws.
 pub(super) enum ExplorerFeed {
-    /// Columns to list, with a line over them where one is owed.
+    /// Columns to list, with a line over them where one is owed, and where
+    /// an open card's rows can be binned again on a `log` or `symlog` scale.
     Columns {
         profiles: Arc<[ColumnProfile]>,
         facts: Rc<ColumnBandFacts>,
         notice: Option<&'static str>,
+        rebin: RebinFrom,
     },
     /// A count of the columns a hidden tab would list, known without a read.
     Counted(usize),
@@ -164,6 +170,8 @@ pub(super) struct ExplorerRail {
     /// The statement answer the explorer last described, held so its
     /// allocation is not reused, with its serial.
     typed_answer: Option<(Arc<[crate::one_step::ColumnFacts]>, u64)>,
+    /// The open cards' `log` and `symlog` pictures, read on a worker.
+    pub(super) rebins: ExplorerRebins,
 }
 
 impl ExplorerRail {
@@ -207,6 +215,7 @@ impl ExplorerRail {
     pub(super) fn describe(&mut self, table: ExplorerTable) {
         if self.table.as_ref() != Some(&table) {
             self.state.table_changed();
+            self.rebins.forget();
             self.table = Some(table);
         }
     }
@@ -216,6 +225,7 @@ impl ExplorerRail {
     /// the tab afresh.
     pub(super) fn document_changed(&mut self, keep_tab: bool) {
         self.state.table_changed();
+        self.rebins.forget();
         self.table = None;
         self.rows_refused = false;
         if !keep_tab {
@@ -299,6 +309,14 @@ impl MeridianApp {
         &self.explorer.state
     }
 
+    /// The open cards' `log` and `symlog` pictures: those kept, the read
+    /// under way, and how many reads were started.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn explorer_rebins(&self) -> &ExplorerRebins {
+        &self.explorer.rebins
+    }
+
     /// **What the Columns tab describes this frame**, by the grid's own
     /// reads: a statement's or an operation's rows while the grid shows
     /// them, an unrun step's preview, and otherwise the table the window
@@ -359,12 +377,26 @@ impl MeridianApp {
                         crate::data_grid::PreviewStatistics::Read(facts) => facts,
                         _ => Rc::new(ColumnBandFacts::default()),
                     };
+                    // A filter of the loaded table keeps rows the window's
+                    // session holds; any other statement's rows are a
+                    // preview's.
+                    let condition = self
+                        .typed_where_in_grid
+                        .is_some()
+                        .then(|| self.typed.as_ref().and_then(|typed| typed.shown()))
+                        .flatten()
+                        .and_then(|answer| self.typed_where(answer));
+                    let rebin = match condition {
+                        Some(condition) => self.held_rebin(Some(condition)),
+                        None => RebinFrom::Nowhere(NO_CONNECTION_STATEMENT),
+                    };
                     return (
                         table,
                         ExplorerFeed::Columns {
                             profiles: Arc::clone(profiles),
                             facts,
                             notice: None,
+                            rebin,
                         },
                     );
                 }
@@ -411,6 +443,7 @@ impl MeridianApp {
                     profiles: Arc::clone(&read.profiles),
                     facts: Rc::new(ColumnBandFacts::default()),
                     notice: Some(UNRUN_NOTICE),
+                    rebin: RebinFrom::Nowhere(NO_CONNECTION_PREVIEW),
                 },
                 PreviewProfilesRead::Reading => {
                     ExplorerFeed::Reading(crate::inspector::reading_line(step))
@@ -437,11 +470,14 @@ impl MeridianApp {
             .as_deref()
             .is_some_and(|c| !c.trim().is_empty());
         let reading = self.charts.grid_rows_profiles.is_reading();
+        // The rows the profiles shown describe, kept by the condition they
+        // were measured under, or the whole table.
         let feed = match self.charts.doc.grid_rows_profiles() {
             Some(rows) => ExplorerFeed::Columns {
                 profiles: rows,
                 facts: self.charts.doc.grid_band_facts(),
                 notice: reading.then_some(FILTER_READING),
+                rebin: self.held_rebin(self.charts.doc.grid_band_condition()),
             },
             None => ExplorerFeed::Columns {
                 profiles: Arc::clone(inputs.held),
@@ -453,9 +489,80 @@ impl MeridianApp {
                 } else {
                     Some(FILTER_READING)
                 },
+                rebin: self.held_rebin(None),
             },
         };
         (table, feed)
+    }
+
+    /// **Where the rows the window's session holds are read again** for an
+    /// open card: the table its rows mark reads, under `condition` when the
+    /// profiles shown describe the rows that keeps. A model's join, or a
+    /// document with no session or data file behind it, has no such rows.
+    fn held_rebin(&self, condition: Option<&str>) -> RebinFrom {
+        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
+        let Some(live) = self.charts.doc.live_dashboard().filter(|_| !in_join) else {
+            return RebinFrom::Nowhere(NO_CONNECTION_HELD);
+        };
+        let Some(table) = live.rows_source() else {
+            return RebinFrom::Nowhere(NO_CONNECTION_HELD);
+        };
+        let data = match self.moved_rows() {
+            Some((rows, _)) => rows.to_path_buf(),
+            None => match self.protocol.doc.model.source() {
+                Some(source) => source.data.clone(),
+                None => return RebinFrom::Nowhere(NO_CONNECTION_HELD),
+            },
+        };
+        let stamp = std::fs::metadata(&data)
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()));
+        RebinFrom::Session(SessionRows {
+            serial: live.serial(),
+            table: table.to_owned(),
+            data,
+            stamp,
+            condition: condition.map(str::to_owned),
+        })
+    }
+
+    /// **Start the read an open card asked for on the last frame, and stop
+    /// one no card asked for**, on a second connection to the session that
+    /// holds the rows. Called at the head of each frame, before anything
+    /// draws, so a frame whose Columns tab drew no card stops what was under
+    /// way, and a window closing starts nothing.
+    pub(super) fn follow_explorer_rebins(&mut self, ctx: &egui::Context) {
+        let closing = self.closing || self.close_after_runs;
+        let live = self.charts.doc.live_dashboard();
+        self.explorer.rebins.end_frame(
+            closing,
+            |key| {
+                let live = live?;
+                if live.serial() != key.rows.serial || live.rows_source() != Some(&key.rows.table) {
+                    return None;
+                }
+                let reader = match live.region_reader() {
+                    Ok(reader) => reader,
+                    Err(why) => {
+                        let read: crate::explorer_rebin::RebinRead = Box::new(move || Err(why));
+                        return Some((read, None));
+                    }
+                };
+                let interrupt = reader.interrupt_handle();
+                let (table, column, condition, scale) = (
+                    key.rows.table.clone(),
+                    key.column.clone(),
+                    key.rows.condition.clone(),
+                    key.scale,
+                );
+                let read: crate::explorer_rebin::RebinRead = Box::new(move || {
+                    reader.rebin_numeric_column(&table, &column, condition.as_deref(), scale)
+                });
+                Some((read, Some(interrupt)))
+            },
+            Some(ctx.clone()),
+        );
+        self.explorer.rebins.begin_frame();
     }
 
     /// Act on what the reader asked of the explorer: a row's click selects
@@ -490,6 +597,7 @@ pub(super) fn draw_columns_tab(
     feed: &ExplorerFeed,
     catalogue: Option<&SchemaCatalogue>,
     state: &mut ColumnExplorerState,
+    rebins: &ExplorerRebins,
     mode: Mode,
 ) -> ColumnsTabDrawn {
     let sem = semantic(mode.is_dark());
@@ -503,6 +611,7 @@ pub(super) fn draw_columns_tab(
             profiles,
             facts,
             notice,
+            rebin,
         } => {
             let area = match notice {
                 Some(notice) => {
@@ -515,13 +624,18 @@ pub(super) fn draw_columns_tab(
                 None => body,
             };
             let columns = explorer_columns(profiles, facts, catalogue);
+            let rebin_of = |name: &str, scale| {
+                profiles
+                    .iter()
+                    .find(|profile| profile.name == name)
+                    .map_or(RebinState::None, |profile| {
+                        rebins.state_of(rebin, profile, scale)
+                    })
+            };
             let input = ExplorerInput {
                 columns: &columns,
                 mode,
-                // The log and symlog pictures are read on a worker the window
-                // does not start yet: an open card asks, and its ask is kept
-                // in the frame's record.
-                rebin_of: &|_, _| RebinState::None,
+                rebin_of: &rebin_of,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
             ColumnsTabDrawn {

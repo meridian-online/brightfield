@@ -663,6 +663,9 @@ impl MeridianApp {
         let plan = arrangement::default_arrangement();
         self.regions.clear();
         self.strips.clear();
+        // The cards the last frame drew say which re-binned pictures are
+        // wanted: start the next, and stop one no card drew.
+        self.follow_explorer_rebins(&ctx);
         // The explorer's record is this frame's or nothing: a frame that
         // draws no rail, such as the front door's, names none of its controls.
         self.explorer.drawn = None;
@@ -1499,6 +1502,7 @@ impl MeridianApp {
                     .unwrap_or_else(|| "Inspector".to_string()),
             ];
             let mut explorer_state = std::mem::take(&mut self.explorer.state);
+            let explorer_rebins = std::mem::take(&mut self.explorer.rebins);
             explorer_state.sort = grid_sort;
             let mut columns_drawn: Option<explorer_rail::ColumnsTabDrawn> = None;
             let mut quarantine_clicked: Option<brightfield_protocol::graph::AssetId> = None;
@@ -1786,6 +1790,7 @@ impl MeridianApp {
                                 &explorer_feed,
                                 charts.doc.catalogue(),
                                 &mut explorer_state,
+                                &explorer_rebins,
                                 mode,
                             ));
                         }
@@ -2849,8 +2854,18 @@ impl MeridianApp {
                 });
             }
             self.explorer.state = explorer_state;
+            self.explorer.rebins = explorer_rebins;
             if !inspector_collapsed {
                 self.explorer.labels = rail_labels.to_vec();
+            }
+            // A card that asked for a picture is answered from the next
+            // frame's head, which starts the read.
+            if columns_drawn
+                .as_ref()
+                .and_then(|tab| tab.explorer.as_ref())
+                .is_some_and(|explorer| !explorer.rebins_wanted.is_empty())
+            {
+                ctx.request_repaint();
             }
             let explorer_action = columns_drawn.and_then(|tab| {
                 self.explorer.said = tab.said;

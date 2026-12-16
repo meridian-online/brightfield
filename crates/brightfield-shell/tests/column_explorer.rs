@@ -1132,3 +1132,529 @@ fn a_document_opened_mid_ask_takes_its_own_rail() {
     );
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
 }
+
+// -- Log and symlog pictures, read on a worker --------------------------------
+
+/// A data file of 100 rows: `skewed`, positive with one far value (skew over
+/// 3, so `auto` draws it on `log`); `pos`, 1 to 100; and `signed`, -1266 to
+/// 14472.
+fn rebin_file(stem: &str, rows: u64) -> std::path::PathBuf {
+    let path = scenes::scratch()
+        .join("input")
+        .join(format!("explorer-rebin-{stem}-{}.csv", std::process::id()));
+    let mut text = String::from("skewed,pos,signed\n");
+    for i in 0..rows {
+        let skewed = if i == rows - 1 { 1_000_000 } else { i + 1 };
+        let signed = match i {
+            0 => -1266,
+            _ if i == rows - 1 => 14472,
+            _ => -1000 + 150 * i as i64,
+        };
+        text.push_str(&format!("{skewed},{},{signed}\n", i + 1));
+    }
+    std::fs::write(&path, text).expect("the file writes");
+    path
+}
+
+/// A window on `path`'s grid, with the rail on Columns.
+fn rebin_window(path: &std::path::Path) -> Window {
+    let boot =
+        brightfield_shell::window::Boot::data_file(&path.to_string_lossy()).expect("it opens");
+    let mut win = Window::open(boot);
+    if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-g");
+    }
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    win
+}
+
+/// A window the re-binning tests drive: the suite's own, or one on a copy
+/// of a fixture.
+trait Drives {
+    fn app(&self) -> &brightfield_shell::window::MeridianApp;
+    fn click_at(&mut self, at: egui::Pos2);
+    fn frame(&mut self);
+}
+
+impl Drives for Window {
+    fn app(&self) -> &brightfield_shell::window::MeridianApp {
+        &self.app
+    }
+    fn click_at(&mut self, at: egui::Pos2) {
+        self.click(at);
+    }
+    fn frame(&mut self) {
+        self.run(vec![Vec::new()]);
+    }
+}
+
+impl Drives for OpWindow {
+    fn app(&self) -> &brightfield_shell::window::MeridianApp {
+        &self.app
+    }
+    fn click_at(&mut self, at: egui::Pos2) {
+        self.click(at);
+    }
+    fn frame(&mut self) {
+        self.run(Vec::new());
+    }
+}
+
+/// Click `column`'s row, opening or closing its card.
+fn toggle_card(win: &mut impl Drives, column: &str) {
+    let at = win
+        .app()
+        .column_explorer_drawn()
+        .expect("the explorer drew")
+        .rows
+        .iter()
+        .find(|row| row.column == column)
+        .unwrap_or_else(|| panic!("no row for {column}"))
+        .name_rect
+        .center();
+    win.click_at(at);
+}
+
+/// What `column`'s open numeric card drew on the last frame.
+fn numeric_card(
+    win: &impl Drives,
+    column: &str,
+) -> brightfield_shell::column_explorer::NumericCardDrawn {
+    use brightfield_shell::column_explorer::CardParts;
+    let drawn = win
+        .app()
+        .column_explorer_drawn()
+        .expect("the explorer drew");
+    let card = drawn
+        .cards
+        .iter()
+        .find(|card| card.column == column)
+        .unwrap_or_else(|| {
+            panic!(
+                "no card for {column}: open {:?}, said {:?}",
+                win.app().column_explorer_state().open,
+                win.app().column_explorer_said()
+            )
+        });
+    let CardParts::Numeric(numeric) = &card.parts else {
+        panic!("{column} is numeric: {:?}", card.parts);
+    };
+    numeric.clone()
+}
+
+/// Click `scale` on `column`'s card's switch.
+fn pick_scale(
+    win: &mut impl Drives,
+    column: &str,
+    scale: brightfield_workbench::persist::GridScale,
+) {
+    let at = numeric_card(win, column)
+        .switch
+        .iter()
+        .find(|(s, _)| *s == scale)
+        .expect("the switch offers the scale")
+        .1
+        .center();
+    win.click_at(at);
+}
+
+/// Frames until `column`'s card draws a picture binned again, or says why
+/// it cannot.
+fn await_picture(
+    win: &mut impl Drives,
+    column: &str,
+) -> brightfield_shell::column_explorer::NumericCardDrawn {
+    use brightfield_shell::column_explorer::Picture;
+    let started = std::time::Instant::now();
+    loop {
+        win.frame();
+        let card = numeric_card(win, column);
+        let said = card.note.as_deref().unwrap_or_default();
+        if matches!(card.picture, Picture::Rebinned(_)) || said.starts_with("Could not") {
+            return card;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{column}'s picture never landed: {:?}",
+            card.note
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The answer kept for `column` on `scale`: the rows it was read from, and
+/// how many rows it binned or why it could not.
+fn kept_answer(
+    win: &Window,
+    column: &str,
+    scale: brightfield_engine::RebinScale,
+) -> (
+    brightfield_shell::explorer_rebin::SessionRows,
+    Result<u64, String>,
+) {
+    win.app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == column && key.scale == scale)
+        .map(|(key, answer)| {
+            (
+                key.rows.clone(),
+                answer.as_ref().map(|r| r.included).map_err(Clone::clone),
+            )
+        })
+        .unwrap_or_else(|| panic!("no answer kept for {column}"))
+}
+
+/// The rows of `path` `condition` keeps, counted by DuckDB.
+fn count_where(path: &std::path::Path, condition: &str) -> u64 {
+    let conn = duckdb::Connection::open_in_memory().expect("a connection");
+    let sql = format!(
+        "SELECT count(*) FROM '{}' WHERE {condition}",
+        path.display()
+    );
+    conn.query_row(&sql, [], |row| row.get::<_, i64>(0))
+        .expect("the count reads") as u64
+}
+
+/// **`log` on a positive column bins its values again in log space**, on a
+/// worker, over every row; the card draws them, and a frame after that asks
+/// nothing more.
+#[test]
+fn a_log_card_draws_its_column_binned_again_once() {
+    use brightfield_shell::column_explorer::Picture;
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("log", 100);
+    let mut win = rebin_window(&path);
+    toggle_card(&mut win, "pos");
+    assert_eq!(numeric_card(&win, "pos").picture, Picture::Linear);
+    pick_scale(&mut win, "pos", GridScale::Log);
+    let card = await_picture(&mut win, "pos");
+    assert_eq!(
+        card.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log)
+    );
+    let (rows, included) = kept_answer(&win, "pos", brightfield_engine::RebinScale::Log);
+    assert_eq!(included, Ok(100));
+    assert_eq!(rows.condition, None);
+    assert_eq!(rows.data, path);
+    for _ in 0..10 {
+        win.run(vec![Vec::new()]);
+    }
+    assert_eq!(win.app.explorer_rebins().started(), 1, "one ask per key");
+}
+
+/// **`symlog` bins a column that crosses zero**, -1266 to 14472, keeping
+/// every row.
+#[test]
+fn a_symlog_card_keeps_the_rows_on_both_sides_of_zero() {
+    use brightfield_shell::column_explorer::Picture;
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("symlog", 100);
+    let mut win = rebin_window(&path);
+    toggle_card(&mut win, "signed");
+    pick_scale(&mut win, "signed", GridScale::Symlog);
+    let card = await_picture(&mut win, "signed");
+    assert_eq!(
+        card.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Symlog)
+    );
+    let (_, included) = kept_answer(&win, "signed", brightfield_engine::RebinScale::Symlog);
+    assert_eq!(included, Ok(100));
+}
+
+/// **`auto` draws a skewed positive column on `log`**, by the grid's one
+/// rule, and two open cards are each answered rather than stopping each
+/// other.
+#[test]
+fn auto_reads_a_skewed_column_on_log_and_two_cards_are_both_answered() {
+    use brightfield_shell::column_explorer::Picture;
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("auto", 100);
+    let mut win = rebin_window(&path);
+    toggle_card(&mut win, "skewed");
+    toggle_card(&mut win, "signed");
+    pick_scale(&mut win, "signed", GridScale::Symlog);
+    let skewed = numeric_card(&win, "skewed");
+    assert_eq!(skewed.chosen, GridScale::Auto);
+    assert_eq!(skewed.resolved, brightfield_spec::layout::ScaleType::Log);
+    let skewed = await_picture(&mut win, "skewed");
+    let signed = await_picture(&mut win, "signed");
+    assert_eq!(
+        skewed.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log)
+    );
+    assert_eq!(
+        signed.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Symlog)
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        2,
+        "neither read restarted"
+    );
+}
+
+/// **The picture covers the rows the grid's `where` keeps**, and with a
+/// `where` that cannot be measured, the whole table the card describes.
+#[test]
+fn a_log_card_reads_the_rows_the_where_keeps() {
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("where", 100);
+    let mut win = rebin_window(&path);
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("pos <= 40".to_string()),
+            order: None,
+        });
+    await_rows(&mut win);
+    toggle_card(&mut win, "pos");
+    pick_scale(&mut win, "pos", GridScale::Log);
+    await_picture(&mut win, "pos");
+    let (rows, included) = kept_answer(&win, "pos", brightfield_engine::RebinScale::Log);
+    assert_eq!(rows.condition.as_deref(), Some("pos <= 40"));
+    assert_eq!(included, Ok(count_where(&path, "pos <= 40")));
+
+    // A where whose rows cannot be read shows the whole table's profiles,
+    // and the open card's picture is read again over the whole table.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("no_such_column > 1".to_string()),
+            order: None,
+        });
+    await_rows(&mut win);
+    assert_eq!(win.app.column_explorer_said(), Some(WHOLE_TABLE_NOTICE));
+    let started = std::time::Instant::now();
+    while !win
+        .app
+        .explorer_rebins()
+        .kept()
+        .any(|(key, _)| key.column == "pos" && key.rows.condition.is_none())
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the whole table's picture was never read"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        win.run(vec![Vec::new()]);
+    }
+    let whole = win
+        .app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == "pos" && key.rows.condition.is_none())
+        .map(|(_, answer)| answer.as_ref().map(|r| r.included).map_err(Clone::clone));
+    assert_eq!(whole, Some(Ok(100)));
+}
+
+/// **An answer to the last document's card is dropped**: a read under way
+/// as another document opens is stopped, and the new document's card is
+/// answered from its own rows.
+#[test]
+fn a_read_under_way_across_a_document_swap_is_dropped() {
+    use brightfield_workbench::persist::GridScale;
+    let first = rebin_file("swap-first", 100);
+    let mut win = rebin_window(&first);
+    win.app.explorer_rebins().hold(true);
+    toggle_card(&mut win, "pos");
+    pick_scale(&mut win, "pos", GridScale::Log);
+    win.run(vec![Vec::new()]);
+    assert!(
+        win.app.explorer_rebins().is_reading(),
+        "the first read is under way"
+    );
+
+    let second = rebin_file("swap-second", 30);
+    win.open_path(&second);
+    win.settle();
+    let second = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("the second file is the source")
+        .data
+        .clone();
+    assert!(
+        !win.app.explorer_rebins().is_reading(),
+        "the swap stopped it"
+    );
+    win.app.explorer_rebins().hold(false);
+    if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-g");
+    }
+    toggle_card(&mut win, "pos");
+    pick_scale(&mut win, "pos", GridScale::Log);
+    await_picture(&mut win, "pos");
+    let (rows, included) = kept_answer(&win, "pos", brightfield_engine::RebinScale::Log);
+    assert_eq!(rows.data, second);
+    assert_eq!(included, Ok(30));
+    assert!(
+        win.app
+            .explorer_rebins()
+            .kept()
+            .all(|(key, _)| key.rows.data == second),
+        "an answer for the first document was kept"
+    );
+}
+
+/// **Nothing is read for a card no one can see**: the Columns tab hidden
+/// stops the read under way and starts none, and a closed card asks
+/// nothing.
+#[test]
+fn a_hidden_tab_or_a_closed_card_reads_nothing() {
+    use brightfield_workbench::persist::GridScale;
+    let path = rebin_file("hidden", 100);
+    let mut win = rebin_window(&path);
+    win.app.explorer_rebins().hold(true);
+    toggle_card(&mut win, "pos");
+    pick_scale(&mut win, "pos", GridScale::Log);
+    win.run(vec![Vec::new()]);
+    assert!(win.app.explorer_rebins().is_reading());
+    assert_eq!(win.app.explorer_rebins().started(), 1);
+
+    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    for _ in 0..5 {
+        win.run(vec![Vec::new()]);
+    }
+    assert!(
+        !win.app.explorer_rebins().is_reading(),
+        "the hidden tab's read stopped"
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        1,
+        "a hidden tab started a read"
+    );
+
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.run(vec![Vec::new()]);
+    win.run(vec![Vec::new()]);
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        2,
+        "the shown card asked again"
+    );
+    assert!(win.app.explorer_rebins().is_reading());
+
+    toggle_card(&mut win, "pos");
+    assert!(!win.app.column_explorer_state().open.contains("pos"));
+    for _ in 0..5 {
+        win.run(vec![Vec::new()]);
+    }
+    assert!(
+        !win.app.explorer_rebins().is_reading(),
+        "the closed card's read stopped"
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        2,
+        "a closed card started a read"
+    );
+    win.app.explorer_rebins().hold(false);
+}
+
+/// **After a move to another node the picture reads that node's rows**, the
+/// copy the window's session holds.
+#[test]
+fn a_log_card_after_a_node_move_reads_that_nodes_rows() {
+    use brightfield_workbench::persist::GridScale;
+    let mut win = scenes::two_tables("explorer-rebin-move", &[]);
+    scenes::click_grid_under(&mut win, "price_bands");
+    toggle_card(&mut win, "total");
+    pick_scale(&mut win, "total", GridScale::Log);
+    let card = await_picture(&mut win, "total");
+    assert_eq!(
+        card.picture,
+        brightfield_shell::column_explorer::Picture::Rebinned(brightfield_engine::RebinScale::Log),
+        "{:?}",
+        card.note
+    );
+    let (rows, included) = kept_answer(&win, "total", brightfield_engine::RebinScale::Log);
+    assert_eq!(included, Ok(2));
+    assert_ne!(
+        rows.data.file_name(),
+        Some(std::ffi::OsStr::new("prices.csv")),
+        "the picture read the file the window opened, not the node's rows"
+    );
+}
+
+/// **A statement's rows say why they stay linear, and a filter of the
+/// loaded table reads the rows it keeps.**
+#[test]
+fn a_statements_card_reads_a_filter_and_says_why_otherwise() {
+    use brightfield_shell::explorer_rebin::NO_CONNECTION_STATEMENT;
+    use brightfield_workbench::persist::GridScale;
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    let table = win.table.clone().expect("the data file's table");
+    win.key(egui::Key::Space);
+    win.type_text(&format!("select * from {table} where house_age > 28"));
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    toggle_card(&mut win, "house_age");
+    assert!(win.app.typed_statement().is_some(), "the form stays open");
+    pick_scale(&mut win, "house_age", GridScale::Log);
+    await_picture(&mut win, "house_age");
+    let (rows, included) = kept_answer(&win, "house_age", brightfield_engine::RebinScale::Log);
+    assert_eq!(rows.condition.as_deref(), Some("house_age > 28"));
+    let data = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("a source")
+        .data
+        .clone();
+    assert_eq!(included, Ok(count_where(&data, "house_age > 28")));
+
+    // A statement that is not a filter of the loaded table makes rows no
+    // connection keeps.
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    win.key(egui::Key::Space);
+    win.type_text(&format!(
+        "select house_age + 1 as older from {table} where house_age > 28"
+    ));
+    assert!(win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60)));
+    win.settle();
+    toggle_card(&mut win, "older");
+    pick_scale(&mut win, "older", GridScale::Log);
+    let card = await_picture(&mut win, "older");
+    assert_eq!(
+        card.note.as_deref(),
+        Some(format!("Could not read the log scale: {NO_CONNECTION_STATEMENT}").as_str())
+    );
+    assert_eq!(
+        card.picture,
+        brightfield_shell::column_explorer::Picture::Linear
+    );
+    assert_eq!(win.app.explorer_rebins().started(), 0);
+}
+
+/// **An unrun step's preview says why its card stays linear**, and reads
+/// nothing.
+#[test]
+fn an_unrun_steps_card_says_why_it_stays_linear() {
+    use brightfield_shell::explorer_rebin::NO_CONNECTION_PREVIEW;
+    use brightfield_workbench::persist::GridScale;
+    let mut win = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter);
+    win.show_grid_of("old");
+    let started = std::time::Instant::now();
+    while win.app.column_explorer_said() != Some(UNRUN_NOTICE) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        win.run(Vec::new());
+    }
+    toggle_card(&mut win, "house_age");
+    pick_scale(&mut win, "house_age", GridScale::Log);
+    let card = await_picture(&mut win, "house_age");
+    assert_eq!(
+        card.note.as_deref(),
+        Some(format!("Could not read the log scale: {NO_CONNECTION_PREVIEW}").as_str())
+    );
+    assert_eq!(win.app.explorer_rebins().started(), 0);
+}

@@ -158,6 +158,7 @@ pub mod downloaded_assets;
 pub mod draft;
 pub mod edition;
 pub mod editor;
+pub mod explorer_rebin;
 pub mod export;
 pub mod extensions_ensure;
 pub mod file_protocols;
