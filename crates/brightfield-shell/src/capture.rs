@@ -632,6 +632,254 @@ fn finish_capture(
     Ok((size_px[0], size_px[1]))
 }
 
+/// Offscreen headless wgpu render loop shared by [`bench_frames`] and
+/// [`bench_frames_until_settled`].
+struct BenchFrameHost {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    egui_renderer: SharedEguiRenderer,
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Vec2,
+    scale: f32,
+    screen_desc: egui_wgpu::ScreenDescriptor,
+    view: wgpu::TextureView,
+    clear: wgpu::Color,
+}
+
+impl BenchFrameHost {
+    fn new(boot: Boot, mode: Mode, scale: f32) -> Result<Self, String> {
+        let (device, queue) = headless_device()?;
+        let target_format = wgpu::TextureFormat::Rgba8Unorm;
+        let egui_renderer = new_egui_renderer(&device, target_format);
+        let chart_host = host_on_device(device.clone(), queue.clone(), egui_renderer.clone());
+        let protocol_host = host_on_device(device.clone(), queue.clone(), egui_renderer.clone());
+
+        let (win_w, win_h) = boot.window_size();
+        let app = MeridianApp::new(boot, chart_host, protocol_host, mode);
+        let ctx = egui::Context::default();
+        let screen = egui::vec2(win_w, win_h);
+        let size_px = [
+            ((win_w * scale).round() as u32).max(1),
+            ((win_h * scale).round() as u32).max(1),
+        ];
+        let screen_desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: size_px,
+            pixels_per_point: scale,
+        };
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("brightfield-bench-target"),
+            size: wgpu::Extent3d {
+                width: size_px[0],
+                height: size_px[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let page = match mode {
+            Mode::Light => INK_LIGHT.page,
+            Mode::Dark => INK_DARK.page,
+        };
+        let clear = wgpu::Color {
+            r: f64::from(page.r),
+            g: f64::from(page.g),
+            b: f64::from(page.b),
+            a: 1.0,
+        };
+        Ok(Self {
+            device,
+            queue,
+            egui_renderer,
+            app,
+            ctx,
+            screen,
+            scale,
+            screen_desc,
+            view,
+            clear,
+        })
+    }
+
+    fn render_frame(
+        &mut self,
+        before_draw: impl FnOnce(&mut MeridianApp),
+    ) -> Result<std::time::Duration, String> {
+        let started = std::time::Instant::now();
+        before_draw(&mut self.app);
+
+        let out = self.ctx.run_ui(
+            frame_input(self.screen, self.scale, Vec::new(), None),
+            |ui| self.app.draw(ui),
+        );
+        {
+            let mut r = self.egui_renderer.write();
+            for (id, delta) in &out.textures_delta.set {
+                r.update_texture(&self.device, &self.queue, *id, delta);
+            }
+            for id in &out.textures_delta.free {
+                r.free_texture(id);
+            }
+        }
+        let clipped = self.ctx.tessellate(out.shapes, self.scale);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("brightfield-bench-encoder"),
+            });
+        let user_cmds = {
+            let mut r = self.egui_renderer.write();
+            r.update_buffers(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &clipped,
+                &self.screen_desc,
+            )
+        };
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("brightfield-bench-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(self.clear),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            let r = self.egui_renderer.read();
+            r.render(&mut pass, &clipped, &self.screen_desc);
+        }
+        self.queue.submit(
+            user_cmds
+                .into_iter()
+                .chain(std::iter::once(encoder.finish())),
+        );
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("GPU wait failed: {e:?}"))?;
+        Ok(started.elapsed())
+    }
+}
+
+/// Frame-by-frame timing and settle telemetry returned by
+/// [`bench_frames_until_settled`].
+#[derive(Debug, Clone)]
+pub struct SettledFrameStats {
+    /// Longest single frame duration observed from the trigger frame through
+    /// settle, ms. Captures synchronous main-thread blocking separately from
+    /// asynchronous worker completion.
+    pub main_thread_stall_ms: f64,
+    /// Wall-clock duration from immediately before `trigger` until
+    /// `is_settled` returned `true` after a GPU-completed frame, ms.
+    pub settle_ms: f64,
+    /// Number of frames rendered from the trigger frame through settle
+    /// (inclusive).
+    pub frames_elapsed: usize,
+    /// Per-frame GPU-completed durations from the trigger frame through settle.
+    pub frame_durations: Vec<std::time::Duration>,
+}
+
+/// Run two warm-up frames, invoke `trigger(&mut app)` on the next frame, and
+/// continue rendering full headless wgpu frames until `is_settled(&app)`
+/// returns `true` (up to `max_frames`).
+///
+/// Between post-trigger polling frames, sleeps 2 ms outside the per-frame
+/// clock so worker threads progress without spinning a CPU core or inflating
+/// individual frame durations, while keeping [`SettledFrameStats::settle_ms`]
+/// honest against wall-clock settle time.
+///
+/// # Errors
+/// Returns a message if `max_frames == 0`, no GPU adapter/device is available,
+/// GPU polling fails, or `is_settled` does not return `true` within
+/// `max_frames`.
+pub fn bench_frames_until_settled(
+    boot: Boot,
+    mode: Mode,
+    scale: f32,
+    max_frames: usize,
+    trigger: impl FnOnce(&mut MeridianApp),
+    is_settled: impl Fn(&MeridianApp) -> bool,
+) -> Result<SettledFrameStats, String> {
+    bench_frames_until_settled_prepared(boot, mode, scale, max_frames, |_| {}, trigger, is_settled)
+}
+
+/// [`bench_frames_until_settled`] with an explicit `prepare(&mut MeridianApp)`
+/// callback executed before the two warm-up frames so setup state (such as
+/// focusing a tile before timing the return transition) is excluded from the
+/// measured trigger window.
+///
+/// # Errors
+/// As [`bench_frames_until_settled`].
+pub fn bench_frames_until_settled_prepared(
+    boot: Boot,
+    mode: Mode,
+    scale: f32,
+    max_frames: usize,
+    prepare: impl FnOnce(&mut MeridianApp),
+    trigger: impl FnOnce(&mut MeridianApp),
+    is_settled: impl Fn(&MeridianApp) -> bool,
+) -> Result<SettledFrameStats, String> {
+    if max_frames == 0 {
+        return Err("bench_frames_until_settled: max_frames must be non-zero".to_string());
+    }
+    let mut host = BenchFrameHost::new(boot, mode, scale)?;
+    prepare(&mut host.app);
+    // Discard two warm-up frames so font atlas upload and initial layout settle
+    // precede `trigger` and cannot masquerade as edit stall.
+    for _ in 0..2 {
+        host.render_frame(|_| {})?;
+    }
+
+    let mut trigger = Some(trigger);
+    let mut frame_durations = Vec::new();
+    let settle_started = std::time::Instant::now();
+
+    for frame_idx in 0..max_frames {
+        if frame_idx > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let dur = host.render_frame(|app| {
+            if let Some(fire) = trigger.take() {
+                fire(app);
+            }
+        })?;
+        frame_durations.push(dur);
+        if is_settled(&host.app) {
+            let settle_ms = settle_started.elapsed().as_secs_f64() * 1000.0;
+            let main_thread_stall_ms = frame_durations
+                .iter()
+                .map(|d| d.as_secs_f64() * 1000.0)
+                .fold(0.0_f64, f64::max);
+            return Ok(SettledFrameStats {
+                main_thread_stall_ms,
+                settle_ms,
+                frames_elapsed: frame_durations.len(),
+                frame_durations,
+            });
+        }
+    }
+
+    Err(format!(
+        "bench_frames_until_settled: did not settle within {max_frames} frames"
+    ))
+}
+
 /// Run the real shell headlessly for `frames` frames and time each one — the
 /// measurement twin of [`capture_png`], for the performance baseline.
 ///
@@ -662,109 +910,10 @@ pub fn bench_frames(
     frames: usize,
     mut on_frame: impl FnMut(&mut MeridianApp, usize),
 ) -> Result<Vec<std::time::Duration>, String> {
-    let (device, queue) = headless_device()?;
-    let target_format = wgpu::TextureFormat::Rgba8Unorm;
-    let egui_renderer = new_egui_renderer(&device, target_format);
-    let chart_host = host_on_device(device.clone(), queue.clone(), egui_renderer.clone());
-    let protocol_host = host_on_device(device.clone(), queue.clone(), egui_renderer.clone());
-
-    let (win_w, win_h) = boot.window_size();
-    let mut app = MeridianApp::new(boot, chart_host, protocol_host, mode);
-
-    let ctx = egui::Context::default();
-    let screen = egui::vec2(win_w, win_h);
-
-    let size_px = [
-        ((win_w * scale).round() as u32).max(1),
-        ((win_h * scale).round() as u32).max(1),
-    ];
-    let screen_desc = egui_wgpu::ScreenDescriptor {
-        size_in_pixels: size_px,
-        pixels_per_point: scale,
-    };
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("brightfield-bench-target"),
-        size: wgpu::Extent3d {
-            width: size_px[0],
-            height: size_px[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: target_format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let page = match mode {
-        Mode::Light => INK_LIGHT.page,
-        Mode::Dark => INK_DARK.page,
-    };
-    let clear = wgpu::Color {
-        r: f64::from(page.r),
-        g: f64::from(page.g),
-        b: f64::from(page.b),
-        a: 1.0,
-    };
-
+    let mut host = BenchFrameHost::new(boot, mode, scale)?;
     let mut times = Vec::with_capacity(frames);
     for i in 0..frames {
-        let started = std::time::Instant::now();
-        on_frame(&mut app, i);
-
-        let out = ctx.run_ui(frame_input(screen, scale, Vec::new(), None), |ui| {
-            app.draw(ui)
-        });
-        {
-            let mut r = egui_renderer.write();
-            for (id, delta) in &out.textures_delta.set {
-                r.update_texture(&device, &queue, *id, delta);
-            }
-            for id in &out.textures_delta.free {
-                r.free_texture(id);
-            }
-        }
-        let clipped = ctx.tessellate(out.shapes, scale);
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("brightfield-bench-encoder"),
-        });
-        let user_cmds = {
-            let mut r = egui_renderer.write();
-            r.update_buffers(&device, &queue, &mut encoder, &clipped, &screen_desc)
-        };
-        {
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("brightfield-bench-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            let r = egui_renderer.read();
-            r.render(&mut pass, &clipped, &screen_desc);
-        }
-        queue.submit(
-            user_cmds
-                .into_iter()
-                .chain(std::iter::once(encoder.finish())),
-        );
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| format!("GPU wait failed: {e:?}"))?;
-        times.push(started.elapsed());
+        times.push(host.render_frame(|app| on_frame(app, i))?);
     }
     Ok(times)
 }

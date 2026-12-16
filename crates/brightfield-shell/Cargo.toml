@@ -251,6 +251,9 @@ managed-edition = []
 # place of the bundled one. The Store build turns this on; it needs that script
 # to have run.
 managed-duckdb = ["managed-edition", "brightfield-engine/managed-duckdb", "dep:libduckdb-sys"]
+# Minimal harness hooks exposing async shelf-preview installation and tile
+# focus/return helpers for `brightfield-bench`. Disabled in shipped builds.
+bench-hooks = []
 
 [[bin]]
 name = "brightfield-shell"

@@ -892,6 +892,31 @@ impl ChartDoc {
         self.show_shelf_page(rebuilt, channel, column, row, edits)
     }
 
+    /// Benchmark hook exposing `install_shelf_preview` so the benchmark
+    /// harness can drive worker-backed shelf previews directly.
+    #[cfg(feature = "bench-hooks")]
+    pub fn bench_install_shelf_preview(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+        stacked: bool,
+    ) -> bool {
+        let ok = self.install_shelf_preview(spec, channel, column, row, edits, stacked);
+        self.bench_preview_pinned = ok;
+        ok
+    }
+
+    /// Whether a preview or in-flight load installed by
+    /// [`Self::bench_install_shelf_preview`] is still active.
+    #[cfg(feature = "bench-hooks")]
+    #[must_use]
+    pub(crate) fn bench_preview_pinned(&self) -> bool {
+        self.bench_preview_pinned && (self.shelf_load.is_some() || self.shelf_preview.is_some())
+    }
+
     /// Draw `page`, when it loaded, as the shelf's preview of `column` (or of
     /// `row`) on `channel`, keeping the page it replaces; put the kept page
     /// back and say why when it did not.

@@ -322,6 +322,38 @@ pub struct Composed {
     /// plot with one layer, say), which is the honest answer: there is no
     /// predicate seam here to read a count off.
     pub rows: Option<RowCount>,
+    /// Internal per-tile query and compose timing breakdown from the pass that
+    /// built this dashboard. While [`LiveDashboard::present`] executes and
+    /// composes tiles synchronously before returning one scene,
+    /// `first_tile_ms` equals `all_tiles_ms`; these fields report individual
+    /// tile durations inside that pass.
+    pub timings: ComposeTimings,
+}
+
+/// Internal timing breakdown for one tile inside a single composition pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TileTiming {
+    /// Component path of the placed plot (e.g. `root/hconcat[0]/plot[0]`).
+    pub tile_id: String,
+    /// Sum of mark-query execution durations for this tile's marks, ms.
+    pub query_ms: f64,
+    /// Vello scene composition duration for this tile, ms.
+    pub compose_ms: f64,
+    /// Total internal duration (`query_ms + compose_ms`) for this tile, ms.
+    pub total_ms: f64,
+}
+
+/// Per-tile internal timing telemetry collected during one composition pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComposeTimings {
+    /// Internal time (query + compose) for tile 0 (`0.0` when there are no tiles).
+    pub tile_0_internal_ms: f64,
+    /// Slowest single tile's internal time (query + compose), ms.
+    pub worst_tile_ms: f64,
+    /// Plot component path of the slowest tile (empty when there are no tiles).
+    pub worst_tile_id: String,
+    /// Per-tile timings in placed-plot order.
+    pub per_tile: Vec<TileTiming>,
 }
 
 /// The status band's row count: how many of [`Self::total`] the current
@@ -424,6 +456,7 @@ impl Composed {
             mark_faults: Vec::new(),
             mode: Mode::Light,
             rows: None,
+            timings: ComposeTimings::default(),
         }
     }
 
@@ -721,6 +754,7 @@ fn compose_with(
 
     // Execute every mark; assemble all its result chunks into one drawable batch.
     let results = session.execute_all();
+    let mark_query_ms = session.take_mark_query_timings(results.len());
     let facts = unsampled_facts(&mut session, results.len());
     // A one-shot compose never navigates, so nothing can have declined; read it
     // through the same helper anyway rather than hard-coding the empty answer.
@@ -744,6 +778,7 @@ fn compose_with(
             // exercised against a real session shape here, not just the live one.
             session: Some(&session),
             plot_placements: None,
+            mark_query_ms: &mark_query_ms,
         },
         &mut PlotPins::new(),
         &mut None,

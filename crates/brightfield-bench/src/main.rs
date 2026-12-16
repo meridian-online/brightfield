@@ -24,6 +24,7 @@
 //! cannot drift apart.
 
 mod cold_launch;
+mod dashboards;
 mod data;
 mod frame_ink;
 mod frames;
@@ -261,6 +262,7 @@ enum Suite {
     Scale10m,
     OpenAndProfile,
     ColdLaunch,
+    Dashboards,
     All,
 }
 
@@ -270,10 +272,11 @@ impl Suite {
             "scale-10m" => Ok(Self::Scale10m),
             "open-and-profile" => Ok(Self::OpenAndProfile),
             "cold-launch" => Ok(Self::ColdLaunch),
+            "dashboards" => Ok(Self::Dashboards),
             "all" => Ok(Self::All),
             other => Err(format!(
                 "unknown --suite value: {other} (expected cold-launch, open-and-profile, \
-                 scale-10m, or all)"
+                 dashboards, scale-10m, or all)"
             )),
         }
     }
@@ -283,6 +286,7 @@ impl Suite {
 struct Args {
     suite: Option<Suite>,
     app: Option<PathBuf>,
+    protocol_dirs: Vec<PathBuf>,
     repeats: Option<usize>,
     quick: bool,
     rows: Vec<u64>,
@@ -326,6 +330,7 @@ impl Args {
         let mut args = Self {
             suite: None,
             app: None,
+            protocol_dirs: Vec::new(),
             repeats: None,
             quick: false,
             rows: vec![10_000, 100_000, 1_000_000, 10_000_000],
@@ -353,6 +358,10 @@ impl Args {
                 }
                 "--app" => {
                     args.app = Some(PathBuf::from(val("--app")?));
+                }
+                "--protocol-dir" => {
+                    args.protocol_dirs
+                        .push(PathBuf::from(val("--protocol-dir")?));
                 }
                 "--repeats" => {
                     args.repeats = Some(
@@ -426,6 +435,10 @@ impl Args {
                 "--dataset and --heavy-1gib require --suite open-and-profile (or --open-scan / --suite all)"
                     .into(),
             );
+        }
+        let dashboards_suite_active = matches!(args.suite, Some(Suite::Dashboards | Suite::All));
+        if !args.protocol_dirs.is_empty() && !dashboards_suite_active {
+            return Err("--protocol-dir requires --suite dashboards (or --suite all)".into());
         }
         validate_iterations(args.iterations)?;
         validate_frame_steps(args.warmup_frames, args.measured_frames)?;
@@ -652,6 +665,7 @@ fn methodology() -> Vec<String> {
 }
 
 fn main() -> ExitCode {
+    brightfield_shell::run::serve_as_runner_if_asked();
     // The repo root: compiled in, so the harness runs correctly from any CWD.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -664,11 +678,11 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             eprintln!(
-                "usage: brightfield-bench [--suite cold-launch|open-and-profile|scale-10m|all] \
-                 [--app Brightfield.app] [--repeats N] [--rows N,N,..] [--iterations N] \
-                 [--frames N] [--warmup-frames N] [--skip-frames] [--skip-corpus] [--quick] \
-                 [--open-scan] [--dataset FILE]... [--heavy-1gib] [--out-dir D] [--data-dir D] \
-                 [--label NAME] [--crosswalk-parquet FILE]"
+                "usage: brightfield-bench [--suite cold-launch|open-and-profile|dashboards|scale-10m|all] \
+                 [--app Brightfield.app] [--protocol-dir DIR]... [--repeats N] [--rows N,N,..] \
+                 [--iterations N] [--frames N] [--warmup-frames N] [--skip-frames] [--skip-corpus] \
+                 [--quick] [--open-scan] [--dataset FILE]... [--heavy-1gib] [--out-dir D] \
+                 [--data-dir D] [--label NAME] [--crosswalk-parquet FILE]"
             );
             return ExitCode::from(2);
         }
@@ -782,6 +796,22 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
             })?;
             Ok(paths)
         }
+        Suite::Dashboards => {
+            let (_, paths) = dashboards::run(&dashboards::DashboardsOpts {
+                repo_root: root,
+                out_dir: &args.out_dir,
+                data_dir: &args.data_dir,
+                protocol_dirs: &args.protocol_dirs,
+                quick: args.quick,
+                skip_frames: args.skip_frames,
+                warmup_frames: args.warmup_frames,
+                measured_frames: args.measured_frames,
+                frame_scale: FRAME_SCALE,
+                machine,
+                label: args.label.as_deref(),
+            })?;
+            Ok(paths)
+        }
         Suite::All => {
             let mut written = Vec::new();
             if let Some(app_path) = args.app.as_deref() {
@@ -800,6 +830,20 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
                 written.extend(paths);
             }
             written.extend(run_open_scan(&gen_conn, machine.clone(), args)?);
+            let (_, dash_paths) = dashboards::run(&dashboards::DashboardsOpts {
+                repo_root: root,
+                out_dir: &args.out_dir,
+                data_dir: &args.data_dir,
+                protocol_dirs: &args.protocol_dirs,
+                quick: args.quick,
+                skip_frames: args.skip_frames,
+                warmup_frames: args.warmup_frames,
+                measured_frames: args.measured_frames,
+                frame_scale: FRAME_SCALE,
+                machine: machine.clone(),
+                label: args.label.as_deref(),
+            })?;
+            written.extend(dash_paths);
             written.extend(run_scale_10m(root, &gen_conn, machine, args)?);
             Ok(written)
         }
@@ -3299,6 +3343,24 @@ mod tests {
         // `--dataset` and `--heavy-1gib` fail loudly when routed to an unrelated suite.
         assert!(parse(&["--suite", "scale-10m", "--heavy-1gib"]).is_err());
         assert!(parse(&["--dataset", "orphan.csv"]).is_err());
+
+        let dash = parse(&[
+            "--suite",
+            "dashboards",
+            "--protocol-dir",
+            "starts/a",
+            "--protocol-dir",
+            "starts/b",
+        ])
+        .expect("--suite dashboards with repeatable --protocol-dir");
+        assert_eq!(dash.suite, Some(Suite::Dashboards));
+        assert_eq!(
+            dash.protocol_dirs,
+            vec![PathBuf::from("starts/a"), PathBuf::from("starts/b")]
+        );
+        // `--protocol-dir` fails loudly when routed to an unrelated suite.
+        assert!(parse(&["--suite", "scale-10m", "--protocol-dir", "starts/a"]).is_err());
+        assert!(parse(&["--protocol-dir", "starts/a"]).is_err());
 
         assert!(parse(&["--suite", "nonexistent"]).is_err());
     }

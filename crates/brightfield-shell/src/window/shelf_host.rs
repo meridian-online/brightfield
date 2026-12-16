@@ -779,7 +779,11 @@ impl MeridianApp {
         }
         // A column the list drew and nobody kept goes with the list. A column
         // an Outline chip is drawing is the chip's, and goes with the pointer.
-        if !self.chip_preview_is_up() {
+        #[cfg(feature = "bench-hooks")]
+        let pinned_by_bench = self.charts.doc.bench_preview_pinned();
+        #[cfg(not(feature = "bench-hooks"))]
+        let pinned_by_bench = false;
+        if !self.chip_preview_is_up() && !pinned_by_bench {
             self.charts.doc.drop_shelf_preview();
         }
         if self.charts.shelf.holds {
