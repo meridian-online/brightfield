@@ -215,7 +215,8 @@ impl MeridianApp {
     }
 
     /// Refresh the **This Protocol** snapshot on an open Credentials sheet after a mutation or
-    /// document swap.
+    /// document swap, clearing Protocol-scoped picker and auto-bind targets when the held Protocol
+    /// changes.
     pub(super) fn refresh_credentials_protocol_context(&mut self) {
         if !matches!(self.overlay, Some(Overlay::Credentials(_))) {
             return;
@@ -224,6 +225,22 @@ impl MeridianApp {
             .held_protocol_dir()
             .map(|dir| build_protocol_context(&dir, &self.credentials_vault));
         if let Some(Overlay::Credentials(sheet)) = self.overlay.as_mut() {
+            let prev_dir = sheet.protocol.as_ref().map(|p| p.protocol_dir.clone());
+            let next_dir = protocol.as_ref().map(|p| p.protocol_dir.clone());
+            if prev_dir != next_dir {
+                sheet.binding_picker_for = None;
+                if let Some(crate::credentials_sheet::CredentialEditor::AddSingle {
+                    bind_to, ..
+                }) = sheet.editor.as_mut()
+                {
+                    if bind_to
+                        .as_ref()
+                        .is_some_and(|(dir, _)| next_dir.as_ref() != Some(dir))
+                    {
+                        *bind_to = None;
+                    }
+                }
+            }
             sheet.protocol = protocol;
         }
     }

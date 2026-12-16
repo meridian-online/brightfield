@@ -181,6 +181,8 @@ pub struct SlotDraft {
     pub revealed: bool,
     /// True for an existing slot on an edited entry whose current value stays unchanged when blank.
     pub existing: bool,
+    /// True once the user has typed into this slot's value field (so Hide masks without wiping it).
+    pub edited: bool,
     /// True when the user marked an existing slot for removal on save.
     pub removed: bool,
 }
@@ -192,6 +194,7 @@ impl fmt::Debug for SlotDraft {
             .field("value", &"<redacted>")
             .field("revealed", &self.revealed)
             .field("existing", &self.existing)
+            .field("edited", &self.edited)
             .field("removed", &self.removed)
             .finish()
     }
@@ -218,8 +221,8 @@ pub enum CredentialEditor {
         suggested_env: String,
         value: Zeroizing<String>,
         revealed: bool,
-        /// Whether the user has typed or revealed a replacement value.
-        value_loaded: bool,
+        /// Whether the user has edited the value field since opening or revealing.
+        edited: bool,
     },
     EditGroup {
         entry_id: String,
@@ -268,7 +271,7 @@ impl fmt::Debug for CredentialEditor {
                 label,
                 suggested_env,
                 revealed,
-                value_loaded,
+                edited,
                 ..
             } => f
                 .debug_struct("EditSingle")
@@ -277,7 +280,7 @@ impl fmt::Debug for CredentialEditor {
                 .field("suggested_env", suggested_env)
                 .field("value", &"<redacted>")
                 .field("revealed", revealed)
-                .field("value_loaded", value_loaded)
+                .field("edited", edited)
                 .finish(),
             Self::EditGroup {
                 entry_id,
@@ -495,7 +498,7 @@ impl CredentialsSheet {
                     suggested_env: suggested_env.clone().unwrap_or_default(),
                     value: Zeroizing::new(String::new()),
                     revealed: false,
-                    value_loaded: false,
+                    edited: false,
                 });
             }
             CredentialKind::Group { template, slots } => {
@@ -506,6 +509,7 @@ impl CredentialsSheet {
                         value: Zeroizing::new(String::new()),
                         revealed: false,
                         existing: true,
+                        edited: false,
                         removed: false,
                     })
                     .collect();
@@ -548,12 +552,12 @@ impl CredentialsSheet {
                 entry_id: id,
                 value: draft_val,
                 revealed,
-                value_loaded,
+                edited,
                 ..
             }) if id == entry_id && slot.is_none() => {
                 *draft_val = value;
                 *revealed = true;
-                *value_loaded = true;
+                *edited = false;
             }
             Some(CredentialEditor::EditGroup {
                 entry_id: id,
@@ -564,6 +568,7 @@ impl CredentialsSheet {
                     if let Some(draft) = slots.iter_mut().find(|s| s.name == target_slot) {
                         draft.value = value;
                         draft.revealed = true;
+                        draft.edited = false;
                     }
                 }
             }
@@ -580,6 +585,7 @@ fn default_slot_drafts(template: GroupTemplate) -> Vec<SlotDraft> {
             value: Zeroizing::new(String::new()),
             revealed: false,
             existing: false,
+            edited: false,
             removed: false,
         }];
     }
@@ -590,6 +596,7 @@ fn default_slot_drafts(template: GroupTemplate) -> Vec<SlotDraft> {
             value: Zeroizing::new(String::new()),
             revealed: false,
             existing: false,
+            edited: false,
             removed: false,
         })
         .collect()
@@ -1252,6 +1259,7 @@ fn draw_active_editor(
                             value: Zeroizing::new(String::new()),
                             revealed: false,
                             existing: false,
+                            edited: false,
                             removed: false,
                         });
                         new_slot_name.clear();
@@ -1301,7 +1309,7 @@ fn draw_active_editor(
             suggested_env,
             value,
             revealed,
-            value_loaded,
+            edited,
         } => {
             ui.label(egui::RichText::new("Edit secret").strong());
             ui.add_space(t.space[1]);
@@ -1331,19 +1339,26 @@ fn draw_active_editor(
                         .desired_width(240.0),
                 );
                 if resp.changed() {
-                    *value_loaded = true;
+                    *edited = true;
                 }
                 if *revealed {
                     if button(ui, Button::new("Hide").weight(Weight::Quiet).dense()).clicked {
                         *revealed = false;
-                        *value = Zeroizing::new(String::new());
-                        *value_loaded = false;
+                        // Keep any user-edited value masked so Save changes still saves it; clear
+                        // only an unedited value loaded by Reveal.
+                        if !*edited {
+                            *value = Zeroizing::new(String::new());
+                        }
                     }
                 } else if button(ui, Button::new("Reveal").weight(Weight::Quiet).dense()).clicked {
-                    *action = Some(CredentialsAction::RevealSecret {
-                        entry_id: entry_id.clone(),
-                        slot: None,
-                    });
+                    if *edited {
+                        *revealed = true;
+                    } else {
+                        *action = Some(CredentialsAction::RevealSecret {
+                            entry_id: entry_id.clone(),
+                            slot: None,
+                        });
+                    }
                 }
             });
             ui.add_space(t.space[2]);
@@ -1364,11 +1379,8 @@ fn draw_active_editor(
                             "'{trimmed_env}' is not a valid environment variable name."
                         ));
                     } else {
-                        let single_value = if *value_loaded && !value.trim().is_empty() {
-                            Some(value.clone())
-                        } else {
-                            None
-                        };
+                        let single_value =
+                            (*edited && !value.trim().is_empty()).then(|| value.clone());
                         let env_opt = (!trimmed_env.is_empty()).then(|| trimmed_env.to_string());
                         *action = Some(CredentialsAction::Update {
                             entry_id: entry_id.clone(),
@@ -1418,24 +1430,27 @@ fn draw_active_editor(
                         } else {
                             "New slot value"
                         };
-                        ui.add(
+                        let resp = ui.add(
                             egui::TextEdit::singleline(&mut *slot.value)
                                 .password(!slot.revealed)
                                 .hint_text(hint)
                                 .desired_width(180.0),
                         );
+                        if resp.changed() {
+                            slot.edited = true;
+                        }
                         if slot.revealed {
                             if button(ui, Button::new("Hide").weight(Weight::Quiet).dense()).clicked
                             {
                                 slot.revealed = false;
-                                if slot.existing {
+                                if slot.existing && !slot.edited {
                                     slot.value = Zeroizing::new(String::new());
                                 }
                             }
                         } else if button(ui, Button::new("Reveal").weight(Weight::Quiet).dense())
                             .clicked
                         {
-                            if slot.existing {
+                            if slot.existing && !slot.edited {
                                 *action = Some(CredentialsAction::RevealSecret {
                                     entry_id: entry_id.clone(),
                                     slot: Some(slot.name.clone()),
@@ -1472,6 +1487,7 @@ fn draw_active_editor(
                             value: Zeroizing::new(String::new()),
                             revealed: false,
                             existing: false,
+                            edited: false,
                             removed: false,
                         });
                         new_slot_name.clear();
@@ -1500,7 +1516,9 @@ fn draw_active_editor(
                                 if slot.existing {
                                     group_slots.insert(slot.name.clone(), None);
                                 }
-                            } else if !slot.value.trim().is_empty() {
+                            } else if (!slot.existing || slot.edited)
+                                && !slot.value.trim().is_empty()
+                            {
                                 group_slots.insert(slot.name.clone(), Some(slot.value.clone()));
                             }
                         }
@@ -1671,6 +1689,7 @@ mod tests {
                 value: Zeroizing::new("AKIA123".into()),
                 revealed: false,
                 existing: false,
+                edited: true,
                 removed: false,
             },
             SlotDraft {
@@ -1678,6 +1697,7 @@ mod tests {
                 value: Zeroizing::new("secret-val".into()),
                 revealed: false,
                 existing: false,
+                edited: true,
                 removed: false,
             },
         ];
@@ -1692,6 +1712,7 @@ mod tests {
                 value: Zeroizing::new("AKIA123".into()),
                 revealed: false,
                 existing: false,
+                edited: true,
                 removed: false,
             },
             SlotDraft {
@@ -1699,6 +1720,7 @@ mod tests {
                 value: Zeroizing::new("AKIA456".into()),
                 revealed: false,
                 existing: false,
+                edited: true,
                 removed: false,
             },
         ];

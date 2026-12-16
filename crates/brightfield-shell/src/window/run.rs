@@ -294,24 +294,10 @@ impl MeridianApp {
         let Some(runner) = self.runner.as_ref() else {
             return;
         };
-        // A run held for its packs may start after the window moved to another document, whose
-        // log and reload it leaves alone
-        // (`a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone`);
-        // `land_run` lands a run of a Protocol the window no longer holds on nothing.
-        if self.holds_protocol(&dir, &protocol) {
-            self.notifications
-                .dismiss(NotificationId::new("run-protocol"));
-            if kind == asset_gate::RunKind::Panel {
-                if let Some(tiles) = self.tiles.as_mut() {
-                    tiles.cancel_reload();
-                }
-                self.landing_reload = None;
-            }
-            self.protocol.doc.model.begin_run_log();
-        }
-        // Resolve any explicit Keychain bindings recorded for this Protocol without reading
-        // Keychain when no bindings exist. Fail closed if resolving bound secrets errors so the
-        // run does not proceed silently without credentials the explorer explicitly bound.
+        // Resolve any explicit Keychain bindings recorded for this Protocol before touching run
+        // log or tile reload state, without reading Keychain when no bindings exist. Fail closed
+        // if resolving bound secrets errors so the previous log survives, `last_run` reports a
+        // failed attempt, and the run never starts silently without bound credentials.
         let bound_secrets = if self.credentials_load_error.is_none()
             && self.credentials_vault.bindings_for_protocol(&dir).is_some()
         {
@@ -322,6 +308,8 @@ impl MeridianApp {
                 {
                     Ok(secrets) => secrets,
                     Err(err) => {
+                        self.unrecorded_failures
+                            .insert(dir.clone(), chrono::Local::now());
                         self.notifications.raise(
                             Notification::new(
                                 NotificationId::new("run-protocol"),
@@ -339,6 +327,21 @@ impl MeridianApp {
         } else {
             std::collections::BTreeMap::new()
         };
+        // A run held for its packs may start after the window moved to another document, whose
+        // log and reload it leaves alone
+        // (`a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone`);
+        // `land_run` lands a run of a Protocol the window no longer holds on nothing.
+        if self.holds_protocol(&dir, &protocol) {
+            self.notifications
+                .dismiss(NotificationId::new("run-protocol"));
+            if kind == asset_gate::RunKind::Panel {
+                if let Some(tiles) = self.tiles.as_mut() {
+                    tiles.cancel_reload();
+                }
+                self.landing_reload = None;
+            }
+            self.protocol.doc.model.begin_run_log();
+        }
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);

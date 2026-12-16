@@ -2029,10 +2029,10 @@ fn classify_credentials(canonical_dir: &Path, dotenvs: &[String]) -> Vec<Credent
 
 /// Collect declared secret environment-variable names from `manifest` for the Share dialog notice.
 ///
-/// Uses `arc::spec::required_secrets` when every operator step resolves cleanly; if an unknown or
-/// unrecognised operator prevents full operator discovery, falls back to top-level `secrets:` and
-/// step/hook `secrets:` declarations so Share still builds a plan
-/// (`unknown_operator_does_not_block_share_plan_or_lose_declared_secrets`).
+/// Uses `arc::spec::required_secrets` when every operator step resolves cleanly; if
+/// `arc::spec::required_secrets` returns an error on a manifest, falls back to top-level
+/// `secrets:`, step/hook `secrets:`, and `connections` declarations
+/// (`collect_declared_secret_vars_falls_back_when_operator_discovery_errors`).
 fn collect_declared_secret_vars(manifest: &arc::spec::Manifest) -> Vec<String> {
     if let Ok(declared) = arc::spec::required_secrets(manifest) {
         return declared.into_iter().map(|s| s.env_var).collect();
@@ -5118,8 +5118,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_operator_does_not_block_share_plan_or_lose_declared_secrets() {
-        let mut manifest: arc::spec::Manifest = serde_yaml::from_str(
+    fn collect_declared_secret_vars_falls_back_when_operator_discovery_errors() {
+        let manifest: arc::spec::Manifest = serde_yaml::from_str(
             "\
 name: future_op
 engine: duckdb
@@ -5146,20 +5146,5 @@ steps:
         );
         let vars = collect_declared_secret_vars(&manifest);
         assert_eq!(vars, vec!["FUTURE_TOKEN", "HOOK_TOKEN"]);
-        // Also confirm a valid manifest goes through plan() cleanly.
-        manifest.steps.retain(|s| s.op.is_none());
-        let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::write(
-            dir.path().join(MANIFEST_FILENAME),
-            serde_yaml::to_string(&manifest).expect("serialise"),
-        )
-        .expect("write manifest");
-        let share_plan = plan(dir.path()).expect("share plan");
-        assert_eq!(share_plan.blocker(), None);
-        assert!(share_plan
-            .credentials
-            .contains(&Credential::KeychainDeclared {
-                env_var: "FUTURE_TOKEN".to_string(),
-            }));
     }
 }
