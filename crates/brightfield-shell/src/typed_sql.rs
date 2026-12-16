@@ -684,8 +684,15 @@ fn on_warm<T>(
                         Err(PreviewRefusal::ExtensionsMissing(missing)) if allow_ensure => {
                             return Attempt::NeedsEnsure(missing);
                         }
-                        Err(PreviewRefusal::Superseded) => {
-                            return Attempt::Done(Err(PreviewRefusal::Superseded));
+                        Err(
+                            why @ (PreviewRefusal::Superseded
+                            | PreviewRefusal::ExtensionsMissing(_)
+                            | PreviewRefusal::ExtensionRefused(_)),
+                        ) => {
+                            // Leave superseded and transient extension refusals
+                            // out of the warm slot so later reads retry after
+                            // the analyst runs `arc upgrade` or reconnects.
+                            return Attempt::Done(Err(why));
                         }
                         other => {
                             *held = Some(Warm {
@@ -1813,6 +1820,23 @@ mod tests {
             reads.refusal().is_some_and(|r| r.contains("fts")),
             "expected missing extension refusal after single retry, got: {:?}",
             reads.refusal()
+        );
+
+        // A subsequent typed statement over the same table must retry ensure
+        // rather than reusing a cached extension refusal from the warm slot.
+        reads.edit("SELECT sum(v) FROM items", Instant::now());
+        reads.read_now();
+        while reads.reading() {
+            reads.poll();
+            assert!(Instant::now() < deadline, "second typed read never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&count_file)
+                .expect("read count")
+                .trim(),
+            "2",
+            "second typed read must invoke ensure again instead of caching extension refusal"
         );
     }
 }

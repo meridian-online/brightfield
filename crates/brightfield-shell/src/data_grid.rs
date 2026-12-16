@@ -2668,6 +2668,12 @@ impl PreviewReads {
                 }
             }
         }
+        // Keep detached state in sync with `visited` (including `None` when no
+        // step preview is shown) so returning to a background step and then
+        // navigating away re-detaches it cleanly.
+        for bg in &self.background {
+            bg.set_detached(Some(&bg.key) != visited);
+        }
 
         if let Some(in_flight) = &mut self.in_flight {
             let outcome = loop {
@@ -2795,12 +2801,6 @@ impl PreviewReads {
         ctx: &egui::Context,
     ) -> PreviewShown {
         self.poll(ctx, Some(key));
-        // Keep detached state in sync with the currently visited step so
-        // returning to a background step and then navigating away again
-        // re-detaches it cleanly.
-        for bg in &self.background {
-            bg.set_detached(bg.key != *key);
-        }
         // A lost read is told only to a visit to its own step that is waiting
         // for it; any other visit forgets it, and its step is read afresh.
         if self.lost.take().as_ref() == Some(key) {
@@ -5544,18 +5544,22 @@ mod tests {
         }
         assert!(got_c, "C never settled");
 
-        // 5. Release the stub with `done: ok: true`. Because A2 was re-detached
-        //    when visiting C, A2 skips the post-install DuckDB retry cleanly
-        //    without marking `lost` or polluting `kept`.
+        // 5. Hold the preview gate before releasing the stub with `done: ok: true`.
+        //    If A2 were still attached and attempted its post-install DuckDB
+        //    retry, it would block behind `hooks.held` until timeout; because A2
+        //    was re-detached when visiting C, it skips the gate, sends
+        //    `PreviewWorkerMsg::Detached`, and drains cleanly with `lost == None`.
+        hooks.held.store(true, std::sync::atomic::Ordering::SeqCst);
         std::fs::write(&release, "go").expect("release stub");
         while !reads.background.is_empty() {
             reads.poll(&ctx, Some(&key_c));
             assert!(
                 std::time::Instant::now() < deadline,
-                "detached background worker never exited"
+                "detached background worker entered the held preview gate instead of skipping retry"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        hooks.held.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(reads.lost.is_none(), "detached exit must not mark lost");
         assert!(!reads.is_kept(&key_a1));
         assert!(!reads.is_kept(&key_a2));
