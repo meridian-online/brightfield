@@ -736,7 +736,7 @@ else:\n\
 
     // 4. When the initial warm open fails with a transient extension refusal
     //    (e.g. an upstream step declares `fts` while offline), the draft keeps
-    //    `Warm::Closed` rather than sticking in `Warm::Refused` for every edit.
+    //    `Warm::Closed` rather than sticking in `Warm::Refused` on later edits.
     let retry_count = dir.path().join("initial_retry_count.txt");
     let retry_script = format!(
         "#!/usr/bin/env python3\n\
