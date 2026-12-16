@@ -1,8 +1,8 @@
 //! Opt-in, zero-overhead-when-disabled startup timing probe.
 //!
 //! Activated when [`STARTUP_TRACE_ENV`] (`BRIGHTFIELD_STARTUP_TRACE`) is set to a
-//! non-empty file path. When unset, [`StartupTrace::from_env`] returns `None` and leaves the
-//! filesystem untouched (`startup_trace_is_noop_when_env_unset` in `tests/startup_trace.rs`).
+//! non-empty file path. When unset or empty, [`StartupTrace::from_env`] returns `None`
+//! (`startup_trace_is_noop_when_env_unset` in `tests/startup_trace.rs`).
 //!
 //! Used by `brightfield-bench --suite cold-launch` to measure monotonic startup milestones
 //! across both Full and Mac App Store `.app` bundles.
@@ -63,8 +63,10 @@ pub struct StartupTraceRecord {
 pub enum StartupExitDecision {
     /// Keep rendering until content is ready or the safety timeout fires.
     Continue,
-    /// Trace has been finalised (either on content ready or timeout); exit if requested.
+    /// Trace has just been finalised (either on content ready or timeout); exit if requested.
     Exit(Result<(), String>),
+    /// Trace was already finalised on an earlier frame; do not write again or request repaints.
+    AlreadyFinished,
 }
 
 /// Monotonic startup milestone recorder for a single process launch.
@@ -225,7 +227,7 @@ impl StartupTrace {
     ///   `tests/startup_trace.rs`).
     pub fn poll_frame_exit(&mut self, content_ready: bool) -> StartupExitDecision {
         if self.finished {
-            return StartupExitDecision::Continue;
+            return StartupExitDecision::AlreadyFinished;
         }
         if content_ready {
             if self.launch_mode == "welcome" {

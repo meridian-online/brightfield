@@ -12,15 +12,32 @@ fn startup_trace_is_noop_when_env_unset() {
     std::env::remove_var(STARTUP_TRACE_ENV);
     std::env::remove_var(STARTUP_TRACE_TIMEOUT_MS_ENV);
 
-    let dir = tempfile::tempdir().expect("temp dir");
     assert!(
         StartupTrace::from_env().is_none(),
         "StartupTrace::from_env must return None when {STARTUP_TRACE_ENV} is unset"
     );
-    let entries: Vec<_> = std::fs::read_dir(dir.path())
-        .expect("read temp dir")
-        .collect();
-    assert!(entries.is_empty(), "unset trace must not touch any files");
+
+    // An empty value is treated the same as unset.
+    std::env::set_var(STARTUP_TRACE_ENV, "");
+    assert!(
+        StartupTrace::from_env().is_none(),
+        "StartupTrace::from_env must return None when {STARTUP_TRACE_ENV} is empty"
+    );
+
+    // Setting a real path activates the probe without creating the file before finish_and_write.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let expected_path = dir.path().join("not-written-yet.json");
+    std::env::set_var(STARTUP_TRACE_ENV, &expected_path);
+    let active = StartupTrace::from_env();
+    std::env::remove_var(STARTUP_TRACE_ENV);
+    assert!(
+        active.is_some(),
+        "StartupTrace::from_env must activate when {STARTUP_TRACE_ENV} names a path"
+    );
+    assert!(
+        !expected_path.exists(),
+        "activating StartupTrace::from_env must not create the trace file before finish_and_write"
+    );
 }
 
 #[test]
@@ -121,6 +138,13 @@ fn startup_trace_records_monotonic_milestones_and_content_ready() {
         welcome.poll_frame_exit(true),
         StartupExitDecision::Exit(Ok(()))
     ));
+    assert!(
+        matches!(
+            welcome.poll_frame_exit(true),
+            StartupExitDecision::AlreadyFinished
+        ),
+        "subsequent frames after trace completion must return AlreadyFinished, not Continue"
+    );
     let welcome_json: Value =
         serde_json::from_str(&std::fs::read_to_string(&welcome_path).expect("welcome JSON"))
             .expect("valid welcome JSON");

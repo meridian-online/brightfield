@@ -1176,7 +1176,7 @@ fn open_scan_methodology() -> Vec<String> {
     ]
 }
 
-fn slugify(s: &str) -> String {
+pub(crate) fn slugify(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         if c.is_ascii_alphanumeric() {

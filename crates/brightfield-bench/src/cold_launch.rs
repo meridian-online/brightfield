@@ -372,7 +372,7 @@ fn run_mode(
                 &staging.config_dir,
             )
             .env(STARTUP_TRACE_ENV, &trace_path)
-            .env("BRIGHTFIELD_PROTOCOL_OFFLINE", "1")
+            .env_remove("BRIGHTFIELD_PROTOCOL_OFFLINE")
             .env_remove(brightfield_shell::run::RUNNER_ENV)
             .env_remove(brightfield_shell::discovery::DOVETAIL_ENV)
             .stdin(Stdio::null())
@@ -502,7 +502,11 @@ fn write_outputs(
         .unwrap_or("undated");
     let stem = match label {
         Some(custom) => format!("{date}-{custom}"),
-        None => format!("{date}-{}-{}", slugify(&record.machine.cpu), record.edition),
+        None => format!(
+            "{date}-{}-{}",
+            crate::slugify(&record.machine.cpu),
+            record.edition
+        ),
     };
     let base = dir.join(stem);
     let json_path = base.with_extension("json");
@@ -750,21 +754,6 @@ fn pre_run_staged_start(start_dir: &Path) -> Result<PathBuf, String> {
     Ok(manifest_path)
 }
 
-fn slugify(s: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in s.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -908,19 +897,28 @@ mod tests {
                 .is_file(),
             "staged start must be pre-run into its local DuckDB database"
         );
-        // Verify the real shell panel loader opens the pre-run staged copy cleanly.
-        let loaded = brightfield_shell::protocol_panels::load(
-            &staging.start_dir,
-            brightfield_spec::layout::Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 960.0,
-                height: 600.0,
-            },
+        // Verify the real shell boot path opens the staged pre-run manifest directly into the
+        // dashboard panels without requiring BRIGHTFIELD_PROTOCOL_OFFLINE.
+        std::env::remove_var("BRIGHTFIELD_PROTOCOL_OFFLINE");
+        let manifest_str = staging.start_manifest().to_string_lossy().into_owned();
+        let booted = brightfield_shell::window::Boot::open_sampled(
+            &manifest_str,
+            brightfield_protocol::layout::Flow::Vertical,
+            None,
+            None,
         )
-        .expect("staged pre-run usgs-earthquakes-2025 must load through protocol_panels");
+        .expect("Boot::open_sampled must open staged pre-run usgs-earthquakes-2025");
         assert!(
-            !loaded.tiles.is_empty(),
+            booted.panels_problem.is_none(),
+            "staged pre-run start must boot without panel problems: {:?}",
+            booted.panels_problem
+        );
+        let panels = booted
+            .panels
+            .as_ref()
+            .expect("Boot::open_sampled must load pre-run dashboard panels");
+        assert!(
+            !panels.tiles.is_empty(),
             "staged start should produce at least one dashboard panel tile"
         );
 

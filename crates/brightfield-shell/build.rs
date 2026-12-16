@@ -30,27 +30,30 @@ fn emit_git_commit() {
             return;
         }
     }
-    if let Ok(out) = std::process::Command::new("git")
-        .args(["rev-parse", "--git-path", "HEAD"])
-        .output()
-    {
-        if out.status.success() {
-            if let Ok(head_path) = String::from_utf8(out.stdout) {
-                let head_path = head_path.trim();
-                if !head_path.is_empty() {
-                    println!("cargo:rerun-if-changed={head_path}");
-                }
+    let watch_git_path = |rel: &str| {
+        if let Some(path) = git_stdout(&["rev-parse", "--git-path", rel]) {
+            if std::path::Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
             }
         }
+    };
+    watch_git_path("HEAD");
+    if let Some(symbolic_ref) = git_stdout(&["symbolic-ref", "-q", "HEAD"]) {
+        watch_git_path(&symbolic_ref);
     }
-    let commit = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
+    watch_git_path("packed-refs");
+
+    let commit = git_stdout(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=BRIGHTFIELD_GIT_COMMIT={commit}");
+}
+
+fn git_stdout(args: &[&str]) -> Option<String> {
+    std::process::Command::new("git")
+        .args(args)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
-    println!("cargo:rustc-env=BRIGHTFIELD_GIT_COMMIT={commit}");
 }

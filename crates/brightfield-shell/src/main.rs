@@ -551,30 +551,33 @@ impl BrightfieldApp {
 
         self.app.draw(ui);
         if let Some(trace) = self.startup_trace.as_mut() {
-            trace.mark_first_frame_end();
-            let content_ready = if trace.launch_mode() == "welcome" {
-                true
-            } else {
-                !self.app.has_pending_startup_open()
-            };
-            if content_ready && trace.launch_mode() != "welcome" && !trace.has_engine_ready() {
-                trace.mark_engine_ready();
-            }
-            match trace.poll_frame_exit(content_ready) {
-                brightfield_shell::startup_trace::StartupExitDecision::Continue => {
-                    ctx.request_repaint_after(Duration::from_millis(10));
+            if !trace.is_finished() {
+                trace.mark_first_frame_end();
+                let content_ready = if trace.launch_mode() == "welcome" {
+                    true
+                } else {
+                    !self.app.has_pending_startup_open()
+                };
+                if content_ready && trace.launch_mode() != "welcome" && !trace.has_engine_ready() {
+                    trace.mark_engine_ready();
                 }
-                brightfield_shell::startup_trace::StartupExitDecision::Exit(result) => {
-                    if let Err(err) = result {
-                        eprintln!("startup trace write failed: {err}");
-                        if let Ok(mut slot) = self.startup_exit_error.lock() {
-                            *slot = Some(err);
+                match trace.poll_frame_exit(content_ready) {
+                    brightfield_shell::startup_trace::StartupExitDecision::Continue => {
+                        ctx.request_repaint_after(Duration::from_millis(10));
+                    }
+                    brightfield_shell::startup_trace::StartupExitDecision::Exit(result) => {
+                        if let Err(err) = result {
+                            eprintln!("startup trace write failed: {err}");
+                            if let Ok(mut slot) = self.startup_exit_error.lock() {
+                                *slot = Some(err);
+                            }
+                        }
+                        if self.exit_after_first_frame {
+                            self.startup_closing = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
-                    if self.exit_after_first_frame {
-                        self.startup_closing = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                    brightfield_shell::startup_trace::StartupExitDecision::AlreadyFinished => {}
                 }
             }
         } else if self.exit_after_first_frame && !self.startup_closing {
