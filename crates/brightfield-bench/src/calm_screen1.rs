@@ -1,5 +1,16 @@
 //! Baseline benchmark suite for the opening Data Grid and column list
-//! (`brightfield-bench/calm-screen1/1`).
+//! (`brightfield-bench/calm-screen1/1`). The column list is the right rail's
+//! Columns tab, the one list of a table's columns the window draws.
+//!
+//! The record keeps the field names it had when the list was a grid layout
+//! drawn in place of the grid's rows, but a record from before that change
+//! timed a different frame: the column-list pass then drew the list alone,
+//! and now draws the grid's rows and the rail's Columns tab beside them. The
+//! right rail beside the rows also changed for the other passes, from the
+//! inspector to the Columns tab, which the window shows over the grid. So
+//! the first record after the change is a new baseline for
+//! `frames_column_list_scroll`, `frames_steady` and both grid scrolls, not a
+//! point to compare an earlier record with.
 //!
 //! Measures 14,133-row and 100,000-row 22-column deterministic CSVs through the
 //! real headless `MeridianApp` via [`bench_frames_with_events`]:
@@ -8,7 +19,8 @@
 //! 2. Steady-state Data Grid frames (`frames_steady`).
 //! 3. Vertical Data Grid scrolling (`frames_grid_scroll_vertical`).
 //! 4. Horizontal Data Grid scrolling (`frames_grid_scroll_horizontal`).
-//! 5. Column-list vertical scrolling (`frames_column_list_scroll`).
+//! 5. Column-list vertical scrolling (`frames_column_list_scroll`): the
+//!    Columns tab's rows, with the grid on the canvas.
 //!
 //! Every frame pass asserts non-blank final-frame wgpu ink readback (taken
 //! outside the frame timer) and non-vacuous viewport movement.
@@ -19,11 +31,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use brightfield_engine::{profile, Engine, LoadOptions, ProfileOutcome};
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::capture::{bench_frames_with_events, BenchFrameConfig, BenchFrameRun};
 use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
-use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::protocol::NodeView;
+use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::{parse_spec, Format};
 use serde::Serialize;
@@ -42,9 +54,10 @@ const CALM_SCREEN1_SUBDIR: &str = "calm-screen1";
 /// `calm-screen1` frame sweep.
 ///
 /// Wide enough to open the table pane comfortably while guaranteeing horizontal
-/// overflow across 22 columns, and short enough that 22 column-list lines
-/// (22 x 30 pt = 660 pt) overflow vertically so column-list scrolling is
-/// genuinely exercised.
+/// overflow across 22 columns, and short enough that the Columns tab's 22
+/// closed rows (22 x 25 pt = 550 pt) overflow the list under its header, so
+/// column-list scrolling is genuinely exercised. The column-list pass checks
+/// that overflow on every measured frame rather than trusting this sum.
 pub const CALM_WINDOW_SIZE: (f32, f32) = (1200.0, 600.0);
 
 /// 14,133-row, 22-column fixture shape (14 numeric, 6 text, 2 temporal),
@@ -83,7 +96,7 @@ pub enum ScrollAxis {
     GridVertical,
     /// Horizontal Data Grid column scrolling (sweeping across columns).
     GridHorizontal,
-    /// Vertical column-list scrolling (sweeping across column lines).
+    /// Vertical column-list scrolling (sweeping across the Columns tab's rows).
     ColumnListVertical,
 }
 
@@ -159,7 +172,8 @@ pub struct ScrollVerification {
     pub vertical_distinct_positions: usize,
     /// Distinct horizontal header positions observed across measured horizontal scroll frames.
     pub horizontal_distinct_positions: usize,
-    /// Distinct column-list scroll positions observed across measured list scroll frames.
+    /// Distinct scroll positions of the Columns tab's rows observed across
+    /// measured column-list scroll frames.
     pub column_list_distinct_positions: usize,
     /// Minimum inked pixel count observed across the four final-frame readbacks.
     pub min_inked_pixels: u64,
@@ -186,6 +200,7 @@ pub struct CalmScreen1Record {
     pub frames_steady: Stats,
     pub frames_grid_scroll_vertical: Stats,
     pub frames_grid_scroll_horizontal: Stats,
+    /// Frames scrolling the right rail's Columns tab, the window's column list.
     pub frames_column_list_scroll: Stats,
     pub workloads: BTreeMap<String, CalmScreen1Workload>,
     pub methodology: Vec<String>,
@@ -204,12 +219,15 @@ pub struct CalmScreen1Workload {
     pub frames_steady: Stats,
     pub frames_grid_scroll_vertical: Stats,
     pub frames_grid_scroll_horizontal: Stats,
+    /// Frames scrolling the right rail's Columns tab, the window's column list.
     pub frames_column_list_scroll: Stats,
     pub verification: ScrollVerification,
     /// Extension point for Column Explorer rail profile + initial render timing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_explorer_profile_ms: Option<f64>,
-    /// Extension point for Column Explorer rail scroll frame timings.
+    /// Left empty: the Columns tab's scroll is timed as
+    /// [`Self::frames_column_list_scroll`] instead. Kept so the record's
+    /// schema does not change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames_column_explorer_scroll: Option<Stats>,
     /// Extension point for Column Explorer histogram brush / categorical bar crossfilter timing.
@@ -293,18 +311,30 @@ fn visible_grid_center(app: &MeridianApp) -> Option<egui::Pos2> {
     union.map(|r| r.center())
 }
 
+/// Where to turn the wheel over the Columns tab: the middle of its list, when
+/// the tab drew rows this frame.
 fn visible_column_list_center(app: &MeridianApp) -> Option<egui::Pos2> {
-    let drawn = app.chart_doc().column_list_drawn.as_ref()?;
-    let mut union: Option<egui::Rect> = None;
-    for line in &drawn.lines {
-        if line.visible_rect.width() > 1.0 && line.visible_rect.height() > 1.0 {
-            union = Some(match union {
-                Some(acc) => acc.union(line.visible_rect),
-                None => line.visible_rect,
-            });
-        }
+    let drawn = app.column_explorer_drawn()?;
+    let list = drawn.list_rect.intersect(drawn.rect);
+    (!drawn.rows.is_empty() && list.width() > 1.0 && list.height() > 1.0).then(|| list.center())
+}
+
+/// The command-option-G press that puts the table's grid on the canvas, the
+/// activity over which the rail's tab follows to Columns.
+fn grid_activity_key() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::G,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            alt: true,
+            mac_cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            command: true,
+            shift: false,
+        },
     }
-    union.map(|r| r.center())
 }
 
 fn measure_steady(
@@ -509,11 +539,17 @@ fn measure_column_list_scroll(
     opts: &CalmScreen1Opts<'_>,
 ) -> Result<(Stats, BenchFrameRun, usize), String> {
     let boot = Boot::data_file(chosen)?;
-    let setup_frames = 1usize;
+    // Frame 0 puts the grid alone on the canvas and frame 1 settles the rail
+    // onto its Columns tab; the wheel turns from frame 2.
+    let setup_frames = 2usize;
     let discard = setup_frames + opts.warmup_frames;
     let total = discard + opts.measured_frames;
     let mut target_point: Option<egui::Pos2> = None;
-    let mut distinct_positions: BTreeSet<(usize, i32)> = BTreeSet::new();
+    let mut distinct_positions: BTreeSet<i32> = BTreeSet::new();
+    let mut drawn_frames = 0usize;
+    let mut grid_frames = 0usize;
+    let mut overflowed_frames = 0usize;
+    let label = format!("calm-screen1 column-list scroll ({} rows)", shape.rows);
 
     let run = bench_frames_with_events(
         BenchFrameConfig {
@@ -524,42 +560,76 @@ fn measure_column_list_scroll(
             frames: total,
         },
         |app| {
-            app.set_grid_layout(GridLayout::List);
+            app.set_right_rail_tab(RightRailTab::Columns);
         },
         |app, i| {
+            if i == 0 {
+                return if app.canvas_holds().view() == Some(NodeView::Grid) {
+                    Vec::new()
+                } else {
+                    vec![grid_activity_key()]
+                };
+            }
+            if app.right_rail_tab() != RightRailTab::Columns {
+                app.set_right_rail_tab(RightRailTab::Columns);
+            }
             if i < setup_frames {
-                Vec::new()
-            } else {
-                if target_point.is_none() {
-                    target_point = visible_column_list_center(app);
-                }
-                let pt = target_point.unwrap_or_else(|| {
-                    egui::pos2(CALM_WINDOW_SIZE.0 * 0.5, CALM_WINDOW_SIZE.1 * 0.55)
-                });
-                scroll_events_for_frame(ScrollAxis::ColumnListVertical, pt, i - setup_frames)
+                return Vec::new();
             }
+            if target_point.is_none() {
+                target_point = visible_column_list_center(app);
+            }
+            // No list on screen, no wheel: the frames that follow then fail
+            // the drawn and moved checks below rather than scroll elsewhere.
+            target_point.map_or_else(Vec::new, |pt| {
+                scroll_events_for_frame(ScrollAxis::ColumnListVertical, pt, i - setup_frames)
+            })
         },
         |app, i| {
-            if i >= discard {
-                if let Some(drawn) = app.chart_doc().column_list_drawn.as_ref() {
-                    if let Some(first_line) = drawn.lines.first() {
-                        #[allow(clippy::cast_possible_truncation)]
-                        let top_tenths = (first_line.line_rect.top() * 10.0).round() as i32;
-                        distinct_positions.insert((first_line.index, top_tenths));
-                    }
-                }
+            if i < discard {
+                return;
             }
+            if app.canvas_holds().view() == Some(NodeView::Grid) {
+                grid_frames += 1;
+            }
+            let Some(drawn) = app.column_explorer_drawn() else {
+                return;
+            };
+            if drawn.rows.is_empty() {
+                return;
+            }
+            drawn_frames += 1;
+            if drawn.content_height > drawn.list_rect.height() + 1.0 {
+                overflowed_frames += 1;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let scroll_tenths = (drawn.scroll * 10.0).round() as i32;
+            distinct_positions.insert(scroll_tenths);
         },
     )?;
-    ensure_non_blank(
-        &format!("calm-screen1 column-list scroll ({} rows)", shape.rows),
-        &run,
-    )?;
+    ensure_non_blank(&label, &run)?;
+    if grid_frames != opts.measured_frames {
+        return Err(format!(
+            "{label}: the canvas held the grid on only {grid_frames}/{} measured frames",
+            opts.measured_frames
+        ));
+    }
+    if drawn_frames != opts.measured_frames {
+        return Err(format!(
+            "{label}: the Columns tab drew rows on only {drawn_frames}/{} measured frames",
+            opts.measured_frames
+        ));
+    }
+    if overflowed_frames != opts.measured_frames {
+        return Err(format!(
+            "{label}: the Columns tab's rows overflowed its list on only {overflowed_frames}/{} measured frames, so there was nothing to scroll",
+            opts.measured_frames
+        ));
+    }
     let min_distinct = (opts.measured_frames / 2).max(2).min(opts.measured_frames);
     if distinct_positions.len() < min_distinct {
         return Err(format!(
-            "calm-screen1 column-list scroll ({} rows): column-list viewport did not move across frames (distinct={}, need >= {min_distinct})",
-            shape.rows,
+            "{label}: the Columns tab's rows did not move across frames (distinct={}, need >= {min_distinct})",
             distinct_positions.len()
         ));
     }
@@ -663,7 +733,9 @@ fn methodology() -> Vec<String> {
             CALM_WINDOW_SIZE.0, CALM_WINDOW_SIZE.1
         ),
         "Vertical grid, horizontal grid, and column-list scroll passes inject distinct per-frame PointerMoved + MouseWheel events inside the drawn viewport and assert non-vacuous scroll progression and non-blank final-frame pixel readback (read back once after timed frames finish).".to_string(),
-        "Top-level open_ms and frames_* summarise the 100,000-row workload for baseline regression tracking; workloads carries both 14k and 100k results plus optional extension fields for future Column Explorer rail and crossfilter timings.".to_string(),
+        "The column list is the right rail's Columns tab, drawn beside the grid's rows; its pass fails if, on any measured frame, the canvas does not hold the grid, the tab draws no rows or its rows do not overflow the list, or if the scroll does not move.".to_string(),
+        "A record from before the column list moved to the right rail's Columns tab timed different frames: that pass then drew the list in place of the rows, and the rail beside the rows in every pass held the inspector. The first record after the change is a new baseline for frames_column_list_scroll, frames_steady and both grid scrolls.".to_string(),
+        "Top-level open_ms and frames_* summarise the 100,000-row workload for baseline regression tracking; workloads carries both 14k and 100k results plus optional extension fields for Column Explorer profile and crossfilter timings, empty today.".to_string(),
     ]
 }
 

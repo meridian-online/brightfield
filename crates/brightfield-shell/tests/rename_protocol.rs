@@ -1320,9 +1320,7 @@ fn a_door_row_of_a_protocol_the_window_would_not_rename_offers_no_rename() {
         id: id.clone(),
         name: "agent_written".to_string(),
         run: brightfield_workbench::RunState::NeverRun,
-        grid_layout: brightfield_workbench::GridLayout::Rows,
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at: 1_000,
     });
     scratch();

@@ -1514,7 +1514,6 @@ fn measure_worker_shelf_edit(spec_path: &Path, scale: f32) -> Result<EditBenchRe
                 "bench_preview".to_string(),
                 None,
                 vec![chart_edit],
-                false,
             );
             started_trigger.store(ok, Ordering::SeqCst);
         },
@@ -1828,6 +1827,15 @@ mod tests {
             composed.diagnostics
         );
         assert_eq!(composed.plots.len(), 5);
+        // An authored dashboard composes every plot: none stands in at no size.
+        assert!(
+            composed
+                .plots
+                .iter()
+                .all(|p| p.rect.width > 0.0 && p.rect.height > 0.0),
+            "an authored dashboard composes every plot: {:?}",
+            composed.plots.iter().map(|p| p.rect).collect::<Vec<_>>()
+        );
         assert_eq!(composed.timings.per_tile.len(), 5);
         assert!(composed.timings.worst_tile_ms > 0.0);
         assert!(!composed.timings.worst_tile_id.is_empty());

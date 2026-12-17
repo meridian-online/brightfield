@@ -195,7 +195,9 @@ pub struct Measured {
     pub tiles: usize,
     /// DuckDB executes the first composition performed — the queries marks
     /// are drawn from, which is **not** the number of times the table was
-    /// read. See [`Measured::composition_scans`].
+    /// read. See [`Measured::composition_scans`]. The first composition
+    /// composes the dashboard's first tile alone, as the window does, so this
+    /// does not grow with [`Measured::tiles`].
     pub composition_queries: usize,
     /// Scan leaves summed over every statement the first composition issued,
     /// or `null` where any one of them went unexplained.
@@ -330,13 +332,17 @@ pub struct DatasetMeasured {
 /// Timings and non-vacuity checks for the heavy `read_in_place` arm (`file:` view).
 #[derive(Debug, Clone, Serialize)]
 pub struct HeavyArmResult {
-    /// Whole open duration (`data_file::open_traced` with materialisation disabled), milliseconds.
+    /// Whole open duration (profile, dashboard selection and a composition of
+    /// every tile over the `file:` view, with no materialisation), milliseconds.
     pub open_ms: f64,
     /// First crossfilter brush duration (`LiveDashboard::apply`), milliseconds.
     pub first_brush_ms: f64,
     /// Combined `open_ms + first_brush_ms`, milliseconds.
     pub total_ms: f64,
-    /// Tiles composed on the dashboard.
+    /// Tiles the dashboard chose. This arm composes every one of them, so
+    /// that the first brush has sibling tiles to filter; the window composes
+    /// a data file's first tile alone, so this arm's open composes more than
+    /// the window's does.
     pub tiles: usize,
     /// Always `false` for the read-in-place arm.
     pub materialised: bool,
@@ -358,7 +364,10 @@ pub struct HeavySpillArmResult {
     pub first_brush_ms: f64,
     /// Combined `open_ms + first_brush_ms`, milliseconds.
     pub total_ms: f64,
-    /// Tiles composed on the dashboard.
+    /// Tiles the dashboard chose. This arm composes every one of them, so
+    /// that the first brush has sibling tiles to filter; the window composes
+    /// a data file's first tile alone, so this arm's open composes more than
+    /// the window's does.
     pub tiles: usize,
     /// Always `true` when table creation succeeds.
     pub materialised: bool,
@@ -1966,34 +1975,25 @@ mod tests {
     /// times whatever the tile count, and that number is
     /// [`pipeline::COMPOSITION_FILE_READS`].**
     ///
-    /// Three assertions in a deliberate order, and they fail for different
-    /// reasons.
+    /// The window opens a data file on its first tile alone, the hero or a
+    /// sole tile, and composes none of the column tiles beside it, so the
+    /// first composition issues the same statements however many tiles the
+    /// dashboard chose.
     ///
-    /// The **vacuity guard** comes first: the wide shape has to draw
+    /// The **vacuity guard** comes first: the wide shape has to choose
     /// materially more tiles than the narrow one, or "they agree" is a
-    /// sentence about one dashboard written twice. It is stated on the tiles
-    /// rather than on the columns because tiles are what the composition
-    /// issues statements for — a table of twenty columns that drew two tiles
-    /// would satisfy a column-count guard and prove nothing.
+    /// sentence about one dashboard written twice.
     ///
-    /// The **class** comes second: the two shapes agree. This holds however
-    /// the bound is written, so raising the bound to cover a count that has
-    /// gone proportional again does not buy the raise anything. It is the
-    /// assertion that catches a composition reading the file once per tile,
-    /// which is the defect the whole measurement started at.
+    /// The **class** comes second: the two shapes issue the same number of
+    /// queries and read the file the same number of times. A composition that
+    /// drew every tile again, or read the file once per tile, reddens this
+    /// whatever the bound is raised to.
     ///
-    /// The **number** comes last. Restoring the per-tile shape reddens the
-    /// assertion above it even if this literal is raised to fit.
+    /// The **number** comes last, held to the bound.
     ///
-    /// The second witness is the one that keeps the first honest:
-    /// `composition_scans` — the leaf count, rather than the file-read subset
-    /// of it — is asserted to be *larger* on the wide shape than on the
-    /// narrow one. The
-    /// composition still issues a statement per tile and their plans still
-    /// have leaves; what changed is what those leaves read. Without this the
-    /// file-read count could read zero because the attribution had stopped
-    /// working, and a test that cannot tell "reads nothing" from "counts
-    /// nothing" is testing nothing.
+    /// The witness keeps the file-read count honest: both compositions plan
+    /// leaves, so a file-read count of zero is a count of leaves that read
+    /// memory rather than a counter that counted nothing.
     #[test]
     fn composing_a_wide_dashboard_reads_the_file_no_more_often_than_a_narrow_one() {
         let narrow = counted(&small(&NARROW));
@@ -2001,21 +2001,31 @@ mod tests {
 
         assert!(
             wide.materialised && narrow.materialised,
-            "the fixtures were not read into memory (narrow {}, wide {}), so              the bound below is not the thing this test is about",
+            "the fixtures were not read into memory (narrow {}, wide {}), so \
+             the bound below is not the thing this test is about",
             narrow.materialised,
             wide.materialised
         );
         assert!(
             wide.tiles >= narrow.tiles * 5,
-            "the wide dashboard draws {} tiles against the narrow one's {} —              too close for their agreeing to mean anything",
+            "the wide dashboard chose {} tiles against the narrow one's {}, \
+             too close for their agreeing to mean anything",
             wide.tiles,
             narrow.tiles
         );
 
         // The class first, the number second.
         assert_eq!(
-            wide.composition_file_reads, narrow.composition_file_reads,
-            "composing {} tiles read the file {:?} times and composing {} read              it {:?}, so the count tracks the tiles: {:#?}",
+            wide.composition_queries, narrow.composition_queries,
+            "the {}-tile dashboard's first composition issued {} queries and \
+             the {}-tile one's {}, so the open composed more than its first tile",
+            wide.tiles, wide.composition_queries, narrow.tiles, narrow.composition_queries
+        );
+        assert_eq!(
+            wide.composition_file_reads,
+            narrow.composition_file_reads,
+            "composing {} tiles read the file {:?} times and composing {} read \
+             it {:?}, so the count tracks the tiles: {:#?}",
             wide.tiles,
             wide.composition_file_reads,
             narrow.tiles,
@@ -2025,7 +2035,8 @@ mod tests {
         assert_eq!(
             narrow.composition_file_reads,
             Some(pipeline::COMPOSITION_FILE_READS),
-            "the narrow dashboard's composition read the file {:?} times              against a bound of {}: {:#?}",
+            "the narrow dashboard's composition read the file {:?} times \
+             against a bound of {}: {:#?}",
             narrow.composition_file_reads,
             pipeline::COMPOSITION_FILE_READS,
             narrow.composition_statements
@@ -2033,31 +2044,29 @@ mod tests {
         assert_eq!(
             wide.composition_file_reads,
             Some(pipeline::COMPOSITION_FILE_READS),
-            "the {}-tile dashboard's composition read the file {:?} times              against a bound of {} — a read per tile is what this bound exists              to catch: {:#?}",
+            "the {}-tile dashboard's composition read the file {:?} times \
+             against a bound of {}: {:#?}",
             wide.tiles,
             wide.composition_file_reads,
             pipeline::COMPOSITION_FILE_READS,
             wide.composition_statements
         );
 
-        // The witness. The statements are still there and still have leaves;
-        // a file-read count of zero that came from counting nothing would sit
-        // beside a leaf count of zero, and this is what tells them apart.
+        // The witness: the statements are there and have leaves.
         let (Some(wide_scans), Some(narrow_scans)) =
             (wide.composition_scans, narrow.composition_scans)
         else {
             panic!(
-                "a composition statement went unexplained, so the file-read                  count above is reading past a hole: {:#?}",
+                "a composition statement went unexplained, so the file-read \
+                 count above is reading past a hole: {:#?}",
                 wide.composition_statements
             );
         };
         assert!(
-            wide_scans > narrow_scans,
-            "the wide composition planned {wide_scans} leaves and the narrow              one {narrow_scans}. The composition still issues a statement per              tile, so the wide one must plan more leaves than the narrow one —              equal counts here mean the leaf counter has stopped counting, and              then the file-read count above is zero for the wrong reason"
-        );
-        assert!(
-            narrow_scans > 0,
-            "the narrow composition planned no leaves at all, so both counts              above are about a composition that issued nothing"
+            wide_scans > 0 && narrow_scans > 0,
+            "the wide composition planned {wide_scans} leaves and the narrow \
+             one {narrow_scans}, so a count above is about a composition that \
+             issued nothing"
         );
     }
 
@@ -2238,9 +2247,16 @@ mod tests {
             "the dashboard chose no tile, so `open` timed a composition of \
              nothing"
         );
+        assert!(
+            m.tiles > 1,
+            "the narrow dashboard chose {} tile, so composing its first alone \
+             is composing all of it",
+            m.tiles
+        );
         assert_eq!(
-            m.composition_queries, m.tiles,
-            "{} tiles issued {} queries on the first composition",
+            m.composition_queries, 1,
+            "the first composition composes the first of {} tiles alone, one \
+             query, and issued {}",
             m.tiles, m.composition_queries
         );
         assert!(

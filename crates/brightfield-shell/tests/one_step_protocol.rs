@@ -55,7 +55,7 @@ use brightfield_shell::dashboard::{ChosenBy, Dashboard};
 use brightfield_shell::design::Mode;
 use brightfield_shell::one_step::{self, OneStepProtocol};
 use brightfield_shell::protocol::SpineRole;
-use brightfield_shell::startup::{default_layout, opening_boot};
+use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_shell::{data_file, protocol};
 use brightfield_workbench::RunState;
@@ -350,42 +350,6 @@ impl Window {
             drawn.left() + ((l.plot_x_start() + l.plot_x_end()) / 2.0) as f32,
             drawn.top() + ((l.plot_y_start() + l.plot_y_end()) / 2.0) as f32,
         )
-    }
-
-    /// **Throw the layout switch on the grid pane's header band to its columns
-    /// state**, and settle.
-    ///
-    /// A tiled column's own picture is on screen only with the grid
-    /// transposed: untransposed the grid pane draws a table and each column's
-    /// distribution is a rug in its header band, so a click aimed at a tile
-    /// past the hero lands on the table. `tests/navigator_spine.rs` carries
-    /// the same helper, in the shape its own harness uses.
-    ///
-    /// Aimed at the rect the frame recorded, and the state is read back: a
-    /// miss would leave the click below selecting nothing and this file's
-    /// `assert_ne!` reading two copies of the first selection.
-    fn transpose_the_grid(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.run(vec![egui::Event::PointerMoved(at), button_at(at, true)]);
-        self.run(vec![button_at(at, false)]);
-        self.settle();
-        assert_eq!(
-            self.app.grid_layout(),
-            brightfield_shell::app::GridLayout::Charts,
-            "the click at {at:?} did not throw the switch, so no tile past the \
-             hero is on screen"
-        );
     }
 
     /// Press and release on plot `index` — two frames, because the chart's
@@ -703,6 +667,10 @@ fn both_halves_of_a_coordinate_pair_are_drawn_and_share_one_plot() {
     // The fixture is one step, so the inspector opened collapsed to its stub
     // — the caret reopens it on the pane the selection above already set.
     win.reopen_if_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    // The Inspector tab is the one these facts are on; over a grid the rail
+    // opens on Columns.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     let after = win.drawn_text();
     assert!(
         after.iter().any(|t| t == "DRAWN WITH"),
@@ -868,6 +836,10 @@ fn clicking_a_tile_selects_the_column_that_plot_draws_and_the_inspector_shows_it
     // — reopened here so its empty state is legible below, the way a reader
     // who clicked the caret first would see it.
     win.reopen_if_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    // The Inspector tab is the one these facts are on; over a grid the rail
+    // opens on Columns.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
 
     assert!(
         win.app.chart_doc().selected_column().is_none(),
@@ -949,24 +921,6 @@ fn clicking_a_tile_selects_the_column_that_plot_draws_and_the_inspector_shows_it
         highlighted,
         vec![picked.column.clone()],
         "the outline highlights exactly the column the inspector is showing"
-    );
-
-    // A second tile moves the selection rather than adding to it, and lands on
-    // that plot's column too. Thrown here rather than at the open, because the
-    // hero above is in the hero pane either way round and only this click
-    // needs a tile.
-    win.transpose_the_grid();
-    win.click_tile(1);
-    let second = win
-        .app
-        .chart_doc()
-        .selected_column()
-        .cloned()
-        .expect("the second click selects");
-    assert_ne!(second.column, picked.column, "the selection did not move");
-    assert!(
-        plot_columns(&win.app, 1).contains(&second.column),
-        "the second click named a column plot 1 does not draw"
     );
 }
 
@@ -1059,6 +1013,10 @@ fn a_labelled_column_sends_its_leaf_to_the_rail_and_its_whole_label_to_the_inspe
     // — reopened here to read the whole label off the open pane rather than
     // off the stub, which draws the selection's name and not its label.
     win.reopen_if_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL);
+    // The Inspector tab is the one these facts are on; over a grid the rail
+    // opens on Columns.
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     let drawn = win.drawn_text();
     assert!(
         drawn.iter().any(|t| t == LABEL),
@@ -1108,6 +1066,8 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
         // focused editor to reach — reopened here so both windows this
         // function reads from are the same shape.
         win.reopen_if_collapsed(INSPECTOR_RAIL);
+        win.app
+            .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
         let rect = win
             .app
             .region_rect(INSPECTOR_RAIL)
@@ -1348,9 +1308,7 @@ fn going_home_takes_the_save_offer_with_the_start() {
         id: brightfield_shell::starts::DASHBOARD.to_string(),
         name: "signals-dashboard".to_string(),
         run: RunState::NeverRun,
-        grid_layout: brightfield_workbench::GridLayout::Rows,
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at: 1,
     });
     let mut win = Window::with_layout(
@@ -2472,208 +2430,5 @@ fn a_one_step_protocol_opens_with_the_ledger_closed_to_its_strip() {
     assert!(
         !words.iter().any(|w| w.contains(" \u{b7} sql \u{b7} ")),
         "the many-step window's ledger drew a step summary: {words:?}"
-    );
-}
-
-/// **A document saved with the grid transposed reopens transposed.**
-///
-/// The gesture a reader has, end to end and through no shortcut: the switch
-/// on the grid pane's own header band is thrown by a click at the rect the
-/// frame drew it at, Save is reached through the command palette, the layout
-/// the shell would write on exit is flushed to disk, and a **second window**
-/// — over an empty boot, built on what `persist::load` read back — is sent
-/// to the manifest that was written. What is read at the end is
-/// `MeridianApp::grid_layout`, the state the next frame draws from, not the
-/// field on the record.
-///
-/// The second window is asserted to open on **rows** before it is sent
-/// anywhere, which is the assertion that makes the last one mean something: a
-/// window that was already transposed would read `Columns` at the end whether
-/// or not a single byte of this survived the round trip. It is also why the
-/// reopen goes through a new window rather than through the one that saved —
-/// `grid_layout` is a latch on the window, and the window that threw the
-/// switch is still holding it.
-///
-/// Watched redden, two mutations. Deleting the `grid_layout_of` restore from
-/// `MeridianApp::open_protocol_path` fails at the last assertion with `Rows`
-/// — the record written and not read. Passing `GridLayout::default()`
-/// instead of `self.grid_layout` to `remember` in `save_protocol` fails the
-/// same way, which is the write half.
-#[test]
-fn a_document_saved_transposed_reopens_transposed() {
-    let dir = TempDir::new("transposed-reopen");
-    let path = dir.write("harbour.csv", HARBOUR_CSV);
-    let mut win = Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens"));
-    assert_eq!(
-        win.app.grid_layout(),
-        brightfield_workbench::GridLayout::Rows,
-        "a data file did not open on its rows, so the throw below is not a \
-         change and nothing after it is a round trip"
-    );
-    win.transpose_the_grid();
-    win.save_through_the_palette();
-
-    let layout_path = dir.path().join(brightfield_workbench::persist::LAYOUT_FILE);
-    let written = win
-        .app
-        .flush_layout(&layout_path)
-        .expect("saving a Protocol remembers it, which leaves the layout dirty");
-    assert!(
-        written.is_ok(),
-        "the layout file did not write: {written:?}"
-    );
-    let (restored, outcome) = brightfield_workbench::persist::load(
-        &layout_path,
-        brightfield_shell::startup::default_layout,
-    );
-    assert_eq!(
-        outcome,
-        brightfield_workbench::persist::LoadOutcome::Restored,
-        "the layout written after a save came back as {outcome:?}"
-    );
-
-    let mut reopened = Window::with_layout(Boot::empty(), restored);
-    assert_eq!(
-        reopened.app.grid_layout(),
-        brightfield_workbench::GridLayout::Rows,
-        "a fresh window opened transposed before it was sent to any document, \
-         so the assertion below cannot tell a restore from a latch"
-    );
-    let manifest = OneStepProtocol::manifest_path_in(dir.path());
-    let spelled = manifest.to_str().expect("utf-8 manifest path").to_string();
-    reopened.app.open_protocol_path(&reopened.ctx, &spelled);
-    reopened.settle();
-    assert_eq!(
-        reopened.app.grid_layout(),
-        brightfield_workbench::GridLayout::Charts,
-        "the document was saved with the grid transposed and reopened on its \
-         rows — the layout the reader left it in did not survive the save"
-    );
-}
-
-/// **Two documents remembered in one saved layout each restore their own grid
-/// layout when opened through the front door's row — not whichever row the
-/// lookup happens to answer with.**
-///
-/// One `SavedLayout` carries two rows, `A` transposed and `B` on its rows,
-/// seeded directly with `SavedLayout::remember` rather than through two save
-/// gestures: what is under test is the read `open_protocol_path` makes,
-/// [`brightfield_workbench::persist::SavedLayout::grid_layout_of`], and that
-/// function does not care how its row arrived. Both are real, distinct data
-/// files a `Boot::open` can actually load, opened one after the other through
-/// the same window — the front door's own route, the one a click on either
-/// row takes — with `MeridianApp::grid_layout` read back after each.
-///
-/// `A` is opened first so a lookup that quietly answers "whichever row is at
-/// the head of the list" is caught immediately rather than on the
-/// second call; `B` is opened second so the opposite bug — "whichever row is
-/// at the tail" — is caught too. Between the two, `open_protocol_path`
-/// re-remembers each row it opens, which is the ordinary product behaviour
-/// and not incidental to this test: it is what proves the lookup is keyed on
-/// the id passed at each call rather than on a position that reshuffles under
-/// it.
-///
-/// Watched redden, one mutation: rewriting `grid_layout_of` to ignore `id`
-/// and return `self.recents.first().map(|r| r.grid_layout)` — fails at `A`,
-/// which reads back `B`'s rows layout instead of its own transposed one.
-#[test]
-fn each_remembered_document_restores_its_own_grid_layout() {
-    let dir_a = TempDir::new("two-documents-a");
-    let dir_b = TempDir::new("two-documents-b");
-    let path_a = dir_a.write("harbour.csv", HARBOUR_CSV);
-    let path_b = dir_b.write("harbour.csv", DECLINED_FIRST_CSV);
-    let spelled_a = path_a.to_str().expect("utf-8 fixture path").to_string();
-    let spelled_b = path_b.to_str().expect("utf-8 fixture path").to_string();
-    assert_ne!(
-        spelled_a, spelled_b,
-        "the two fixtures share a path, so the lookup below cannot tell them apart"
-    );
-
-    let mut layout = default_layout();
-    layout.remember(brightfield_workbench::Recent {
-        id: spelled_a.clone(),
-        name: "A".to_string(),
-        run: RunState::NeverRun,
-        grid_layout: brightfield_workbench::GridLayout::Charts,
-        grid_sort: Default::default(),
-        grid_scale: Default::default(),
-        opened_at: 1_000,
-    });
-    layout.remember(brightfield_workbench::Recent {
-        id: spelled_b.clone(),
-        name: "B".to_string(),
-        run: RunState::NeverRun,
-        grid_layout: brightfield_workbench::GridLayout::Rows,
-        grid_sort: Default::default(),
-        grid_scale: Default::default(),
-        opened_at: 2_000,
-    });
-
-    let mut win = Window::with_layout(Boot::empty(), layout);
-
-    win.app.open_protocol_path(&win.ctx, &spelled_a);
-    win.settle();
-    assert_eq!(
-        win.app.grid_layout(),
-        brightfield_workbench::GridLayout::Charts,
-        "A was saved transposed and opened on its rows — the row a click on \
-         A's own front-door entry takes did not restore A's own layout"
-    );
-
-    win.app.open_protocol_path(&win.ctx, &spelled_b);
-    win.settle();
-    assert_eq!(
-        win.app.grid_layout(),
-        brightfield_workbench::GridLayout::Rows,
-        "B was saved on its rows and opened transposed — the row a click on \
-         B's own front-door entry takes restored some other document's \
-         layout instead of B's own"
-    );
-}
-
-/// **A launch that boots straight onto a saved document's own path opens on
-/// the layout saved for it** — the route `main.rs` takes, not only a click on
-/// the front door's row.
-///
-/// The path is saved transposed, then a fresh window is built exactly the way
-/// `main` builds one: `startup::opening_boot` over the path (in place of the
-/// spec `main` would have read off the command line), handed to
-/// `MeridianApp::with_layout`'s device-free twin over the saved layout
-/// `startup::boot_layout` would have read off disk. `MeridianApp::grid_layout`
-/// is read back after the window settles — the state the first frame draws
-/// from, not the field on the record, which is what would still read
-/// `Columns` if the window were not consulting it.
-///
-/// Watched redden, one mutation: seeding the window's `grid_layout` from
-/// `crate::app::GridLayout::default()` regardless of what the boot names —
-/// which is what the args route did before this — fails here at `Rows`,
-/// where the document was saved transposed.
-#[test]
-fn a_launch_over_a_saved_path_opens_on_its_own_grid_layout() {
-    let dir = TempDir::new("args-route-transposed");
-    let path = dir.write("harbour.csv", HARBOUR_CSV);
-    let spelled = path.to_str().expect("utf-8 fixture path").to_string();
-
-    let mut saved = default_layout();
-    saved.remember(brightfield_workbench::Recent {
-        id: spelled.clone(),
-        name: "Harbour".to_string(),
-        run: RunState::NeverRun,
-        grid_layout: brightfield_workbench::GridLayout::Charts,
-        grid_sort: Default::default(),
-        grid_scale: Default::default(),
-        opened_at: 1_000,
-    });
-
-    let boot =
-        opening_boot(Some(&spelled), None, Flow::Vertical, None).expect("the named file opens");
-    let win = Window::with_layout(boot, saved);
-
-    assert_eq!(
-        win.app.grid_layout(),
-        brightfield_workbench::GridLayout::Charts,
-        "a launch straight onto a saved path opened on its rows — the args \
-         route does not consult the layout saved for the document it was \
-         told to open"
     );
 }

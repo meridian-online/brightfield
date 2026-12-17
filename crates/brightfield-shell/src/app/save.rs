@@ -528,7 +528,7 @@ impl ChartDoc {
                 } else {
                     facts.column.clone()
                 };
-                Some((self.canonical_plot_path(&plot.path), name))
+                Some((plot.path.clone(), name))
             })
             .collect()
     }
@@ -570,7 +570,7 @@ impl ChartDoc {
     /// follow: the edit and the tile it was made on, by the column the tile
     /// draws, or by the plot's path for a plot no tile is recorded for.
     fn describe_edit(&self, edit: &ChartEdit) -> String {
-        let plot = self.live_plot_path(edit.plot_path());
+        let plot = edit.plot_path();
         let tile = self
             .composed
             .plots
@@ -581,48 +581,6 @@ impl ChartDoc {
             Some(facts) => format!("{} on the {} tile", edit.summary(), facts.column),
             None => format!("{} on the plot at {plot}", edit.summary()),
         }
-    }
-
-    pub(super) fn is_column_stacked(&self) -> bool {
-        self.drawn_over.is_none()
-            && !self.tile_columns.is_empty()
-            && self
-                .live
-                .as_ref()
-                .is_some_and(LiveDashboard::is_column_stacked)
-    }
-
-    fn canonical_plot_path(&self, path: &str) -> String {
-        if self.is_column_stacked() {
-            crate::pipeline::canonical_path_for_stacked(path)
-        } else {
-            path.to_string()
-        }
-    }
-
-    fn live_plot_path(&self, path: &str) -> String {
-        if self.is_column_stacked() {
-            crate::pipeline::stacked_path_for_canonical(path)
-        } else {
-            path.to_string()
-        }
-    }
-
-    pub(super) fn canonicalize_edit(&self, edit: ChartEdit) -> ChartEdit {
-        self.canonicalize_edit_for(
-            edit,
-            self.live
-                .as_ref()
-                .is_some_and(LiveDashboard::is_column_stacked),
-        )
-    }
-
-    pub(super) fn canonicalize_edit_for(&self, mut edit: ChartEdit, stacked: bool) -> ChartEdit {
-        if self.drawn_over.is_none() && !self.tile_columns.is_empty() && stacked {
-            let next = crate::pipeline::canonical_path_for_stacked(edit.plot_path());
-            edit.plot_path_mut().0 = next;
-        }
-        edit
     }
 
     /// **Move the Versions panel's cursor a row and draw the chart as the
@@ -676,7 +634,7 @@ impl ChartDoc {
                 return false;
             }
         };
-        match self.rebuild(spec, false) {
+        match self.rebuild(spec) {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -709,11 +667,10 @@ impl ChartDoc {
     }
 
     /// Leave the chart as it is drawn and say why a version was not drawn.
+    /// `why` can carry the engine's or the parser's words after
+    /// Brightfield's, so the banner says its first line and the log the rest.
     fn refuse_version(&mut self, why: String) {
-        self.interaction_fault = Some(ChartFault {
-            title: VERSION_REFUSED.to_string(),
-            detail: why,
-        });
+        self.interaction_fault = Some(ChartFault::engine(VERSION_REFUSED, why));
     }
 
     /// **Draw the chart as it was before the Versions panel's cursor moved**:
@@ -763,8 +720,7 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        let before = shown.kept.0.spec_without_grid_scales();
-        let stacked = shown.kept.0.is_column_stacked();
+        let before = shown.kept.0.spec().clone();
         let words = format!(
             "stepped back to the version {} at {}",
             crate::versions::as_words(kind),
@@ -779,7 +735,6 @@ impl ChartDoc {
             KeptShelfEdit {
                 words,
                 added: 0,
-                stacked,
                 unstep: Some(unstep),
             },
         );

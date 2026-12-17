@@ -16,7 +16,7 @@
 
 use brightfield_render::title::{PLOT_TITLE_BAND, TITLE_BAND};
 use brightfield_shell::data_file;
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
+use brightfield_shell::pipeline::{compose_spec, compose_spec_str, Composed};
 use brightfield_spec::MarkKind;
 
 /// Observable Plot's defaults, which `Margins::default` is and which a plot
@@ -181,7 +181,7 @@ fn each_plot_takes_its_own_declared_margins() {
 /// category bars kind writes `marginLeft: 90` into the plot it emits, because
 /// category names run along the y axis and the default margin is sized for tick
 /// numbers (`ranked_bars.rs`). The dashboard generated over the four-shapes
-/// fixture holds one such tile, and it is laid out at that margin grown by its
+/// fixture holds one such tile, and composed it is laid out at that margin grown by its
 /// y title's band, where it used to be laid out at the default grown by the same
 /// band and its category names had 50 px less room.
 ///
@@ -193,7 +193,12 @@ fn the_ranked_bars_tile_is_laid_out_at_the_margin_its_kind_declares() {
         .join("tests/data/dashboard_baseline.csv");
     let chosen = path.to_str().expect("utf-8 fixture path");
     let opened = data_file::open(chosen).unwrap_or_else(|e| panic!("open {chosen}: {e}"));
-    let plots = &opened.composed.plots;
+    // The window composes a generated dashboard's hero alone, so the tiles are
+    // read off the spec it generated, composed whole as an authored one is.
+    let spec = opened.spec_file.expect("the generated spec was written");
+    let composed = compose_spec(spec.to_str().expect("utf-8 spec path"))
+        .unwrap_or_else(|e| panic!("compose {}: {e}", spec.display()));
+    let plots = &composed.plots;
 
     let bars: Vec<_> = plots
         .iter()

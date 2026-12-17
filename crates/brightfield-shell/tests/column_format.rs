@@ -26,6 +26,8 @@ fn with_income() -> OpWindow {
         );
     }
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     win
 }
@@ -117,14 +119,22 @@ fn a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_cho
     let before = income_shown(&win);
     assert_ne!(before.cell_format.as_deref(), Some(",.2f"));
 
-    // A layout other than the one a fresh open gives, which choosing a format keeps.
-    let layout = brightfield_shell::app::GridLayout::List;
-    assert_ne!(win.app.grid_layout(), layout);
-    win.app.set_grid_layout(layout);
+    // A column order other than the one a fresh open gives, which choosing a
+    // format keeps.
+    let order = brightfield_shell::app::GridSort {
+        field: brightfield_shell::app::SortField::Name,
+        descending: true,
+    };
+    assert_ne!(win.app.grid_sort(), order);
+    win.app.set_grid_sort(order);
     win.settle();
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);
-    assert_eq!(win.app.grid_layout(), layout, "the grid keeps its layout");
+    assert_eq!(
+        win.app.grid_sort(),
+        order,
+        "the grid keeps its column order"
+    );
     assert!(
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
         "the inspector stays open"
@@ -218,6 +228,8 @@ fn the_drop_down_follows_a_record_changed_before_a_reload() {
     win.app.reload_data_file(&ctx);
     win.settle();
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         row(&win, Some(".3~s")).current,
@@ -244,6 +256,8 @@ fn a_later_steps_table_offers_no_column_format() {
         .expect("arc records top");
     });
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app.inspector_format().get().is_some(),
@@ -251,6 +265,8 @@ fn a_later_steps_table_offers_no_column_format() {
     );
     win.show_grid_of("top");
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app
@@ -268,6 +284,8 @@ fn a_later_steps_table_offers_no_column_format() {
 fn a_saved_chart_over_a_saved_protocol_offers_no_column_format() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert!(
         win.app.inspector_format().get().is_some(),
@@ -290,6 +308,8 @@ fn a_saved_chart_over_a_saved_protocol_offers_no_column_format() {
         "the Save wrote the chart under dashboards/: {spec:?}"
     );
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     assert_eq!(win.app.inspector_format().get(), None);
 }
@@ -312,6 +332,8 @@ fn a_lone_files_inspector_stays_open_once_a_format_is_chosen() {
         );
     }
     win.app.chart_doc_mut().select_column(INCOME);
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);

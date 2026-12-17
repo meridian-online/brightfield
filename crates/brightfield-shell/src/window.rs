@@ -490,23 +490,10 @@ pub struct MeridianApp {
     /// is. No declaration can answer "did each pane draw its own header band";
     /// a laid-out frame can, and this is where it leaves the answer.
     canvas_panes: CanvasPanes,
-    /// How far the canvas's pane group is scrolled, in logical points.
-    ///
-    /// Zero until the transposed layout's rows reach their height floor and
-    /// the page grows past the pane — see
-    /// [`crate::dashboard::row_stack_extent`]. Untransposed there is nothing
-    /// to scroll: the page is the hero and the hero is bounded to its pane.
-    canvas_scroll: f32,
-    /// Vertical scroll offset (in logical points) of the side column list drawn
-    /// beside a wide `Rows` grid pane.
-    side_list_scroll: f32,
     /// **Where the edge between the hero pane and the grid pane stands**, as
     /// the hero's share of the room the pane gap leaves.
     ///
-    /// [`EVEN_CANVAS_SPLIT`] on a fresh open. One number for both of the
-    /// grid's layouts, because they are one pane drawing two ways: a reader
-    /// who has moved the edge keeps it where they put it across a throw of the
-    /// switch.
+    /// [`EVEN_CANVAS_SPLIT`] on a fresh open.
     canvas_split: f32,
     /// **Whether a chart's page is split in two**: the chart in one pane and
     /// the rows it reads in the pane beside it.
@@ -524,30 +511,12 @@ pub struct MeridianApp {
     /// pane moves it, and a frame on the chart's page that draws no split, or
     /// any frame off that page, puts it back on the chart.
     split_focus: crate::node_activity::NodeActivity,
-    /// **Which way the grid pane draws the file** — its rows, its column
-    /// list, or its columns as chart rows. See [`crate::app::GridLayout`].
-    ///
-    /// Latched here rather than on the document for the reason
-    /// [`Self::canvas_holds`] is: it is a reader's choice, thrown by a control
-    /// on the pane's own header band, and no document records it. A file opens
-    /// on its rows.
-    grid_layout: crate::app::GridLayout,
-    /// **How the columns view orders its columns**, shared across the list,
-    /// the chart rows, and the side list, and remembered per document.
+    /// **How the Columns tab orders its columns**, remembered per document.
     grid_sort: crate::app::GridSort,
-    /// **Which x scale the columns view applies**, shared across the columns
-    /// view and the side list, and remembered per document.
-    grid_scale: crate::app::GridScale,
     /// The remembered-layout id of the currently open document, when the
     /// route that opened or saved it has one, so view changes update its
     /// [`brightfield_workbench::Recent`] entry as well.
     open_doc_id: Option<String>,
-    /// Columns expanded into full chart rows in the dashboard's list pane
-    /// (ephemeral per-pane session state, never saved to the layout file).
-    dashboard_open_columns: BTreeSet<String>,
-    /// Columns expanded into full chart rows in each spine node's grid pane
-    /// (ephemeral per-pane session state, never saved to the layout file).
-    node_grid_open_columns: std::collections::BTreeMap<String, BTreeSet<String>>,
     /// **What the canvas holds** — the graph, one view of one node, or a chart
     /// that is nobody's view.
     ///
@@ -779,6 +748,9 @@ pub struct MeridianApp {
     /// it back. `None` when no key moved it, or the asking it moved the rail
     /// for has ended, however it ended ([`Self::sync_operation`]).
     rail_before_ask: Option<RailBeforeAsk>,
+    /// The right rail's tabs and its column explorer: which tab is shown, the
+    /// explorer's state, and what it drew.
+    explorer: explorer_rail::ExplorerRail,
     /// Where each Save of the chart records a version. `None` until
     /// [`MeridianApp::keeping_history`] gives one, so a window built without it,
     /// as a suite builds one, records no version — see [`brightfield_protocol::HistoryStore`].
@@ -1556,17 +1528,17 @@ impl MeridianApp {
         let canvas_split = layout.live().canvas_split;
         // The ribbon comes back collapsed when the analyst left it so.
         let ribbon_collapsed = layout.live().ribbon_collapsed;
-        // Which way the grid pane opens for this document — the same lookup
-        // `open_protocol_path` makes after `adopt_boot`, moved here so a
-        // launch that boots straight onto a document (the args route, or a
+        // How the Columns tab orders this document's columns: the same
+        // lookup `open_protocol_path` makes after `adopt_boot`, moved here so
+        // a launch that boots straight onto a document (the args route, or a
         // remembered start with no spec named) restores it too, and not just
-        // a click on the front door's own row. A boot with no id here — the
-        // front door itself, a shipped fixture, a headless capture — opens on
-        // the default; a document this file has no row for does the same,
-        // because `grid_layout_of` answers `None` for one.
-        let (grid_layout, grid_sort, grid_scale) = opened_id
+        // a click on the front door's own row. A boot with no id here (the
+        // front door itself, a shipped fixture, a headless capture) opens in
+        // source order; a document this file has no row for does the same,
+        // because `grid_sort_of` answers `None` for one.
+        let grid_sort = opened_id
             .as_deref()
-            .map_or_else(Default::default, |id| read_grid_view(layout.live(), id));
+            .map_or_else(Default::default, |id| read_grid_sort(layout.live(), id));
 
         // The restored tab strip is the authority over the model's default,
         // not the other way round. `ProtocolModel` boots with its sheet shut,
@@ -1670,15 +1642,9 @@ impl MeridianApp {
             canvas_panes: CanvasPanes::default(),
             split_open: true,
             split_focus: crate::node_activity::NodeActivity::Chart,
-            canvas_scroll: 0.0,
-            side_list_scroll: 0.0,
             canvas_split,
-            grid_layout,
             grid_sort,
-            grid_scale,
             open_doc_id: opened_id,
-            dashboard_open_columns: BTreeSet::new(),
-            node_grid_open_columns: std::collections::BTreeMap::new(),
             // Reconciled from the documents on the next line, so the latch is
             // right before the first frame — a test that asks what a fresh
             // window holds should not have to draw one first.
@@ -1735,6 +1701,7 @@ impl MeridianApp {
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
             rail_before_ask: None,
+            explorer: explorer_rail::ExplorerRail::default(),
             history: None,
             remote_files: None,
             door_open_file: None,
@@ -2348,6 +2315,13 @@ impl MeridianApp {
         }
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
+        // The explorer's cards, filter and scales were the last document's; the
+        // tab is chosen afresh unless the rails are kept as they stood.
+        self.explorer
+            .document_changed(matches!(rails, RailUpdate::Preserve));
+        // How the rail stood before an ask belongs to the document the ask was
+        // on: another document's first frame must not put it back.
+        self.forget_ask_of_another_document();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
@@ -2773,26 +2747,15 @@ impl MeridianApp {
     /// Where each of the composed dashboard's plots landed **on the screen**,
     /// in the order the composition placed them.
     ///
-    /// The plot rects the composition produced, moved by the origin of the
-    /// view that drew each one — so a caller can ask which pane a tile was
-    /// drawn in, and where in it, without repeating the page arithmetic.
-    /// Empty on a frame that presented no raster.
+    /// The plot rects the composition produced, placed at the page's origin,
+    /// so a caller can ask where a plot was drawn without repeating the page
+    /// arithmetic. Empty on a frame that presented no raster.
     ///
-    /// **A page drawn in two views has two origins.** The canvas's pane group
-    /// draws one page across two panes, of which the column is the one that
-    /// scrolls, so a plot standing there is on the screen at the moved origin —
-    /// see [`crate::app::PaneViews`], and
-    /// `a_wheel_over_the_column_moves_the_column_and_leaves_the_map_where_it_was`
-    /// for what a frame answers. Which view a plot is in is read off the
-    /// second view's own containment rule —
-    /// [`crate::app::PaneViews::second_draws`] — rather than off the plot's
-    /// index, and the placement through
-    /// [`crate::app::plot_window_rect`], which is the one expression the
-    /// chrome drawn on a tile is placed by as well. A *pointer* is placed by
-    /// [`crate::app::PaneViews::moved_at`] instead, which is a rect test and
-    /// can answer that there is no page there at all; a plot below the fold is
-    /// still the column's, and that difference is the reason there are two
-    /// rules rather than one.
+    /// Each plot is placed through [`crate::app::plot_window_rect`], which is
+    /// the one expression the chrome drawn on a plot is placed by as well. A
+    /// *pointer* is placed by [`crate::app::page_offset`] instead, which is a
+    /// rect test against the hero pane and can answer that there is no page
+    /// there at all. A skipped plot is a zero-sized rect.
     #[must_use]
     pub fn composed_plot_rects(&self) -> Vec<egui::Rect> {
         let Some(page) = self.charts.doc.raster_rect else {
@@ -2803,8 +2766,7 @@ impl MeridianApp {
             .composed
             .plots
             .iter()
-            .enumerate()
-            .map(|(i, plot)| self.charts.doc.plot_window_rect_at(page, i, plot))
+            .map(|plot| self.charts.doc.plot_window_rect_at(page, plot))
             .collect()
     }
 
@@ -3301,43 +3263,6 @@ impl MeridianApp {
             );
         }
         let doc = &self.charts.doc;
-        if let Some(switch) = &doc.grid_layout_switch {
-            controls.extend(
-                switch
-                    .states
-                    .iter()
-                    .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
-            );
-        }
-        if let Some(switch) = &doc.grid_scale_switch {
-            controls.extend(
-                switch
-                    .states
-                    .iter()
-                    .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
-            );
-        }
-        if let Some(strip) = &doc.column_heading_strip {
-            controls.extend(strip.headings.iter().map(|(field, rect)| {
-                chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
-            }));
-        }
-        if let Some(list) = &doc.column_list_drawn {
-            if let Some(switch) = list.example_switch {
-                controls.push(chrome::NamedControl::labelled(
-                    switch,
-                    crate::column_list::EXAMPLE_LABEL,
-                ));
-            }
-            for line in &list.lines {
-                if line.visible_rect.is_positive() {
-                    controls.push(chrome::NamedControl::labelled(
-                        line.visible_rect,
-                        &line.column,
-                    ));
-                }
-            }
-        }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
         if let Some(band) = &self.charts.shelf.drawn {
@@ -3353,12 +3278,8 @@ impl MeridianApp {
                 controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
             }
         }
-        if !self.inspector_drawn.is_empty() {
-            for row in self.charts.inspector_sections.encoding() {
-                if row.rect.is_positive() {
-                    controls.push(chrome::NamedControl::labelled(row.rect, row.label));
-                }
-            }
+        if let Some(explorer) = &self.explorer.drawn {
+            controls.extend(explorer.controls.iter().cloned());
         }
         controls.extend(doc.controls.iter().cloned());
         controls.extend(self.report_view.controls().iter().cloned());
@@ -3549,12 +3470,16 @@ mod chart_choice;
 mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
-mod columns_pane;
 mod credentials_state;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;
 mod draft_save;
+mod explorer_rail;
+pub use explorer_rail::{
+    RightRailTab, COLUMNS_TAB, FILTER_READING, MAKING_BODY, NOT_PROFILED_TITLE, NO_TABLE_BODY,
+    NO_TABLE_TITLE, STATEMENT_READING, UNRUN_NOTICE, WHOLE_TABLE_NOTICE,
+};
 mod export;
 mod frame;
 mod front_door;
@@ -3594,12 +3519,11 @@ pub use apply::{
 };
 use boot::{boot_tile_body, opening_canvas};
 pub use boot::{
-    chart_toolbar_band, chart_window_size, fit_window_to_display, graph_takes_the_canvas,
-    names_a_data_file, protocol_window_size, protocol_window_size_for, rows_layout_window_size,
+    chart_toolbar_band, chart_window_size, fit_window_to_display, generated_window_size,
+    graph_takes_the_canvas, names_a_data_file, protocol_window_size, protocol_window_size_for,
     window_size_on_display, Boot, CanvasHolds, DisplayFit, OpeningSurface,
 };
 pub(crate) use canvas_panes::canvas_condition_frame;
-pub(crate) use canvas_panes::hero_pane_title;
 #[cfg(test)]
 pub(crate) use canvas_panes::map_pane_title;
 pub use canvas_panes::{
@@ -3611,8 +3535,7 @@ pub use closing::{
     Leaving, KEPT_WHILE_CLOSING_BANNER, KEPT_WHILE_CLOSING_TITLE, MENU_QUIT_UNROUTED_BANNER,
     MENU_QUIT_UNROUTED_TITLE, WAITING_FOR_RUN_BODY, WAITING_FOR_RUN_TITLE,
 };
-use columns_pane::PREVIEW_REQUIRES_DATA_FILE;
-pub use columns_pane::{SIDE_LIST_FROM, SIDE_LIST_WIDTH};
+use column_profiles::PREVIEW_REQUIRES_DATA_FILE;
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
     ReportExportWorker, ReportPdfToSave, RowsToSave,
@@ -3629,9 +3552,7 @@ pub use grants::{
     GRANT_WAITING_BANNER, NEEDS_GRANT_BANNER, NEEDS_GRANT_TITLE, NO_PROTOCOLS_FOLDER_BANNER,
     PROTOCOLS_FOLDER_OUT_OF_REACH_BANNER,
 };
-use grid_pane::{
-    draw_canvas_grid_pane, read_grid_view, GridChoices, GridContent, GridPaneFrame, GridViewState,
-};
+use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
     unheld_grid_headline, QuarantineBadgeDrawn, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
     UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
@@ -3701,7 +3622,6 @@ pub use typed::{NOT_KEPT_ON_A_JOIN_BODY, NOT_KEPT_READS_REMOVED};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typed_card::StatementCard;
 
     fn app() -> MeridianApp {
         MeridianApp::headless(Boot::empty(), Mode::Light)
@@ -3906,16 +3826,15 @@ mod tests {
         );
     }
 
+    /// A step's preview drawn in the grid pane clears what the chart surface
+    /// drew on an earlier frame: no raster rect is left for a hit test to
+    /// read, and the pane reports no page.
     #[test]
-    fn preview_grid_pane_without_preview_source_does_not_draw_live_side_list() {
+    fn a_preview_grid_pane_clears_the_live_chart_surface() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/california_housing_sample.csv");
         let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
         let mut app = MeridianApp::headless(boot, Mode::Light);
-        assert!(
-            !app.charts.doc.tile_columns().is_empty(),
-            "opening fixture needs tile columns so live fallback would be visible"
-        );
         app.charts
             .doc
             .show_typed_preview(crate::data_grid::GridPreview::of_typed(
@@ -3928,9 +3847,7 @@ mod tests {
             ));
         let stale_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 60.0));
         app.charts.doc.raster_rect = Some(stale_rect);
-        app.charts.doc.rehomed_plots = vec![Some(stale_rect)];
 
-        let table = node_move::held_profiles(app.moved.as_ref(), &app.protocol.doc.model).to_vec();
         let ws = app.layout.live().workspace.clone();
         let ctx = egui::Context::default();
         let raw = egui::RawInput {
@@ -3940,9 +3857,6 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut side_scroll = 0.0;
-        let mut side_list_drawn = false;
-        let mut open_columns = BTreeSet::new();
         let mut requests = Vec::new();
         let mut affordances = Vec::new();
         let mut panes_out = None;
@@ -3957,10 +3871,7 @@ mod tests {
                 },
                 &mut app.charts,
                 GridContent {
-                    table: &table,
                     has_preview: true,
-                    preview_source: None,
-                    offer_switches: true,
                     quarantine: None,
                 },
                 canvas_panes::PaneContext {
@@ -3970,54 +3881,12 @@ mod tests {
                     requests: &mut requests,
                     affordances: &mut affordances,
                 },
-                GridViewState {
-                    choices: GridChoices {
-                        layout: crate::app::GridLayout::Rows,
-                        scale: crate::app::GridScale::Auto,
-                        sort: crate::app::GridSort::default(),
-                    },
-                    scroll: &mut side_scroll,
-                    open_columns: &mut open_columns,
-                },
-                &mut side_list_drawn,
             );
             panes_out = Some(outcome.panes);
         });
 
         let panes = panes_out.expect("pane drawn");
-        assert!(!side_list_drawn);
         assert!(panes.page.is_none());
-        assert!(app.charts.doc.rehomed_plots.is_empty());
-        assert!(app.charts.doc.column_list_drawn.is_none());
         assert!(app.charts.doc.raster_rect.is_none());
-    }
-
-    #[test]
-    fn drawn_as_keeps_columns_layout_when_statement_overlay_has_no_typed_rows() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/california_housing_sample.csv");
-        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
-        let mut app = MeridianApp::headless(boot, Mode::Light);
-        app.set_grid_layout(crate::app::GridLayout::List);
-        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::List);
-
-        app.overlay = Some(Overlay::Statement(StatementCard::new(String::new(), None)));
-        assert_eq!(
-            app.drawn_grid_layout(),
-            crate::app::GridLayout::List,
-            "opening the statement overlay before typed rows land must preserve List"
-        );
-
-        app.charts
-            .doc
-            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
-                "query_step".to_owned(),
-                crate::data_grid::GridPage {
-                    window: 0..0,
-                    columns: Vec::new(),
-                    rows: Vec::new(),
-                },
-            ));
-        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::Rows);
     }
 }

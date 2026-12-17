@@ -293,9 +293,8 @@ struct Drag {
     /// [`crate::app::page_offset`] answered at the press edge.
     ///
     /// [`Self::start`] is in this origin and so is [`Self::current`], for as
-    /// long as the button is down: the sweep is the difference between them,
-    /// and a difference across two origins is not a distance. See
-    /// `a_brush_across_the_pane_boundary_commits_what_it_swept`.
+    /// long as the button is down, so a sweep that leaves the hero pane keeps
+    /// measuring the hand rather than losing the page under the pointer.
     by: egui::Vec2,
     /// **This is a move, not a draw** — `Some` with the committed rectangle
     /// as it stood at the press edge, raster-local and in the same origin as
@@ -311,11 +310,12 @@ struct Drag {
 }
 
 impl Drag {
-    /// The two opposite corners `drag_rect` (paint) and `resolve_gesture`
-    /// (commit) resolve the rectangle against — the moved committed
-    /// rectangle for a move, the press and the pointer for a draw. Both
-    /// callers already take two corner points for a fresh sweep, so this is
-    /// the one seam that lets a move reuse them unchanged.
+    /// The two opposite corners `drag_rect` resolves the rectangle against,
+    /// for the paint and for the commit (`resolve_gesture` reads
+    /// `drag_rect`): the moved committed rectangle for a move, the press and
+    /// the pointer for a draw. This is the one seam that lets a move reuse
+    /// the sweep's rectangle unchanged, so a brush moved against the data
+    /// area's edge narrows there, in its ink and its clause alike.
     fn corners(&self) -> (kurbo::Point, kurbo::Point) {
         match self.move_from {
             Some(origin) => {
@@ -335,8 +335,7 @@ impl Drag {
 /// pointer was last frame, and the page origin the press latched.
 ///
 /// The latch is here for the same reason it is on [`Drag`] — the pan's step is
-/// `p - last`, and `last` was read a frame ago. See
-/// `a_pan_across_the_pane_boundary_moves_by_what_the_hand_moved`.
+/// `p - last`, and `last` was read a frame ago.
 #[derive(Clone, Copy, Debug)]
 struct Pan {
     /// The plot index the pan is moving.
@@ -473,28 +472,6 @@ impl ChartItem {
         vec![entry, keep, reset]
     }
 
-    /// The vertical height consumed by the chart toolbar row and run-state pill
-    /// before [`ChartItem::ui`] lays out the dashboard raster beneath them.
-    pub(crate) fn header_height(doc: &ChartDoc, ui: &mut egui::Ui, width: f32, mode: Mode) -> f32 {
-        let entries = Self::toolbar_entries(doc);
-        let mut probe = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("chart-toolbar-sizing")
-                .max_rect(egui::Rect::from_min_size(
-                    ui.max_rect().min,
-                    egui::vec2(width.max(1.0), ui.max_rect().height().max(1.0)),
-                ))
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .sizing_pass()
-                .invisible(),
-        );
-        let start_y = probe.cursor().min.y;
-        let _ = chrome::Toolbar::new(&entries).show(&mut probe, mode);
-        if let Some(state) = doc.composed.run_state {
-            run_state_pill(&mut probe, state);
-        }
-        (probe.cursor().min.y - start_y).max(0.0)
-    }
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
     /// and the settled navigation's one re-query.
     ///
@@ -515,17 +492,16 @@ impl ChartItem {
         ui_layer: egui::LayerId,
     ) -> (bool, GestureFrame) {
         let mut repaint = false;
-        // **The page's two origins, and which of them each reader gets.**
-        // `raster` is the page as it was painted, at the first view's origin;
-        // the second view shows the same page moved up. `page_offset` decides
-        // the offset, and takes a gesture's latched origin when there is one —
+        // **Where the page is for each reader.** `raster` is the page as it
+        // was painted. `page_offset` answers no page for a pointer outside the
+        // hero pane, and takes a gesture's latched origin when there is one;
         // read its docs for why a frame and a gesture answer differently.
         let at = ctx.input(|i| i.pointer.hover_pos());
         let page_of = |latched: Option<egui::Vec2>| {
-            doc.page_offset_at(raster, latched, at)
+            doc.page_offset_at(latched, at)
                 .map(|by| page_at(raster, by))
         };
-        let frame_by = doc.page_offset_at(raster, None, at);
+        let frame_by = doc.page_offset_at(None, at);
         let frame_page = page_of(None);
         let drag_page = page_of(self.drag.map(|d| d.by));
         let pan_page = page_of(self.pan.map(|p| p.by));
@@ -535,12 +511,15 @@ impl ChartItem {
         //
         // Read against THIS frame's origin: the press edge, the hover
         // crosshair and the wheel zoom below are all facts about one frame.
-        // The two gesture updates read `drag_page` and `pan_page` instead.
+        // The two gesture updates read `drag_page` and `pan_page` instead,
+        // wherever the hand is: the page is the hero alone, so a sweep or a
+        // pan that leaves it, into the grid pane or past the pane's edge, is
+        // still measured, and the brush is clamped to its plot's data area.
         let input = surface_input(ctx, frame_page);
         let hovered = input.hovered;
         let pointer = input.pointer_pos;
-        let drag_pointer = page_local(at, drag_page);
-        let pan_pointer = page_local(at, pan_page);
+        let drag_pointer = hand_on_page(at, drag_page);
+        let pan_pointer = hand_on_page(at, pan_page);
         let down = matches!(
             input.pointer_primary,
             brightfield_render::canvas_host::ButtonState::Down
@@ -669,10 +648,9 @@ impl ChartItem {
                     plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
                 });
             } else if secondary_down {
-                // Both points in the origin the press latched. `last` was read
-                // a frame ago, so a pan that crosses the boundary would
-                // otherwise step by the hand's travel plus the offset between
-                // the views.
+                // Both points in the origin the press latched, so a pan that
+                // leaves the hero pane keeps stepping by the hand's travel
+                // rather than stopping where the page is not drawn.
                 if let (Some(pan), Some(p)) = (self.pan, pan_pointer) {
                     let lock = doc.axis_lock;
                     let outcome = doc.composed.plots.get(pan.plot).map(|handle| {
@@ -705,20 +683,7 @@ impl ChartItem {
             // 32 with no further travel), so "the delta is zero" is not the end
             // of a gesture, it is some frames after it. A frame carrying no
             // wheel event is.
-            // **Zero, on a frame whose wheel already has a consumer.** The
-            // canvas takes the wheel when the pointer is over the pane that
-            // scrolls its page — see [`ChartDoc::wheel_taken`] — and one wheel
-            // event read twice is one gesture doing two things: the column
-            // scrolled and the tile under the cursor zoomed out of its own
-            // domain at the same time. The test is
-            // `a_wheel_over_the_column_does_not_zoom_the_tile_under_it`, and
-            // `a_wheel_over_the_map_does_not_scroll_the_column` is the other
-            // direction.
-            let scroll = if doc.wheel_taken {
-                0.0
-            } else {
-                wheel_travel(ctx)
-            };
+            let scroll = wheel_travel(ctx);
             let scrolling = scroll.abs() > f64::EPSILON;
             if scrolling {
                 if let Some(p) = pointer {
@@ -879,18 +844,12 @@ impl ChartItem {
         });
 
         // The origin the transient ink is painted in: the drag's own while one
-        // is in progress, and this frame's otherwise. A page drawn in two views
-        // has two origins, and the brush rectangle belongs to the gesture, so
-        // it stays where the sweep is rather than jumping the instant the
-        // pointer crosses into the other pane.
+        // is in progress, and this frame's otherwise. The brush rectangle
+        // belongs to the gesture, so it stays with the sweep when the pointer
+        // leaves the hero pane, where this frame reads no page.
         let page = self
             .drag
             .map_or(frame_page, |d| Some(page_at(raster, d.by)));
-        // What the canvas reads back next frame, before it decides the scroll:
-        // a gesture holding an origin is a gesture the page must not move
-        // under. Both latches, because a pan's step is differenced against a
-        // point read a frame ago in the same way a sweep's is.
-        doc.gesture_latched = self.drag.is_some() || self.pan.is_some();
         (
             repaint,
             GestureFrame {
@@ -1608,15 +1567,15 @@ fn draw_axis_chrome(
     let (Some(plot), Some(raster)) = (doc.composed.plots.get(HERO_PLOT), doc.raster_rect) else {
         return;
     };
-    let hero_rect = doc.plot_window_rect_at(raster, HERO_PLOT, plot);
+    let hero_rect = doc.plot_window_rect_at(raster, plot);
     let area = plot.data_area();
     let data = egui::Rect::from_min_size(
         raster.min + egui::vec2(area.x as f32, area.y as f32),
         egui::vec2(area.width as f32, area.height as f32),
     );
-    let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
-        views.first.intersect(ui.clip_rect())
-    });
+    let pane = doc
+        .hero_pane
+        .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
     let painter = ui.painter().with_clip_rect(pane);
 
     let open_bar = doc.axis_list_open.and_then(|channel| {
@@ -1688,26 +1647,23 @@ fn draw_axis_chrome(
 
 /// `raster` moved by `by` — the page as the view with that translation draws it.
 ///
-/// A page drawn in two views has two origins, and a pointer position is only
-/// meaningful against the one it is read in: against the wrong one, a press on
-/// a scrolled tile lands on whichever tile is that far up the page, which is a
-/// brush filtering a column the reader did not touch
-/// (`a_brush_on_a_scrolled_tile_lands_on_the_tile_under_the_pointer`). Which
-/// offset applies is [`crate::app::page_offset`]'s answer.
+/// A pointer position is only meaningful against the origin it is read in.
+/// Which offset applies is [`crate::app::page_offset`]'s answer.
 fn page_at(raster: egui::Rect, by: egui::Vec2) -> egui::Rect {
     raster.translate(by)
 }
 
-/// A window-space point in page-local logical pixels, or `None` when it is off
-/// that page.
+/// A window-space point in the origin of `page`, on the page or off it: where
+/// a gesture's hand is once the press has latched the page. A sweep or a pan
+/// that leaves the page keeps following the hand, and the brush it draws is
+/// clamped to its plot's data area (`drag_rect`).
 ///
-/// [`surface_input`]'s own mapping, for the pages this frame's input was *not*
-/// read against — the origins a drag and a pan latched. `page` is an
-/// [`Option`] for the reason [`surface_input`]'s rect is: there are frames on
-/// which the pointer is reading no page, and a caller that had to remember to
-/// check would be the caller that forgot.
-fn page_local(at: Option<egui::Pos2>, page: Option<egui::Rect>) -> Option<kurbo::Point> {
-    let (p, page) = at.zip(page).filter(|(p, page)| page.contains(*p))?;
+/// For the pages this frame's input was *not* read against, the origins a
+/// drag and a pan latched. `page` is an [`Option`] for the reason
+/// [`surface_input`]'s rect is: there are frames on which the pointer is
+/// reading no page.
+fn hand_on_page(at: Option<egui::Pos2>, page: Option<egui::Rect>) -> Option<kurbo::Point> {
+    let (p, page) = at.zip(page)?;
     Some(kurbo::Point::new(
         f64::from(p.x - page.min.x),
         f64::from(p.y - page.min.y),
@@ -1991,18 +1947,15 @@ impl Item<ChartDoc> for ChartItem {
             // would aim this frame's gestures at a raster that is not there.
             doc.raster_rect = None;
             doc.gesture_ink = None;
-            // **The first view's own clip.** A page drawn in a pane group is
-            // drawn in the boxes `PaneViews` names and nowhere else, and the
-            // box this paint is laid out in is their union — which, since the
-            // two panes stand side by side at the same height, reaches past
-            // the map pane's own right edge into the grid pane beside it, not
-            // below either pane's own frame. The clip is narrowed to the first
-            // view for the paint and put back afterwards, because
-            // `Ui::interact` takes its hit rect from the clip and the gestures
-            // below are aimed at the whole page across both views.
+            // **The hero pane's own clip.** A page laid out wider than the
+            // hero pane (`ChartDoc::hero_pane`) reaches past the pane's right
+            // edge into the grid pane beside it. The clip is narrowed to the
+            // hero pane for the paint and put back afterwards, because
+            // `Ui::interact` takes its hit rect from the clip and a gesture
+            // that started on the chart keeps its drag past the pane's edge.
             let laid = ui.clip_rect();
-            if let Some(views) = doc.pane_views {
-                ui.shrink_clip_rect(views.first);
+            if let Some(hero) = doc.hero_pane {
+                ui.shrink_clip_rect(hero);
             }
             let rect = match module_of(doc) {
                 Some(mut module) => {
@@ -2024,51 +1977,6 @@ impl Item<ChartDoc> for ChartItem {
                 return;
             };
 
-            // **The second pane's view of the same page**, when a canvas is
-            // drawing this document across two panes. The same texture,
-            // painted again at the origin that pane reads the page from and
-            // clipped to that pane, which is what makes one composition — one
-            // session, one selection — two views.
-            //
-            // Drawn whether or not the second view has scrolled, because the
-            // paint above is clipped to the *first* view: at a scroll of zero
-            // the two are the same pixels in a box the first paint did not
-            // reach rather than a second copy of pixels already there.
-            if let Some(view) = doc.pane_views {
-                if let Some(texture) = doc.canvas_texture() {
-                    let painter = ui.painter().with_clip_rect(view.second);
-                    if !doc.rehomed_plots.is_empty() {
-                        #[allow(clippy::cast_precision_loss)]
-                        let w = (doc.composed.width as f32).max(1.0);
-                        #[allow(clippy::cast_precision_loss)]
-                        let h = (doc.composed.height as f32).max(1.0);
-                        for (i, plot) in doc.composed.plots.iter().enumerate() {
-                            let Some(Some(target_rect)) = doc.rehomed_plots.get(i) else {
-                                continue;
-                            };
-                            if !target_rect.intersects(view.second) {
-                                continue;
-                            }
-                            #[allow(clippy::cast_possible_truncation)]
-                            let uv = egui::Rect::from_min_max(
-                                egui::pos2(plot.rect.x as f32 / w, plot.rect.y as f32 / h),
-                                egui::pos2(
-                                    (plot.rect.x + plot.rect.width) as f32 / w,
-                                    (plot.rect.y + plot.rect.height) as f32 / h,
-                                ),
-                            );
-                            painter.image(texture, *target_rect, uv, egui::Color32::WHITE);
-                        }
-                    } else {
-                        painter.image(
-                            texture,
-                            rect.translate(view.moved(rect)),
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
-                }
-            }
             // **Each histogram tile's own scale switch**, drawn over the page
             // the two paints above just put down and recorded on the document
             // — [`ChartDoc::scale_switches`].
@@ -2115,9 +2023,9 @@ impl Item<ChartDoc> for ChartItem {
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
             //
-            // The page as it was painted goes in; which of its two origins each
-            // reader gets is decided inside, because a press and a sweep do not
-            // get the same answer — `crate::app::page_offset`.
+            // The page as it was painted goes in; where each reader finds it
+            // is decided inside, because a press and a sweep do not get the
+            // same answer outside the hero pane: `crate::app::page_offset`.
             let (repaint, gesture) = self.drive_gestures(doc, &ctx, rect, ui.layer_id());
             if repaint {
                 cx.request_repaint();
@@ -2170,28 +2078,7 @@ impl Item<ChartDoc> for ChartItem {
             if textured {
                 if let Some((page, r)) = ink {
                     let tokens = overlay_tokens(mode);
-                    let overlay_clip = doc.pane_views.map(|views| {
-                        let drag_plot = self.drag.map(|d| d.plot);
-                        let is_second = drag_plot.is_some_and(|idx| {
-                            if !doc.rehomed_plots.is_empty() {
-                                doc.rehomed_plots.get(idx).and_then(|rect| *rect).is_some()
-                            } else {
-                                #[allow(clippy::cast_possible_truncation)]
-                                let cx = doc
-                                    .composed
-                                    .plots
-                                    .get(idx)
-                                    .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
-                                views.second_draws(cx)
-                            }
-                        });
-                        if is_second {
-                            views.second
-                        } else {
-                            views.first
-                        }
-                    });
-                    if let Some(clip) = overlay_clip {
+                    if let Some(clip) = doc.hero_pane {
                         ui.scope(|ui| {
                             ui.shrink_clip_rect(clip);
                             let mut painter = EguiOverlay::new(ui, page);
@@ -2228,30 +2115,7 @@ impl Item<ChartDoc> for ChartItem {
                                 }
                                 painter.fill_circle(p, 3.0, stroke);
                             };
-                            let crosshair_clip = doc.pane_views.and_then(|views| {
-                                (!doc.rehomed_plots.is_empty()).then(|| {
-                                    let is_second =
-                                        plot_at(&doc.composed.plots, p).is_some_and(|idx| {
-                                            doc.rehomed_plots
-                                                .get(idx)
-                                                .and_then(|rect| *rect)
-                                                .is_some()
-                                        });
-                                    if is_second {
-                                        views.second
-                                    } else {
-                                        views.first
-                                    }
-                                })
-                            });
-                            if let Some(clip) = crosshair_clip {
-                                ui.scope(|ui| {
-                                    ui.shrink_clip_rect(clip);
-                                    paint_crosshair(ui);
-                                });
-                            } else {
-                                paint_crosshair(ui);
-                            }
+                            paint_crosshair(ui);
                         }
                     }
                     set_surface_cursor(ui.ctx(), SurfaceCursor::Grab);
@@ -2318,9 +2182,9 @@ impl Item<ChartDoc> for ChartItem {
                 // ring's outer side lies on the edge and is still drawn. On the
                 // canvas the clip spans the grid's view as well, so the edge is
                 // the hero's own view.
-                let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
-                    views.first.intersect(ui.clip_rect())
-                });
+                let pane = doc
+                    .hero_pane
+                    .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
                 ui.painter().rect_stroke(
                     legend::ring_rect(block, data).intersect(pane),
                     0.0,
@@ -2365,7 +2229,7 @@ const SCALE_STATE_SEPARATOR: &str = "·";
 /// it re-cuts the bins in the transformed space, which is a thing to offer
 /// where there are bins and nowhere else. The hero point map on the generated
 /// dashboard binds two raw columns and bins neither, so it draws none —
-/// `the_hero_point_map_draws_no_scale_switch`.
+/// `only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box`.
 const SWITCHABLE_TILE: brightfield_workbench::registry::ChartKindId =
     crate::chart_kinds::BINNED_HISTOGRAM;
 
@@ -2408,11 +2272,10 @@ pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
 
 /// The words the control offers on hover: what it is, and which tile's.
 ///
-/// It names the column because nine controls stand on one page and a tooltip
-/// that said only *scale* would read the same over all of them — which is also
-/// a readback that could not tell a control aimed at the wrong plot from one
-/// aimed at the right one. `each_switch_names_its_own_column_in_its_hover_text`
-/// reads nine different strings.
+/// It names the column so the tooltip says which tile the control acts on,
+/// which is also a readback that can tell a control aimed at the wrong plot
+/// from one aimed at the right one.
+/// `the_switch_names_its_own_column_in_its_hover_text` reads it.
 fn scale_switch_hover(column: &str) -> String {
     format!("scale: {column}")
 }
@@ -2525,9 +2388,9 @@ fn draw_scale_switch(
 
     // The head of the tile's own box, at its trailing end — the corner a
     // long-tailed histogram leaves empty. A tile with no room for the control
-    // draws no control rather than drawing one over its neighbour, and the
-    // list `every_histogram_tile_carries_a_scale_switch_inside_its_own_box`
-    // compares is what reddens if a tile ever gets that small.
+    // draws no control rather than drawing one over its neighbour, and
+    // `only_a_histogram_hero_carries_a_scale_switch_inside_its_own_box`
+    // reddens if the hero ever gets that small.
     let inset = spacing::SPACE_2;
     let left = tile.right() - inset - total;
     let top = head_control_top(bounds, left, height, inset, gap)?;
@@ -2758,42 +2621,10 @@ fn draw_normalise_switch(
     ))
 }
 
-/// Resolve whether plot `i`'s overlay switch belongs in the second view (vs
-/// the first/unsplit view) and the pane clip rect it should paint into. Returns
-/// `None` when a re-homed plot is off-screen or its view pane is empty.
-fn plot_switch_clip(
-    doc: &ChartDoc,
-    i: usize,
-    plot: &PlotHandle,
-    laid: egui::Rect,
-) -> Option<(bool, egui::Rect)> {
-    let Some(views) = doc.pane_views else {
-        return Some((false, laid));
-    };
-    if !doc.rehomed_plots.is_empty() {
-        return match doc.rehomed_plots.get(i).and_then(|r| *r) {
-            Some(target) => target
-                .intersects(views.second)
-                .then_some((true, views.second)),
-            None => {
-                #[allow(clippy::cast_possible_truncation)]
-                let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-                (!views.second_draws(centre) && views.first.is_positive())
-                    .then_some((false, views.first))
-            }
-        };
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-    let is_second = views.second_draws(centre);
-    Some((
-        is_second,
-        if is_second { views.second } else { views.first },
-    ))
-}
-
-fn is_bare_sparkline(plot: &PlotHandle) -> bool {
-    plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
+/// The pane clip rect a plot's overlay switch paints into: the hero pane, or
+/// `laid` on a page drawn in one view.
+fn plot_switch_clip(doc: &ChartDoc, laid: egui::Rect) -> egui::Rect {
+    doc.hero_pane.unwrap_or(laid)
 }
 
 /// **Every grouped histogram's normalise control on this page**, drawn and
@@ -2801,10 +2632,10 @@ fn is_bare_sparkline(plot: &PlotHandle) -> bool {
 ///
 /// The offer is read off [`PlotHandle::group_column`], which the composition
 /// writes from the mark's own channel map — so the control appears exactly
-/// where a stack was drawn, and nowhere a stack was not. The generator gives
-/// each tile one column, so no tile it composes carries a group and the
-/// housing dashboard draws none of these;
-/// `the_housing_dashboard_draws_no_normalise_control` is that half.
+/// where a stack was drawn, and nowhere a stack was not.
+/// `a_histogram_hero_with_no_colour_group_draws_no_normalise_control` holds
+/// that half: a histogram hero with no colour group draws its scale switch
+/// and no normalise control.
 ///
 /// `switches` is the scale-switch record this frame has already written, and
 /// it decides only where this control ENDS: beside the switch on a tile that
@@ -2820,16 +2651,11 @@ fn draw_normalise_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
-        if is_bare_sparkline(plot) {
-            continue;
-        }
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
-        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
+        let clip = plot_switch_clip(doc, laid);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let scale_rect = switches.iter().find(|s| s.plot == i).map(|s| s.rect);
         let Some((record, picked)) = draw_normalise_switch(
             ui,
@@ -3022,16 +2848,11 @@ fn draw_regions_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
-        if is_bare_sparkline(plot) {
-            continue;
-        }
         if !live.offers_regions_switch(plot) {
             continue;
         }
-        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        let tile = doc.plot_window_rect_at(page, i, plot);
+        let clip = plot_switch_clip(doc, laid);
+        let tile = doc.plot_window_rect_at(page, plot);
         // A count of rows past the end of x drawn at the right is written at
         // the right of this row, where the switch would sit; one at the left
         // leaves the corner free. The low end is at the right on an axis that
@@ -3109,22 +2930,14 @@ fn draw_unmatched_notes(
 ) -> Vec<UnmatchedNoteDrawn> {
     let sem = semantic(mode.is_dark());
     let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
-    let views = doc.pane_views;
-    let laid = ui.clip_rect();
+    let clip = doc.hero_pane.unwrap_or_else(|| ui.clip_rect());
     let inset = spacing::SPACE_2;
     let mut drawn = Vec::new();
     for (i, plot) in doc.composed.plots.iter().enumerate() {
         let Some(text) = plot.shapes.as_ref().and_then(|s| s.unmatched_note()) else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
-        };
+        let tile = crate::app::plot_window_rect(page, plot);
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.clone(),
             font.clone(),
@@ -3165,7 +2978,6 @@ fn draw_scale_switches(
     page: egui::Rect,
     mode: Mode,
 ) -> (Vec<ScaleSwitchDrawn>, Option<(usize, PlotAxis, ScaleType)>) {
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
@@ -3173,21 +2985,21 @@ fn draw_scale_switches(
         if facts.tile.as_deref() != Some(SWITCHABLE_TILE.as_str()) {
             continue;
         }
-        let Some(plot) = doc.composed.plots.get(i) else {
+        // A skipped tile is a zero-sized stub: nothing is drawn there, so
+        // no switch is either.
+        let Some(plot) = doc
+            .composed
+            .plots
+            .get(i)
+            .filter(|plot| plot.rect.width > 0.0 && plot.rect.height > 0.0)
+        else {
             continue;
         };
         let Some(axis) = binned_axis(plot, &facts.column) else {
             continue;
         };
-        let Some((is_second, clip)) = plot_switch_clip(doc, i, plot, laid) else {
-            continue;
-        };
-        if is_second
-            && views.is_some_and(|view| matches!(view.split, crate::app::PaneSplit::Rehomed { .. }))
-        {
-            continue;
-        }
-        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, i, plot), plot);
+        let clip = plot_switch_clip(doc, laid);
+        let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let subject = SwitchSubject {
             plot: i,
             column: &facts.column,
@@ -3250,7 +3062,10 @@ fn crosshair_segments(
 
 /// The brush rectangle a drag paints, clamped to its plot's data area and
 /// axis-locked to the binding's brush kind (an x-interval sweeps the data
-/// area's full height, a y-interval its full width).
+/// area's full height, a y-interval its full width). It is also the
+/// rectangle a sweep commits (`resolve_gesture`), so the clause covers what
+/// the ink covers and no more
+/// (`a_sweep_past_a_zoomed_heros_edge_commits_only_what_is_in_view`).
 ///
 /// The data area, not the allocation: the margins around it hold the tick
 /// labels and the axis titles, and a rectangle spanning the allocation paints
@@ -3376,7 +3191,24 @@ fn resolve_gesture(
                     },
                 });
             }
-            let (a, b) = drag.corners();
+            // The rectangle the ink paints, so the clause is what the reader
+            // sees covered: a sweep the hand carried past the plot's data
+            // area, into the grid pane or off a zoomed plot's edge, stops at
+            // that edge in the clause as it does on the screen.
+            let inked = drag_rect(plot, drag);
+            // Ink with no width on an axis the brush sweeps covers no row:
+            // a drag wholly past the data area's edge, in its margin, or a
+            // level drag on a brush that sweeps both axes. A sweep then
+            // commits nothing and leaves any standing brush as it was, and a
+            // move leaves the brush where the press found it
+            // (`a_gesture_with_no_width_on_a_swept_axis_commits_nothing`).
+            let sweeps_x = !matches!(binding.kind, BrushKind::IntervalY);
+            let sweeps_y = !matches!(binding.kind, BrushKind::IntervalX);
+            if (sweeps_x && inked.width <= 0.0) || (sweeps_y && inked.height <= 0.0) {
+                return None;
+            }
+            let a = kurbo::Point::new(inked.x, inked.y);
+            let b = kurbo::Point::new(inked.x + inked.width, inked.y + inked.height);
             let predicate = interval_predicate(binding, plot, a, b)?;
             Some(Interaction::Select {
                 name: binding.selection.clone(),
@@ -3523,11 +3355,11 @@ fn axis_interval(
 /// its column verbatim, and the names reaching here are file column names and
 /// [`crate::resample`]'s bucket columns — which always carry spaces
 /// (`observed by hour`), so the unquoted form was a parser error that took
-/// every OTHER tile's query down with it. The spaces are the ` by ` a bucket
+/// every OTHER query over the table down with it. The spaces are the ` by ` a bucket
 /// name is built around, pinned by the test
-/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture that
-/// takes the whole page down without the quoting is
-/// `a_click_on_a_timestamp_tile_leaves_its_sibling_tiles_on_the_page` in
+/// `a_derived_name_steps_aside_for_a_column_that_owns_it`, and the gesture whose
+/// clause no other query could read without the quoting is
+/// `a_click_on_a_timestamp_tile_publishes_a_clause_the_count_reads` in
 /// `tests/data_file.rs`.
 fn point_predicate(
     binding: &GestureBinding,
@@ -3916,6 +3748,127 @@ mod tests {
         };
         let binding = point.gesture.clone().expect("bound");
         assert_eq!(resolve_gesture(&binding, &point, sweep, None, None), None);
+    }
+
+    /// **A sweep or a move whose ink has no width on a swept axis commits
+    /// nothing**: a sweep made wholly past the data area's edge, in its
+    /// margin, and a committed rectangle moved wholly past that edge, would
+    /// otherwise commit the edge alone, a clause that keeps almost no row and
+    /// a rectangle one pixel wide that cannot be grabbed. `None` is what the
+    /// window keeps the standing brush on, and a move's brush where it was.
+    /// The control in each case is the same gesture kept inside the area,
+    /// which still selects.
+    #[test]
+    fn a_gesture_with_no_width_on_a_swept_axis_commits_nothing() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
+        for kind in [BrushKind::IntervalX, BrushKind::IntervalXY] {
+            let p = plot(scales.clone(), kind);
+            let binding = p.gesture.clone().expect("bound");
+            let area = p.data_area();
+            let (left, right) = (area.x, area.x + area.width);
+            let (top, bottom) = (area.y, area.y + area.height);
+            let mid_y = top + area.height * 0.5;
+            let drag = |start: (f64, f64), current: (f64, f64)| Drag {
+                plot: 0,
+                start: kurbo::Point::new(start.0, start.1),
+                current: kurbo::Point::new(current.0, current.1),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+
+            // A sweep wholly past the right edge, and one wholly past the left.
+            for sweep in [
+                drag((right + 4.0, mid_y - 10.0), (right + 30.0, mid_y + 10.0)),
+                drag((left - 30.0, mid_y - 10.0), (left - 4.0, mid_y + 10.0)),
+            ] {
+                assert_eq!(
+                    resolve_gesture(&binding, &p, sweep, None, None),
+                    None,
+                    "{kind:?}: a sweep wholly past the x edge committed"
+                );
+            }
+            let inside = drag((left + 10.0, mid_y - 10.0), (left + 40.0, mid_y + 10.0));
+            assert!(
+                matches!(
+                    resolve_gesture(&binding, &p, inside, None, None),
+                    Some(Interaction::Select { .. })
+                ),
+                "{kind:?}: control: the same sweep inside the area selects"
+            );
+
+            // A committed rectangle moved wholly past the right edge.
+            let committed = kurbo::Rect::new(left + 20.0, top + 20.0, left + 40.0, bottom - 20.0);
+            let press = committed.center();
+            let away = Drag {
+                plot: 0,
+                start: press,
+                current: kurbo::Point::new(press.x + area.width, press.y),
+                by: egui::Vec2::ZERO,
+                move_from: Some(committed),
+            };
+            assert_eq!(
+                resolve_gesture(&binding, &p, away, None, None),
+                None,
+                "{kind:?}: a move wholly past the x edge committed"
+            );
+            let nudged = Drag {
+                current: kurbo::Point::new(press.x + 10.0, press.y),
+                ..away
+            };
+            assert!(
+                matches!(
+                    resolve_gesture(&binding, &p, nudged, None, None),
+                    Some(Interaction::Select { .. })
+                ),
+                "{kind:?}: control: a move that stays inside commits"
+            );
+        }
+
+        // A two-axis brush swept, or moved, wholly below the area: its y has
+        // no height.
+        let xy = plot(scales, BrushKind::IntervalXY);
+        let binding = xy.gesture.clone().expect("bound");
+        let area = xy.data_area();
+        let bottom = area.y + area.height;
+        let below = Drag {
+            plot: 0,
+            start: kurbo::Point::new(area.x + 10.0, bottom + 4.0),
+            current: kurbo::Point::new(area.x + 40.0, bottom + 30.0),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, below, None, None),
+            None,
+            "a two-axis sweep wholly below the y edge committed"
+        );
+        // A two-axis sweep exactly level inside the area has no height either.
+        let mid = area.y + area.height * 0.5;
+        let level = Drag {
+            start: kurbo::Point::new(area.x + 10.0, mid),
+            current: kurbo::Point::new(area.x + 60.0, mid),
+            ..below
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, level, None, None),
+            None,
+            "a level two-axis sweep committed"
+        );
+        let committed =
+            kurbo::Rect::new(area.x + 10.0, area.y + 10.0, area.x + 40.0, area.y + 30.0);
+        let down = Drag {
+            start: committed.center(),
+            current: kurbo::Point::new(committed.center().x, committed.center().y + area.height),
+            move_from: Some(committed),
+            ..below
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, down, None, None),
+            None,
+            "a two-axis move wholly below the y edge committed"
+        );
     }
 
     /// A click on a region selects its cells, a click on the region already

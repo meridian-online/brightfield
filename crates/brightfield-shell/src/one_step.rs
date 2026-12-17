@@ -1296,10 +1296,8 @@ pub fn header_name(name: &str, unit: Option<&str>) -> String {
 /// whose kind is the binned histogram, so the pair's two rows drew no
 /// linear/log control at all before the kind was read straight off the tile
 /// here; carrying `because` and `paired` the same way is what this finishes.
-/// `tests/tile_scale_switch.rs::every_histogram_tile_carries_a_scale_switch_inside_its_own_box`
-/// reads the kind back;
 /// `a_coordinate_columns_own_histogram_reports_its_own_reason_and_no_pair`
-/// below reads `because` and `paired`.
+/// below reads the kind, `because` and `paired` back.
 pub(crate) fn tiles_in_plot_order(
     columns: &[ColumnProfile],
     dashboard: &Dashboard,

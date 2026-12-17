@@ -424,6 +424,42 @@ fn a_choropleth_whose_join_lost_its_relationship_says_so() {
             && faults[0].contains("records no relationship from orders_countries"),
         "{faults:?}"
     );
+
+    // The banner says Brightfield's sentence whole, the way to mend it
+    // included, and stays inside a small window.
+    let mut boot = Boot::charts(composed);
+    boot.live = Some(live);
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let mut out = None;
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        out = Some(ctx.run_ui(raw, |ui| app.draw(ui)));
+    }
+    let body = app
+        .notifications()
+        .iter()
+        .find(|n| n.title.contains("refused to query"))
+        .and_then(|n| n.body.clone())
+        .expect("the map's fault is raised");
+    assert!(body.contains("choose the choropleth again"), "{body}");
+    let mut bottom = f32::MIN;
+    for clipped in &out.expect("a frame ran").shapes {
+        if let egui::epaint::Shape::Text(text) = &clipped.shape {
+            if body.contains(text.galley.text()) || text.galley.text().contains("refused") {
+                bottom = bottom.max(text.visual_bounding_rect().bottom());
+            }
+        }
+    }
+    assert!(bottom > f32::MIN, "the banner drew no text");
+    assert!(
+        bottom <= screen.bottom() / 2.0,
+        "the banner runs to {bottom} in a {screen:?} window"
+    );
 }
 
 /// The choropleth of the orders in `dir`, chosen as the Chart editor chooses one, beside a ranked

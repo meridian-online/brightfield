@@ -154,6 +154,39 @@ fn brush_x(app: &mut MeridianApp, ctx: &egui::Context, plot: usize, from: f32, t
     frame(app, ctx, Vec::new());
 }
 
+/// **A real pointer drag across both axes of a plot**, as [`brush_x`] but from
+/// a quarter of the plot's height to three quarters, which is what an
+/// `intervalXY` interactor reads: a sweep with no height on its y axis inks
+/// nothing on it and commits no brush.
+fn brush_xy(app: &mut MeridianApp, ctx: &egui::Context, plot: usize, from: f32, to: f32) {
+    let raster = app
+        .chart_doc()
+        .raster_rect
+        .expect("a settled frame presented the raster");
+    let rect = app.chart_doc().composed.plots[plot].rect;
+    let at = |x: f32, y: f32| {
+        egui::pos2(
+            raster.min.x + rect.x as f32 + rect.width as f32 * x,
+            raster.min.y + rect.y as f32 + rect.height as f32 * y,
+        )
+    };
+    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    let (start, end) = (at(from, 0.25), at(to, 0.75));
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(app, ctx, vec![egui::Event::PointerMoved(end)]);
+    frame(app, ctx, vec![button(end, false)]);
+    frame(app, ctx, Vec::new());
+}
+
 /// **A real pointer click on a plot** — pressed and released on the same pixel,
 /// which is what the gesture router's click slop separates from a one-pixel
 /// sweep, and the only way to get the value a `toggleX` interactor really
@@ -595,7 +628,7 @@ fn a_highlight_selection_is_shown_as_held_not_as_filtering() {
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, Vec::new());
     frame(&mut app, &ctx, Vec::new());
-    brush_x(&mut app, &ctx, 0, 0.25, 0.7);
+    brush_xy(&mut app, &ctx, 0, 0.25, 0.7);
 
     let line = readout(app.chart_doc()).expect("an as-bound selection is shown too");
     assert!(

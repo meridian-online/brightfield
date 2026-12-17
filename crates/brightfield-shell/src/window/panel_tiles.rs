@@ -317,7 +317,8 @@ impl MeridianApp {
             Err(e) => {
                 eprintln!("could not open the panel: {e}");
                 self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "Could not open this panel").body(e),
+                    Notification::new(banner, Severity::Error, "Could not open this panel")
+                        .body(crate::app::banner_error(&e)),
                 );
                 false
             }

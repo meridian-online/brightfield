@@ -1134,6 +1134,15 @@ fn a_settled_gesture_that_drew_nothing_rolls_the_query_store_back() {
         "the axes were rolled back too — the frame on screen IS the moved one"
     );
     assert!(doc.navigated(), "so there is still a frame to reset");
+    // The banner is in the gesture's words, and the engine's account of why
+    // nothing drew still reaches the log as it is raised.
+    let fault = doc
+        .chart_fault()
+        .expect("a gesture that drew nothing leaves a fault");
+    assert!(
+        fault.log.as_deref().is_some_and(|log| !log.is_empty()),
+        "the pan's fault dropped the engine's words from the log: {fault:?}"
+    );
 
     // The rows the session serves are the ones the picture was drawn from —
     // the zoomed set, not the full one.

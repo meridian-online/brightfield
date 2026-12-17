@@ -3,7 +3,7 @@
 
 use std::path::{Component, PathBuf};
 
-use super::{display_name, read_grid_view, MeridianApp};
+use super::{display_name, read_grid_sort, MeridianApp};
 
 /// Whole seconds since the Unix epoch, as [`Recent::opened_at`] records them.
 ///
@@ -82,19 +82,17 @@ impl MeridianApp {
     /// Put the own-files Protocol in `dir` at the head of Recents, from the moment it is made or
     /// opened, saved or not, so the door lists it the next time it is shown.
     ///
-    /// Its entry keeps the way its grid was reading and where it sat, which the window that held
+    /// Its entry keeps how the Columns tab ordered its columns, which the window that held
     /// another document before this one has no say in. With `restore`, for a Protocol that opens
-    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does;
+    /// on its grid, the window takes that order on as [`Self::open_protocol_path`] does;
     /// without `restore` (for an empty Protocol or the model pane, which shows no grid),
-    /// [`Self::adopt_boot`] has already reset the window's grid view state to defaults when
-    /// `opened_id` is `None`, leaving the defaults in place.
+    /// [`Self::adopt_boot`] has already reset the window's order to source order when
+    /// `opened_id` is `None`, leaving it in place.
     pub(super) fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
         let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
-        let (grid_layout, grid_sort, grid_scale) = read_grid_view(self.layout.live(), &id);
+        let grid_sort = read_grid_sort(self.layout.live(), &id);
         if restore {
-            self.grid_layout = grid_layout;
             self.grid_sort = grid_sort;
-            self.grid_scale = grid_scale;
             self.open_doc_id = Some(id.clone());
             self.split_open = true;
         }
@@ -107,9 +105,7 @@ impl MeridianApp {
                 id,
                 name: display_name(dir),
                 run,
-                grid_layout,
                 grid_sort,
-                grid_scale,
                 opened_at: now_secs(),
             });
     }

@@ -243,6 +243,11 @@ fn escape_closes_the_operation_section() {
         "Esc left open the rail the key opened"
     );
     open_rail(&mut win);
+    on_inspector(&mut win);
+    assert!(
+        !win.app.inspector_sections().is_empty(),
+        "the Inspector drew no section, so the check below proves nothing"
+    );
     assert!(
         !win.app
             .inspector_sections()
@@ -253,8 +258,8 @@ fn escape_closes_the_operation_section() {
     );
 }
 
-/// **Esc leaves open a rail that was open before the key**, and Enter leaves
-/// the rail as it is.
+/// **Esc leaves open a rail that was open before the key**, and Enter, which
+/// ends the asking as Esc does, shuts again a rail the key opened.
 #[test]
 fn escape_leaves_an_already_open_rail_open() {
     let mut win = Window::housing(Some(runner()));
@@ -270,9 +275,8 @@ fn escape_leaves_an_already_open_rail_open() {
         "Esc shut a rail the key did not open"
     );
 
-    // Enter leaves the rail open, even one the key opened. The Operation
-    // section goes with the asking, since nothing is asked once the operation
-    // is applied.
+    // Enter puts back a rail the key opened, as Esc does: the asking is over
+    // however it ended.
     let mut win = Window::housing(Some(runner()));
     collapse_rail(&mut win);
     win.press_cell(2, HOUSE_AGE);
@@ -280,8 +284,8 @@ fn escape_leaves_an_already_open_rail_open() {
     win.key(egui::Key::Enter);
     assert_eq!(win.doc().foot_asking(), None);
     assert!(
-        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
-        "Enter shut the rail the key opened"
+        win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "Enter left open the rail the key opened"
     );
 }
 
@@ -449,6 +453,14 @@ fn collapse_rail(win: &mut Window) {
     );
 }
 
+/// Put the rail on its Inspector tab, whose sections these tests read: a
+/// grid opens it on Columns.
+fn on_inspector(win: &mut Window) {
+    win.app
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+    win.settle();
+}
+
 /// Open the rail by its collapse control, when it is collapsed.
 fn open_rail(win: &mut Window) {
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
@@ -470,7 +482,9 @@ fn open_rail(win: &mut Window) {
 fn escape_puts_the_rail_back_on_the_pane_it_was_on() {
     let mut win = Window::housing(Some(runner()));
     open_rail(&mut win);
+    on_inspector(&mut win);
     let before = win.app.inspector_sections().to_vec();
+    assert!(!before.is_empty(), "the Inspector drew no section");
     assert!(!before.iter().any(|(s, _)| *s == Section::Operation));
 
     win.press_cell(2, HOUSE_AGE);
@@ -508,8 +522,13 @@ fn a_grid_with_no_table_in_view_leaves_the_rail_alone() {
 }
 
 fn no_panel_for_a_grid_with_no_table(win: &mut Window) {
+    on_inspector(win);
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();
+    assert!(
+        collapsed || !pane.is_empty(),
+        "an open Inspector drew no section, so the checks below prove nothing"
+    );
 
     win.press_cell(2, HOUSE_AGE);
     win.keystroke(egui::Key::W, "w");

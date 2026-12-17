@@ -100,6 +100,7 @@ pub struct OpWindow {
     fixture: String,
     time: f64,
     screen_height: f32,
+    screen_width: f32,
     tmp: std::rc::Rc<TempDir>,
 }
 
@@ -160,6 +161,7 @@ impl OpWindow {
             fixture: fixture.to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -204,6 +206,7 @@ impl OpWindow {
             fixture: fixture.to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -248,6 +251,7 @@ impl OpWindow {
             fixture: "arcform.yaml".to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -283,6 +287,7 @@ impl OpWindow {
             fixture: "arcform.yaml".to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -318,6 +323,7 @@ impl OpWindow {
             fixture: self.fixture.clone(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp: self.tmp.clone(),
         };
         win.settle();
@@ -347,6 +353,7 @@ impl OpWindow {
             fixture: fixture.to_string(),
             time: 0.0,
             screen_height: 900.0,
+            screen_width: 1440.0,
             tmp,
         };
         win.settle();
@@ -376,6 +383,13 @@ impl OpWindow {
         self
     }
 
+    /// Draw subsequent frames at a custom viewport width (default 1440 pt).
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.screen_width = width;
+        self.settle();
+        self
+    }
+
     pub fn run(&mut self, events: Vec<egui::Event>) {
         self.time += 1.0;
         let modifiers = events
@@ -388,7 +402,7 @@ impl OpWindow {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, self.screen_height),
+                egui::vec2(self.screen_width, self.screen_height),
             )),
             time: Some(self.time),
             modifiers,
@@ -751,13 +765,20 @@ impl OpWindow {
     }
 
     /// Open `column`'s header menu and choose the row holding `words`.
+    ///
+    /// The menu lists every operation a column starts and scrolls past the
+    /// window's height, so it is opened in a window tall enough to show it
+    /// whole, and the window goes back to its height after the click.
     pub fn header_menu(&mut self, column: &str, words: &str) {
+        let height = self.screen_height;
+        self.screen_height = height.max(2400.0);
         self.header(
             column,
             brightfield_shell::operation_ui::HeaderPart::Menu,
             brightfield_shell::operation_ui::header::Gesture::Secondary,
         );
         self.click_text(words);
+        self.screen_height = height;
     }
 
     /// The text in the field an operation asks with in place.

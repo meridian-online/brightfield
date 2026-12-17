@@ -130,3 +130,36 @@ pub fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
 pub fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
+
+/// The plot `column`'s tile is on the page. A generated dashboard keeps a plot
+/// for each of [`ChartDoc::tile_columns`], in that order, whether the window
+/// composed it or not, so a scale written onto a tile the window does not draw
+/// still lands in the chart's text.
+///
+/// [`ChartDoc::tile_columns`]: brightfield_shell::app::ChartDoc::tile_columns
+pub fn tile_plot(doc: &brightfield_shell::app::ChartDoc, column: &str) -> usize {
+    doc.tile_columns()
+        .iter()
+        .position(|c| c.column == column)
+        .unwrap_or_else(|| panic!("the page has no tile for {column:?}"))
+}
+
+/// The `xScale` `column`'s tile carries in the spec the page was loaded from,
+/// or linear, the scale a plot is drawn on when its node leaves the key out.
+pub fn tile_x_scale(
+    doc: &brightfield_shell::app::ChartDoc,
+    column: &str,
+) -> brightfield_spec::layout::ScaleType {
+    use brightfield_spec::ast::SpecValue;
+    use brightfield_spec::layout::ScaleType;
+    let path = &doc.composed.plots[tile_plot(doc, column)].path;
+    let spec = doc.live_spec().expect("a live page");
+    let plot = brightfield_spec::edit::plot_at_path(spec, path)
+        .unwrap_or_else(|| panic!("no plot node at {path} for {column:?}"));
+    match plot.attributes.get("xScale") {
+        None => ScaleType::Linear,
+        Some(SpecValue::String(name)) => ScaleType::from_wire(name)
+            .unwrap_or_else(|| panic!("{column:?}'s tile names an unknown scale {name:?}")),
+        Some(other) => panic!("{column:?}'s tile carries a scale that is not a word: {other:?}"),
+    }
+}

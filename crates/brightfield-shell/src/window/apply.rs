@@ -249,7 +249,7 @@ impl MeridianApp {
                     taken = self.toggle_console(ctx);
                 }
                 // The grid's stored values are the window's: one view for
-                // every grid, as the column list's example values are.
+                // every grid, as the Columns tab's example values are.
                 Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
                     taken = self.toggle_stored_values(ctx);
                 }
@@ -489,18 +489,16 @@ impl MeridianApp {
         // The one place the two documents' idea of "which column" is
         // reconciled, and it is here because both borrows are over by this
         // point: an `Item` is handed its own document and no other, so the
-        // outline records a pick and this carries it. The mirror back is
+        // Columns tab records a pick and this carries it. The mirror back is
         // unconditional — a tile click writes the chart document directly and
         // the rail's highlight has to follow it too.
         if let Some(column) = self.protocol.doc.model.take_column_pick() {
             self.charts.doc.select_column(&column);
             ctx.request_repaint();
         }
-        // …and a column the Outline put on a channel, by its keys, a chip or
-        // the palette, then the chip the pointer is on: kept first, so a click
-        // on the chip previewed keeps the column it was previewing.
+        // …and a column the Outline put on a channel, by its keys or the
+        // palette.
         self.outline_put(graph_on_canvas);
-        self.outline_chip_preview(graph_on_canvas);
         // …and the same shape for a view row: the rail reports the gesture, the
         // window decides what the canvas holds. It is applied unconditionally
         // rather than while a chart is on the canvas, because the next frame's

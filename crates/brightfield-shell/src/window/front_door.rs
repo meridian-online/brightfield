@@ -422,9 +422,7 @@ fn own_protocol_recent(dir: &std::path::Path, id: String) -> Recent {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         run: RunState::NeverRun,
-        grid_layout: Default::default(),
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at,
     }
 }
@@ -1185,9 +1183,7 @@ impl MeridianApp {
                         ),
                         name: display_name(dir),
                         run: *run,
-                        grid_layout: Default::default(),
                         grid_sort: Default::default(),
-                        grid_scale: Default::default(),
                         opened_at: 0,
                     };
                     self.door_row(ui, column, &recent, now, Some(*depth), requests);

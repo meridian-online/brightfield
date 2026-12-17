@@ -13,7 +13,7 @@ use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::{NodeView, SpineRole};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{CanvasHolds, MeridianApp};
+use brightfield_shell::window::{CanvasHolds, MeridianApp, RightRailTab};
 use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 use egui_kittest::Harness;
 
@@ -172,8 +172,27 @@ fn assert_standalone_grid_with_inspector(
         "column facts were not populated for {table_label}"
     );
 
-    // Clicking a grid column header selects that column and opens the Column
-    // section in the Inspector with its statistics.
+    // The rail's Columns tab lists the grid's columns, as it does over any
+    // table's grid. A tab the reader picked stands while the canvas stays, so
+    // a second look at the same grid puts the rail back on Columns first.
+    if harness.state().right_rail_tab() != RightRailTab::Columns {
+        harness
+            .state_mut()
+            .set_right_rail_tab(RightRailTab::Columns);
+        settle(harness);
+    }
+    let listed = harness
+        .state()
+        .column_explorer_drawn()
+        .map_or(0, |drawn| drawn.rows.len());
+    assert!(
+        listed > 0,
+        "the Columns tab listed no columns over the grid of {table_label}: {:?}",
+        harness.state().column_explorer_said()
+    );
+
+    // Clicking a grid column header selects that column, and the Inspector
+    // tab's Column section describes it.
     let (col_name, col_rect) = harness
         .state()
         .chart_doc()
@@ -192,10 +211,12 @@ fn assert_standalone_grid_with_inspector(
         selected.column, col_name,
         "selected column did not match clicked header"
     );
-    assert!(
-        !harness.state().inspector_fields().is_empty(),
-        "Inspector Fields section was not populated for {table_label}"
-    );
+    // The rail stays on Columns over the grid; the reader's own switch to
+    // Inspector shows the Column section for the column picked.
+    harness
+        .state_mut()
+        .set_right_rail_tab(RightRailTab::Inspector);
+    settle(harness);
     assert!(
         harness
             .state()
@@ -484,4 +505,137 @@ fn running_protocol_from_standalone_grid_over_panel_tiles_preserves_grid_and_ret
         Some(0),
         "View -> Chart must still return to the open panel after running from standalone Grid"
     );
+}
+
+/// **The Columns tab describes a panel Protocol's standalone grid** as it
+/// does any grid: over the panel the rail shows Inspector, the grid puts it
+/// on Columns, the tab lists every column the grid draws, and a card put on
+/// `log` reads that table's rows again or says why it cannot.
+#[test]
+fn the_columns_tab_describes_a_panel_protocols_standalone_grid() {
+    use brightfield_shell::column_explorer::{CardParts, Picture};
+    use brightfield_shell::grid_scale::GridScale;
+    let _guard = datasets_into_scratch("columns_tab_over_panel_grid");
+    let mut harness = open_epoch_ai(Mode::Light);
+    assert_eq!(harness.state().canvas_holds(), &CanvasHolds::Chart);
+    assert_eq!(harness.state().right_rail_tab(), RightRailTab::Inspector);
+
+    harness.state().open_queue().ask_verb("show-grid");
+    settle(&mut harness);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while harness
+        .state()
+        .column_explorer_said()
+        .is_some_and(|said| said.starts_with("Reading"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tab never settled"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        harness.step();
+    }
+    settle(&mut harness);
+    assert_eq!(harness.state().canvas_holds().view(), Some(NodeView::Grid));
+    assert_eq!(
+        harness.state().right_rail_tab(),
+        RightRailTab::Columns,
+        "the tab follow rule treats the standalone grid as a grid"
+    );
+    let grid_columns = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("the standalone grid drew")
+        .columns;
+    let drawn = harness
+        .state()
+        .column_explorer_drawn()
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "the explorer drew: {:?}",
+                harness.state().column_explorer_said()
+            )
+        });
+    assert_eq!(drawn.matched, grid_columns, "the tab lists every column");
+    let header: Vec<String> = harness
+        .state()
+        .chart_doc()
+        .header_drawn()
+        .cells
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let listed: Vec<String> = drawn.rows.iter().map(|row| row.column.clone()).collect();
+    let shared = header.len().min(listed.len());
+    assert!(shared > 0, "{header:?} {listed:?}");
+    assert_eq!(listed[..shared], header[..shared], "in the grid's order");
+
+    // Open each listed numeric card until one offers `log`.
+    let numeric = |harness: &Harness<'_, MeridianApp>, column: &str| {
+        harness
+            .state()
+            .column_explorer_drawn()
+            .and_then(|drawn| drawn.cards.iter().find(|card| card.column == column))
+            .and_then(|card| match &card.parts {
+                CardParts::Numeric(numeric) => Some(numeric.clone()),
+                _ => None,
+            })
+    };
+    let mut on_log = None;
+    for row in &drawn.rows {
+        click_at(&mut harness, row.name_rect.center());
+        settle(&mut harness);
+        let log = numeric(&harness, &row.column).and_then(|card| {
+            card.switch
+                .iter()
+                .find(|(scale, _)| *scale == GridScale::Log)
+                .map(|(_, rect)| rect.center())
+        });
+        if let Some(log) = log {
+            click_at(&mut harness, log);
+            on_log = Some(row.column.clone());
+            break;
+        }
+        click_at(&mut harness, row.name_rect.center());
+        settle(&mut harness);
+    }
+    let column = on_log.expect("a listed numeric column offers log");
+    let card = loop {
+        harness.step();
+        let card = numeric(&harness, &column).expect("the card stays open");
+        if matches!(card.picture, Picture::Rebinned(_))
+            || card
+                .note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Could not"))
+        {
+            break card;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the log picture never landed: {:?}",
+            card.note
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(
+        card.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log),
+        "{column}: {:?}",
+        card.note
+    );
+    let (rows, included) = harness
+        .state()
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == column)
+        .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
+        .expect("an answer is kept for the card");
+    assert_eq!(
+        rows.condition, None,
+        "the whole table, as the grid shows it"
+    );
+    assert!(included.is_some_and(|n| n > 0), "{included:?}");
 }

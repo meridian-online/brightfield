@@ -29,6 +29,7 @@ mod bench_hooks;
 mod binned_histogram;
 mod close_question_baseline;
 mod colour_literals;
+mod column_explorer_baseline;
 mod column_header_type;
 mod committed_selection_ink;
 mod dark_appearance;

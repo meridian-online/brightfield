@@ -491,9 +491,10 @@ impl MeridianApp {
         }
     }
 
-    /// **Load `text` as the draft's page**, drawn as one plot for a chart and
-    /// as a hero beside its tiles for a dashboard, keeping the draft, the
-    /// four-square and the chart kept aside across the document's swap.
+    /// **Load `text` as the draft's page**, drawn in the chart pane as its
+    /// saved file is when opened, one plot for a chart and the whole page for
+    /// a dashboard, keeping the draft, the four-square and the chart kept
+    /// aside across the document's swap.
     ///
     /// `picked` is `None` for the empty draft, a chart whose one mark has no
     /// column to draw until one lands: the load's notes, which say so, are
@@ -529,7 +530,6 @@ impl MeridianApp {
         if picked.is_none() {
             composed.diagnostics.diagnostics.clear();
         }
-        let kind = picked.unwrap_or(DraftKind::Chart);
         let draft = self.charts.draft.take();
         let square = self.charts.four_square.take();
         let stash = self.charts.draft_stash.take();
@@ -552,25 +552,21 @@ impl MeridianApp {
                     .flat_map(|(_, reads)| reads.iter().cloned()),
             )
             .collect();
-        // A chart draws in the chart pane with the node's rows beside it; a
-        // dashboard draws as the page its generator lays out.
-        let stacked = match kind {
-            DraftKind::Chart => Some(0),
-            DraftKind::Dashboard => dashboard
-                .hero_index()
-                .map(|_| dashboard.column_tiles().len()),
-        };
-        self.charts.doc.set_stacked_tiles(stacked);
+        // A draft draws as its saved file does when opened: in the chart pane
+        // with the node's rows beside it, a dashboard's whole page in it.
+        self.charts.doc.set_stacked_tiles(Some(0));
         self.charts.doc.wire_watch();
         wire_columns(
             &mut self.charts.doc,
             &self.protocol.doc.model,
             &self.charts.inspector_table,
         );
-        // A chart's one plot is no tile of the table's dashboard.
-        if kind == DraftKind::Chart {
-            self.charts.doc.set_tile_columns(Vec::new());
-        }
+        // A draft's plots are no tiles of the table's dashboard: with no tile
+        // column the page is no generated tile grid
+        // (`ChartDoc::supports_plot_placements`), so it composes its whole
+        // page as the saved file does
+        // (`a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone`).
+        self.charts.doc.set_tile_columns(Vec::new());
         Ok(())
     }
 
@@ -589,21 +585,16 @@ impl MeridianApp {
     }
 
     /// **Hand the chart document the held table's columns**, as each document
-    /// swap and each fresh layout of the Protocol does, keeping a chart draft's
-    /// one plot clear of the table's dashboard tiles: a chart draft has no tile
-    /// column, so its grid is never drawn as the transposed rows of one.
+    /// swap and each fresh layout of the Protocol does, keeping a draft's plots
+    /// clear of the table's dashboard tiles: a draft has no tile column, so a
+    /// dashboard draft composes its whole page.
     pub(super) fn wire_chart_columns(&mut self) {
         wire_columns(
             &mut self.charts.doc,
             &self.protocol.doc.model,
             &self.charts.inspector_table,
         );
-        if self
-            .charts
-            .draft
-            .as_ref()
-            .is_some_and(|d| d.kind == DraftKind::Chart)
-        {
+        if self.charts.draft.is_some() {
             self.charts.doc.set_tile_columns(Vec::new());
         }
     }

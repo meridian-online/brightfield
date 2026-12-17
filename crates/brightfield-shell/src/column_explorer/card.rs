@@ -1,0 +1,1280 @@
+//! The explorer's open cards: a type-tinted header over a numeric,
+//! temporal or categorical body, or over words where the column has no
+//! picture.
+
+use brightfield_engine::profile::{TemporalDistribution, BIN_RESOLUTION, DISPLAY_BINS};
+use brightfield_engine::{ColumnMoments, NumericRebin, RebinScale};
+use brightfield_spec::layout::ScaleType;
+use brightfield_workbench::chrome;
+use meridian_design::colour::Rgba;
+use meridian_design::{control, spacing};
+
+use crate::column_header::{column_header_frame, thousands, GridDensity};
+use crate::grid_scale::GridScale;
+use crate::receipt::{receipt_lines, share_text};
+use crate::text_ink;
+
+use super::row::{display_bins, shape_of, Family, Shape};
+use super::words::{count_text, plain_dashes, span_words, value_label, NULL_LABEL};
+use super::{
+    figure_font, is_known_sentinel, name_font, paint, rebin_scale, resolved_scale,
+    ColumnExplorerDrawn, ColumnExplorerState, ExplorerColumn, ExplorerInput, Palette, RebinState,
+    INSET_X,
+};
+
+/// The most values a categorical card lists before the rest fold into `Other`.
+const CATEGORY_VALUES: usize = 10;
+
+/// One line of a card's text.
+const LINE: f32 = 15.0;
+
+/// The header strip: three lines and their insets.
+const HEADER_HEIGHT: f32 = spacing::SPACE_2 + 3.0 * LINE + spacing::SPACE_2;
+
+/// The gap between the header and the body, and between the body's parts.
+const BODY_GAP: f32 = spacing::SPACE_3;
+
+/// The space under the last part of a card.
+const BOTTOM: f32 = spacing::SPACE_4;
+
+/// The scale switch's row.
+const SWITCH_HEIGHT: f32 = control::HEIGHT_XS;
+
+/// The line under the switch that says what the picture is drawn on.
+const NOTE_HEIGHT: f32 = 14.0;
+
+/// A numeric card's histogram.
+const NUMERIC_PLOT: f32 = 56.0;
+
+/// A temporal card's histogram.
+const TEMPORAL_PLOT: f32 = 48.0;
+
+/// The gap above the rug and above the ladder.
+const STRIP_GAP: f32 = 2.0;
+
+/// The rug's height.
+const RUG_HEIGHT: f32 = 8.0;
+
+/// The quartile ladder's height.
+const LADDER_HEIGHT: f32 = 11.0;
+
+/// One row of statistics.
+const STAT_HEIGHT: f32 = 15.0;
+
+/// One value row of a categorical card.
+const VALUE_HEIGHT: f32 = 18.0;
+
+/// The narrowest a numeric statistic's cell is laid out at, which sets how
+/// many share a row.
+const NUMERIC_STAT_MIN: f32 = 96.0;
+
+/// The narrowest a temporal statistic's cell is laid out at.
+const TEMPORAL_STAT_MIN: f32 = 140.0;
+
+/// The widest percentage a value row prints, which sizes its column.
+const WIDEST_SHARE: &str = "99.9%";
+
+/// The statistics a numeric card states, in its order, by the receipt's
+/// names for them.
+const NUMERIC_STATS: [&str; 9] = [
+    "min", "max", "p5", "p25", "median", "p75", "p95", "mean", "sd",
+];
+
+/// The quantiles a temporal card states, by the receipt's names, and the
+/// words the card states them under.
+const TEMPORAL_STATS: [(&str, &str); 7] = [
+    ("min", "earliest"),
+    ("max", "latest"),
+    ("p5", "p5"),
+    ("p25", "p25"),
+    ("median", "median"),
+    ("p75", "p75"),
+    ("p95", "p95"),
+];
+
+/// What a numeric card's histogram is drawn from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// The profile's own bins, on a linear axis.
+    Linear,
+    /// The column binned again on this scale.
+    Rebinned(RebinScale),
+}
+
+/// Where the quartile ladder put each quantile, in window space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LadderDrawn {
+    /// The ladder's row.
+    pub rect: egui::Rect,
+    /// The 5th percentile's x.
+    pub p5_x: Option<f32>,
+    /// The lower quartile's x.
+    pub p25_x: Option<f32>,
+    /// The median's x.
+    pub median_x: Option<f32>,
+    /// The upper quartile's x.
+    pub p75_x: Option<f32>,
+    /// The 95th percentile's x.
+    pub p95_x: Option<f32>,
+}
+
+/// What a numeric card drew.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NumericCardDrawn {
+    /// The scale switch's words, each with the scale it picks.
+    pub switch: Vec<(GridScale, egui::Rect)>,
+    /// The scale the switch underlined.
+    pub marked: GridScale,
+    /// The scale the reader chose.
+    pub chosen: GridScale,
+    /// The scale that choice resolved to for this column.
+    pub resolved: ScaleType,
+    /// What the histogram was drawn from.
+    pub picture: Picture,
+    /// The line under the switch, when there is one.
+    pub note: Option<String>,
+    /// The histogram's plot.
+    pub histogram: egui::Rect,
+    /// One rect per bin, in order, an empty one included at no height.
+    pub bars: Vec<egui::Rect>,
+    /// The x of the dashed zero line, where the range spans zero.
+    pub zero_line: Option<f32>,
+    /// The y of each horizontal gridline.
+    pub gridlines: Vec<f32>,
+    /// The rug's row.
+    pub rug: egui::Rect,
+    /// How many rug columns were inked.
+    pub rug_ticks: usize,
+    /// The quartile ladder.
+    pub ladder: LadderDrawn,
+    /// The statistics, by name, as printed.
+    pub stats: Vec<(&'static str, String)>,
+}
+
+/// What a temporal card drew.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemporalCardDrawn {
+    /// The histogram's plot.
+    pub histogram: egui::Rect,
+    /// One rect per bin, in order.
+    pub bars: Vec<egui::Rect>,
+    /// The span between the earliest and the latest value, in words.
+    pub span: String,
+    /// The quantiles, by name, as printed.
+    pub stats: Vec<(&'static str, String)>,
+}
+
+/// What one value row of a categorical card counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CategoryValue {
+    /// Rows holding this value.
+    Value(String),
+    /// The non-null rows no listed value holds, across this many values.
+    Other {
+        /// How many distinct values they hold.
+        values: u64,
+    },
+    /// Rows that are SQL NULL.
+    Null,
+}
+
+/// One value row of a categorical card as drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CategoryRowDrawn {
+    /// What the row counts.
+    pub value: CategoryValue,
+    /// Its label, as drawn uncut.
+    pub label: String,
+    /// The rows it counts.
+    pub count: u64,
+    /// Its share of the rows, as drawn.
+    pub share: String,
+    /// The whole row.
+    pub rect: egui::Rect,
+    /// Its proportional bar.
+    pub bar: egui::Rect,
+    /// Whether the value is a literal missing-value string, tinted.
+    pub sentinel: bool,
+}
+
+/// A card's body.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardParts {
+    /// A numeric column's.
+    Numeric(NumericCardDrawn),
+    /// A date, time or timestamp column's.
+    Temporal(TemporalCardDrawn),
+    /// A text, categorical or boolean column's value rows.
+    Categorical(Vec<CategoryRowDrawn>),
+    /// Why the column has no picture.
+    Words(String),
+}
+
+/// A card's header strip as drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardHeaderDrawn {
+    /// The strip.
+    pub rect: egui::Rect,
+    /// The column's whole name.
+    pub name: String,
+    /// Its FineType leaf and storage type.
+    pub types: String,
+    /// Its distinct count.
+    pub distinct: String,
+    /// Its valid, null and failed counts.
+    pub counts: String,
+}
+
+/// One open card as a frame drew it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardDrawn {
+    /// The column's name.
+    pub column: String,
+    /// The whole card.
+    pub rect: egui::Rect,
+    /// Its header strip.
+    pub header: CardHeaderDrawn,
+    /// Its body.
+    pub parts: CardParts,
+    /// The lowest y any of its parts reached, which
+    /// `at_the_rail_s_narrowest_nothing_overlaps_or_clips_to_nothing` holds
+    /// to never below [`Self::rect`]'s bottom.
+    pub content_bottom: f32,
+}
+
+/// What a card's body draws, read off the column's shape.
+enum Body<'p> {
+    Numeric(&'p ColumnMoments),
+    Temporal(Option<&'p TemporalDistribution>),
+    Categorical,
+    Words(String),
+}
+
+fn body_of<'p>(column: &ExplorerColumn<'p>) -> Body<'p> {
+    let p = column.profile;
+    match shape_of(column) {
+        Shape::NoRows => Body::Words("The table has no rows".to_owned()),
+        Shape::AllNull => Body::Words("Every row is null".to_owned()),
+        Shape::Storage => Body::Words(format!("{} values have no picture", column.storage)),
+        Shape::TemporalUnbinned => {
+            let (lo, hi) = crate::receipt::range_text(p);
+            Body::Words(plain_dashes(&format!("From {lo} to {hi}")))
+        }
+        Shape::Numeric(m) => Body::Numeric(m),
+        Shape::Temporal(d) => Body::Temporal(Some(d)),
+        Shape::Constant { family } => match (family, &p.moments, &p.temporal) {
+            (Family::Numeric, Some(m), _) => Body::Numeric(m),
+            (Family::Temporal, _, Some(q)) => Body::Temporal(q.distribution.as_ref()),
+            _ => Body::Categorical,
+        },
+        Shape::TopShare(_) | Shape::Cardinality => Body::Categorical,
+    }
+}
+
+/// The hue family a card's header is tinted with.
+fn family_of(column: &ExplorerColumn<'_>) -> Family {
+    if column.profile.moments.is_some() {
+        Family::Numeric
+    } else if column.profile.temporal.is_some() {
+        Family::Temporal
+    } else {
+        Family::Text
+    }
+}
+
+/// How many statistics cells share a row in `content` points.
+fn stat_columns(content: f32, cell_min: f32) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let fit = (content / cell_min).floor().max(1.0) as usize;
+    fit.min(3)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn stat_rows_height(count: usize, columns: usize) -> f32 {
+    count.div_ceil(columns.max(1)) as f32 * STAT_HEIGHT
+}
+
+/// The value rows a categorical card lists: each top value, the rest as one
+/// row, then the nulls.
+fn category_rows(column: &ExplorerColumn<'_>) -> Vec<(CategoryValue, String, u64, bool)> {
+    let p = column.profile;
+    let tops = &p.top_values[..p.top_values.len().min(CATEGORY_VALUES)];
+    let mut rows: Vec<(CategoryValue, String, u64, bool)> = tops
+        .iter()
+        .map(|t| {
+            (
+                CategoryValue::Value(t.value.clone()),
+                value_label(&t.value),
+                t.count,
+                is_known_sentinel(&t.value),
+            )
+        })
+        .collect();
+    let listed: u64 = tops.iter().map(|t| t.count).sum();
+    let rest = p.non_null.saturating_sub(listed);
+    if rest > 0 {
+        let values = p
+            .distinct
+            .saturating_sub(tops.len() as u64)
+            .max(1)
+            .min(rest);
+        let noun = if values == 1 { "value" } else { "values" };
+        rows.push((
+            CategoryValue::Other { values },
+            format!(
+                "Other ({} {noun})",
+                count_text(values, p.distinct_approximate)
+            ),
+            rest,
+            false,
+        ));
+    }
+    if p.nulls > 0 {
+        rows.push((CategoryValue::Null, NULL_LABEL.to_owned(), p.nulls, false));
+    }
+    rows
+}
+
+/// How tall `column`'s card is at `width`, from arithmetic alone.
+pub(super) fn height(column: &ExplorerColumn<'_>, width: f32) -> f32 {
+    let content = (width - 2.0 * INSET_X).max(1.0);
+    let body = match body_of(column) {
+        Body::Numeric(_) => {
+            SWITCH_HEIGHT
+                + NOTE_HEIGHT
+                + NUMERIC_PLOT
+                + STRIP_GAP
+                + RUG_HEIGHT
+                + STRIP_GAP
+                + LADDER_HEIGHT
+                + BODY_GAP
+                + stat_rows_height(NUMERIC_STATS.len(), stat_columns(content, NUMERIC_STAT_MIN))
+        }
+        Body::Temporal(..) => {
+            TEMPORAL_PLOT
+                + STRIP_GAP
+                + LINE
+                + BODY_GAP
+                + stat_rows_height(
+                    TEMPORAL_STATS.len(),
+                    stat_columns(content, TEMPORAL_STAT_MIN),
+                )
+        }
+        #[allow(clippy::cast_precision_loss)]
+        Body::Categorical => category_rows(column).len() as f32 * VALUE_HEIGHT,
+        Body::Words(_) => LINE,
+    };
+    HEADER_HEIGHT + BODY_GAP + body + BOTTOM
+}
+
+/// Draw `column`'s card into `rect`.
+pub(super) fn draw_card(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    column: &ExplorerColumn<'_>,
+    input: &ExplorerInput<'_, '_>,
+    state: &mut ColumnExplorerState,
+    palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
+) -> CardDrawn {
+    let clip = rect.intersect(ui.clip_rect());
+    let painter = ui.painter().with_clip_rect(clip);
+    let header_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), HEADER_HEIGHT));
+    let header = draw_header(&painter, header_rect, column, palette);
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
+    );
+    let body = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + INSET_X, header_rect.bottom() + BODY_GAP),
+        egui::pos2(rect.right() - INSET_X, rect.bottom() - BOTTOM),
+    );
+    let parts = match body_of(column) {
+        Body::Numeric(m) => {
+            let mut ctx = NumericCtx {
+                ui,
+                clip,
+                column,
+                input,
+                state,
+                palette,
+                drawn,
+            };
+            CardParts::Numeric(draw_numeric(&mut ctx, body, m))
+        }
+        Body::Temporal(d) => CardParts::Temporal(draw_temporal(&painter, body, column, d, palette)),
+        Body::Categorical => {
+            CardParts::Categorical(draw_categories(ui, clip, body, column, palette))
+        }
+        Body::Words(words) => {
+            let galley = text_ink::fit(
+                &painter,
+                &words,
+                figure_font(),
+                body.width(),
+                paint(palette.secondary),
+            );
+            painter.galley(body.min, galley, paint(palette.secondary));
+            CardParts::Words(words)
+        }
+    };
+    CardDrawn {
+        column: column.name().to_owned(),
+        rect,
+        header,
+        content_bottom: parts_bottom(&parts, body),
+        parts,
+    }
+}
+
+/// The lowest y a card's body drew at inside `body`.
+fn parts_bottom(parts: &CardParts, body: egui::Rect) -> f32 {
+    match parts {
+        CardParts::Numeric(n) => stats_bottom(
+            n.ladder.rect.bottom() + BODY_GAP,
+            body.width(),
+            n.stats.len(),
+            NUMERIC_STAT_MIN,
+        ),
+        CardParts::Temporal(t) => stats_bottom(
+            t.histogram.bottom() + STRIP_GAP + LINE + BODY_GAP,
+            body.width(),
+            t.stats.len(),
+            TEMPORAL_STAT_MIN,
+        ),
+        CardParts::Categorical(rows) => rows.last().map_or(body.top(), |r| r.rect.bottom()),
+        CardParts::Words(_) => body.top() + LINE,
+    }
+}
+
+/// Where `count` statistics laid out from `top` across `width` end.
+fn stats_bottom(top: f32, width: f32, count: usize, cell_min: f32) -> f32 {
+    top + stat_rows_height(count, stat_columns(width, cell_min))
+}
+
+fn draw_header(
+    painter: &egui::Painter,
+    strip: egui::Rect,
+    column: &ExplorerColumn<'_>,
+    palette: &Palette,
+) -> CardHeaderDrawn {
+    let wash = match family_of(column) {
+        Family::Numeric => palette.numeric_wash,
+        Family::Temporal => palette.temporal_wash,
+        Family::Text => palette.text_wash,
+    };
+    painter.rect_filled(strip, 0.0, paint(wash));
+    let p = column.profile;
+    let types = match &column.leaf {
+        Some(leaf) => format!("{leaf} \u{b7} {}", column.storage),
+        None => column.storage.clone(),
+    };
+    let distinct = format!(
+        "{} distinct",
+        count_text(p.distinct.min(p.non_null), p.distinct_approximate)
+    );
+    let invalid = column.invalid.min(p.non_null);
+    let counts = format!(
+        "valid {} \u{b7} null {} \u{b7} failed {}",
+        thousands(p.non_null - invalid),
+        thousands(p.nulls),
+        thousands(invalid)
+    );
+    let line = |k: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(
+                strip.left() + INSET_X,
+                k.mul_add(LINE, strip.top() + spacing::SPACE_2),
+            ),
+            egui::vec2(strip.width() - 2.0 * INSET_X, LINE),
+        )
+    };
+    let name = line(0.0);
+    let galley = text_ink::fit(
+        painter,
+        &column.heading,
+        name_font(),
+        name.width(),
+        paint(palette.primary),
+    );
+    painter.galley(
+        egui::pos2(name.left(), name.center().y - galley.size().y / 2.0),
+        galley,
+        paint(palette.primary),
+    );
+    text_ink::row_ends(
+        painter,
+        line(1.0),
+        &text_ink::TwoEndedRow {
+            leading: &types,
+            trailing: &distinct,
+            font: figure_font(),
+            gap: spacing::SPACE_4,
+            leading_ink: paint(palette.secondary),
+            trailing_ink: paint(palette.secondary),
+        },
+    );
+    let third = line(2.0);
+    let galley = text_ink::fit(
+        painter,
+        &counts,
+        figure_font(),
+        third.width(),
+        paint(palette.secondary),
+    );
+    painter.galley(
+        egui::pos2(third.left(), third.center().y - galley.size().y / 2.0),
+        galley,
+        paint(palette.secondary),
+    );
+    CardHeaderDrawn {
+        rect: strip,
+        name: column.heading.clone(),
+        types,
+        distinct,
+        counts,
+    }
+}
+
+/// Where a value falls across a numeric card's plot, `0.0..=1.0`.
+enum Mapper<'a> {
+    Linear(&'a ColumnMoments),
+    Rebinned(&'a NumericRebin),
+}
+
+impl Mapper<'_> {
+    fn t(&self, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        match self {
+            Self::Linear(m) => Some(m.position_of(v)),
+            Self::Rebinned(r) => r.position_of(v),
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn x(&self, plot: egui::Rect, v: f64) -> Option<f32> {
+        self.t(v).map(|t| plot.left() + plot.width() * t as f32)
+    }
+}
+
+/// What a numeric card needs beyond its rect: the frame's ui and record, the
+/// column, the input and the reader's state.
+struct NumericCtx<'u, 'c, 'i, 'a, 'r> {
+    ui: &'u mut egui::Ui,
+    clip: egui::Rect,
+    column: &'c ExplorerColumn<'c>,
+    input: &'i ExplorerInput<'a, 'r>,
+    state: &'u mut ColumnExplorerState,
+    palette: &'u Palette,
+    drawn: &'u mut ColumnExplorerDrawn,
+}
+
+const fn scale_word(scale: RebinScale) -> &'static str {
+    match scale {
+        RebinScale::Log => "log",
+        RebinScale::Symlog => "symlog",
+    }
+}
+
+fn scale_hover(scale: GridScale) -> &'static str {
+    match scale {
+        GridScale::Auto => "Draw a skewed positive column on a log scale, others on a linear one",
+        GridScale::Linear => "Draw this column on a linear scale",
+        GridScale::Log => "Draw this column on a log scale",
+        GridScale::Symlog => "Draw this column on a symmetric log scale",
+    }
+}
+
+fn draw_numeric(
+    ctx: &mut NumericCtx<'_, '_, '_, '_, '_>,
+    body: egui::Rect,
+    moments: &ColumnMoments,
+) -> NumericCardDrawn {
+    let name = ctx.column.name().to_owned();
+    let palette = *ctx.palette;
+    let switch_row = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), SWITCH_HEIGHT));
+    let (switch, marked) = draw_scale_switch(ctx, switch_row);
+
+    let chosen = ctx.state.scale_of(&name);
+    let resolved = resolved_scale(ctx.column, chosen);
+    let mut note = resolved.note.map(str::to_owned);
+    let mut rebin = None;
+    if let Some(scale) = rebin_scale(resolved.scale) {
+        let word = scale_word(scale);
+        match (ctx.input.rebin_of)(&name, scale) {
+            RebinState::None => {
+                ctx.drawn.rebins_wanted.push((name.clone(), scale));
+                note = Some(format!("Reading the column on a {word} scale\u{2026}"));
+            }
+            RebinState::Pending => {
+                note = Some(format!("Reading the column on a {word} scale\u{2026}"));
+            }
+            RebinState::Failed(reason) => {
+                note = Some(format!("Could not read the {word} scale: {reason}"));
+            }
+            RebinState::Ready(r) if r.is_empty() => {
+                note = Some(format!("No rows to draw on a {word} scale"));
+            }
+            RebinState::Ready(r) => {
+                if r.excluded_non_positive > 0 {
+                    note = Some(format!(
+                        "{} rows at or below zero left out",
+                        thousands(r.excluded_non_positive)
+                    ));
+                }
+                rebin = Some(r);
+            }
+        }
+    }
+    let (mapper, counts, picture) = match rebin {
+        Some(r) => (
+            Mapper::Rebinned(r),
+            r.bins.to_vec(),
+            Picture::Rebinned(r.scale),
+        ),
+        None => (
+            Mapper::Linear(moments),
+            display_bins(moments),
+            Picture::Linear,
+        ),
+    };
+
+    let painter = ctx.ui.painter().with_clip_rect(ctx.clip);
+    let note_row = egui::Rect::from_min_size(
+        egui::pos2(body.left(), switch_row.bottom()),
+        egui::vec2(body.width(), NOTE_HEIGHT),
+    );
+    if let Some(text) = &note {
+        let galley = text_ink::fit(
+            &painter,
+            text,
+            figure_font(),
+            note_row.width(),
+            paint(palette.secondary),
+        );
+        painter.galley(
+            egui::pos2(note_row.left(), note_row.center().y - galley.size().y / 2.0),
+            galley,
+            paint(palette.secondary),
+        );
+    }
+
+    let plot = egui::Rect::from_min_size(
+        egui::pos2(body.left(), note_row.bottom()),
+        egui::vec2(body.width(), NUMERIC_PLOT),
+    );
+    let gridlines = draw_gridlines(&painter, plot, &palette);
+    let bars = step_histogram(
+        &painter,
+        plot,
+        &counts,
+        palette.numeric_fill,
+        palette.numeric_stroke,
+    );
+    let spans_zero = moments.min < 0.0 && moments.max > 0.0;
+    let zero_line = spans_zero.then(|| mapper.x(plot, 0.0)).flatten();
+    if let Some(x) = zero_line {
+        painter.extend(egui::Shape::dashed_line(
+            &[egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            egui::Stroke::new(control::HAIRLINE, paint(palette.secondary)),
+            3.0,
+            2.0,
+        ));
+    }
+
+    let rug = egui::Rect::from_min_size(
+        egui::pos2(body.left(), plot.bottom() + STRIP_GAP),
+        egui::vec2(body.width(), RUG_HEIGHT),
+    );
+    let rug_ticks = draw_rug(&painter, rug, moments, &mapper, ctx.input.mode);
+    let ladder_row = egui::Rect::from_min_size(
+        egui::pos2(body.left(), rug.bottom() + STRIP_GAP),
+        egui::vec2(body.width(), LADDER_HEIGHT),
+    );
+    let ladder = draw_ladder(&painter, ladder_row, plot, moments, &mapper, &palette);
+
+    let lines = receipt_lines(ctx.column.profile);
+    let stats: Vec<(&'static str, String)> = NUMERIC_STATS
+        .iter()
+        .map(|label| {
+            let value = lines
+                .iter()
+                .find(|(l, _)| l == label)
+                .map_or_else(String::new, |(_, v)| plain_dashes(v));
+            (*label, value)
+        })
+        .collect();
+    let stats_rect = egui::Rect::from_min_max(
+        egui::pos2(body.left(), ladder_row.bottom() + BODY_GAP),
+        body.max,
+    );
+    draw_stats(&painter, stats_rect, &stats, NUMERIC_STAT_MIN, &palette);
+
+    NumericCardDrawn {
+        switch,
+        marked,
+        chosen,
+        resolved: resolved.scale,
+        picture,
+        note,
+        histogram: plot,
+        bars,
+        zero_line,
+        gridlines,
+        rug,
+        rug_ticks,
+        ladder,
+        stats,
+    }
+}
+
+/// The `auto · linear · log · symlog` switch, left to right in `row`, and the
+/// scale it underlined.
+///
+/// Every word takes its click before any is painted, so the frame a scale is
+/// picked on underlines the scale the histogram under it is drawn at.
+fn draw_scale_switch(
+    ctx: &mut NumericCtx<'_, '_, '_, '_, '_>,
+    row: egui::Rect,
+) -> (Vec<(GridScale, egui::Rect)>, GridScale) {
+    let palette = *ctx.palette;
+    let painter = ctx.ui.painter().with_clip_rect(ctx.clip);
+    let mut words = Vec::with_capacity(GridScale::ALL.len());
+    let mut x = row.left();
+    let gap = spacing::SPACE_4;
+    for (i, scale) in GridScale::ALL.into_iter().enumerate() {
+        if i > 0 {
+            painter.circle_filled(
+                egui::pos2(x + gap / 2.0, row.center().y),
+                1.0,
+                paint(palette.secondary),
+            );
+            x += gap;
+        }
+        let word = scale.word();
+        let w = painter
+            .layout_no_wrap(word.to_owned(), figure_font(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, row.top()),
+            egui::vec2(w.min((row.right() - x).max(0.0)), row.height()),
+        );
+        x = rect.right();
+        let hit = rect.intersect(ctx.clip);
+        if hit.width() <= 0.0 || hit.height() <= 0.0 {
+            continue;
+        }
+        let response = ctx
+            .ui
+            .interact(
+                hit,
+                egui::Id::new(("column-explorer-scale", ctx.column.name(), word)),
+                egui::Sense::click(),
+            )
+            .on_hover_text(scale_hover(scale));
+        if response.clicked() {
+            ctx.state.scale.insert(ctx.column.name().to_owned(), scale);
+        }
+        words.push((scale, rect, hit, response));
+    }
+    let chosen = ctx.state.scale_of(ctx.column.name());
+    let mut out = Vec::with_capacity(words.len());
+    for (scale, rect, hit, response) in words {
+        let word = scale.word();
+        let active = scale == chosen;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, word)
+        });
+        let ink = if active {
+            palette.primary
+        } else {
+            palette.secondary
+        };
+        let galley = text_ink::fit(&painter, word, figure_font(), rect.width(), paint(ink));
+        painter.galley(
+            egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            paint(ink),
+        );
+        if active {
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::pos2(rect.right(), rect.bottom() - 1.0),
+                ],
+                egui::Stroke::new(control::HAIRLINE, paint(palette.primary)),
+            );
+        }
+        meridian_egui::widgets::focus_ring_for(ctx.ui, &response);
+        ctx.drawn
+            .controls
+            .push(chrome::NamedControl::labelled(hit, word));
+        out.push((scale, hit));
+    }
+    (out, chosen)
+}
+
+/// Two hairlines across `plot` at a third and two thirds of its height, and
+/// its baseline. Returns the gridlines' y.
+fn draw_gridlines(painter: &egui::Painter, plot: egui::Rect, palette: &Palette) -> Vec<f32> {
+    let stroke = egui::Stroke::new(control::HAIRLINE, paint(palette.hairline));
+    let ys = vec![
+        plot.top() + plot.height() / 3.0,
+        plot.top() + 2.0 * plot.height() / 3.0,
+    ];
+    for y in &ys {
+        painter.line_segment(
+            [egui::pos2(plot.left(), *y), egui::pos2(plot.right(), *y)],
+            stroke,
+        );
+    }
+    painter.line_segment([plot.left_bottom(), plot.right_bottom()], stroke);
+    ys
+}
+
+/// Equal bars for `counts` across `plot`, filled, with one outline stepping
+/// along their tops. Returns one rect per bar.
+fn step_histogram(
+    painter: &egui::Painter,
+    plot: egui::Rect,
+    counts: &[u64],
+    fill: Rgba,
+    stroke: Rgba,
+) -> Vec<egui::Rect> {
+    let bars = step_bars(plot, counts);
+    for rect in &bars {
+        if rect.height() > 0.0 {
+            painter.rect_filled(*rect, 0.0, paint(fill));
+        }
+    }
+    painter.add(egui::Shape::line(
+        step_outline(plot, counts),
+        egui::Stroke::new(control::HAIRLINE, paint(stroke)),
+    ));
+    bars
+}
+
+/// One rect per count across `plot`, each as tall as its share of the
+/// busiest, an empty one at no height and any other at least a pixel. Each
+/// bar's right edge is the next bar's left edge exactly, and the last ends on
+/// the plot's right.
+pub(super) fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
+    let peak = counts.iter().copied().max().unwrap_or(0).max(1);
+    let n = counts.len().max(1);
+    #[allow(clippy::cast_precision_loss)]
+    let edge = |i: usize| {
+        if i == n {
+            plot.right()
+        } else {
+            plot.left() + plot.width() * i as f32 / n as f32
+        }
+    };
+    counts
+        .iter()
+        .enumerate()
+        .map(|(i, count)| {
+            #[allow(clippy::cast_precision_loss)]
+            let h = if *count == 0 {
+                0.0
+            } else {
+                (plot.height() * (*count as f32 / peak as f32)).max(1.0)
+            };
+            egui::Rect::from_min_max(
+                egui::pos2(edge(i), plot.bottom() - h),
+                egui::pos2(edge(i + 1), plot.bottom()),
+            )
+        })
+        .collect()
+}
+
+/// The outline along the tops of [`step_bars`], from the plot's bottom left
+/// to its bottom right. It holds no point twice in a row and no point midway
+/// along a straight run, so equal neighbours, empty bars and an empty first
+/// or last bar draw one clean line: the line tessellator draws a repeated
+/// point, or a turn of no angle, as a blob.
+pub(super) fn step_outline(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Pos2> {
+    let mut outline: Vec<egui::Pos2> = Vec::with_capacity(counts.len() * 2 + 2);
+    let mut push = |p: egui::Pos2| {
+        if outline.last() == Some(&p) {
+            return;
+        }
+        if let [.., a, b] = outline.as_slice() {
+            let along_x = a.y == b.y && b.y == p.y;
+            let along_y = a.x == b.x && b.x == p.x;
+            if along_x || along_y {
+                outline.pop();
+            }
+        }
+        outline.push(p);
+    };
+    push(plot.left_bottom());
+    for rect in step_bars(plot, counts) {
+        push(rect.left_top());
+        push(rect.right_top());
+    }
+    push(plot.right_bottom());
+    outline
+}
+
+/// The rug: each of the profile's fine buckets placed by `mapper`, so it
+/// shares the bars' x, and each column of the rug inked by its share of the
+/// busiest as the grid's header inks its rug. Returns how many columns were
+/// inked.
+fn draw_rug(
+    painter: &egui::Painter,
+    rug: egui::Rect,
+    moments: &ColumnMoments,
+    mapper: &Mapper<'_>,
+    mode: crate::design::Mode,
+) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let columns = rug.width().floor().max(1.0) as usize;
+    let fine = moments.rug(BIN_RESOLUTION);
+    let mut placed = vec![0u64; columns];
+    #[allow(clippy::cast_precision_loss)]
+    for (k, n) in fine.iter().enumerate() {
+        if *n == 0 {
+            continue;
+        }
+        let v = moments
+            .span()
+            .mul_add((k as f64 + 0.5) / BIN_RESOLUTION as f64, moments.min);
+        let Some(t) = mapper.t(v) else {
+            continue;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let at = ((t * columns as f64) as usize).min(columns - 1);
+        placed[at] = placed[at].saturating_add(*n);
+    }
+    let frame = column_header_frame(GridDensity::Compact, mode);
+    #[allow(clippy::cast_precision_loss)]
+    let peak = placed.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let mut ticks = 0;
+    for (k, n) in placed.iter().enumerate() {
+        if *n == 0 {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let share = *n as f32 / peak;
+        #[allow(clippy::cast_precision_loss)]
+        let left = rug.left() + k as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(left, rug.top()), egui::vec2(1.0, rug.height())),
+            0.0,
+            frame.rug_ink(share),
+        );
+        ticks += 1;
+    }
+    ticks
+}
+
+/// The quartile ladder: a whisker from the 5th to the 95th percentile, a box
+/// over the quartiles and a notch at the median, on the bars' x.
+fn draw_ladder(
+    painter: &egui::Painter,
+    row: egui::Rect,
+    plot: egui::Rect,
+    moments: &ColumnMoments,
+    mapper: &Mapper<'_>,
+    palette: &Palette,
+) -> LadderDrawn {
+    let x = |v: Option<f64>| v.and_then(|v| mapper.x(plot, v));
+    let p5_x = x(moments.p5);
+    let p25_x = x(moments.lower_quartile);
+    let median_x = x(Some(moments.median));
+    let p75_x = x(moments.upper_quartile);
+    let p95_x = x(moments.p95);
+    let cy = row.center().y;
+    if let (Some(a), Some(b)) = (p5_x, p95_x) {
+        painter.line_segment(
+            [egui::pos2(a, cy), egui::pos2(b, cy)],
+            egui::Stroke::new(control::HAIRLINE, paint(palette.secondary)),
+        );
+    }
+    if let (Some(a), Some(b)) = (p25_x, p75_x) {
+        let box_rect = egui::Rect::from_min_max(
+            egui::pos2(a.min(b), row.top() + 2.0),
+            egui::pos2(a.max(b).max(a.min(b) + 1.0), row.bottom() - 2.0),
+        );
+        painter.rect_filled(box_rect, 0.0, paint(palette.numeric_fill));
+        painter.rect_stroke(
+            box_rect,
+            0.0,
+            egui::Stroke::new(control::HAIRLINE, paint(palette.numeric_stroke)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some(m) = median_x {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(m - 1.0, row.top()),
+                egui::pos2(m + 1.0, row.bottom()),
+            ),
+            0.0,
+            paint(palette.primary),
+        );
+    }
+    LadderDrawn {
+        rect: row,
+        p5_x,
+        p25_x,
+        median_x,
+        p75_x,
+        p95_x,
+    }
+}
+
+/// Label and value pairs in rows of as many cells as fit, each label at its
+/// cell's left and its value at its right.
+fn draw_stats(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    stats: &[(&'static str, String)],
+    cell_min: f32,
+    palette: &Palette,
+) {
+    let columns = stat_columns(area.width(), cell_min);
+    let gap = spacing::SPACE_5;
+    #[allow(clippy::cast_precision_loss)]
+    let cell_w = (area.width() - gap * (columns - 1) as f32) / columns as f32;
+    for (i, (label, value)) in stats.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(
+                area.left() + (cell_w + gap) * (i % columns) as f32,
+                area.top() + STAT_HEIGHT * (i / columns) as f32,
+            ),
+            egui::vec2(cell_w, STAT_HEIGHT),
+        );
+        text_ink::row_ends(
+            painter,
+            cell,
+            &text_ink::TwoEndedRow {
+                leading: label,
+                trailing: value,
+                font: figure_font(),
+                gap: spacing::SPACE_3,
+                leading_ink: paint(palette.secondary),
+                trailing_ink: paint(palette.primary),
+            },
+        );
+    }
+}
+
+fn draw_temporal(
+    painter: &egui::Painter,
+    body: egui::Rect,
+    column: &ExplorerColumn<'_>,
+    distribution: Option<&TemporalDistribution>,
+    palette: &Palette,
+) -> TemporalCardDrawn {
+    let plot = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), TEMPORAL_PLOT));
+    draw_gridlines(painter, plot, palette);
+    let bars = distribution.map_or_else(Vec::new, |d| {
+        step_histogram(
+            painter,
+            plot,
+            &d.bins,
+            palette.temporal_fill,
+            palette.temporal_stroke,
+        )
+    });
+    debug_assert!(bars.is_empty() || bars.len() == DISPLAY_BINS);
+    let span = distribution.map_or_else(
+        || crate::resample::span_micros(column.profile).map_or_else(String::new, span_words),
+        |d| span_words(i128::from(d.max_us) - i128::from(d.min_us)),
+    );
+    let span_row = egui::Rect::from_min_size(
+        egui::pos2(body.left(), plot.bottom() + STRIP_GAP),
+        egui::vec2(body.width(), LINE),
+    );
+    if !span.is_empty() {
+        let text = format!("Spans {span}");
+        let galley = text_ink::fit(
+            painter,
+            &text,
+            figure_font(),
+            span_row.width(),
+            paint(palette.secondary),
+        );
+        painter.galley(
+            egui::pos2(span_row.left(), span_row.center().y - galley.size().y / 2.0),
+            galley,
+            paint(palette.secondary),
+        );
+    }
+    let lines = receipt_lines(column.profile);
+    let stats: Vec<(&'static str, String)> = TEMPORAL_STATS
+        .iter()
+        .map(|(key, word)| {
+            let value = lines
+                .iter()
+                .find(|(l, _)| l == key)
+                .map_or_else(String::new, |(_, v)| plain_dashes(v));
+            (*word, value)
+        })
+        .collect();
+    let stats_rect = egui::Rect::from_min_max(
+        egui::pos2(body.left(), span_row.bottom() + BODY_GAP),
+        body.max,
+    );
+    draw_stats(painter, stats_rect, &stats, TEMPORAL_STAT_MIN, palette);
+    TemporalCardDrawn {
+        histogram: plot,
+        bars,
+        span,
+        stats,
+    }
+}
+
+fn draw_categories(
+    ui: &mut egui::Ui,
+    clip: egui::Rect,
+    body: egui::Rect,
+    column: &ExplorerColumn<'_>,
+    palette: &Palette,
+) -> Vec<CategoryRowDrawn> {
+    let painter = ui.painter().with_clip_rect(clip);
+    let rows_total = column.rows();
+    let measure = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), figure_font(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            + 1.0
+    };
+    let share_w = measure(WIDEST_SHARE);
+    let count_w = measure(&thousands(rows_total));
+    let gap = spacing::SPACE_3;
+    let mut out = Vec::new();
+    for (i, (value, label, count, sentinel)) in category_rows(column).into_iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(body.left(), body.top() + VALUE_HEIGHT * i as f32),
+            egui::vec2(body.width(), VALUE_HEIGHT - 1.0),
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let fraction = if rows_total == 0 {
+            0.0
+        } else {
+            (count as f32 / rows_total as f32).clamp(0.0, 1.0)
+        };
+        let bar = egui::Rect::from_min_size(
+            rect.min,
+            egui::vec2((rect.width() * fraction).max(1.0), rect.height()),
+        );
+        match &value {
+            CategoryValue::Other { .. } => {
+                hatch(&painter, bar.intersect(clip), palette.other_hatch);
+            }
+            CategoryValue::Null => {
+                painter.rect_filled(bar, 0.0, paint(palette.other_hatch));
+            }
+            CategoryValue::Value(_) => {
+                let fill = if sentinel {
+                    palette.sentinel_fill
+                } else {
+                    palette.categorical_fill
+                };
+                painter.rect_filled(bar, 0.0, paint(fill));
+            }
+        }
+        let share = share_text(count, rows_total);
+        let share_slot = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - share_w - spacing::SPACE_2, rect.top()),
+            egui::pos2(rect.right() - spacing::SPACE_2, rect.bottom()),
+        );
+        let count_slot = egui::Rect::from_min_max(
+            egui::pos2(share_slot.left() - gap - count_w, rect.top()),
+            egui::pos2(share_slot.left() - gap, rect.bottom()),
+        );
+        let label_slot = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + spacing::SPACE_2, rect.top()),
+            egui::pos2(count_slot.left() - gap, rect.bottom()),
+        );
+        let right = |text: &str, slot: egui::Rect, ink: Rgba| {
+            let galley = painter.layout_no_wrap(text.to_owned(), figure_font(), paint(ink));
+            painter.galley(
+                egui::pos2(
+                    slot.right() - galley.size().x,
+                    slot.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                paint(ink),
+            );
+        };
+        right(&thousands(count), count_slot, palette.primary);
+        right(&share, share_slot, palette.secondary);
+        let label_ink = match (&value, sentinel) {
+            (CategoryValue::Value(_), true) => palette.sentinel_ink,
+            (CategoryValue::Value(_), false) => palette.primary,
+            _ => palette.secondary,
+        };
+        let galley = text_ink::fit(
+            &painter,
+            &label,
+            figure_font(),
+            label_slot.width(),
+            paint(label_ink),
+        );
+        let cut = galley.elided;
+        painter.galley(
+            egui::pos2(
+                label_slot.left(),
+                label_slot.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            paint(label_ink),
+        );
+        let hover = match &value {
+            CategoryValue::Null => Some("Rows with no value (SQL NULL)".to_owned()),
+            _ if cut => Some(label.clone()),
+            _ => None,
+        };
+        let hit = label_slot.intersect(clip);
+        if let Some(text) = hover {
+            if hit.width() > 0.0 && hit.height() > 0.0 {
+                ui.interact(
+                    hit,
+                    egui::Id::new(("column-explorer-value", column.name(), i)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(text);
+            }
+        }
+        out.push(CategoryRowDrawn {
+            value,
+            label,
+            count,
+            share,
+            rect,
+            bar,
+            sentinel,
+        });
+    }
+    out
+}
+
+/// Diagonal hatching across `rect`, for the rows no listed value holds.
+fn hatch(painter: &egui::Painter, rect: egui::Rect, ink: Rgba) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let painter = painter.with_clip_rect(rect);
+    let stroke = egui::Stroke::new(control::HAIRLINE, paint(ink));
+    let step = spacing::SPACE_2;
+    let mut x = rect.left() - rect.height();
+    while x < rect.right() {
+        painter.line_segment(
+            [
+                egui::pos2(x, rect.bottom()),
+                egui::pos2(x + rect.height(), rect.top()),
+            ],
+            stroke,
+        );
+        x += step;
+    }
+}

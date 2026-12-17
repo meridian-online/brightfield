@@ -697,9 +697,7 @@ impl MeridianApp {
             self.collapsed.clone(),
             self.spine_width,
             self.inspector_open.clone(),
-            self.grid_layout,
             self.grid_sort,
-            self.grid_scale,
             self.open_doc_id.clone(),
             self.canvas_holds.clone(),
         );
@@ -761,11 +759,9 @@ impl MeridianApp {
         };
         if let Some(target) = restore_grid {
             if self.open_model_in_grid(ctx, &target) {
-                self.grid_layout = preserved_chrome.3;
-                self.grid_sort = preserved_chrome.4;
-                self.grid_scale = preserved_chrome.5;
-                self.open_doc_id = preserved_chrome.6;
-                match preserved_chrome.7 {
+                self.grid_sort = preserved_chrome.3;
+                self.open_doc_id = preserved_chrome.4;
+                match preserved_chrome.5 {
                     super::CanvasHolds::View { view, .. } => {
                         if let Some(node) = self.protocol.doc.model.table().cloned() {
                             self.canvas_holds = super::CanvasHolds::View { node, view };
@@ -984,13 +980,14 @@ impl MeridianApp {
             }
             Err(e) => {
                 self.model = Some(model);
+                eprintln!("could not open these rows in the grid: {e}");
                 self.notifications.raise(
                     Notification::new(
                         NotificationId::new("open-model-grid"),
                         Severity::Error,
                         "Could not open these rows in the grid",
                     )
-                    .body(e),
+                    .body(crate::app::banner_error(&e)),
                 );
                 ctx.request_repaint();
                 false

@@ -19,13 +19,8 @@ use crate::design::Mode;
 use crate::protocol::{ui_font, NodeView};
 use crate::shelf::{Binding, ShelfChannels};
 
-use super::columns_pane::{
-    draw_side_list_divider, draw_side_list_in_rows_pane, split_rows_and_side_list,
-    wide_hero_placements_for, SideListConfig, SIDE_LIST_FROM,
-};
 use super::grid_pane::{
-    draw_grid_header_switches, grid_pane_body, grid_pane_title, grid_rows_note,
-    grid_trailing_reserve, grid_trailing_room, GridChoices, GridViewState,
+    grid_pane_body, grid_pane_title, grid_rows_note, grid_trailing_room, hero_placements_for,
 };
 use super::shelf_host::{carve_shelf_band, hero_shelf_channels};
 use super::{
@@ -181,10 +176,7 @@ pub(super) fn draw_canvas_chart_pane(
     } = context;
     charts
         .doc
-        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
-    if charts.doc.sync_grid_scales(None) {
-        ui.ctx().request_repaint();
-    }
+        .set_plot_placements(hero_placements_for(&charts.doc, true));
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -424,11 +416,6 @@ pub struct CanvasPaneRects {
 /// the grid pane beside it, both at the canvas's full height, `split` of the
 /// room between them going to the hero.
 ///
-/// One function for both of the grid's layouts, and that is the arrangement
-/// rather than an economy: throwing the switch changes what the grid pane
-/// *draws* and moves no edge at all, so a reader who has dragged the boundary
-/// keeps it where they put it across the throw.
-///
 /// **The gap comes off the room before the share, not out of one pane.** The
 /// two panes stand [`CANVAS_PANE_GAP`] apart, so an even split of `body`
 /// itself would give the hero half of a width the grid pane cannot have; the
@@ -561,13 +548,7 @@ fn draw_hero_pane_body(
     } = context;
     charts
         .doc
-        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
-    if charts.doc.set_column_stack(false) {
-        ui.ctx().request_repaint();
-    }
-    if charts.doc.sync_grid_scales(None) {
-        ui.ctx().request_repaint();
-    }
+        .set_plot_placements(hero_placements_for(&charts.doc, true));
     let laid = if charts.doc.stacked_tiles().is_some_and(|tiles| tiles > 0) {
         let tile_width =
             f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
@@ -580,7 +561,7 @@ fn draw_hero_pane_body(
     } else {
         map_body
     };
-    charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
+    charts.doc.hero_pane = Some(map_body);
     // **A draft nothing was picked or put on draws the four-square** under its
     // shelf, in place of its empty plot. A column the shelf previews draws the
     // chart instead, so the preview is seen.
@@ -613,37 +594,13 @@ fn draw_hero_pane_body(
     }
 }
 
-/// Apply pointer-wheel scroll over `area` within `[0.0, reach]` and mark
-/// whether the scroll wheel belongs to the columns pane.
-pub(super) fn advance_pane_scroll(
-    ui: &egui::Ui,
-    area: egui::Rect,
-    reach: f32,
-    doc: &mut ChartDoc,
-    scroll: &mut f32,
-) {
-    let over = ui.rect_contains_pointer(area);
-    doc.wheel_taken = over;
-    let latched = doc.gesture_latched;
-    let wheel = if reach > 0.0 && over && !latched {
-        ui.input(|i| i.smooth_scroll_delta.y)
-    } else {
-        0.0
-    };
-    if !latched {
-        *scroll = (*scroll - wheel).clamp(0.0, reach);
-    }
-}
-
 /// Clear transient chart-raster geometry on `doc` when drawing an unrun step's
 /// preview so nothing from any background opening dashboard leaks into hit tests
 /// or overlays.
 pub(super) fn clear_live_chart_surface(doc: &mut ChartDoc) {
     doc.raster_rect = None;
     doc.gesture_ink = None;
-    doc.pane_views = None;
-    doc.transposed_rows.clear();
-    doc.rehomed_plots.clear();
+    doc.hero_pane = None;
 }
 
 /// The canvas's pane group: where its two panes go, what they draw, and the
@@ -668,19 +625,18 @@ pub(super) struct CanvasGroup<'a, 'h> {
 ///
 /// # One page, drawn in one of the two panes
 ///
-/// The tiles the emitted spec declares beside the hero are not on screen in
-/// this layout — they are the *transposed* layout's rows, and the header band
-/// over the table states each column's distribution as a rug in the meantime.
-/// So the page is laid out at the hero pane's own content width plus the
-/// gutter and a tile, and clipped to the hero pane: the hero is composed at
-/// exactly the room the pane has, and what the spec puts past it lands outside
-/// the clip. [`crate::app::PaneViews::sole`] is the record of that, and it is
-/// what keeps a press in the grid pane off a tile nobody can see.
+/// The tiles the emitted spec declares beside the hero are drawn nowhere: the
+/// header band over the table states each column's distribution, and the
+/// Columns tab describes each column. So the page composes its hero alone
+/// ([`crate::pipeline::hero_placements`]), laid out at the hero pane's own
+/// content width plus the gutter and a tile and clipped to the hero pane: the
+/// spec still declares the column beside the hero, and a constrained `hconcat`
+/// shares its box by the declared widths, so the page laid at the pane alone
+/// would give the hero less than the pane. [`crate::app::ChartDoc::hero_pane`]
+/// is the record of the pane's box, and a press outside it is over no page.
 ///
-/// Composed and clipped rather than removed from the spec, because the two
-/// layouts share one live dashboard: dropping the tile column would re-lower
-/// and re-query the whole page on every throw of the switch, and would
-/// renumber the plots the transposed layout indexes its rows by.
+/// Skipped rather than removed from the spec, so the plots keep the indices
+/// the tile columns describe them by.
 ///
 /// # Why one composition and not two pictures
 ///
@@ -693,11 +649,8 @@ pub(super) struct CanvasGroup<'a, 'h> {
 /// # What is vertical here
 ///
 /// Nothing scrolls. The page is the hero and the hero is bounded to the pane
-/// it is drawn in, so there is no column standing at a floor taller than the
-/// canvas and no reach to move: [`crate::app::ChartDoc::set_min_page_height`]
-/// is zero on this branch and the wheel stays the chart's own. The transposed
-/// layout is where a stack of rows can outgrow its pane —
-/// [`super::columns_pane::draw_transposed_pane_group`].
+/// it is drawn in, so there is no reach to move and the wheel stays the
+/// chart's own.
 ///
 /// # The grid pane draws no part of the page
 ///
@@ -714,14 +667,8 @@ pub(super) fn draw_canvas_pane_group(
     group: CanvasGroup<'_, '_>,
     charts: &mut ChartView,
     context: PaneContext<'_>,
-    view: GridViewState<'_>,
-    side_list_drawn: &mut bool,
     grid_here: bool,
-) -> (
-    CanvasPanes,
-    Option<crate::app::GridLayout>,
-    Option<crate::app::GridSort>,
-) {
+) -> CanvasPanes {
     let CanvasGroup {
         body,
         table,
@@ -737,12 +684,6 @@ pub(super) fn draw_canvas_pane_group(
         requests,
         affordances,
     } = context;
-    let GridViewState {
-        choices,
-        scroll: side_scroll,
-        open_columns,
-    } = view;
-    let GridChoices { layout, .. } = choices;
     // With the split closed the hero pane is the whole canvas — the grid
     // view's one pane, in reverse.
     let rects = if grid_here {
@@ -760,18 +701,11 @@ pub(super) fn draw_canvas_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
-    let mut grid_subject = Subject::new(
+    let grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    if grid_here && !charts.doc.tile_columns().is_empty() {
-        grid_subject = grid_subject.with_trailing_reserve(grid_trailing_reserve(
-            ui,
-            grid_head.as_deref(),
-            false,
-        ));
-    }
 
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
@@ -798,130 +732,54 @@ pub(super) fn draw_canvas_pane_group(
             },
             item,
         );
-        let panes = CanvasPanes {
+        return CanvasPanes {
             panes: vec![map_pane],
             rows_note: None,
             page: charts.doc.raster_rect,
             headers: Vec::new(),
         };
-        return (panes, None, None);
     }
 
     // The grid: the same session read as rows rather than as marks, in the
     // pane beside the hero, under its own node header when the canvas is
-    // split. Framed ahead of a wide side list so its background fill lands
-    // beneath any re-homed sparklines.
+    // split.
     let (grid_body, grid_right, grid_size_note) =
         grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
-    let previewing = charts.doc.shelf_preview().is_some();
-    let show_four_square = charts.four_square.is_some() && !previewing;
-    let show_side_list = !show_four_square
-        && !charts.doc.tile_columns().is_empty()
-        && grid_body.width() >= SIDE_LIST_FROM;
+    draw_hero_pane_body(
+        ui,
+        map_body,
+        charts,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
+        item,
+    );
+    draw_chart_body(
+        ui,
+        grid_body,
+        grid_body,
+        charts,
+        PaneContext {
+            ws,
+            mode,
+            focused,
+            requests,
+            affordances,
+        },
+        DATA,
+    );
 
-    let picked_sort = if show_side_list {
-        *side_list_drawn = true;
-        let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(grid_body);
-        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-        let picked_sort = draw_side_list_in_rows_pane(
-            ui,
-            SideListConfig {
-                first_body: map_body,
-                laid_min: map_body.min,
-                laid_clip: map_body.union(side_rect),
-                side_rect,
-                hero_w: map_body.width(),
-                from_x: map_body.width() + gutter,
-                has_hero: true,
-                skip: 1,
-                stack_columns: false,
-                carve_toolbar: false,
-                table,
-            },
-            charts,
-            PaneContext {
-                ws,
-                mode,
-                focused,
-                requests,
-                affordances,
-            },
-            item,
-            GridViewState {
-                choices,
-                scroll: side_scroll,
-                open_columns,
-            },
-        );
-        draw_side_list_divider(ui, grid_body, divider_x, mode);
-        draw_chart_body(
-            ui,
-            rows_rect,
-            rows_rect,
-            charts,
-            PaneContext {
-                ws,
-                mode,
-                focused,
-                requests,
-                affordances,
-            },
-            DATA,
-        );
-        picked_sort
-    } else {
-        draw_hero_pane_body(
-            ui,
-            map_body,
-            charts,
-            PaneContext {
-                ws,
-                mode,
-                focused,
-                requests,
-                affordances,
-            },
-            item,
-        );
-        draw_chart_body(
-            ui,
-            grid_body,
-            grid_body,
-            charts,
-            PaneContext {
-                ws,
-                mode,
-                focused,
-                requests,
-                affordances,
-            },
-            DATA,
-        );
-        None
-    };
-
-    // The layout switch, at the trailing end of that pane's own band…
+    // What the grid could not fit, at the trailing end of that pane's own
+    // band. Read off the cells the table drew (this frame's) rather than off
+    // the widths it was handed.
     let grid_header = pane_header_of(grid_rect, grid_body);
     let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
-    // A document with no tile column has no other layout to switch to, so
-    // the switch is not drawn (see `MeridianApp::drawn_grid_layout`).
-    let picked = if charts.doc.tile_columns().is_empty() {
-        None
-    } else {
-        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
-    };
-    // …and what the grid could not fit, inside what that control leaves of
-    // the band. Read off the cells the table drew — this frame's — rather than
-    // off the widths it was handed.
-    let rows_note = grid_rows_note(
-        ui,
-        charts,
-        room,
-        grid_right,
-        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-        mode,
-    );
-    let panes = CanvasPanes {
+    let rows_note = grid_rows_note(ui, charts, room, grid_right, mode);
+    CanvasPanes {
         panes: vec![
             map_pane,
             CanvasPane {
@@ -935,8 +793,7 @@ pub(super) fn draw_canvas_pane_group(
         rows_note,
         page: charts.doc.raster_rect,
         headers: Vec::new(),
-    };
-    (panes, picked, picked_sort)
+    }
 }
 
 /// Draw a live standalone chart split beside its rows: the chart pane in the
@@ -1012,7 +869,7 @@ pub(super) fn draw_canvas_standalone_split(
     );
     let grid_header = pane_header_of(rects.grid, grid_body);
     let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
-    let rows_note = grid_rows_note(ui, charts, room, grid_right, None, mode);
+    let rows_note = grid_rows_note(ui, charts, room, grid_right, mode);
     CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -1585,18 +1442,6 @@ impl MeridianApp {
         self.protocol.doc.viewport
     }
 
-    /// How far the canvas's pane group has scrolled its column, in logical
-    /// points — zero on every window with room for the whole of it.
-    ///
-    /// Read back so a test can hold the column's tiles to the offset the frame
-    /// actually applied rather than to a number it typed, which is the only
-    /// form in which "the wheel moved the column and not the map" is an
-    /// assertion about this window rather than about arithmetic.
-    #[must_use]
-    pub const fn canvas_scroll(&self) -> f32 {
-        self.canvas_scroll
-    }
-
     /// **Where the edge between the hero pane and the grid pane stands**, as
     /// the hero's share of the room between them — [`EVEN_CANVAS_SPLIT`] on a
     /// fresh open.
@@ -2072,7 +1917,7 @@ impl MeridianApp {
     pub(super) fn plot_under(&self, at: egui::Pos2) -> Option<usize> {
         let doc = &self.charts.doc;
         let page = doc.raster_rect?;
-        let by = doc.page_offset_at(page, None, Some(at))?;
+        let by = doc.page_offset_at(None, Some(at))?;
         let moved = page.translate(by);
         if !moved.expand(0.5).contains(at) {
             return None;

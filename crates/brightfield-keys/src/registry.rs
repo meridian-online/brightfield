@@ -1394,11 +1394,12 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Organise the Protocol's joins: tick the ones to keep and untick the ones to drop",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 3, motor_note: "o = organise; the grid's o sorts in its own context, so the Protocol's o never meets it" }),
         },
-        // ---- the Outline's column rows: put the column under the cursor on a
-        //      channel. `z` opens a chord beside `z a`, and the rows answer in the
-        //      Protocol context. Each acts on a column's row and does nothing on a
-        //      spine row; a column's row has nothing to fold, so `z a` is left
-        //      as it is. Data-tier: each sets a channel, as `set-channel` does. ----
+        // ---- put the selected column on a channel. `z` opens a chord beside
+        //      `z a`, answered in the Protocol context while the Outline holds
+        //      the keys. Each acts on the column selected in the Columns tab or
+        //      on the dashboard, and does nothing once a spine row is selected;
+        //      a column has nothing to fold, so `z a` is left as it is.
+        //      Data-tier: each sets a channel, as `set-channel` does. ----
         VerbEntry {
             longname: "put-column-on-x",
             label: "Put column on x",
@@ -1409,8 +1410,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Put the Outline's column under the cursor on the x channel of the focused view's shelf",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z x = column to x; the z chord sits beside z a, and the channel's own letter is the second key; acts on a column's row and does nothing on a spine row" }),
+            help: "Put the selected column on the x channel of the focused view's shelf",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z x = column to x; the z chord sits beside z a, and the channel's own letter is the second key; acts on the selected column and does nothing once a spine row is selected" }),
         },
         VerbEntry {
             longname: "put-column-on-y",
@@ -1422,8 +1423,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Put the Outline's column under the cursor on the y channel of the focused view's shelf",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z y = column to y; the z chord sits beside z a, and the channel's own letter is the second key; acts on a column's row and does nothing on a spine row" }),
+            help: "Put the selected column on the y channel of the focused view's shelf",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z y = column to y; the z chord sits beside z a, and the channel's own letter is the second key; acts on the selected column and does nothing once a spine row is selected" }),
         },
         VerbEntry {
             longname: "put-column-on-colour",
@@ -1435,8 +1436,8 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Put the Outline's column under the cursor on the colour channel of the focused view's shelf",
-            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z c = column to colour; the z chord sits beside z a, and vim's zc, which closes a fold, has nothing to close on a column's row; u takes it back" }),
+            help: "Put the selected column on the colour channel of the focused view's shelf",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "z c = column to colour; the z chord sits beside z a, and vim's zc, which closes a fold, has nothing to close on a column; u takes it back" }),
         },
         // ---- the shelf: a band of one cell per channel at the head of a chart's
         //      tile, and an open list of columns or settings under a cell. An open
@@ -3132,7 +3133,7 @@ mod tests {
             .map(|v| v.longname)
             .collect();
         // The Data-tier set is exactly the addressed spec-edit verbs plus undo,
-        // the Outline's put-a-column-on-a-channel verbs, the shelf's keep, the
+        // the put-a-column-on-a-channel verbs, the shelf's keep, the
         // Versions panel's step back and the spine's step removal, which Save
         // writes, the model pane's reshape verbs, which write the Ossie file,
         // and the sources browser's two adds, which write the source into the

@@ -38,7 +38,6 @@ use std::path::{Path, PathBuf};
 use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{Engine, RowsAudience, Session};
-pub use brightfield_render::PlotAppearance;
 use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath};
 use brightfield_spec::ast::MarkData;
 use brightfield_spec::layout::Rect;
@@ -56,12 +55,10 @@ use compose::{
 pub use handles::{
     units_per_pixel, AxisHit, AxisPart, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
 };
+pub(crate) use live::{hero_placements, opening_placements};
 pub use live::{
     view_extent_of, LiveDashboard, PlotPins, PlotPlacement, UnsampledDashboard, ViewExtents,
-    WIDE_GRID_TILE_LIMIT,
 };
-pub(crate) use live::{wide_hero_placements, GridAttrTarget};
-pub(crate) use reshape::{canonical_path_for_stacked, stacked_path_for_canonical};
 
 /// **The most times composing a dashboard's first screen reads the data
 /// file** — whatever the file, and whatever the tile count.
@@ -430,6 +427,9 @@ pub struct MarkFault {
     /// does not expose, DuckDB's binder names the column and lists the ones
     /// that exist, which is the whole of what an author needs.
     pub message: String,
+    /// Whether `message` is Brightfield's own sentence in place of the
+    /// engine's, which a banner says whole.
+    pub own: bool,
 }
 
 impl std::fmt::Display for MarkFault {
@@ -774,7 +774,6 @@ fn compose_with(
         &spec,
         results,
         &ComposeInputs {
-            layout_spec: None,
             facts: &facts,
             extents: &extents,
             beyond_frame: &beyond,
@@ -1043,12 +1042,9 @@ fn interval_controls(spec: &Spec) -> Vec<IntervalControl> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use arrow::record_batch::RecordBatch;
     use brightfield_engine::SqlPredicate;
     use brightfield_spec::analysis::ComponentPath;
-    use brightfield_spec::layout::ScaleType;
 
     use super::compose::tests::DOT_SPEC;
     use super::*;
@@ -1369,148 +1365,5 @@ plot:
             "the row count must ride the raw count(*) path — a materialised \
              fetch of any of the 207,099 rows would show up here"
         );
-    }
-
-    #[test]
-    fn stacked_path_helpers_preserve_nested_suffixes() {
-        for (stacked, canonical) in [
-            ("root/vconcat[0]", "root/hconcat[0]/vconcat[0]"),
-            (
-                "root/vconcat[0]/vconcat[0]",
-                "root/hconcat[0]/vconcat[0]/vconcat[0]",
-            ),
-            ("root/vconcat[1]", "root/hconcat[2]/vconcat[0]"),
-            (
-                "root/vconcat[2]/vconcat[0]",
-                "root/hconcat[2]/vconcat[1]/vconcat[0]",
-            ),
-            (
-                "root/vconcat[12]/vconcat[0]/legend[0]",
-                "root/hconcat[2]/vconcat[11]/vconcat[0]/legend[0]",
-            ),
-        ] {
-            assert_eq!(canonical_path_for_stacked(stacked), canonical);
-            assert_eq!(stacked_path_for_canonical(canonical), stacked);
-        }
-
-        for unchanged in [
-            "root",
-            "root/vconcat[0]extra",
-            "root/hconcat[0]/vconcat[0]extra",
-            "root/hconcat[2]/vconcat[1]extra",
-            "root/hconcat[1]/vconcat[0]",
-            "root/vconcat[bad]/vconcat[0]",
-        ] {
-            assert_eq!(canonical_path_for_stacked(unchanged), unchanged);
-            assert_eq!(stacked_path_for_canonical(unchanged), unchanged);
-        }
-
-        let vconcat_spec = "\
-data:
-  t:
-    - { a: 1, b: 10 }
-    - { a: 2, b: 20 }
-vconcat:
-  - plot:
-      - mark: dot
-        data: { from: t }
-        x: a
-        y: b
-  - plot:
-      - mark: dot
-        data: { from: t }
-        x: b
-        y: a
-";
-        let mut dash = LiveDashboard::load_str(vconcat_spec, None).expect("vconcat loads");
-        assert!(!dash.is_column_stacked());
-        assert!(dash.set_column_stack(false).is_none());
-        assert!(dash.set_column_stack(true).is_none());
-    }
-
-    #[test]
-    fn reload_str_resets_column_stacked_flag() {
-        let hconcat_spec = "\
-data:
-  t:
-    - { a: 1, b: 10 }
-    - { a: 2, b: 20 }
-hconcat:
-  - vconcat:
-      - plot:
-          - mark: dot
-            data: { from: t }
-            x: a
-            y: b
-        width: 500
-        height: 300
-      - vspace: 10
-  - hspace: 10
-  - vconcat:
-      - plot:
-          - mark: dot
-            data: { from: t }
-            x: b
-            y: a
-        width: 300
-        height: 180
-";
-        let mut dash = LiveDashboard::load_str(hconcat_spec, None).expect("hconcat loads");
-        assert!(!dash.is_column_stacked());
-        assert!(dash.set_column_stack(true).is_some());
-        assert!(dash.is_column_stacked());
-
-        dash.reload_str(hconcat_spec).expect("reload succeeds");
-        assert!(!dash.is_column_stacked());
-    }
-
-    #[test]
-    fn apply_grid_scales_skips_unchanged_repaints_and_reload_str_clears_saved() {
-        let spec = "\
-data:
-  t:
-    - { a: 1, b: 10 }
-    - { a: 100, b: 20 }
-vconcat:
-  - plot:
-      - mark: dot
-        data: { from: t }
-        x: a
-        y: b
-";
-        let mut dash = LiveDashboard::load_str(spec, None).expect("spec loads");
-        let path = dash.present().expect("presents").plots[0].path.clone();
-
-        let mut linear = BTreeMap::new();
-        linear.insert(
-            (path.clone(), "xScale".to_owned()),
-            GridAttrTarget::Scale(ScaleType::Linear),
-        );
-        assert!(
-            !dash.apply_grid_scales(&linear),
-            "default linear scale matches un-overridden plot"
-        );
-        assert!(dash.grid_scale_saved.is_empty());
-
-        let mut log = BTreeMap::new();
-        log.insert(
-            (path.clone(), "xScale".to_owned()),
-            GridAttrTarget::Scale(ScaleType::Log),
-        );
-        assert!(dash.apply_grid_scales(&log));
-        assert_eq!(dash.grid_scale_saved.len(), 1);
-        assert!(
-            !dash.apply_grid_scales(&log),
-            "repeating the active override is a no-op"
-        );
-        assert_eq!(dash.grid_scale_saved.len(), 1);
-
-        assert!(dash.apply_grid_scales(&linear));
-        assert!(dash.grid_scale_saved.is_empty());
-
-        assert!(dash.apply_grid_scales(&log));
-        assert_eq!(dash.grid_scale_saved.len(), 1);
-        dash.reload_str(spec).expect("reload succeeds");
-        assert!(dash.grid_scale_saved.is_empty());
     }
 }

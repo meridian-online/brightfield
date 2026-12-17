@@ -56,11 +56,11 @@ use super::{
 /// # Who still reads this, now that a saved layout outranks it
 ///
 /// Not a decoy, and worth naming the readers rather than leaving that to be
-/// rediscovered. A boot whose dashboard the generator laid out as a hero
-/// beside a column is sized by [`rows_layout_window_size`] instead, which is
-/// this arithmetic asked about a page height the tile column is out of. What
-/// reaches here is the rest: a live window booting some other document with
-/// no restored layout to outrank it, `capture::capture_png` and the
+/// rediscovered. A boot whose dashboard the generator laid out as a hero and
+/// a column is sized by [`generated_window_size`] instead, which is this
+/// arithmetic with the grid pane beside the hero added across. What reaches
+/// here is the rest: a live window booting some other document with no
+/// restored layout to outrank it, `capture::capture_png` and the
 /// `brightfield-shot` binary behind it, which need a deterministic
 /// content-derived size for the PNG tier, and the tests that hold this
 /// arithmetic to a real laid-out frame rather than to a second copy of itself.
@@ -68,48 +68,40 @@ use super::{
 /// once caught clipping the bottom seventeen rows of its own chart.
 #[must_use]
 pub fn chart_window_size(composed: &Composed) -> (f32, f32) {
-    window_around(composed, composed.height as f32)
+    window_around(composed, 0.0, composed.height as f32)
 }
 
-/// The natural window for a dashboard the generator laid out as **a hero
-/// beside a column** — the arithmetic [`chart_window_size`] performs, asked
-/// about the page height the ROWS layout draws rather than about the page's
-/// own.
+/// The natural window for a dashboard the generator laid out as **a hero and
+/// a column**: what the window draws of it, which is the hero's pane and the
+/// grid's pane beside it.
 ///
-/// The rows layout is the hero pane beside the grid; the tile column is
-/// composed out of sight beside the hero and clipped to that pane. The
-/// generator's page, though, is as tall as the taller of the two — the hero
-/// at [`crate::dashboard::HERO_HEIGHT`], the column at one
-/// [`crate::dashboard::COLUMN_TILE_HEIGHT`] per tile — so a table that earns
-/// more tiles composes a taller page, and a window read straight off that page
-/// is sized around a picture the layout it opens on does not draw. A file
-/// whose columns grew by two opened taller by the two tiles they earned, on a
-/// layout showing neither.
+/// The page composes its hero alone, so the page is as wide as the hero. The
+/// grid pane beside it takes the share the generator declares for the column
+/// it stood in for, [`crate::dashboard::COLUMN_TILE_WIDTH`], and the
+/// [`crate::dashboard::HERO_GUTTER`] between the two, so the window is
+/// [`chart_window_size`]'s arithmetic with those two added across. The split
+/// the window opens on divides its canvas at that ratio, which is the room the
+/// hero was declared at.
 ///
-/// So the height is the page's, **capped** at the hero's, and that cap is what
-/// takes the column back out of the answer:
-/// `the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count` builds
-/// a boot over two tables whose tile counts differ, checks that their composed
-/// pages differ in height, and reads one window size back from both.
-///
-/// A cap and not a substitution, because the hero's declared height is the
-/// ceiling here rather than the floor: a page shorter than the hero — which
-/// the generator does not emit today, and which a change to the hero's own
-/// weight could — keeps its own height instead of being stretched to one.
-///
-/// The width is the page's, untouched. The page is as wide as the hero, the
-/// gutter and one tile whatever the column holds, so the across axis did not
-/// carry the tile count in the first place.
+/// The height is the page's, capped at [`crate::dashboard::HERO_HEIGHT`], so a
+/// table that earns more tiles does not open taller: the tiles are not drawn.
+/// `the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count` reads
+/// one size back from two tables whose tile counts differ.
 #[must_use]
-pub fn rows_layout_window_size(composed: &Composed) -> (f32, f32) {
+pub fn generated_window_size(composed: &Composed) -> (f32, f32) {
+    let beside = crate::dashboard::HERO_GUTTER + crate::dashboard::COLUMN_TILE_WIDTH;
     let hero = f32::from(u16::try_from(crate::dashboard::HERO_HEIGHT).unwrap_or(u16::MAX));
-    window_around(composed, (composed.height as f32).min(hero))
+    window_around(
+        composed,
+        f32::from(u16::try_from(beside).unwrap_or(u16::MAX)),
+        (composed.height as f32).min(hero),
+    )
 }
 
-/// [`chart_window_size`]'s arithmetic over an explicit page height, so that it
-/// and [`rows_layout_window_size`] differ in the height they are asked about
-/// and in no other term.
-fn window_around(composed: &Composed, page_h: f32) -> (f32, f32) {
+/// [`chart_window_size`]'s arithmetic over a page `beside` points wider and
+/// `page_h` tall, so it and [`generated_window_size`] differ in those two
+/// terms and no other.
+fn window_around(composed: &Composed, beside: f32, page_h: f32) -> (f32, f32) {
     let inset = chrome::pane_content_inset();
     // Every band and rail the window lays out before the canvas gets what is
     // left, read out of the arrangement rather than restated here.
@@ -119,7 +111,7 @@ fn window_around(composed: &Composed, page_h: f32) -> (f32, f32) {
     // plot gave up out of its own box, and under a plot in one the layout
     // carved from its column, so the window a page asks for is the one it asks
     // for with no legend.
-    let pane_w = composed.width as f32 + 2.0 * inset;
+    let pane_w = composed.width as f32 + beside + 2.0 * inset;
     let w = (pane_w + across).ceil();
 
     let pane_h = page_h + chart_toolbar_band(composed) + 2.0 * inset;
@@ -711,9 +703,9 @@ pub struct Boot {
     /// A dotted asset id to select before the first frame, for a scripted
     /// capture that needs a cursor to act on. The graph's, and nothing else's.
     pub focus: Option<String>,
-    /// **The id this document's grid layout is recorded under**, when the
+    /// **The id this document's grid view is recorded under**, when the
     /// route that built this boot knows one — the same string
-    /// [`SavedLayout::grid_layout_of`](brightfield_workbench::persist::SavedLayout::grid_layout_of)
+    /// [`SavedLayout::grid_sort_of`](brightfield_workbench::persist::SavedLayout::grid_sort_of)
     /// and [`SavedLayout::remember`](brightfield_workbench::persist::SavedLayout::remember)
     /// key their row by, and the one [`MeridianApp::open_protocol_path`] reads
     /// from `path` because that is the argument it was called with.
@@ -730,8 +722,8 @@ pub struct Boot {
     /// kind of file [`Boot::data_file`] does from the args route, where this
     /// field is set one call up.
     ///
-    /// Read once, while the window is assembled, to seed
-    /// [`MeridianApp::grid_layout`] from whatever the layout remembers for
+    /// Read once, while the window is assembled, to seed the grid's sort
+    /// (`MeridianApp`'s `grid_sort`) from whatever the layout remembers for
     /// this id before the first frame draws it — the same lookup
     /// `open_protocol_path` already made for the front door's row, moved
     /// somewhere both routes reach.
@@ -864,7 +856,7 @@ impl Boot {
     /// `opened_id` is `id` itself: this is the same string a landed start is
     /// remembered under, so a start reopened by
     /// [`SavedLayout::opened`](brightfield_workbench::persist::SavedLayout::opened)
-    /// — a launch with no spec named — restores the grid layout that id's
+    /// — a launch with no spec named — restores the grid sort that id's
     /// row carries, the same way a launch naming a path does.
     ///
     /// # Errors
@@ -1626,10 +1618,9 @@ impl Boot {
             let (w, h) = ProtocolModel::boot_extent(&self.protocol, self.flow);
             protocol_window_size_for(w as f32, h as f32)
         } else if self.stacked_tiles.is_some() && self.drawn_over.is_none() {
-            // A generated hero-and-column dashboard, which opens on the rows
-            // layout — so the column beside the hero is out of sight and out
-            // of the size. See `rows_layout_window_size`.
-            rows_layout_window_size(&self.composed)
+            // A generated hero-and-column dashboard: the hero's pane and the
+            // grid's beside it. See `generated_window_size`.
+            generated_window_size(&self.composed)
         } else {
             chart_window_size(&self.composed)
         }

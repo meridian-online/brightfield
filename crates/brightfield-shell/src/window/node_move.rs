@@ -327,7 +327,8 @@ impl MeridianApp {
                         format!("The rows of {label} could not be read"),
                     )
                     .body(format!(
-                        "The grid still shows the rows from the previous run. {e}"
+                        "The grid still shows the rows from the previous run. {}",
+                        crate::app::banner_error(&e.to_string())
                     )),
                 );
             }
@@ -617,7 +618,7 @@ impl MeridianApp {
                         Severity::Error,
                         format!("The rows of {label} could not be read"),
                     )
-                    .body(e),
+                    .body(crate::app::banner_error(&e)),
                 );
             }
         }
@@ -960,6 +961,7 @@ impl MeridianApp {
         match unread {
             Some((tried, e)) => {
                 self.charts.doc.set_unread_chart(chart);
+                eprintln!("the saved chart {} could not be read: {e}", tried.display());
                 self.notifications.raise(
                     Notification::new(
                         banner,
@@ -968,8 +970,9 @@ impl MeridianApp {
                     )
                     .body(format!(
                         "{} could not be read, so the table shows its generated dashboard. \
-                         Saving replaces it; the old chart is kept in Versions. {e}",
-                        tried.display()
+                         Saving replaces it; the old chart is kept in Versions. {}",
+                        tried.display(),
+                        crate::app::banner_error(&e)
                     )),
                 );
             }

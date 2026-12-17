@@ -7,7 +7,7 @@ use brightfield_workbench::Activity;
 
 use super::controls::readable_clause;
 use super::{ChartDoc, ChartFault, ENGINE_REFUSED};
-use crate::pipeline::{IntervalControl, LiveDashboard};
+use crate::pipeline::{IntervalControl, LiveDashboard, MarkFault};
 
 /// The component path the data grid contributes its condition under.
 ///
@@ -36,6 +36,32 @@ pub(super) fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) ->
             _ => None,
         })
         .collect()
+}
+
+/// **What a banner says over marks the engine did not run**: one fault, and
+/// how many more marks did not run. The one said is the first in
+/// Brightfield's own words where there is one, since that sentence says what
+/// to do and an engine's text behind it would hide it under the count; else
+/// the first, as the first line of the engine's words.
+fn mark_faults_said(faults: &[MarkFault]) -> String {
+    let Some(first) = faults.iter().find(|f| f.own).or_else(|| faults.first()) else {
+        return String::new();
+    };
+    let mut said = if first.own {
+        first.to_string()
+    } else {
+        format!(
+            "mark {} did not run: {}",
+            first.mark,
+            super::banner_error(&first.message)
+        )
+    };
+    match faults.len().saturating_sub(1) {
+        0 => {}
+        1 => said.push_str(" (1 more mark did not run)"),
+        more => said.push_str(&format!(" ({more} more marks did not run)")),
+    }
+    said
 }
 
 impl ChartDoc {
@@ -330,11 +356,7 @@ impl ChartDoc {
                 true
             }
             Err(e) => {
-                eprintln!("warning: interaction re-composite failed: {e}");
-                self.interaction_fault = Some(ChartFault {
-                    title: ENGINE_REFUSED.to_string(),
-                    detail: e.to_string(),
-                });
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e.to_string()));
                 false
             }
         }
@@ -367,15 +389,17 @@ impl ChartDoc {
         if self.composed.mark_faults.is_empty() {
             return None;
         }
+        // Each fault was written to the log as the composition made it.
+        let faults = &self.composed.mark_faults;
         Some(ChartFault {
             title: ENGINE_REFUSED.to_string(),
-            detail: self
-                .composed
-                .mark_faults
+            detail: faults
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n"),
+            said: mark_faults_said(faults),
+            log: None,
         })
     }
 
@@ -436,5 +460,57 @@ impl ChartDoc {
             dispatched += 1;
         }
         dispatched
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark_faults_said;
+    use crate::pipeline::MarkFault;
+
+    fn fault(mark: usize, message: &str, own: bool) -> MarkFault {
+        MarkFault {
+            mark,
+            message: message.to_string(),
+            own,
+        }
+    }
+
+    #[test]
+    fn brightfields_own_sentence_is_said_before_an_engine_error() {
+        let faults = [
+            fault(
+                0,
+                "Binder Error: column \"z\" not found\nLINE 1: select z",
+                false,
+            ),
+            fault(
+                2,
+                "Colour has no column to read. Pick one on the shelf.",
+                true,
+            ),
+            fault(3, "IO Error: no file", false),
+        ];
+        assert_eq!(
+            mark_faults_said(&faults),
+            "mark 2 did not run: Colour has no column to read. Pick one on the shelf. \
+             (2 more marks did not run)"
+        );
+    }
+
+    #[test]
+    fn with_no_own_sentence_the_first_engine_line_is_said() {
+        let faults = [
+            fault(
+                1,
+                "Binder Error: column \"z\" not found\nLINE 1: select z",
+                false,
+            ),
+            fault(4, "IO Error: no file", false),
+        ];
+        assert_eq!(
+            mark_faults_said(&faults),
+            "mark 1 did not run: Binder Error: column \"z\" not found (1 more mark did not run)"
+        );
     }
 }

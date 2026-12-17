@@ -4,7 +4,12 @@
 use crate::column_profiles::{ColumnProfiles, PreviewProfilesRead, ProfileRead};
 use crate::inspector::InspectedTable;
 
-use super::{MeridianApp, PREVIEW_REQUIRES_DATA_FILE};
+use super::MeridianApp;
+
+/// What a read of a step's table's columns says outside a Protocol made from
+/// a data file, whose preview has no file to read.
+pub(super) const PREVIEW_REQUIRES_DATA_FILE: &str =
+    "Brightfield reads the columns of a step's table in a Protocol made from a data file.";
 
 /// How a profile of a table is asked for.
 #[derive(Clone, Copy)]
@@ -168,6 +173,7 @@ impl MeridianApp {
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
         let Some(condition) = condition else {
+            self.explorer.rows_refused = false;
             self.charts.doc.clear_grid_rows_facts();
             // A condition kept again after this is a fresh ask, and a read
             // of the one cleared stops rather than holding the preview gate.
@@ -175,21 +181,21 @@ impl MeridianApp {
             return;
         };
         if self.charts.doc.column_facts().is_empty() {
+            self.explorer.rows_refused = false;
             return;
         }
         // The rows the grid reads: the file's own table under the window's
         // casts, or after a move the copy of the moved-to node's rows under
-        // the casts its session read them through. A model's join is held by
-        // no file, and keeps its own figures.
-        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let source = if in_join {
-            None
-        } else if self.has_moved() {
+        // the casts its session read them through. A model table's or a
+        // join's grid is opened from the snapshot of its rows, so it is that
+        // file's own table.
+        let source = if self.has_moved() {
             self.moved_source()
         } else {
             self.typed_source(None)
         };
         let Some(source) = source else {
+            self.explorer.rows_refused = true;
             self.charts.doc.clear_grid_rows_facts();
             self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
@@ -212,14 +218,18 @@ impl MeridianApp {
             Some(ctx.clone()),
         ) {
             PreviewProfilesRead::Read(table) => {
+                self.explorer.rows_refused = false;
                 if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
                     self.charts
                         .doc
-                        .set_grid_rows_profile(condition, &table.profiles);
+                        .set_grid_rows_profile(condition, std::sync::Arc::clone(&table.profiles));
                 }
             }
-            PreviewProfilesRead::Reading => {}
-            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
+            PreviewProfilesRead::Reading => self.explorer.rows_refused = false,
+            PreviewProfilesRead::Failed(_) => {
+                self.explorer.rows_refused = true;
+                self.charts.doc.clear_grid_rows_facts();
+            }
         }
     }
 

@@ -10,6 +10,7 @@ use crate::support::operations;
 
 use brightfield_shell::operation_ui::header::Gesture;
 use brightfield_shell::operation_ui::HeaderPart;
+use brightfield_shell::window::RightRailTab;
 use operations::OpWindow;
 
 const WITH_NULLS: &str = "with_nulls.csv";
@@ -247,18 +248,37 @@ fn table_in_focus(win: &OpWindow) -> Option<String> {
     win.app.protocol_model().label_of(node).map(str::to_owned)
 }
 
-/// The names the Outline lists under the spine.
-fn outline_columns(win: &OpWindow) -> Vec<String> {
-    win.app
-        .protocol_model()
-        .column_rows()
-        .into_iter()
-        .map(|row| row.label)
-        .collect()
+/// The names the Columns tab lists, once it has the profiles of the table
+/// on the canvas to list them from.
+fn columns_tab_columns(win: &mut OpWindow) -> Vec<String> {
+    // The tab is drawn, and so reads its table, only while the rail is open.
+    if win
+        .app
+        .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+    {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+    }
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        win.settle();
+        if let Some(drawn) = win
+            .app
+            .column_explorer_drawn()
+            .filter(|d| !d.rows.is_empty())
+        {
+            return drawn.rows.iter().map(|r| r.column.clone()).collect();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Columns tab listed no column"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// **A Protocol of one data file opened again shows its last recorded step's
-/// table**, with the renamed column in the grid and in the Outline beside it,
+/// table**, with the renamed column in the grid and in the Columns tab beside it,
 /// so a rename saved in the last session is in front and not behind a
 /// dashboard over the table before it.
 #[test]
@@ -277,45 +297,34 @@ fn a_saved_rename_is_in_front_when_its_protocol_opens_again() {
     let mut again = win.reopen_own_protocol();
     again.wait_for_preview();
     assert_eq!(table_in_focus(&again).as_deref(), Some(step.as_str()));
-    let outline = outline_columns(&again);
+    let outline = columns_tab_columns(&mut again);
     assert!(
         outline.contains(&"age".to_owned()) && !outline.contains(&"house_age".to_owned()),
-        "the Outline lists the table before the rename: {outline:?}"
+        "the Columns tab lists the table before the rename: {outline:?}"
     );
 }
 
-/// **The Outline beside the renamed table's grid lists the column by its new
+/// **The Columns tab beside the renamed table's grid lists the column by its new
 /// name**, as the grid does: from the step's preview once it is saved, and
 /// from the table a run makes after one.
 #[test]
-fn the_outline_follows_a_saved_rename_once_it_has_run() {
+fn the_columns_tab_follows_a_saved_rename_once_it_has_run() {
     let mut win = OpWindow::on_own_protocol(SAMPLE);
     rename_with_key(&mut win, "house_age");
     win.type_keys("age");
     win.settle_reads();
     win.key(egui::Key::Enter);
     let step = win.kept()[0].name.clone();
-    // Kept and not saved: the Outline lists the kept step's columns, with the
-    // renamed column carrying its type.
+    // Kept and not saved: the Columns tab lists the kept step's columns.
     win.wait_for_preview();
-    assert_eq!(outline_columns(&win), win.grid_columns());
-    assert_eq!(
-        win.app
-            .protocol_model()
-            .column_rows()
-            .into_iter()
-            .find(|row| row.label == "age")
-            .and_then(|row| row.note),
-        Some("BIGINT".to_owned()),
-        "the renamed column carries its type in the Outline before a run"
-    );
+    assert_eq!(columns_tab_columns(&mut win), win.grid_columns());
     win.save()
         .unwrap_or_else(|e| panic!("the Save records: {e}"));
-    // Saved and not run: the grid shows the step's preview, and the Outline
+    // Saved and not run: the grid shows the step's preview, and the Columns tab
     // lists the preview's columns.
     win.wait_for_preview();
     assert!(win.app.chart_doc().grid_preview().is_some());
-    let previewed = outline_columns(&win);
+    let previewed = columns_tab_columns(&mut win);
     assert_eq!(previewed, win.grid_columns());
     assert!(previewed.contains(&"age".to_owned()), "{previewed:?}");
 
@@ -336,9 +345,9 @@ fn the_outline_follows_a_saved_rename_once_it_has_run() {
     win.wait_for_preview();
 
     assert_eq!(table_in_focus(&win).as_deref(), Some(step.as_str()));
-    let outline = outline_columns(&win);
+    let outline = columns_tab_columns(&mut win);
     assert!(
         outline.contains(&"age".to_owned()) && !outline.contains(&"house_age".to_owned()),
-        "the Outline lists the table before the rename: {outline:?}"
+        "the Columns tab lists the table before the rename: {outline:?}"
     );
 }

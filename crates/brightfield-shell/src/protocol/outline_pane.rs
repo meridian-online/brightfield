@@ -1,10 +1,8 @@
 //! The navigator rail's Protocol spine, outline, places strip, thin spine,
-//! column verb chips, and join curves.
+//! the shelf's column picker under the spine, and join curves.
 
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind};
-use brightfield_protocol::panel::{kind_label, OutlineRow};
-use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::{control, semantic, spacing};
 
@@ -13,13 +11,10 @@ use crate::shelf::ListReport;
 use crate::spine::SpineState;
 use crate::text_ink;
 
-use super::nav::PUT_COLUMN_VERBS;
-use super::run_state::status_colour;
 use super::spine::{Spine, SpineMarker, SpineRole, SpineRow};
 use super::{
-    hash_graph, ui_font, with_pending_step, GraphChipDrawn, OutlineChipDrawn, ProtocolDoc,
-    RailGraphInput, SpineAsk, SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind,
-    ICON_OUTLINE, OUTLINE,
+    hash_graph, ui_font, with_pending_step, GraphChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
+    SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind, ICON_OUTLINE, OUTLINE,
 };
 
 // ---------------------------------------------------------------------------
@@ -203,27 +198,14 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         let spine = spine;
         let mut pick_clicked: Option<String> = None;
-        let columns = doc.model.column_rows();
+        let holds = doc.canvas_holds.clone();
         let spine_caption = match &overridden {
             Some(o) => o.caption.clone(),
             None => doc.model.spine_caption(),
         };
-        let outline_caption = doc.model.outline_caption();
-        let holds = doc.canvas_holds.clone();
-        // A column's row offers the column verbs only while the dashboard or a
-        // draft holds the canvas: the hero they put a column on is drawn there
-        // and nowhere else, and a chip that put a column on a chart nobody can
-        // see would be a control that does nothing visible.
-        let verbs = matches!(
-            holds,
-            crate::window::CanvasHolds::Dashboard { .. } | crate::window::CanvasHolds::Draft { .. }
-        );
-        let mut outline_chips: Vec<OutlineChipDrawn> = Vec::new();
-        let mut put: Option<(String, &'static str)> = None;
         let mut drawn: Vec<SpineRowDrawn> = Vec::new();
         let mut curves: Vec<SpineCurveDrawn> = Vec::new();
         let mut clicked: Option<AssetId> = None;
-        let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
         // The pages a click on a chart or dashboard's own row puts on the
         // canvas, each with the table it reads: the chart the document holds,
@@ -410,25 +392,9 @@ impl Item<ProtocolDoc> for OutlinePane {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     draw_spine(ui, &mut drawn);
-                    ui.add_space(spacing::SPACE_4);
-                    drawn.push(caption_row(ui, &outline_caption, cx.mode));
-                    for row in &columns {
-                        let (record, response, chips) = outline_row(ui, row, verbs, cx.mode);
-                        drawn.push(record);
-                        if let Some(chip) = chips.iter().find(|c| c.clicked) {
-                            put = Some((chip.column.clone(), chip.verb));
-                        } else if response.clicked() {
-                            // A column row addresses no node, so it cannot go
-                            // through `select_id` — the nav would be asked to
-                            // focus an id absent from its graph.
-                            column = Some(row.label.clone());
-                        }
-                        outline_chips.extend(chips);
-                    }
                 });
         }
         doc.model.column_list = list;
-        doc.outline_chips = outline_chips;
         if !list_reports.is_empty() {
             doc.model.list_reports.extend(list_reports);
             cx.request_repaint();
@@ -445,18 +411,6 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         if let Some(id) = clicked {
             doc.model.select_id(id);
-        }
-        if let Some(column) = column.filter(|column| doc.model.holds_column(column)) {
-            doc.model.pick_column(&column);
-            cx.request_repaint();
-        }
-        // A click on a chip does what `z` and its channel do, on the chip's
-        // row: the row is picked, which puts the Outline's cursor on it, and
-        // the verb is dispatched as the chord dispatches it.
-        if let Some((column, verb)) = put {
-            doc.model.pick_column(&column);
-            doc.model.dispatch(verb, None);
-            cx.request_repaint();
         }
         if let Some(pick) = pick {
             doc.canvas_pick = Some(pick);
@@ -1749,197 +1703,6 @@ fn name_room_right(
         right -= width + gap;
     }
     right
-}
-
-/// One outline row: status dot, label, kind — and, when it is the selection,
-/// the cursor fill and the bar in the focus ink.
-///
-/// The row rect is allocated *before* anything is painted into it, which is
-/// what lets the fill sit under the content rather than beside it. The version
-/// this replaces used `Ui::selectable_label`, whose wash is the framework's,
-/// and then swapped the label ink on top of it — two signals for one state, one
-/// of them not from the token layer at all.
-///
-/// A **column** row (`depth` 1) differs in three ways, each of them a fact
-/// about the row rather than a decoration: it is indented one rung, it draws no
-/// status dot because it has no producing step of its own, and its right edge
-/// carries [`OutlineRow::note`] — the leaf of its type — where an asset row
-/// carries its kind.
-///
-/// **Under the pointer, a column's row gives up its type for the column
-/// verbs** where `verbs` allows them: three chips, x, y and c, that put the
-/// column on that channel of the hero's shelf ([`column_verb_chips`]). The
-/// name is then fitted to the room the chips leave, as a list row's name is
-/// fitted to the room its rug leaves.
-fn outline_row(
-    ui: &mut egui::Ui,
-    row: &OutlineRow,
-    verbs: bool,
-    mode: Mode,
-) -> (SpineRowDrawn, egui::Response, Vec<OutlineChipDrawn>) {
-    let sem = semantic(mode.is_dark());
-    let b = control::binding(spacing::ROW_DENSE);
-    let sense = egui::Sense::click();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), b.row), sense);
-    let painter = ui.painter().clone();
-    paint_row_marks(
-        &painter,
-        rect,
-        RowMarks {
-            picked: row.selected,
-            hovered: response.hovered(),
-            on_canvas: false,
-        },
-        mode,
-    );
-    let dot = b.icon / 4.0;
-    let mut x = rect.left() + b.pad_x + f32::from(row.depth) * spacing::SPACE_4;
-    if row.depth == 0 {
-        painter.circle_filled(
-            egui::pos2(x + dot, rect.center().y),
-            dot,
-            status_colour(row.status, mode),
-        );
-    }
-    x += b.icon + spacing::ICON_LABEL_GAP;
-    let content = egui::Rect::from_min_max(
-        egui::pos2(x, rect.top()),
-        egui::pos2(rect.right() - b.pad_x, rect.bottom()),
-    );
-    // The trailing end's own ui, made on every row whether it draws the chips
-    // or not: a child takes one of its parent's automatic ids, so a row that
-    // made one only under the pointer would move the ids of every row after it
-    // and lose their pointer state for a frame. It is a little taller than the
-    // row so the chips are centred on the row's line: the design system's key
-    // chip is a point taller than a dense row, and a ui no taller than the row
-    // would hang it from the row's top instead.
-    let mut trail = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(content.expand2(egui::vec2(0.0, spacing::SPACE_2)))
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    let chips = if verbs && row.depth > 0 && ui.rect_contains_pointer(rect) {
-        column_verb_chips(&mut trail, &row.label)
-    } else {
-        Vec::new()
-    };
-    let primary = chrome::colour(sem.text.primary);
-    let right = row.note.as_deref().unwrap_or_else(|| kind_label(row.kind));
-    let (name_rect, kind, kind_rect) = match chips.iter().map(|c| c.rect.left()).reduce(f32::min) {
-        Some(left) => {
-            let room = left - spacing::SPACE_3 - content.left();
-            let galley = text_ink::fit(&painter, &row.label, ui_font(), room, primary);
-            let at = egui::Rect::from_min_size(
-                egui::pos2(content.left(), content.center().y - galley.size().y / 2.0),
-                galley.size(),
-            );
-            painter.galley(at.min, galley, primary);
-            (at, String::new(), None)
-        }
-        None => {
-            // The type is laid out first and the name fitted to what is left —
-            // the shape [`spine_row`] above already uses, and the shape this
-            // row did not. It budgeted characters at both ends
-            // (`truncate(.., 26)` and `truncate(.., 20)`) and drew them at
-            // opposite anchors, so `updated` and `TIMESTAMP WITH TIME ZONE`
-            // arrived on top of one another in a rail this width:
-            // `no_two_texts_are_drawn_into_one_place` measured 18 points of
-            // shared ink. A character budget is a guess at a width, and twenty
-            // characters of that type name is wider than the room this rail
-            // leaves.
-            let ends = text_ink::row_ends(
-                &painter,
-                content,
-                &text_ink::TwoEndedRow {
-                    leading: &row.label,
-                    trailing: right,
-                    font: ui_font(),
-                    gap: spacing::SPACE_3,
-                    leading_ink: primary,
-                    trailing_ink: chrome::colour(sem.text.muted),
-                },
-            );
-            (ends.leading, right.to_string(), Some(ends.trailing))
-        }
-    };
-    (
-        SpineRowDrawn {
-            label: row.label.clone(),
-            kind,
-            depth: row.depth,
-            marker: if row.depth == 0 {
-                SpineMarker::Filled
-            } else {
-                SpineMarker::None
-            },
-            mark: None,
-            duration: None,
-            fold_rect: None,
-            flag: None,
-            role: SpineRole::Column,
-            rect,
-            name_rect,
-            kind_rect,
-            rug: None,
-            on_canvas: None,
-            washed: row.selected,
-            chip: None,
-            control: sense.senses_click(),
-            struck: false,
-            muted: false,
-        },
-        response,
-        chips,
-    )
-}
-
-/// [`PUT_COLUMN_VERBS`] with the keys the registry binds each to, in the
-/// order the chips read: x, y, colour. Read once, off the registry, so a key
-/// moved there moves on the chip and in its tooltip.
-fn put_column_bindings() -> &'static [(ShelfChannel, &'static str, &'static str)] {
-    static BINDINGS: std::sync::OnceLock<Vec<(ShelfChannel, &'static str, &'static str)>> =
-        std::sync::OnceLock::new();
-    BINDINGS.get_or_init(|| {
-        let reg = brightfield_keys::registry::registry();
-        PUT_COLUMN_VERBS
-            .iter()
-            .filter_map(|(channel, verb)| {
-                let keys = reg.iter().find(|v| v.longname == *verb)?.primary_key()?;
-                Some((*channel, *verb, keys))
-            })
-            .collect()
-    })
-}
-
-/// **The column verbs on `column`'s row**: a key chip per channel, x, y and c,
-/// laid right to left from the row's trailing end in `ui` so they read x, y, c.
-///
-/// Each chip is the design system's [`meridian_egui::key_chip()`] with the
-/// channel's letter — the second key of its chord — and its tooltip the design
-/// system's action tooltip, naming the verb and its keys. A chip senses a
-/// click of its own over the chip's box; the row under it does not see that
-/// click.
-fn column_verb_chips(ui: &mut egui::Ui, column: &str) -> Vec<OutlineChipDrawn> {
-    let mut chips = Vec::new();
-    for (channel, verb, keys) in put_column_bindings().iter().rev() {
-        let letter = keys.rsplit(' ').next().unwrap_or(keys);
-        let chip = meridian_egui::key_chip(ui, letter);
-        let hovered = ui.rect_contains_pointer(chip.rect);
-        let id = egui::Id::new(("outline-column-verb", column, *verb));
-        let click = ui.interact(chip.rect, id, egui::Sense::click());
-        let click = meridian_egui::tooltip_for_action(click, verb, Some(keys));
-        chips.push(OutlineChipDrawn {
-            column: column.to_string(),
-            channel: *channel,
-            verb,
-            rect: chip.rect,
-            hovered,
-            clicked: click.clicked(),
-        });
-        ui.add_space(spacing::SPACE_2);
-    }
-    chips.reverse();
-    chips
 }
 
 /// What a row of the spine or the Outline is, as far as its paint goes.

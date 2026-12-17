@@ -221,7 +221,7 @@ fn stored_id() -> egui::Id {
 
 /// Whether the grid shows each cell's stored value in place of the text its
 /// column's type formats it as. One choice for the window, shared by every
-/// grid, held for the session and never saved, as the column lists' example
+/// grid, held for the session and never saved, as the Columns tab's example
 /// values are.
 #[must_use]
 pub fn showing_stored(ctx: &egui::Context) -> bool {
@@ -2145,7 +2145,7 @@ impl PreviewStatistics {
             // Not a failure, and not a read under way either.
             TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
-            TypedProfile::Read(columns) => {
+            TypedProfile::Read(columns, _) => {
                 let columns: Vec<_> = columns
                     .iter()
                     .map(|preview| match loaded.get(&preview.column) {
@@ -4925,6 +4925,7 @@ mod tests {
                 column("n", "BIGINT", 12, 0),
             ]
             .into(),
+            Vec::new().into(),
         );
         let statistics = PreviewStatistics::of(&profile, &loaded);
         let facts = statistics.facts().expect("read");

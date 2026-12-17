@@ -1732,8 +1732,8 @@ impl MeridianApp {
         // first frame draws it.** Read here rather than in `adopt_boot`
         // because this is the path that knows the document's *id* — the
         // string the row was remembered under — and the record is keyed by
-        // it. A document this file has no row for opens on its rows, which is
-        // what `GridLayout::default()` is.
+        // it. A document this file has no row for opens with its columns in
+        // the table's own order.
         let id = remembered_id(path);
         self.restore_grid_view(&id);
         // A Protocol opens split; a standalone chart opens as one pane.
@@ -1744,9 +1744,7 @@ impl MeridianApp {
                 id,
                 name,
                 run,
-                grid_layout: self.grid_layout,
                 grid_sort: self.grid_sort,
-                grid_scale: self.grid_scale,
                 opened_at: now_secs(),
             });
         self.toasts.push(Toast::new(
@@ -1869,26 +1867,19 @@ impl MeridianApp {
         self.open_keeping_grid(ctx, &path);
     }
 
-    /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale,
-    /// the open document's id, and the reader's canvas and rail choices, as a reload does.
+    /// Open the flat `file` in place of the one open, keeping the Columns tab's order, the open
+    /// document's id, and the reader's canvas and rail choices, as a reload does.
     pub(super) fn open_keeping_grid(&mut self, ctx: &egui::Context, file: &std::path::Path) {
         self.keeping_grid(|app| app.open_data_file_inner(ctx, &file.to_string_lossy(), true));
     }
 
-    /// Run `open`, which opens a document in place of this one, and put the grid's layout, sort
-    /// and scale and the open document's id back as they were before it.
+    /// Run `open`, which opens a document in place of this one, and put the Columns tab's order
+    /// and the open document's id back as they were before it.
     pub(super) fn keeping_grid(&mut self, open: impl FnOnce(&mut Self)) {
-        let preserved = (
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            self.open_doc_id.clone(),
-        );
+        let preserved = (self.grid_sort, self.open_doc_id.clone());
         open(self);
-        self.grid_layout = preserved.0;
-        self.grid_sort = preserved.1;
-        self.grid_scale = preserved.2;
-        self.open_doc_id = preserved.3;
+        self.grid_sort = preserved.0;
+        self.open_doc_id = preserved.1;
     }
 
     /// Whether a worker is still making a Protocol or running one through arc for an open,

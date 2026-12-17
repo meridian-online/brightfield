@@ -125,7 +125,6 @@ fn bench_frames_until_settled_separates_main_thread_stall_from_worker_settle() {
                 "value_a".to_string(),
                 None,
                 vec![chart_edit],
-                false,
             );
             preview_started_trigger.store(began, Ordering::SeqCst);
         },

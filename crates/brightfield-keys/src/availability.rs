@@ -13,7 +13,7 @@ use crate::registry::{registry, VerbEntry};
 pub enum Need {
     /// At least this many sources in the Protocol.
     Sources(u8),
-    /// A column of this kind under the Outline's cursor.
+    /// A selected column of this kind.
     Column(ColumnKind),
     /// Something of this kind selected, open or on the canvas.
     Selected(Selected),
@@ -171,18 +171,18 @@ impl Need {
         match self {
             Need::Sources(2) => "{command} needs two sources.",
             Need::Sources(_) => "{command} needs more sources.",
-            Need::Column(ColumnKind::Any) => "{command} needs a column under the Outline's cursor.",
+            Need::Column(ColumnKind::Any) => "{command} needs a column: open Columns in the right rail and pick one.",
             Need::Column(ColumnKind::Quantitative) => {
-                "{command} needs a quantitative column under the Outline's cursor."
+                "{command} needs a quantitative column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Categorical) => {
-                "{command} needs a categorical column under the Outline's cursor."
+                "{command} needs a categorical column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Temporal) => {
-                "{command} needs a date or time column under the Outline's cursor."
+                "{command} needs a date or time column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Boolean) => {
-                "{command} needs a true or false column under the Outline's cursor."
+                "{command} needs a true or false column: open Columns in the right rail and pick one."
             }
             Need::Selected(Selected::Protocol) => "{command} needs a Protocol open.",
             Need::Selected(Selected::Graph) => {
@@ -350,7 +350,7 @@ pub struct Situation {
     pub sources: usize,
     /// What is selected, open or on the canvas.
     pub selected: Vec<Selected>,
-    /// The kind of the column under the Outline's cursor, if it is on one.
+    /// The kind of the selected column, if one is selected.
     pub column: Option<ColumnKind>,
     /// The grants the running edition holds.
     pub grants: Vec<Grant>,
@@ -598,7 +598,8 @@ mod tests {
         assert_eq!(
             availability(&typed, &holding(None)),
             Availability::Missing(
-                "Map needs a quantitative column under the Outline's cursor.".into()
+                "Map needs a quantitative column: open Columns in the right rail and pick one."
+                    .into()
             )
         );
         for other in [ColumnKind::Any, ColumnKind::Categorical] {

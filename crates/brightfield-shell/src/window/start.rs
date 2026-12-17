@@ -601,9 +601,7 @@ impl MeridianApp {
                 id: id.to_string(),
                 name,
                 run,
-                grid_layout: self.grid_layout,
                 grid_sort: self.grid_sort,
-                grid_scale: self.grid_scale,
                 opened_at: now_secs(),
             });
         self.toasts.push(Toast::new(

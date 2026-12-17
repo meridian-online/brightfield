@@ -1143,9 +1143,7 @@ fn a_brightfield_made_protocol_in_recents_from_before_trust_opens_trusted() {
             id,
             name: "recent".to_string(),
             run: Default::default(),
-            grid_layout: Default::default(),
             grid_sort: Default::default(),
-            grid_scale: Default::default(),
             opened_at: 1,
         });
     }
@@ -1195,9 +1193,7 @@ fn a_brightfield_made_protocol_in_recents_from_before_trust_opens_trusted() {
         id,
         name: "later".to_string(),
         run: Default::default(),
-        grid_layout: Default::default(),
         grid_sort: Default::default(),
-        grid_scale: Default::default(),
         opened_at: 2,
     });
     let mut later = MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light);

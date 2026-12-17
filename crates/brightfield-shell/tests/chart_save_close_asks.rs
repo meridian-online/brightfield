@@ -357,7 +357,7 @@ impl Session {
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self.switch(column).plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,
@@ -369,16 +369,6 @@ impl Session {
             "setting {column}'s x scale left the title unmarked: {:?}",
             self.app.title()
         );
-    }
-
-    fn switch(&self, column: &str) -> brightfield_shell::app::ScaleSwitchDrawn {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone()
     }
 
     /// **Save, through the gesture a person has**: the chart palette on
@@ -607,7 +597,7 @@ fn keep_editing_returns_to_the_window_with_the_edit_and_the_mark() {
         assert!(session.carries_mark(), "{how}: cancel cleared the mark");
         assert_eq!(session.app.title(), title, "{how}: the title changed");
         assert_eq!(
-            session.switch("population").active,
+            crate::support::harness::tile_x_scale(session.app.chart_doc(), "population"),
             ScaleType::Log,
             "{how}: the edit is no longer drawn"
         );

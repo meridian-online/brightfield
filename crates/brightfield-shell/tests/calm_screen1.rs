@@ -522,24 +522,31 @@ fn landing_single_panel_start_from_front_door_opens_list_spine() {
 }
 
 #[test]
-fn going_home_from_chart_clears_encoding_named_controls() {
+fn going_home_from_a_grid_clears_the_column_explorers_named_controls() {
     let csv = data_path("california_housing_sample.csv");
     let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path"))
         .unwrap_or_else(|e| panic!("open {}: {e}", csv.display()));
     let mut win = scenes::Window::open(boot);
 
-    win.app.open_queue().ask_verb("show-chart");
+    win.app.open_queue().ask_verb("show-grid");
     win.settle();
     if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
+    let explorer: Vec<String> = win
+        .app
+        .column_explorer_drawn()
+        .expect("the open right rail over a grid draws the column explorer")
+        .controls
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
     assert!(
-        win.app
-            .named_controls()
+        explorer
             .iter()
-            .any(|c| c.name.starts_with("x axis \u{b7}")),
-        "open right rail over a chart should report Encoding rows in named_controls"
+            .all(|name| win.app.named_controls().iter().any(|c| &c.name == name)),
+        "the open right rail over a grid should report the explorer's controls in named_controls"
     );
 
     win.app.open_queue().ask_verb("open-home");
@@ -548,16 +555,17 @@ fn going_home_from_chart_clears_encoding_named_controls() {
         win.app.front_door_is_live(),
         "open-home should return to the front door"
     );
+    assert!(win.app.column_explorer_drawn().is_none());
     let stale: Vec<String> = win
         .app
         .named_controls()
         .iter()
-        .filter(|c| c.name.starts_with("x axis \u{b7}") || c.name.starts_with("y axis \u{b7}"))
+        .filter(|c| explorer.contains(&c.name))
         .map(|c| c.name.clone())
         .collect();
     assert!(
         stale.is_empty(),
-        "front door frame must not carry stale Encoding rows from the previous chart: {stale:?}"
+        "front door frame must not carry stale explorer controls from the previous grid: {stale:?}"
     );
 }
 
@@ -958,6 +966,25 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         badge.label
     );
 
+    // The explorer's figures for the parent table, to tell the failed
+    // table's apart from below.
+    let figures = |app: &MeridianApp| -> Vec<(String, String, String)> {
+        app.column_explorer_drawn()
+            .map(|drawn| {
+                drawn
+                    .rows
+                    .iter()
+                    .map(|row| (row.column.clone(), row.summary.clone(), row.share.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let parent_figures = figures(&app);
+    assert!(
+        !parent_figures.is_empty(),
+        "the explorer drew no rows over the parent table"
+    );
+
     // 3. Clicking the quarantine badge switches Grid directly to clean_readings__failed.
     draw(&mut app, click_at(badge.rect.center()));
     settle(&mut app);
@@ -974,6 +1001,46 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         }
         other => panic!("expected Grid view of clean_readings__failed, got {other:?}"),
     }
+    // The rail's Columns tab describes the quarantine table: its columns, as
+    // the grid's header band states them.
+    assert_eq!(
+        app.right_rail_tab(),
+        brightfield_shell::window::RightRailTab::Columns
+    );
+    let band = app.chart_doc().grid_band_facts();
+    let explorer = app
+        .column_explorer_drawn()
+        .expect("the Columns tab drew the explorer");
+    let listed: Vec<&str> = explorer
+        .rows
+        .iter()
+        .map(|row| row.column.as_str())
+        .collect();
+    assert!(!listed.is_empty());
+    for column in &listed {
+        assert!(
+            band.get(column).is_some(),
+            "the explorer lists {column}, which the band does not: {listed:?}"
+        );
+    }
+    assert_eq!(
+        app.right_rail_labels().first().cloned(),
+        Some(format!("Columns ({})", explorer.matched)),
+    );
+    // Its figures are the failed table's, not the parent's: the failed rows
+    // are kept with where they came from, so it lists columns the parent
+    // does not, and none of its rows repeats one of the parent's.
+    let failed_figures = figures(&app);
+    assert!(
+        failed_figures
+            .iter()
+            .any(|(column, _, _)| parent_figures.iter().all(|(c, _, _)| c != column))
+            && failed_figures
+                .iter()
+                .all(|row| !parent_figures.contains(row)),
+        "the explorer drew the parent's figures over the failed table: \
+         parent {parent_figures:?}, failed {failed_figures:?}"
+    );
     // Back link appears on the quarantine table's header.
     let back = app
         .quarantine_badge_drawn()

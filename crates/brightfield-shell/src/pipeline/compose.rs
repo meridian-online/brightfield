@@ -34,7 +34,7 @@ use brightfield_render::scene::{
     unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions,
     UnsampledDomains,
 };
-use brightfield_render::{grow_margins_at, resolve_titles, PlotAppearance};
+use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::build_brushable_bindings;
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
@@ -219,7 +219,6 @@ fn skipped_plot_handle(
 
 /// Read-only inputs shared by one-shot and live dashboard composition.
 pub(super) struct ComposeInputs<'a> {
-    pub(super) layout_spec: Option<&'a Spec>,
     pub(super) facts: &'a [Option<MarkFacts>],
     pub(super) extents: &'a ViewExtents,
     pub(super) beyond_frame: &'a [bool],
@@ -254,7 +253,6 @@ pub(super) fn compose_from_results(
     right_legends: &mut Option<Vec<crate::legend::RightBand>>,
 ) -> Result<Composed, String> {
     let ComposeInputs {
-        layout_spec,
         facts,
         extents,
         beyond_frame,
@@ -296,10 +294,11 @@ pub(super) fn compose_from_results(
                 // mark the engine refused and why. See [`Composed::mark_faults`].
                 eprintln!("warning: skipping mark {i}: {e}");
                 let keys = session.map(Session::geometry_keys);
+                let own = unkeyed_outline_fault(marks[i], keys, &e.to_string());
                 mark_faults.push(MarkFault {
                     mark: i,
-                    message: unkeyed_outline_fault(marks[i], keys, &e.to_string())
-                        .unwrap_or_else(|| e.to_string()),
+                    own: own.is_some(),
+                    message: own.unwrap_or_else(|| e.to_string()),
                 });
                 None
             }
@@ -322,9 +321,13 @@ pub(super) fn compose_from_results(
     // depends on that failure to know to restore the picture it had. It is
     // only a plot alongside OTHER plots that still drew something for which
     // staying placed, empty, keeps `plots`/`groups` at one index apiece.
-    let any_real_batch = batches.iter().any(Option::is_some);
+    //
+    // A generated dashboard, which carries placements, is the exception: its
+    // hero is composed alone, its tiles skipped and never queried, and the
+    // hero keeps its place on nothing, axes drawn, as it did when tiles drew
+    // beside it (`a_navigated_map_with_no_data_beneath_it_stays_placed`).
+    let any_real_batch = plot_placements.is_some() || batches.iter().any(Option::is_some);
 
-    let active_layout_spec = layout_spec.unwrap_or(spec);
     let concat_title_height = |title: &str, width: f64| {
         let lines = brightfield_render::axis::heading_lines(title, width)
             .lines
@@ -332,9 +335,9 @@ pub(super) fn compose_from_results(
         PLOT_TITLE_BAND
             + brightfield_render::axis::HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64)
     };
-    let placed = placed_plots_with(active_layout_spec, viewport, &concat_title_height);
+    let placed = placed_plots_with(spec, viewport, &concat_title_height);
     let concat_titles = if plot_placements.is_none() {
-        placed_concat_titles_with(active_layout_spec, viewport, &concat_title_height)
+        placed_concat_titles_with(spec, viewport, &concat_title_height)
     } else {
         Vec::new()
     };
@@ -376,19 +379,6 @@ pub(super) fn compose_from_results(
             })
             .collect()
     });
-    let tile_atlas_x = plot_placements.map_or(0.0, |ps| {
-        let hero_right = placed
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| matches!(ps.get(*i), Some(PlotPlacement::Hero)))
-            .map(|(_, p)| p.rect.x + p.rect.width)
-            .fold(0.0_f64, f64::max);
-        if hero_right > 0.0 {
-            hero_right + 8.0
-        } else {
-            0.0
-        }
-    });
     let mut passes = 0;
     let (placements, plots, per_tile) = loop {
         passes += 1;
@@ -396,7 +386,6 @@ pub(super) fn compose_from_results(
         let mut placements: Vec<(f64, f64, Scene)> = Vec::new();
         let mut plots: Vec<PlotHandle> = Vec::new();
         let mut per_tile: Vec<TileTiming> = Vec::new();
-        let mut tile_atlas_y = 0.0_f64;
         for (plot_idx, plot) in placed.iter().enumerate() {
             let placement = plot_placements.and_then(|ps| ps.get(plot_idx).copied());
             let Some(group) = groups.iter().find(|g| g.plot_path == plot.path) else {
@@ -419,28 +408,12 @@ pub(super) fn compose_from_results(
                 continue;
             }
             let plot_started = std::time::Instant::now();
-            let appearance = match placement {
-                Some(PlotPlacement::Tile { appearance, .. }) => appearance,
-                _ => PlotAppearance::Full,
-            };
-            let (rect, legend_right) = match placement {
-                Some(PlotPlacement::Tile { width, height, .. }) => {
-                    let r = Rect::new(
-                        tile_atlas_x,
-                        tile_atlas_y,
-                        f64::from(width.max(1.0)),
-                        f64::from(height.max(1.0)),
-                    );
-                    tile_atlas_y += r.height + 2.0;
-                    (r, None)
+            let (rect, legend_right) = match carved.iter().find(|band| band.path == plot.path) {
+                Some(carve) => {
+                    let (rect, band) = crate::legend::carve_right(plot.rect, carve.width);
+                    (rect, Some(band))
                 }
-                _ => match carved.iter().find(|band| band.path == plot.path) {
-                    Some(carve) => {
-                        let (rect, band) = crate::legend::carve_right(plot.rect, carve.width);
-                        (rect, Some(band))
-                    }
-                    None => (plot.rect, None),
-                },
+                None => (plot.rect, None),
             };
 
             // The extent this plot is navigated to, if any — read from the ONE
@@ -758,36 +731,19 @@ pub(super) fn compose_from_results(
                         && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
-            let sparkline = appearance == PlotAppearance::Sparkline;
-            let titles = if sparkline {
-                brightfield_render::title::ResolvedTitles::default()
-            } else {
-                titles
-            };
-            let plot_sample = (!sparkline)
-                .then(|| chart_data.iter().find_map(|d| d.sample))
-                .flatten();
+            let plot_sample = chart_data.iter().find_map(|d| d.sample);
             let title_top_floor = titles.plot.as_deref().map_or(0.0, |title| {
                 brightfield_render::axis::heading_text_height(title, rect.width)
             });
-            let base_margins = if sparkline {
-                Margins {
-                    top: 2.0,
-                    right: 2.0,
-                    bottom: 2.0,
-                    left: 2.0,
-                }
-            } else {
-                sample_band_margins(
-                    grow_margins_at(
-                        Margins::default().with_declared(declared_margins),
-                        &titles,
-                        rect.width,
-                    ),
-                    plot_sample.is_some(),
-                )
-                .fit_in(rect.width, rect.height, title_top_floor)
-            };
+            let base_margins = sample_band_margins(
+                grow_margins_at(
+                    Margins::default().with_declared(declared_margins),
+                    &titles,
+                    rect.width,
+                ),
+                plot_sample.is_some(),
+            )
+            .fit_in(rect.width, rect.height, title_top_floor);
             let base_layout =
                 ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
             for d in &mut chart_data {
@@ -798,8 +754,7 @@ pub(super) fn compose_from_results(
             // pre-pass and infer scales once inside `draw_plot_with_counting`;
             // untitled plots whose count is zero reuse the inferred scales
             // directly because `base_layout` does not move.
-            let untitled_fixed = !sparkline
-                && counts_rows.contains(&true)
+            let untitled_fixed = counts_rows.contains(&true)
                 && ((titles.x.is_none() && plot_pins.x_written)
                     || (titles.y.is_none() && plot_pins.y_written));
             let (margins, pre_pinned) = if untitled_fixed {
@@ -959,7 +914,6 @@ pub(super) fn compose_from_results(
                     ink,
                 },
                 pre_pinned,
-                appearance,
             );
             // A layer that had rows and put no ink down leaves a plot with axes
             // and nothing in them unless it is named; the note says which mark
@@ -972,22 +926,17 @@ pub(super) fn compose_from_results(
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
                 })
                 .collect();
-            let axes = if sparkline {
-                PlotAxes::default()
-            } else {
-                // Where the axes just drawn put their title, labels and line, taken
-                // from the routine that drew them and kept on the plot's handle.
-                let axes = plot_axis_targets_with_rows_past(
-                    &refs,
-                    &titles,
-                    tick_counts,
-                    &tick_formats,
-                    &scales,
-                    rows_past,
-                );
-                render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
-                axes
-            };
+            // Where the axes just drawn put their title, labels and line, taken
+            // from the routine that drew them and kept on the plot's handle.
+            let axes = plot_axis_targets_with_rows_past(
+                &refs,
+                &titles,
+                tick_counts,
+                &tick_formats,
+                &scales,
+                rows_past,
+            );
+            render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
             drop(refs);
             drop(chart_data);
 
@@ -1841,7 +1790,6 @@ plot:
         assert_eq!(total, materialised);
         let extents = ViewExtents::new();
         let inputs = ComposeInputs {
-            layout_spec: None,
             facts: &[],
             extents: &extents,
             beyond_frame: &[],
@@ -1933,7 +1881,6 @@ plot:
             &spec,
             results,
             &ComposeInputs {
-                layout_spec: None,
                 facts: &[],
                 extents: &extents,
                 beyond_frame: &[],

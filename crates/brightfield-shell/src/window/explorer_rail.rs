@@ -1,0 +1,870 @@
+//! The right rail's `Columns` tab: which of the rail's two tabs is shown,
+//! which table the column explorer describes, and drawing it.
+//!
+//! The rail draws before the canvas, so the table is decided from what the
+//! window holds rather than from what the canvas drew: the same reads the
+//! grid's header band is drawn from, so the tab never describes one table
+//! while the grid shows another.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use brightfield_engine::semantic::SchemaCatalogue;
+use brightfield_engine::ColumnProfile;
+use brightfield_protocol::graph::AssetId;
+use brightfield_workbench::chrome;
+use meridian_design::{control, semantic, spacing, typography};
+
+use crate::column_explorer::{
+    draw_column_explorer, explorer_columns, ColumnExplorerDrawn, ColumnExplorerState,
+    ExplorerAction, ExplorerInput, RebinState,
+};
+use crate::column_header::ColumnBandFacts;
+use crate::column_profiles::{PreviewProfilesRead, ProfileKey};
+use crate::design::Mode;
+use crate::explorer_rebin::{
+    ExplorerRebins, RebinFrom, SessionRows, NO_CONNECTION_HELD, NO_CONNECTION_PREVIEW,
+    NO_CONNECTION_STATEMENT,
+};
+use crate::typed_sql::{TypedProfile, TypedSource};
+
+use super::overlay::Overlay;
+use super::{CanvasHolds, MeridianApp, NodeView, PREVIEW_REQUIRES_DATA_FILE};
+
+/// Which of the right rail's two tabs it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RightRailTab {
+    /// The columns of the table the canvas holds, one explorer row each.
+    #[default]
+    Columns,
+    /// The inspector's stacked sections.
+    Inspector,
+}
+
+/// The word the rail's strip and its collapsed stub name the Columns tab by.
+pub const COLUMNS_TAB: &str = "Columns";
+
+/// What the Columns tab says over the whole table's columns while a `where`
+/// holds and the rows it keeps could not be profiled.
+pub const WHOLE_TABLE_NOTICE: &str = "Showing whole-table profiles (filter preview limit)";
+
+/// What the Columns tab says while the rows a `where` keeps are being
+/// profiled: over the last answer, or over the whole table before the first.
+pub const FILTER_READING: &str = "Reading the rows the filter keeps\u{2026}";
+
+/// What the Columns tab says over a step that has not run: its columns are
+/// those of a preview, which reads every row the step makes on a connection
+/// of its own and keeps none of them.
+pub const UNRUN_NOTICE: &str = "Not run: profiled from a preview of the step's rows";
+
+/// What the Columns tab says with no table's rows on the canvas.
+pub const NO_TABLE_TITLE: &str = "No table on the canvas";
+
+/// The line under [`NO_TABLE_TITLE`].
+pub const NO_TABLE_BODY: &str = "Open a table's grid to see its columns here.";
+
+/// What the Columns tab says when the canvas holds rows it has no profile of.
+pub const NOT_PROFILED_TITLE: &str = "Columns not profiled";
+
+/// Why the rows of an operation being made have no profile.
+pub const MAKING_BODY: &str =
+    "The grid shows the rows of the operation being made, which are not profiled.";
+
+/// Why the rows beside a chart file opened on its own have no profile.
+pub const CHART_FILE_BODY: &str =
+    "A chart file's rows are not profiled. Open its data file to see its columns here.";
+
+/// What the Columns tab says while a statement's rows are profiled.
+pub const STATEMENT_READING: &str = "Reading the statement's columns\u{2026}";
+
+/// The canvas and selection the rail's tab was last chosen against.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TabSeen {
+    canvas: CanvasHolds,
+    grid: bool,
+    selected: Option<AssetId>,
+}
+
+/// Which table the explorer describes: a change of it forgets what belonged
+/// to the last one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ExplorerTable {
+    /// The table the window holds, by its node.
+    Held(Option<AssetId>),
+    /// An unrun step's preview, by the step.
+    Preview(String),
+    /// The rows of the statement on the statement form, by the serial of
+    /// the answer read of them: another statement's answer is another table,
+    /// while typing that has not yet been answered is the same one.
+    Typed(u64),
+    /// The rows of an operation being made, by the step it would be.
+    Making(String),
+    /// No table.
+    Nothing,
+}
+
+/// What the Columns tab draws this frame, worked out before the rail draws.
+pub(super) enum ExplorerFeed {
+    /// Columns to list, with a line over them where one is owed, and where
+    /// an open card's rows can be binned again on a `log` or `symlog` scale.
+    Columns {
+        profiles: Arc<[ColumnProfile]>,
+        facts: Rc<ColumnBandFacts>,
+        notice: Option<&'static str>,
+        rebin: RebinFrom,
+    },
+    /// A count of the columns a hidden tab would list, known without a read.
+    Counted(usize),
+    /// The columns are being read.
+    Reading(String),
+    /// Nothing to list, and why.
+    Empty { headline: String, body: String },
+}
+
+impl ExplorerFeed {
+    /// How many columns the tab lists, for the strip's `Columns (N)`.
+    pub(super) fn columns(&self) -> Option<usize> {
+        match self {
+            Self::Columns { profiles, .. } => Some(profiles.len()),
+            Self::Counted(n) => Some(*n),
+            Self::Reading(_) | Self::Empty { .. } => None,
+        }
+    }
+
+    fn empty(headline: &str, body: impl Into<String>) -> Self {
+        Self::Empty {
+            headline: headline.to_owned(),
+            body: body.into(),
+        }
+    }
+}
+
+/// The strip's word for the Columns tab: with the count of the columns it
+/// lists, where it lists some.
+pub(super) fn columns_label(count: Option<usize>) -> String {
+    count.map_or_else(
+        || COLUMNS_TAB.to_owned(),
+        |n| format!("{COLUMNS_TAB} ({n})"),
+    )
+}
+
+/// What the window keeps of the right rail's tabs and its column explorer.
+#[derive(Default)]
+pub(super) struct ExplorerRail {
+    /// The tab shown.
+    pub(super) tab: RightRailTab,
+    /// What the tab was last chosen against; `None` until the first frame
+    /// and after a document arrives, so the next frame chooses afresh.
+    seen: Option<TabSeen>,
+    /// The explorer's open cards, filter, scales, sort and scroll.
+    pub(super) state: ColumnExplorerState,
+    /// The table the explorer last described.
+    table: Option<ExplorerTable>,
+    /// Whether the rows the grid's `where` keeps could not be profiled, so
+    /// the tab lists the whole table's columns under [`WHOLE_TABLE_NOTICE`].
+    pub(super) rows_refused: bool,
+    /// What the explorer drew on the last frame; `None` on a frame the
+    /// Columns tab did not draw it.
+    pub(super) drawn: Option<ColumnExplorerDrawn>,
+    /// The line the Columns tab drew over or in place of the explorer on the
+    /// last frame: its notice, its reading line or its empty state's headline.
+    pub(super) said: Option<String>,
+    /// The strip's words on the last frame, in order.
+    pub(super) labels: Vec<String>,
+    /// The statement answer the explorer last described, held so its
+    /// allocation is not reused, with its serial.
+    typed_answer: Option<(Arc<[crate::one_step::ColumnFacts]>, u64)>,
+    /// The open cards' `log` and `symlog` pictures, read on a worker.
+    pub(super) rebins: ExplorerRebins,
+}
+
+impl ExplorerRail {
+    /// **Choose the tab for what the canvas holds.** A canvas that moved to
+    /// another node or view puts the tab on Columns when it shows a table's
+    /// grid and on Inspector otherwise; a pick of a node other than the one
+    /// the canvas shows, with the canvas where it was, puts it on Inspector,
+    /// where that node's details are. Otherwise the tab the reader chose stands. While an
+    /// operation is asked the ask's tab stands, and the canvas is looked at
+    /// again once the ask ends.
+    pub(super) fn follow(&mut self, now: TabSeen, asking: bool) {
+        if asking {
+            return;
+        }
+        match &self.seen {
+            Some(seen) if seen.canvas == now.canvas && seen.grid == now.grid => {
+                // A pick of the node the canvas already shows, as a landing
+                // on its grid makes a frame late, picks nothing new to show.
+                let picked_another = seen.selected != now.selected
+                    && now
+                        .selected
+                        .as_ref()
+                        .is_some_and(|picked| now.canvas.node() != Some(picked));
+                if picked_another {
+                    self.tab = RightRailTab::Inspector;
+                }
+            }
+            _ => {
+                self.tab = if now.grid {
+                    RightRailTab::Columns
+                } else {
+                    RightRailTab::Inspector
+                };
+            }
+        }
+        self.seen = Some(now);
+    }
+
+    /// Note the table the explorer describes this frame, forgetting the last
+    /// one's cards, filter, scales and scroll when it is another.
+    pub(super) fn describe(&mut self, table: ExplorerTable) {
+        if self.table.as_ref() != Some(&table) {
+            self.state.table_changed();
+            self.rebins.forget();
+            self.table = Some(table);
+        }
+    }
+
+    /// A document arrived, or the open one was read again: forget what the
+    /// explorer held, and, unless the rails are kept as they stood, choose
+    /// the tab afresh.
+    pub(super) fn document_changed(&mut self, keep_tab: bool) {
+        self.state.table_changed();
+        self.rebins.forget();
+        self.table = None;
+        self.typed_answer = None;
+        self.rows_refused = false;
+        if !keep_tab {
+            self.seen = None;
+        }
+    }
+}
+
+/// What the explorer's feed is worked out from, read off the frame before
+/// the rail draws.
+pub(super) struct FeedInputs<'a> {
+    /// Whether the graph holds the canvas.
+    pub(super) graph_on_canvas: bool,
+    /// The step the statement form's or an operation's rows are shown as.
+    pub(super) typed: Option<&'a str>,
+    /// The unrun step the grid previews, and what its profile is read from.
+    pub(super) preview: Option<(&'a str, Option<&'a (ProfileKey, TypedSource)>)>,
+    /// What the canvas's pane says, headline and sentence, while it holds a
+    /// node whose rows the window does not hold: the tab says the same.
+    pub(super) unheld: Option<(String, &'a str)>,
+    /// The profiles of the table the window holds.
+    pub(super) held: &'a Arc<[ColumnProfile]>,
+    /// Whether the rail is open on its Columns tab this frame. A hidden tab
+    /// starts no read and builds no facts: it counts what is already known.
+    pub(super) draws: bool,
+}
+
+impl MeridianApp {
+    /// What the rail's tab is chosen against now: the canvas, whether it
+    /// shows a table's grid (alone or in a split), and the spine's selection.
+    ///
+    /// The rows a chart file opened on its own shows beside it in a split are
+    /// not a table's grid here: nothing profiled them, so the Columns tab
+    /// would have nothing to list.
+    pub(super) fn tab_seen_now(&self) -> TabSeen {
+        let grid = !self.graph_on_canvas()
+            && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
+            && (self.canvas_holds.view() == Some(NodeView::Grid)
+                || self.model_behind_grid()
+                || self.split_partner().is_some());
+        TabSeen {
+            canvas: self.canvas_holds.clone(),
+            grid,
+            selected: self.protocol.doc.model.selected().cloned(),
+        }
+    }
+
+    /// The tab the right rail shows.
+    #[must_use]
+    pub fn right_rail_tab(&self) -> RightRailTab {
+        self.explorer.tab
+    }
+
+    /// Put the right rail on `tab`, as a click on its name in the strip does.
+    ///
+    /// The reader's pick: while an ask holds the rail, the way it stood before
+    /// the ask takes this tab, open, so the ask's end leaves it where the
+    /// reader put it. The sections an ask opened still go back as they stood.
+    pub fn set_right_rail_tab(&mut self, tab: RightRailTab) {
+        self.explorer.tab = tab;
+        self.reader_picked_tab_during_ask(tab);
+        let now = self.tab_seen_now();
+        self.explorer.seen = Some(now);
+    }
+
+    /// What the column explorer drew on the last frame: `None` on a frame
+    /// the Columns tab drew no explorer.
+    #[must_use]
+    pub fn column_explorer_drawn(&self) -> Option<&ColumnExplorerDrawn> {
+        self.explorer.drawn.as_ref()
+    }
+
+    /// The line the Columns tab drew over or in place of the explorer on the
+    /// last frame: its notice, its reading line or its empty state's headline.
+    #[must_use]
+    pub fn column_explorer_said(&self) -> Option<&str> {
+        self.explorer.said.as_deref()
+    }
+
+    /// The words of the right rail's strip on the last frame it was open.
+    #[must_use]
+    pub fn right_rail_labels(&self) -> &[String] {
+        &self.explorer.labels
+    }
+
+    /// The column explorer's state: open cards, filter, scales, sort, scroll.
+    #[must_use]
+    pub fn column_explorer_state(&self) -> &ColumnExplorerState {
+        &self.explorer.state
+    }
+
+    /// The open cards' `log` and `symlog` pictures: those kept, the read
+    /// under way, and how many reads were started.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn explorer_rebins(&self) -> &ExplorerRebins {
+        &self.explorer.rebins
+    }
+
+    /// **What the Columns tab describes this frame**, by the grid's own
+    /// reads: a statement's or an operation's rows while the grid shows
+    /// them, an unrun step's preview, and otherwise the table the window
+    /// holds, measured over the rows the grid's `where` keeps once they are
+    /// read.
+    pub(super) fn explorer_feed(
+        &mut self,
+        ctx: &egui::Context,
+        inputs: &FeedInputs<'_>,
+    ) -> (ExplorerTable, ExplorerFeed) {
+        // A panel Protocol's gallery holds the canvas as a chart with no
+        // tile open; its table's own grid is a grid like any other.
+        let tiles_gallery = matches!(self.canvas_holds, CanvasHolds::Chart)
+            && self.tiles.as_ref().is_some_and(|t| t.selected().is_none());
+        if inputs.graph_on_canvas
+            || tiles_gallery
+            || matches!(self.canvas_holds, CanvasHolds::Report { .. })
+        {
+            return (
+                ExplorerTable::Nothing,
+                ExplorerFeed::empty(NO_TABLE_TITLE, NO_TABLE_BODY),
+            );
+        }
+        if let Some(step) = self.making_grid_step() {
+            return (
+                ExplorerTable::Making(step),
+                ExplorerFeed::empty(NOT_PROFILED_TITLE, MAKING_BODY),
+            );
+        }
+        let statement = matches!(self.overlay, Some(Overlay::Statement(_)))
+            && (inputs.typed.is_some() || self.typed_where_in_grid.is_some());
+        if statement {
+            // An answer not yet in leaves the explorer on the last answer's
+            // table, so typing does not forget the reader's cards.
+            let unanswered = match &self.explorer.table {
+                Some(ExplorerTable::Typed(answer)) => ExplorerTable::Typed(*answer),
+                _ => ExplorerTable::Typed(0),
+            };
+            let feed = match &self.typed_profile_in_grid {
+                Some(profile @ TypedProfile::Read(facts, profiles)) => {
+                    let serial = match &self.explorer.typed_answer {
+                        Some((held, serial)) if Arc::ptr_eq(held, facts) => *serial,
+                        held => {
+                            let serial = held.as_ref().map_or(1, |(_, serial)| serial + 1);
+                            self.explorer.typed_answer = Some((Arc::clone(facts), serial));
+                            serial
+                        }
+                    };
+                    let table = ExplorerTable::Typed(serial);
+                    if !inputs.draws {
+                        return (table, ExplorerFeed::Counted(profiles.len()));
+                    }
+                    // The band's own facts for these rows: a column the loaded
+                    // table also has keeps its type and invalid rate, as the
+                    // grid's header band draws it.
+                    let band = crate::data_grid::PreviewStatistics::of(
+                        profile,
+                        &self.charts.doc.column_facts(),
+                    );
+                    let facts = match band {
+                        crate::data_grid::PreviewStatistics::Read(facts) => facts,
+                        _ => Rc::new(ColumnBandFacts::default()),
+                    };
+                    // A filter of the loaded table keeps rows the window's
+                    // session holds; any other statement's rows are a
+                    // preview's. The condition is the one the grid previews,
+                    // set with these profiles from the same answer.
+                    let condition = self
+                        .typed_where_in_grid
+                        .is_some()
+                        .then(|| self.charts.doc.typed_where_condition())
+                        .flatten();
+                    let rebin = match condition {
+                        Some(condition) => self.held_rebin(Some(condition)),
+                        None => RebinFrom::Nowhere(NO_CONNECTION_STATEMENT),
+                    };
+                    return (
+                        table,
+                        ExplorerFeed::Columns {
+                            profiles: Arc::clone(profiles),
+                            facts,
+                            notice: None,
+                            rebin,
+                        },
+                    );
+                }
+                Some(TypedProfile::Failed(why)) => ExplorerFeed::empty(NOT_PROFILED_TITLE, why),
+                Some(TypedProfile::Stopped) => ExplorerFeed::empty(
+                    NOT_PROFILED_TITLE,
+                    crate::data_grid::PREVIEW_STATISTICS_STOPPED,
+                ),
+                Some(TypedProfile::Reading) | None => {
+                    ExplorerFeed::Reading(STATEMENT_READING.to_owned())
+                }
+            };
+            return (unanswered, feed);
+        }
+        if let Some((step, source)) = inputs.preview {
+            let table = ExplorerTable::Preview(step.to_owned());
+            let Some((key, source)) = source else {
+                return (
+                    table,
+                    ExplorerFeed::empty(NOT_PROFILED_TITLE, PREVIEW_REQUIRES_DATA_FILE),
+                );
+            };
+            // Only a tab that is drawn asks for the read: the profiles keep one
+            // read at a time, and a hidden tab's ask would stop or delay one
+            // someone can see.
+            if !inputs.draws {
+                let count = match self.charts.column_profiles.peek_profiles(key) {
+                    Some(PreviewProfilesRead::Read(read)) => {
+                        ExplorerFeed::Counted(read.profiles.len())
+                    }
+                    _ => ExplorerFeed::Reading(crate::inspector::reading_line(step)),
+                };
+                return (table, count);
+            }
+            // A model's table is read from copies of the tables it is made
+            // from: until they are current the read waits, and a copy that
+            // cannot be made says why rather than reading for ever. A stale
+            // copy is written before `key` is made: `preview_request`, which
+            // the frame asks before it works out the key, writes the copies
+            // its chain reads, so a copy current here was current for the key
+            // (`the_columns_tab_starts_one_read_over_a_rewritten_model_copy`).
+            if self.charts.column_profiles.peek_profiles(key).is_none() {
+                match self.ensure_model_copies_for_table(step) {
+                    super::operation_host::ModelCopiesStatus::Ready => {}
+                    super::operation_host::ModelCopiesStatus::Waiting => {
+                        return (
+                            table,
+                            ExplorerFeed::Reading(crate::inspector::reading_line(step)),
+                        );
+                    }
+                    super::operation_host::ModelCopiesStatus::Failed(why) => {
+                        return (table, ExplorerFeed::empty(NOT_PROFILED_TITLE, why));
+                    }
+                }
+            }
+            let read = self.charts.column_profiles.read_profiles(
+                key.clone(),
+                source,
+                &self.charts.doc.preview_hooks().beside_the_grid(),
+                true,
+                Some(ctx.clone()),
+            );
+            let feed = match read {
+                PreviewProfilesRead::Read(read) => ExplorerFeed::Columns {
+                    profiles: Arc::clone(&read.profiles),
+                    facts: Rc::new(ColumnBandFacts::default()),
+                    notice: Some(UNRUN_NOTICE),
+                    rebin: RebinFrom::Nowhere(NO_CONNECTION_PREVIEW),
+                },
+                PreviewProfilesRead::Reading => {
+                    ExplorerFeed::Reading(crate::inspector::reading_line(step))
+                }
+                PreviewProfilesRead::Failed(why) => ExplorerFeed::empty(NOT_PROFILED_TITLE, why),
+            };
+            return (table, feed);
+        }
+        if let Some((headline, body)) = &inputs.unheld {
+            return (ExplorerTable::Nothing, ExplorerFeed::empty(headline, *body));
+        }
+        if self.standalone_split_open() {
+            return (
+                ExplorerTable::Nothing,
+                ExplorerFeed::empty(NOT_PROFILED_TITLE, CHART_FILE_BODY),
+            );
+        }
+        if inputs.held.is_empty() {
+            return (
+                ExplorerTable::Nothing,
+                ExplorerFeed::empty(NO_TABLE_TITLE, NO_TABLE_BODY),
+            );
+        }
+        let table = ExplorerTable::Held(self.protocol.doc.model.table().cloned());
+        let filtered = self
+            .charts
+            .doc
+            .grid_view()
+            .condition
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+        let reading = self.charts.grid_rows_profiles.is_reading();
+        // The rows the profiles shown describe, kept by the condition they
+        // were measured under, or the whole table.
+        let feed = match self.charts.doc.grid_rows_profiles() {
+            Some(rows) => ExplorerFeed::Columns {
+                profiles: rows,
+                facts: self.charts.doc.grid_band_facts(),
+                notice: reading.then_some(FILTER_READING),
+                rebin: self.held_rebin(self.charts.doc.grid_band_condition()),
+            },
+            None => ExplorerFeed::Columns {
+                profiles: Arc::clone(inputs.held),
+                facts: self.charts.doc.grid_band_facts(),
+                notice: if !filtered {
+                    None
+                } else if self.explorer.rows_refused {
+                    Some(WHOLE_TABLE_NOTICE)
+                } else {
+                    Some(FILTER_READING)
+                },
+                rebin: self.held_rebin(None),
+            },
+        };
+        (table, feed)
+    }
+
+    /// **Where the rows the window's session holds are read again** for an
+    /// open card: the table its rows mark reads, under `condition` when the
+    /// profiles shown describe the rows that keeps. A model table's or a
+    /// join's grid is such a session, loaded from the snapshot of its rows (or
+    /// the rows a run moved to). A document with no session or data file
+    /// behind it has no such rows.
+    fn held_rebin(&self, condition: Option<&str>) -> RebinFrom {
+        let Some(live) = self.charts.doc.live_dashboard() else {
+            return RebinFrom::Nowhere(NO_CONNECTION_HELD);
+        };
+        let Some(table) = live.rows_source() else {
+            return RebinFrom::Nowhere(NO_CONNECTION_HELD);
+        };
+        let data = match self.moved_rows() {
+            Some((rows, _)) => rows.to_path_buf(),
+            None => match self.protocol.doc.model.source() {
+                Some(source) => source.data.clone(),
+                None => return RebinFrom::Nowhere(NO_CONNECTION_HELD),
+            },
+        };
+        RebinFrom::Session(SessionRows {
+            serial: live.serial(),
+            table: table.to_owned(),
+            data,
+            condition: condition.map(str::to_owned),
+        })
+    }
+
+    /// **Start the read an open card asked for on the last frame, and stop
+    /// one no card asked for**, on a second connection to the session that
+    /// holds the rows. Called at the head of each frame, before anything
+    /// draws, so a frame whose Columns tab drew no card stops what was under
+    /// way, and a window closing starts nothing.
+    pub(super) fn follow_explorer_rebins(&mut self, ctx: &egui::Context) {
+        let closing = self.closing || self.close_after_runs;
+        let live = self.charts.doc.live_dashboard();
+        self.explorer.rebins.end_frame(
+            closing,
+            |key| {
+                let live = live?;
+                if live.serial() != key.rows.serial || live.rows_source() != Some(&key.rows.table) {
+                    return None;
+                }
+                let reader = match live.region_reader() {
+                    Ok(reader) => reader,
+                    Err(why) => {
+                        let read: crate::explorer_rebin::RebinRead = Box::new(move || Err(why));
+                        return Some((read, None));
+                    }
+                };
+                let interrupt = reader.interrupt_handle();
+                let (table, column, condition, scale) = (
+                    key.rows.table.clone(),
+                    key.column.clone(),
+                    key.rows.condition.clone(),
+                    key.scale,
+                );
+                let read: crate::explorer_rebin::RebinRead = Box::new(move || {
+                    reader.rebin_numeric_column(&table, &column, condition.as_deref(), scale)
+                });
+                Some((read, Some(interrupt)))
+            },
+            Some(ctx.clone()),
+        );
+        self.explorer.rebins.begin_frame();
+    }
+
+    /// Act on what the reader asked of the explorer: a row's click selects
+    /// its column, without leaving the tab.
+    pub(super) fn take_explorer_action(&mut self, action: ExplorerAction) {
+        match action {
+            ExplorerAction::SelectColumn(column) => {
+                if self.protocol.doc.model.holds_column(&column) {
+                    self.protocol.doc.model.pick_column(&column);
+                } else {
+                    self.charts.doc.select_column(&column);
+                }
+            }
+        }
+    }
+}
+
+/// What the Columns tab drew.
+pub(super) struct ColumnsTabDrawn {
+    /// The explorer, where it was drawn.
+    pub(super) explorer: Option<ColumnExplorerDrawn>,
+    /// The line drawn over or in place of it.
+    pub(super) said: Option<String>,
+}
+
+/// Draw the Columns tab into `body`: a line over the explorer where the feed
+/// owes one, and the explorer; or the reading line or empty state in its
+/// place.
+pub(super) fn draw_columns_tab(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    feed: &ExplorerFeed,
+    catalogue: Option<&SchemaCatalogue>,
+    state: &mut ColumnExplorerState,
+    rebins: &ExplorerRebins,
+    mode: Mode,
+) -> ColumnsTabDrawn {
+    let sem = semantic(mode.is_dark());
+    let ground = if mode.is_dark() {
+        meridian_design::chrome::INK_DARK.page
+    } else {
+        meridian_design::chrome::INK_LIGHT.page
+    };
+    match feed {
+        ExplorerFeed::Columns {
+            profiles,
+            facts,
+            notice,
+            rebin,
+        } => {
+            let area = match notice {
+                Some(notice) => {
+                    let band_h = control::HEIGHT_MD.min(body.height().max(0.0));
+                    let band =
+                        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), band_h));
+                    draw_notice(ui, band, notice, mode);
+                    egui::Rect::from_min_max(egui::pos2(body.left(), band.bottom()), body.max)
+                }
+                None => body,
+            };
+            let columns = explorer_columns(profiles, facts, catalogue);
+            let rebin_of = |name: &str, scale| {
+                profiles
+                    .iter()
+                    .find(|profile| profile.name == name)
+                    .map_or(RebinState::None, |profile| {
+                        rebins.state_of(rebin, profile, scale)
+                    })
+            };
+            let input = ExplorerInput {
+                columns: &columns,
+                mode,
+                rebin_of: &rebin_of,
+            };
+            let drawn = draw_column_explorer(ui, area, &input, state);
+            ColumnsTabDrawn {
+                explorer: Some(drawn),
+                said: notice.map(str::to_owned),
+            }
+        }
+        // Only a tab that is not drawn is fed a bare count; were one drawn,
+        // it would be the rail's ground alone.
+        ExplorerFeed::Counted(_) => ColumnsTabDrawn {
+            explorer: None,
+            said: None,
+        },
+        ExplorerFeed::Reading(line) => {
+            ui.painter()
+                .with_clip_rect(body)
+                .rect_filled(body, 0.0, chrome::colour(ground));
+            let inner = body.shrink(spacing::SPACE_4);
+            if inner.is_positive() {
+                let painter = ui.painter().with_clip_rect(inner);
+                let ink = chrome::colour(sem.text.secondary);
+                let galley = crate::text_ink::fit(
+                    &painter,
+                    line,
+                    egui::FontId::proportional(typography::UI_SIZE),
+                    inner.width(),
+                    ink,
+                );
+                painter.galley(inner.min, galley, ink);
+            }
+            ColumnsTabDrawn {
+                explorer: None,
+                said: Some(line.clone()),
+            }
+        }
+        ExplorerFeed::Empty {
+            headline,
+            body: why,
+        } => {
+            ui.painter()
+                .with_clip_rect(body)
+                .rect_filled(body, 0.0, chrome::colour(ground));
+            let mut inside = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(body.shrink(spacing::SPACE_4))
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            inside.shrink_clip_rect(body);
+            let empty = brightfield_workbench::subject::EmptyState::new(
+                brightfield_workbench::subject::Icon("table"),
+                headline.clone(),
+                why.clone(),
+            );
+            chrome::empty_state(&mut inside, &empty, mode);
+            ColumnsTabDrawn {
+                explorer: None,
+                said: Some(headline.clone()),
+            }
+        }
+    }
+}
+
+/// One line over the explorer, on the band ground the grid's own notices
+/// stand on, fitted to the rail rather than spilling past it.
+fn draw_notice(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) {
+    if !band.is_positive() {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(band);
+    painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    painter.line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(control::HAIRLINE, chrome::colour(sem.borders.subtle)),
+    );
+    let inner = band.shrink2(egui::vec2(spacing::SPACE_4, 0.0));
+    if inner.width() <= 1.0 {
+        return;
+    }
+    let ink = chrome::colour(sem.text.secondary);
+    let font = egui::FontId::proportional(typography::LABEL_SIZE);
+    let galley = crate::text_ink::fit(&painter, text, font, inner.width(), ink);
+    let pos = egui::pos2(inner.left(), inner.center().y - galley.size().y * 0.5);
+    painter.galley(pos, galley, ink);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(node: &str) -> TabSeen {
+        TabSeen {
+            canvas: CanvasHolds::View {
+                node: node.to_owned(),
+                view: NodeView::Grid,
+            },
+            grid: true,
+            selected: None,
+        }
+    }
+
+    fn graph(selected: Option<&str>) -> TabSeen {
+        TabSeen {
+            canvas: CanvasHolds::Graph,
+            grid: false,
+            selected: selected.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_canvas_move_chooses_columns_over_a_grid_and_inspector_otherwise() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(grid("a"), false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+        rail.follow(graph(None), false);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+        rail.follow(grid("b"), false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+    }
+
+    #[test]
+    fn a_picked_tab_stands_until_the_canvas_moves() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(grid("a"), false);
+        rail.tab = RightRailTab::Inspector;
+        rail.follow(grid("a"), false);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+        rail.follow(grid("b"), false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+    }
+
+    #[test]
+    fn a_new_pick_on_the_same_canvas_shows_its_details() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(graph(Some("a")), false);
+        rail.tab = RightRailTab::Columns;
+        rail.follow(graph(Some("a")), false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+        rail.follow(graph(Some("b")), false);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+    }
+
+    #[test]
+    fn a_pick_of_the_node_on_the_canvas_keeps_columns() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(grid("a"), false);
+        let mut landed = grid("a");
+        landed.selected = Some("a".to_owned());
+        rail.follow(landed, false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+        let mut other = grid("a");
+        other.selected = Some("b".to_owned());
+        rail.follow(other, false);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+    }
+
+    #[test]
+    fn an_ask_holds_the_tab_until_it_ends() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(grid("a"), false);
+        rail.tab = RightRailTab::Inspector;
+        rail.follow(grid("b"), true);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+        rail.follow(grid("b"), false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_tab_and_a_new_document_chooses_it_afresh() {
+        let mut rail = ExplorerRail::default();
+        rail.follow(grid("a"), false);
+        rail.tab = RightRailTab::Inspector;
+        rail.state.open.insert("x".to_owned());
+        rail.document_changed(true);
+        assert!(rail.state.open.is_empty());
+        rail.follow(grid("a"), false);
+        assert_eq!(rail.tab, RightRailTab::Inspector);
+        rail.document_changed(false);
+        rail.follow(grid("a"), false);
+        assert_eq!(rail.tab, RightRailTab::Columns);
+    }
+
+    #[test]
+    fn a_new_document_lets_the_last_statement_answer_go() {
+        let mut rail = ExplorerRail {
+            typed_answer: Some((Arc::from(Vec::new()), 3)),
+            ..ExplorerRail::default()
+        };
+        rail.document_changed(true);
+        assert!(rail.typed_answer.is_none());
+    }
+}

@@ -413,9 +413,7 @@ impl MeridianApp {
                 id,
                 name,
                 run,
-                grid_layout: self.grid_layout,
                 grid_sort: self.grid_sort,
-                grid_scale: self.grid_scale,
                 opened_at: now_secs(),
             });
         let opened = if beyond.is_some() {

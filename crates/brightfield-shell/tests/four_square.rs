@@ -72,39 +72,26 @@ fn suggested(win: &scenes::Window) -> [Cell; 4] {
     four_square::suggestions(&source.profiles, &label, &source.data, Some(&source.dir))
 }
 
-/// Move the pointer to `at` and let the frames after it settle.
-fn point(win: &mut scenes::Window, at: egui::Pos2) {
-    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
-    win.settle();
-}
-
-/// Put `column` on `channel`, by the chip on its row in the Outline.
+/// Put `column` on `channel` through the band: a click on the channel's
+/// cell opens its list of columns under the spine, and a click on the
+/// column's row there keeps it.
 ///
-/// The window is made taller first: the Outline lists the housing sample's
-/// columns below the spine, and in the scene's 820-point window the later
-/// rows are drawn under the bottom console and the status band, where the
-/// pointer reaches no row and the row draws no chips.
+/// The window is made taller and the spine opened first, so the list has the
+/// room under the spine to be drawn there rather than as a card over the plot.
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
     win.settle();
     win.expand_spine();
+    let cell = win.app.shelf_drawn().expect("the band drew").cells[channel.index()];
+    win.click(cell.center());
     let row = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-        .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-        .clone();
-    point(win, row.name_rect.center());
-    let chip = win
-        .app
-        .outline_chips()
-        .iter()
-        .find(|c| c.column == column && c.channel == channel)
-        .unwrap_or_else(|| panic!("{column}'s row drew no {channel:?} chip"))
-        .clone();
-    win.click(chip.rect.center());
-    point(win, egui::pos2(1.0, 1.0));
+        .find(|r| r.role == SpineRole::Column && r.label == column)
+        .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+        .rect;
+    win.click(row.center());
 }
 
 #[test]
@@ -233,15 +220,111 @@ fn picking_the_dashboard_cell_makes_a_draft_dashboard_drawn_as_the_page() {
     );
     let doc = win.app.chart_doc();
     assert!(
-        doc.stacked_tiles().is_some_and(|tiles| tiles > 0),
-        "the dashboard is not drawn as a hero beside its tiles"
-    );
-    assert!(
         doc.composed.plots.len() > 1,
         "the page holds {} plots, not the dashboard's",
         doc.composed.plots.len()
     );
+    // The draft draws its whole page, as the saved dashboard file does when
+    // opened: the hero and its tiles, not the hero alone.
+    assert_eq!(
+        doc.composed_plots(),
+        doc.composed.plots.len(),
+        "the draft composed {} of its {} plots",
+        doc.composed_plots(),
+        doc.composed.plots.len()
+    );
+    let viewport = win.app.chart_viewport().expect("the chart pane drew");
+    let rects = win.app.composed_plot_rects();
+    let tile = rects
+        .iter()
+        .skip(1)
+        .find(|rect| rect.is_positive())
+        .expect("a tile beside the hero was drawn");
+    assert!(
+        viewport.intersects(*tile),
+        "the first tile {tile:?} is outside the pane {viewport:?}"
+    );
     assert!(win.app.title().contains(UNSAVED_MARK));
+}
+
+/// **A dashboard draft keeps its whole page** through a reflow, a Save and
+/// the saved file read back, and a column put on the shelf; a draft closed
+/// without saving puts back the table's generated dashboard, its hero alone.
+#[test]
+fn a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone() {
+    use brightfield_shell::overlays::CloseAnswer;
+    let mut win = scenes::data_file();
+    show_chart(&mut win);
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        1,
+        "fixture check: the generated dashboard composes its hero alone"
+    );
+    let generated = plot_paths(&win);
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(win.app.pick_suggestion(&ctx, 3), "the pick was refused");
+    win.settle();
+    let whole = |win: &scenes::Window| {
+        let doc = win.app.chart_doc();
+        (doc.composed_plots(), doc.composed.plots.len())
+    };
+    let (drawn, plots) = whole(&win);
+    assert!(plots > 1 && drawn == plots, "{drawn} of {plots}");
+    let page = plot_paths(&win);
+
+    // A reflow to another window keeps the whole page.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+    win.settle();
+    assert_eq!(
+        whole(&win),
+        (plots, plots),
+        "a reflow composed the hero alone"
+    );
+
+    // Closing without saving puts the table's dashboard back, hero alone.
+    win.press("cmd-w");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    win.settle();
+    assert!(
+        win.app.draft().is_none(),
+        "the draft stayed: {}",
+        win.said()
+    );
+    assert_eq!(
+        plot_paths(&win),
+        generated,
+        "the dashboard's page is not back"
+    );
+    assert_eq!(win.app.chart_doc().composed_plots(), 1);
+
+    // A second dashboard draft, edited on the shelf, keeps its whole page.
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(
+        win.app.pick_suggestion(&ctx, 3),
+        "the second pick was refused"
+    );
+    win.settle();
+    assert_eq!(plot_paths(&win), page, "the second draft drew another page");
+    let column = win
+        .app
+        .protocol_model()
+        .source()
+        .and_then(|s| s.profiles.first().map(|p| p.name.clone()))
+        .expect("a column");
+    put(&mut win, &column, ShelfChannel::Colour);
+    let (drawn, plots) = whole(&win);
+    assert_eq!(drawn, plots, "the shelf edit composed {drawn} of {plots}");
 }
 
 #[test]
@@ -466,8 +549,6 @@ fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
 #[test]
 fn a_landed_run_keeps_the_four_square_over_its_draft() {
     let (mut win, _) = drafted();
-    win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     let ctx = win.ctx.clone();
     assert!(win.app.run_protocol(&ctx), "the run did not start");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
@@ -480,11 +561,6 @@ fn a_landed_run_keeps_the_four_square_over_its_draft() {
     assert!(
         win.app.chart_doc().tile_columns().is_empty(),
         "the landed run gave the chart draft the table's tiles"
-    );
-    assert_eq!(
-        win.app.drawn_grid_layout(),
-        brightfield_shell::app::GridLayout::Rows,
-        "the draft's grid is drawn as transposed rows"
     );
     assert!(
         win.app.four_square_cells().is_some(),

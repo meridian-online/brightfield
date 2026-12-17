@@ -122,20 +122,21 @@ pub(crate) fn has_chart_reading_in(graph: &AssetGraph, table: &AssetId) -> bool 
 }
 
 impl ProtocolModel {
-    /// **List the columns of the preview of `node` in the Outline in place of
-    /// the held table's**, or the held table's again with `None`. The grid of
-    /// a step that is kept or recorded and not yet run shows the step's
-    /// preview while the window still holds the table it reads, so the
-    /// Outline beside a column the step renamed, hid or added would otherwise
-    /// list the table before it. The columns are rows under the node's own
-    /// row, where a run's profile puts them once the step has run.
+    /// **Give the outline's rows the columns of the preview of `node` in place
+    /// of the held table's**, or the held table's again with `None`. The grid
+    /// of a step that is kept or recorded and not yet run shows the step's
+    /// preview while the window still holds the table it reads, so the node
+    /// jump, which lists the outline's rows, would otherwise offer the table
+    /// before it under a column the step renamed, hid or added. The columns
+    /// are rows under the node's own row, where a run's profile puts them once
+    /// the step has run.
     pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<PreviewedColumn>)>) {
         self.previewed_columns = columns;
     }
 
     /// Whether the held table has a column named `name`: what a click on an
     /// Outline row can select, since a preview's own column has no profile.
-    pub(super) fn holds_column(&self, name: &str) -> bool {
+    pub(crate) fn holds_column(&self, name: &str) -> bool {
         self.columns.iter().any(|c| c.column == name)
     }
 
@@ -715,11 +716,11 @@ impl ProtocolModel {
         true
     }
 
-    /// Mirror in which column the chart document has selected, so the
-    /// outline's highlight follows it — a column with a tile and one without.
+    /// Mirror in which column the chart document has selected, a column with
+    /// a tile and one without.
     ///
     /// A column selected anew on the dashboard moves the Outline's cursor to
-    /// its row, as the highlight moves: the mirror runs every frame, so only a
+    /// it: the mirror runs every frame, so only a
     /// change of column is a move.
     pub fn set_selected_column(&mut self, column: Option<&str>) {
         let next = column.map(str::to_string);
@@ -729,21 +730,21 @@ impl ProtocolModel {
         self.selected_column = next;
     }
 
-    /// Take the column a reader clicked in the outline, if one was clicked
+    /// Take the column a reader picked in the Columns tab, if one was picked
     /// this frame.
     pub fn take_column_pick(&mut self) -> Option<String> {
         self.column_pick.take()
     }
 
-    /// The column the Outline highlights — the one the chart document has
-    /// selected — whether or not the Outline's cursor is on its row.
+    /// The column the chart document has selected, whether or not the
+    /// Outline's cursor is on it.
     #[must_use]
     pub fn selected_column(&self) -> Option<&str> {
         self.selected_column.as_deref()
     }
 
-    /// **The column whose row the Outline's cursor is on**, or `None` with the
-    /// cursor on a spine row or on no row. What `z` and a channel put on the
+    /// **The column the Outline's cursor is on**, or `None` with the cursor
+    /// on a spine row or on no row. What `z` and a channel put on the
     /// channel, and what the palette's `put-column-on-*` rows are offered for.
     #[must_use]
     pub fn outline_column(&self) -> Option<&str> {
@@ -753,7 +754,7 @@ impl ProtocolModel {
     }
 
     /// Take the column put on a channel from the Outline this frame, if one
-    /// was: `z` and the channel, the palette, or a chip on its row.
+    /// was: `z` and the channel, or the palette.
     pub fn take_column_put(&mut self) -> Option<(ShelfChannel, String)> {
         self.column_put.take()
     }
@@ -924,7 +925,7 @@ impl ProtocolModel {
             .is_some_and(|list| list.open_on_row(row))
     }
 
-    /// Close the list: the Outline draws its plain column rows again.
+    /// Close the shelf cell's list of columns under the spine.
     pub fn close_column_list(&mut self) {
         self.column_list = None;
         self.list_reports.clear();
@@ -984,8 +985,8 @@ impl ProtocolModel {
         out
     }
 
-    /// Record that `column`'s outline row was clicked.
-    pub(super) fn pick_column(&mut self, column: &str) {
+    /// Record that `column` was picked in the Columns tab.
+    pub(crate) fn pick_column(&mut self, column: &str) {
         self.column_pick = Some(column.to_string());
         self.selected_column = Some(column.to_string());
         self.on_column_row = true;
@@ -993,7 +994,7 @@ impl ProtocolModel {
 
     /// Select `id` on the spine, the cursor with it: the click, the jump,
     /// `h j k l`, a drill and a fold each end here, so the Outline's cursor
-    /// leaves a column's row for a spine row ([`Self::on_column_row`]).
+    /// leaves a column for a spine row ([`Self::on_column_row`]).
     pub(super) fn select_on_spine(&mut self, id: Option<AssetId>) {
         self.selected = id;
         self.on_column_row = false;

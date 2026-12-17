@@ -849,31 +849,6 @@ impl ProtocolModel {
         out
     }
 
-    /// The column rows the outline lists beneath the spine — the outline's rows
-    /// with the assets taken out, because the spine above already lists those.
-    ///
-    /// Filtered out of [`ProtocolModel::outline`] rather than derived beside it:
-    /// two derivations of one list is how the rail and the render proof would
-    /// come to disagree about which columns a table has.
-    #[must_use]
-    pub fn column_rows(&self) -> Vec<OutlineRow> {
-        // While the grid previews a step, the rows are that step's columns
-        // and not the held table's, which the outline lists under its own row.
-        let previewed = self
-            .previewed_columns
-            .as_ref()
-            .map(|(node, _)| column_row_id(node, ""));
-        self.outline()
-            .into_iter()
-            .filter(|row| row.depth > 0)
-            .filter(|row| {
-                previewed
-                    .as_ref()
-                    .is_none_or(|prefix| row.id.starts_with(prefix.as_str()))
-            })
-            .collect()
-    }
-
     /// **The spine**: the Protocol as an ordered list of what it reads, what it
     /// does to it, and what that makes.
     ///
@@ -897,9 +872,8 @@ impl ProtocolModel {
     /// whose click the next frame's reconciliation takes back.
     ///
     /// For Protocols not opened through arc's reading, the order is the
-    /// outline's topological order and is not re-derived here, for the reason
-    /// [`ProtocolModel::column_rows`] is a filter: the rail, the canvas and the
-    /// render proof read one topological order. A Protocol opened through
+    /// outline's topological order and is not re-derived here: the rail, the
+    /// canvas and the render proof read one topological order. A Protocol opened through
     /// [`super::load_protocol_through_arc`] instead orders units by manifest step
     /// index so steps with no data declaration, in-place changes, and shared
     /// targets stay in the Protocol's run order. A Protocol whose model joins
@@ -1439,32 +1413,6 @@ impl ProtocolModel {
     #[must_use]
     pub fn spine_caption(&self) -> String {
         caption(&["SPINE", &counted(self.step_count(), "step")])
-    }
-
-    /// The outline's caption: how many columns stand beneath it.
-    ///
-    /// **It does not name the table, and that is a measurement rather than a
-    /// preference.** `OUTLINE · california_housing_sample · 9 columns` does
-    /// not fit the mono caption face inside this pane's declared 248-point
-    /// rail — `the_spines_measurements_hold_at_both_windows` holds each
-    /// caption's galley rect inside the pane at two window sizes, so a
-    /// caption too wide fails there rather than being cropped quietly by the
-    /// clip rect, which is what naming the table did on its first render:
-    /// the caption clipped mid-word and took the count — the half a reader
-    /// cannot get anywhere else — off the edge with it. The table's own name
-    /// is on its own row three lines above, in full and unclipped, so the
-    /// clause that did not fit is also the only one that was already said.
-    ///
-    /// What is left has the shape [`ProtocolModel::spine_caption`] has, which
-    /// is the other reason to prefer it: two captions in one grammar, both
-    /// leaving their trailing ends clear — the spine's for the graph chip.
-    #[must_use]
-    pub fn outline_caption(&self) -> String {
-        let columns = self
-            .previewed_columns
-            .as_ref()
-            .map_or(self.columns.len(), |(_, columns)| columns.len());
-        caption(&["OUTLINE", &counted(columns, "column")])
     }
 }
 

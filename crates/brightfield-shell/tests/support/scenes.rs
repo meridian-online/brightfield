@@ -150,6 +150,8 @@ pub struct Window {
     pub table: Option<String>,
     /// Every text the last frame drew, with the rect it landed in.
     pub drawn: Vec<(egui::Rect, String)>,
+    /// Whether the last frame asked for the next to be drawn at once.
+    pub repaint_asked: bool,
     /// The frame clock, at sixty frames a second, so a toast a test reads does
     /// not age out within it.
     time: f64,
@@ -194,6 +196,7 @@ impl Window {
             applied: Vec::new(),
             table: None,
             drawn: Vec::new(),
+            repaint_asked: false,
             time: 0.0,
         }
     }
@@ -230,6 +233,10 @@ impl Window {
             collect_placed_text(&clipped.shape, &mut self.drawn);
         }
         self.commands.extend(out.platform_output.commands);
+        self.repaint_asked = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|root| root.repaint_delay.is_zero());
         if let Some(root) = out.viewport_output.get(&egui::ViewportId::ROOT) {
             self.viewport_commands.extend(root.commands.iter().cloned());
         }
@@ -560,23 +567,34 @@ fn show_chart(win: &mut Window) -> bool {
         )
 }
 
-/// Click the first column row the Outline drew under a table, which puts the
-/// Outline's cursor on it and gives the Outline the keys.
+/// Select a column as a person does, which puts the Outline's cursor on it: a
+/// click on the first row of the Columns tab when the grid holds the canvas
+/// and the tab is drawn, or the first tile's column chosen on the dashboard,
+/// as a press on its plot chooses it, when the dashboard does.
 fn select_a_column(win: &mut Window) -> bool {
     if win.app.protocol_model().outline_column().is_some() {
         return true;
     }
-    win.expand_spine();
     let row = win
         .app
-        .spine_rows()
-        .iter()
-        .find(|r| r.role == SpineRole::Column && r.depth == 1)
-        .cloned();
-    let Some(row) = row else {
-        return false;
-    };
-    win.click(row.name_rect.center());
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.first())
+        .map(|row| row.rect);
+    if let Some(row) = row {
+        win.click(row.center());
+    } else {
+        let Some(column) = win
+            .app
+            .chart_doc()
+            .tile_columns()
+            .first()
+            .map(|c| c.column.clone())
+        else {
+            return false;
+        };
+        win.app.chart_doc_mut().select_column(&column);
+        win.settle();
+    }
     win.app.protocol_model().outline_column().is_some()
 }
 

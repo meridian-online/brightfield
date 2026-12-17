@@ -433,6 +433,19 @@ impl ColumnProfiles {
             .then_some(ProfileRead::Reading)
     }
 
+    /// Where the full preview profile under `key` stands, without starting a
+    /// read: what is kept for it, or that a read of it is under way; `None`
+    /// when there is no such answer.
+    pub(crate) fn peek_profiles(&mut self, key: &ProfileKey) -> Option<PreviewProfilesRead> {
+        if let Some(entry) = self.peek_entry(key) {
+            return Some(entry.as_preview_read());
+        }
+        self.reading
+            .as_ref()
+            .is_some_and(|r| r.key == *key)
+            .then_some(PreviewProfilesRead::Reading)
+    }
+
     /// Return the standing profile under `key` when [`Self::read`] would not
     /// start a worker (a kept entry, an in-flight read of `key`, or a passing
     /// refusal on a non-fresh inspector ask), updating `viewing` to match
@@ -702,7 +715,7 @@ impl ColumnProfiles {
 }
 
 /// Build full column profiles and dashboard omission/coordinate metadata once on
-/// the worker thread so preview column lists reuse them on UI frames.
+/// the worker thread so a preview's columns are drawn from them on UI frames.
 fn preview_table_profile(
     data: &std::path::Path,
     profiles: Vec<ColumnProfile>,

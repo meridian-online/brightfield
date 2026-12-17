@@ -1,23 +1,19 @@
 //! **A brush in the grid can be kept as the grid's filter, and saved as a step.**
 //!
-//! Covers every path that turns an ephemeral chart selection (a sparkline brush
-//! in the column list, a histogram brush in chart rows, a dashboard tile brush,
-//! a categorical click, or a brush on a ran step's grid) into the grid's footer
-//! `where`, and verifies that Save records it through `arc` as a `filter-rows`
-//! step named by its effect.
+//! Covers the paths that turn an ephemeral chart selection (a brush on the
+//! dashboard's hero or a categorical click) into the grid's footer `where`,
+//! and verifies that Save records it through `arc` as a `filter-rows` step
+//! named by its effect.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 use crate::support::harness::{button, runner};
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{RowsView, SqlPredicate};
 use brightfield_keys::Availability;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::chart_item::PREDICATE_READOUT;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::{NodeView, SpineRole};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{
@@ -30,8 +26,6 @@ const SCREEN: egui::Rect = egui::Rect {
     min: egui::Pos2::ZERO,
     max: egui::pos2(1440.0, 900.0),
 };
-
-const PATIENCE: Duration = Duration::from_secs(180);
 
 fn hermetic_home() {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -154,9 +148,19 @@ impl Window {
         }
     }
 
-    fn throw(&mut self, layout: GridLayout) {
-        self.app.set_grid_layout(layout);
+    /// Ask for `verb` (`show-chart` or `show-grid`) and settle.
+    fn show(&mut self, verb: &'static str) {
+        self.app.open_queue().ask_verb(verb);
         self.settle();
+    }
+
+    /// Sweep a box across the middle of the hero, the only plot composed.
+    fn brush_hero(&mut self) {
+        let hero = self.app.composed_plot_rects()[0];
+        self.drag(
+            hero.lerp_inside(egui::vec2(0.35, 0.35)),
+            hero.lerp_inside(egui::vec2(0.65, 0.65)),
+        );
     }
 
     fn click(&mut self, at: egui::Pos2) {
@@ -197,20 +201,6 @@ impl Window {
             .expect("window holds a Protocol to save");
         self.settle();
         saved
-    }
-
-    fn run_protocol_and_wait(&mut self) {
-        self.app.run_protocol(&self.ctx);
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            self.run(Vec::new());
-            if !self.app.run_in_progress() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "protocol run timed out");
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        self.settle();
     }
 
     fn steps(&self) -> Vec<String> {
@@ -255,54 +245,109 @@ impl Window {
             .expect("rows count reported")
             .selected
     }
-
-    fn click_grid_under(&mut self, node: &str) {
-        if self.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
-            self.app.open_queue().ask_verb("cycle-spine-width");
-            self.settle();
-        }
-        let rows = self.app.spine_rows().to_vec();
-        let at = rows
-            .iter()
-            .position(|row| row.role == SpineRole::Asset && row.label == node)
-            .unwrap_or_else(|| {
-                let drawn: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-                panic!("spine drew no asset row labelled {node:?}: {drawn:?}")
-            });
-        let grid = rows
-            .get(at + 1)
-            .filter(|row| row.role == SpineRole::View && row.label == "grid")
-            .unwrap_or_else(|| panic!("no grid row under {node:?}"));
-        self.click(grid.rect.center());
-    }
 }
 
-/// Brushing a sparkline in the column list shows "Keep as filter" beside the
-/// brushed SQL in the status band; clicking it moves the SQL into the footer's
-/// `where`, narrows the rows and charts without keeping an ephemeral brush,
-/// and Save records it through `arc` as `california_housing_filtered_by_median_income`.
-#[test]
-fn column_list_brush_kept_by_status_click_and_saved_as_filter_rows_step() {
-    let mut win = Window::open_housing("list-status-save");
-    win.throw(GridLayout::List);
+/// The housing sample as CSV without its coordinate pair: the dashboard's
+/// hero is then a histogram, whose brush is one column's interval.
+fn housing_without_coordinates() -> String {
+    let raw = std::fs::read_to_string(crate::support::harness::housing())
+        .expect("the housing sample reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let keep: Vec<usize> = (0..header.len())
+        .filter(|&i| !matches!(header[i].trim(), "longitude" | "latitude"))
+        .collect();
+    let pick = |cells: Vec<&str>| {
+        keep.iter()
+            .map(|&i| cells[i].trim())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut out = pick(header.clone());
+    out.push('\n');
+    for line in lines {
+        out.push_str(&pick(line.split(',').collect()));
+        out.push('\n');
+    }
+    out
+}
 
-    let line = win
+/// **At the window's default size, 1440 by 900, a one-column brush on the
+/// hero is offered to keep**: the status band draws the predicate, the
+/// selected count and Keep as filter in that order, and the click moves the
+/// predicate into the grid's `where`.
+#[test]
+fn a_one_column_hero_brush_is_kept_at_the_default_window_size() {
+    let mut win = Window::open_csv(
+        "one-column-default-size",
+        "housing_no_coordinates.csv",
+        &housing_without_coordinates(),
+    );
+    assert_eq!(win.screen, SCREEN);
+    assert_eq!(SCREEN.size(), egui::vec2(1440.0, 900.0));
+    win.show("show-chart");
+    win.brush_hero();
+    let brushed_sql = win
         .app
         .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("list drew")
-        .lines
+        .brush_filter_sql()
+        .expect("the brush on the hero gives SQL");
+    let columns: Vec<String> = win
+        .app
+        .chart_doc()
+        .tile_columns()
         .iter()
-        .find(|l| l.column == "median_income")
-        .expect("median_income line")
-        .clone();
-    let spark = line.spark_rect;
-    let y = spark.center().y;
-    win.drag(
-        egui::pos2(spark.left() + spark.width() * 0.45, y),
-        egui::pos2(spark.left() + spark.width() * 0.85, y),
+        .map(|c| c.column.clone())
+        .collect();
+    let named: Vec<&String> = columns
+        .iter()
+        .filter(|c| brushed_sql.contains(&format!("\"{c}\"")))
+        .collect();
+    assert_eq!(
+        named,
+        vec![&columns[0]],
+        "the histogram's brush is the hero column's interval alone: {brushed_sql:?}"
     );
+
+    win.show("show-grid");
+    let drawn = &win.app.rail().drawn;
+    let at = drawn
+        .iter()
+        .position(|id| *id == PREDICATE_READOUT)
+        .expect("predicate readout drew");
+    assert_eq!(drawn.get(at + 1), Some(&SELECTED_ROWS_STATUS_ID));
+    assert_eq!(
+        drawn.get(at + 2),
+        Some(&KEEP_BRUSH_STATUS_ID),
+        "the status band at 1440 by 900 had no room for Keep as filter: {drawn:?}"
+    );
+    let keep = win
+        .keep_status_rect()
+        .expect("keep as filter status control drew");
+    assert!(
+        SCREEN.contains_rect(keep),
+        "Keep as filter drew off the window: {keep:?}"
+    );
+    win.click(keep.center());
+    assert_eq!(
+        win.app.chart_doc().grid_view().condition.as_deref(),
+        Some(brushed_sql.as_str())
+    );
+    assert!(!win.app.chart_doc().selection_active());
+}
+
+/// Brushing the dashboard's hero shows "Keep as filter" beside the brushed
+/// SQL in the status band; clicking it moves the SQL into the footer's
+/// `where`, narrows the rows and charts without keeping an ephemeral brush,
+/// and Save records it through `arc` as a `filter-rows` step.
+#[test]
+fn hero_brush_kept_by_status_click_and_saved_as_filter_rows_step() {
+    let mut win = Window::open_housing("hero-status-save");
+    // Wide enough that the map's two-column predicate leaves the status band
+    // room for its Keep as filter control.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2000.0, 900.0));
+    win.show("show-chart");
+    win.brush_hero();
 
     assert!(win.app.chart_doc().selection_active());
     let brushed_sql = win
@@ -311,11 +356,16 @@ fn column_list_brush_kept_by_status_click_and_saved_as_filter_rows_step() {
         .brush_filter_sql()
         .expect("brush SQL available");
     assert!(
-        brushed_sql.contains("median_income"),
-        "expected median_income in {brushed_sql:?}"
+        brushed_sql.contains("longitude") || brushed_sql.contains("latitude"),
+        "expected the hero map's coordinates in {brushed_sql:?}"
     );
     let expected_rows = rows_meeting_parquet(&win.data, &brushed_sql);
     assert!(expected_rows > 0 && expected_rows < 20_640);
+
+    // The brush is held over the table's rows, and the status band offers to
+    // keep it there.
+    win.show("show-grid");
+    assert!(win.app.chart_doc().selection_active());
 
     // Status band order: predicate readout -> selected count -> Keep as filter.
     let drawn = &win.app.rail().drawn;
@@ -351,8 +401,7 @@ fn column_list_brush_kept_by_status_click_and_saved_as_filter_rows_step() {
         "charts should remain narrowed to the kept filter"
     );
 
-    // Switch to rows and verify the footer shows the kept condition with its dot.
-    win.throw(GridLayout::Rows);
+    // The footer shows the kept condition with its dot.
     let foot = win
         .app
         .chart_doc()
@@ -370,11 +419,17 @@ fn column_list_brush_kept_by_status_click_and_saved_as_filter_rows_step() {
         expected_rows
     );
 
-    // Save records a filter-rows step named by its effect and column.
+    // Save records a filter-rows step named by its effect.
     win.save().expect("Save records the filter-rows step");
-    let step_name = "california_housing_filtered_by_median_income";
-    assert_eq!(win.steps(), vec!["load".to_owned(), step_name.to_owned()]);
-    let sql = win.model(step_name);
+    let steps = win.steps();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(steps[0], "load");
+    let step_name = steps[1].clone();
+    assert!(
+        step_name.starts_with("california_housing_filtered"),
+        "{step_name:?}"
+    );
+    let sql = win.model(&step_name);
     assert!(
         sql.starts_with("-- generated: filter-rows on california_housing"),
         "unexpected generated header:\n{sql}"
@@ -386,48 +441,21 @@ fn column_list_brush_kept_by_status_click_and_saved_as_filter_rows_step() {
     assert!(!win.app.carries_unsaved_mark());
 }
 
-/// Brushing a histogram in chart rows and pressing `Shift+W` keeps the brush
-/// as `where` without opening the bare `w` foot field, and charts remain
-/// narrowed to the brushed rows.
+/// Brushing the hero and pressing `Shift+W` keeps the brush as `where`
+/// without opening the bare `w` foot field, and charts remain narrowed to the
+/// brushed rows.
 #[test]
-fn chart_rows_brush_kept_by_shift_w_and_narrowed_charts_follow() {
-    let mut win = Window::open_housing("charts-shift-w");
-    win.throw(GridLayout::Charts);
-
-    let row = win
-        .app
-        .chart_doc()
-        .transposed_rows
-        .iter()
-        .find(|r| r.name == "house_age")
-        .expect("house_age chart row")
-        .clone();
-    let plot_rect = win
-        .app
-        .composed_plot_rects()
-        .into_iter()
-        .find(|rect| {
-            (rect.left() - row.cell.right()).abs() < 1.0
-                && (rect.top() - row.cell.top()).abs() < 1.0
-                && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
-                    - row.cell.bottom())
-                .abs()
-                    < 1.0
-        })
-        .expect("house_age chart row tile rect");
-    let y = plot_rect.center().y;
-    win.drag(
-        egui::pos2(plot_rect.left() + plot_rect.width() * 0.30, y),
-        egui::pos2(plot_rect.left() + plot_rect.width() * 0.70, y),
-    );
+fn hero_brush_kept_by_shift_w_and_narrowed_charts_follow() {
+    let mut win = Window::open_housing("hero-shift-w");
+    win.show("show-chart");
+    win.brush_hero();
 
     assert!(win.app.chart_doc().selection_active());
     let brushed_sql = win
         .app
         .chart_doc()
         .brush_filter_sql()
-        .expect("chart row brush SQL");
-    assert!(brushed_sql.contains("house_age"), "{brushed_sql:?}");
+        .expect("hero brush SQL");
     let expected = rows_meeting_parquet(&win.data, &brushed_sql);
 
     let answered = win.press_shift_w();
@@ -561,112 +589,6 @@ fn categorical_point_selection_kept_and_saved() {
             "regional_sales_filtered_by_region".to_owned()
         ]
     );
-}
-
-/// In the spine's grid view (`NodeView::Grid`, where `Selected::Chart` is
-/// false), brushing a column list sparkline enables Keep as filter, promotes
-/// the brush into `where`, and Save records the `filter-rows` step. On a ran
-/// step's grid, keeping a brush likewise narrows the step's rows to it.
-#[test]
-fn spine_grid_view_keeps_brush_and_saves_on_opening_table_and_narrows_ran_step() {
-    let mut win = Window::open_housing("spine-grid");
-    win.click_grid_under("california_housing");
-    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
-    win.throw(GridLayout::List);
-
-    let line = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("opening spine list drew")
-        .lines
-        .iter()
-        .find(|l| l.column == "house_age")
-        .expect("house_age line")
-        .clone();
-    let spark = line.spark_rect;
-    let y = spark.center().y;
-    win.drag(
-        egui::pos2(spark.left() + spark.width() * 0.35, y),
-        egui::pos2(spark.left() + spark.width() * 0.75, y),
-    );
-
-    assert!(win.app.chart_doc().selection_active());
-    assert_eq!(
-        win.app.availability_of(KEEP_SELECTION_AS_FILTER),
-        Some(Availability::Available),
-        "keep-selection-as-filter must be available in NodeView::Grid"
-    );
-    assert!(
-        win.app.rail().drawn.contains(&KEEP_BRUSH_STATUS_ID),
-        "status band should offer Keep as filter in NodeView::Grid"
-    );
-
-    let brushed_sql = win
-        .app
-        .chart_doc()
-        .brush_filter_sql()
-        .expect("opening spine brush SQL");
-    win.press_shift_w();
-    assert_eq!(
-        win.app.chart_doc().grid_view().condition.as_deref(),
-        Some(brushed_sql.as_str())
-    );
-    win.save().expect("save filter step from spine grid");
-    let first_step = "california_housing_filtered_by_house_age";
-    assert_eq!(win.steps(), vec!["load".to_owned(), first_step.to_owned()]);
-    win.run_protocol_and_wait();
-
-    // Move to the ran step's grid, brush its column list, and keep as filter.
-    win.click_grid_under(first_step);
-    assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
-    win.throw(GridLayout::List);
-
-    let line = win
-        .app
-        .chart_doc()
-        .column_list_drawn
-        .as_ref()
-        .expect("ran step list drew")
-        .lines
-        .iter()
-        .find(|l| l.column == "median_income")
-        .expect("median_income line on ran step")
-        .clone();
-    let spark = line.spark_rect;
-    let y = spark.center().y;
-    win.drag(
-        egui::pos2(spark.left() + spark.width() * 0.40, y),
-        egui::pos2(spark.left() + spark.width() * 0.80, y),
-    );
-
-    assert!(win.app.chart_doc().selection_active());
-    assert_eq!(
-        win.app.availability_of(KEEP_SELECTION_AS_FILTER),
-        Some(Availability::Available)
-    );
-    assert!(win.app.rail().drawn.contains(&KEEP_BRUSH_STATUS_ID));
-
-    let step_brush_sql = win
-        .app
-        .chart_doc()
-        .brush_filter_sql()
-        .expect("ran step brush SQL");
-    win.press_shift_w();
-
-    assert!(!win.app.chart_doc().selection_active());
-    assert_eq!(
-        win.app.chart_doc().grid_view().condition.as_deref(),
-        Some(step_brush_sql.as_str())
-    );
-    win.throw(GridLayout::Rows);
-    let foot = win
-        .app
-        .chart_doc()
-        .foot_drawn()
-        .expect("ran step footer drew");
-    assert_eq!(foot.where_text, step_brush_sql);
 }
 
 /// Pressing `Shift+W` with no active selection refuses with the declared
@@ -958,4 +880,117 @@ height: 200
         "refusal must leave the highlight selection intact"
     );
     assert!(app.chart_doc().grid_view().condition.is_none());
+}
+
+/// **Count and share, then a shelf undo, keep a generated dashboard's page.**
+/// The toggle reloads the live spec in place and keeps the brush held on the
+/// hero, narrowing the same rows. The undo rebuilds from the spec before the
+/// edit with the offsets put back, on a new session that holds no brush.
+/// Neither composes the tiles a generated dashboard skips.
+#[test]
+fn count_and_share_then_a_shelf_undo_keep_the_hero_alone() {
+    use brightfield_spec::layout::{StackOffset, STACK_OFFSET_KEY};
+    use brightfield_workbench::channel::ShelfChannel;
+    let mut win = Window::open_housing("count-share-undo");
+    win.show("show-chart");
+    let plots = win.app.chart_doc().composed_plots();
+    assert_eq!(
+        plots, 1,
+        "fixture check: a generated dashboard composes its hero alone"
+    );
+    let table = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("a data file's protocol")
+        .profiles
+        .clone();
+    assert!(win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        ShelfChannel::Colour,
+        "median_income",
+        &table
+    ));
+    win.settle();
+    assert_eq!(win.app.chart_doc().composed_plots(), plots);
+
+    win.brush_hero();
+    assert!(win.app.chart_doc().selection_active());
+    let brushed = win
+        .app
+        .chart_doc()
+        .brush_filter_sql()
+        .expect("the brush on the hero gives SQL");
+    // What the grid and its band describe: the grid's condition, a column's
+    // figures in the band, and the status band's count of the brushed rows.
+    let described = |win: &Window| {
+        let band = win.app.chart_doc().grid_band_facts();
+        let income = band
+            .get("median_income")
+            .map(|c| (c.rows, c.min.clone(), c.max.clone()));
+        (
+            win.app.chart_doc().grid_view().condition.clone(),
+            income,
+            win.app.status_count_words(),
+        )
+    };
+    let before = described(&win);
+    assert!(
+        before.1.is_some(),
+        "fixture check: the band describes median_income"
+    );
+
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .set_plot_stack_offset(0, StackOffset::Normalize));
+    win.settle();
+    assert_eq!(
+        described(&win),
+        before,
+        "the toggle changed what the grid and its band describe"
+    );
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        plots,
+        "the toggle composed another page"
+    );
+    assert_eq!(
+        win.app.chart_doc().brush_filter_sql().as_deref(),
+        Some(brushed.as_str()),
+        "the toggle let the brush go"
+    );
+
+    assert!(
+        win.app.chart_doc_mut().undo_shelf_edit().is_some(),
+        "the colour is taken back"
+    );
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        plots,
+        "the undo composed another page"
+    );
+    let hero = win.app.chart_doc().composed.plots[0].path.clone();
+    let offset = brightfield_spec::layout::collect_plot_nodes(
+        win.app
+            .chart_doc()
+            .live_dashboard()
+            .expect("a live page")
+            .spec(),
+    )
+    .into_iter()
+    .find(|(path, _)| *path == hero)
+    .and_then(|(_, node)| node.attributes.get(STACK_OFFSET_KEY).cloned());
+    assert_eq!(
+        offset,
+        Some(brightfield_spec::ast::SpecValue::String(
+            StackOffset::Normalize.wire_name().to_owned()
+        )),
+        "the undo put the toggle back"
+    );
+    // The undo rebuilds the page on a new session, which drops a held brush
+    // as every rebuild does, so the document holds none either.
+    assert!(!win.app.chart_doc().selection_active());
+    assert_eq!(win.app.chart_doc().brush_filter_sql(), None);
 }

@@ -553,15 +553,6 @@ impl ChannelMap {
         self.label
     }
 
-    /// A clone of this channel map with any in-mark `label:` stripped, used
-    /// when rendering compact sparklines where bare marks draw with no text.
-    #[must_use]
-    pub fn without_label(&self) -> Self {
-        let mut copy = self.clone();
-        copy.label = None;
-        copy
-    }
-
     /// Set whether this mark asked for an equal-aspect frame — see
     /// [`ChannelMap::equal_aspect`].
     pub fn set_equal_aspect(&mut self, on: bool) {
