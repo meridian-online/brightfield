@@ -106,15 +106,14 @@ fn examples_id() -> egui::Id {
     egui::Id::new("column-list-show-example")
 }
 
-/// Whether the column lists show each column's example value in place of its
-/// sparkline. One choice for the window, held for the session and never saved,
-/// as a list's open lines are.
+/// Whether the closed rows show each column's example value in place of its
+/// picture. One choice for the window, held for the session and never saved.
 #[must_use]
 pub fn showing_examples(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(examples_id()).unwrap_or(false))
 }
 
-/// Set whether the column lists show example values in place of sparklines.
+/// Set whether the closed rows show example values in place of their pictures.
 pub fn set_showing_examples(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(examples_id(), on));
 }

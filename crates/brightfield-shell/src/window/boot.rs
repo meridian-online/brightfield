@@ -722,8 +722,8 @@ pub struct Boot {
     /// kind of file [`Boot::data_file`] does from the args route, where this
     /// field is set one call up.
     ///
-    /// Read once, while the window is assembled, to seed
-    /// [`MeridianApp::grid_layout`] from whatever the layout remembers for
+    /// Read once, while the window is assembled, to seed the grid's sort
+    /// (`MeridianApp`'s `grid_sort`) from whatever the layout remembers for
     /// this id before the first frame draws it — the same lookup
     /// `open_protocol_path` already made for the front door's row, moved
     /// somewhere both routes reach.

@@ -249,7 +249,7 @@ impl MeridianApp {
                     taken = self.toggle_console(ctx);
                 }
                 // The grid's stored values are the window's: one view for
-                // every grid, as the column list's example values are.
+                // every grid, as the Columns tab's example values are.
                 Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
                     taken = self.toggle_stored_values(ctx);
                 }

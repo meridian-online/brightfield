@@ -57,16 +57,17 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `chart_choice.rs` | Chart over any table or view: which chart a node opens, the Which chart sheet and New chart. |
 | `chart_rename_sheet.rs` | Rename chart: the name field over the chart on the canvas and what follows the new name. |
 | `closing.rs` | Leaving the Protocol the window holds: where the window is going, the close question and its answers, and the close that waits for runs to land. |
-| `column_profiles.rs` | Column profiles: a table's columns as the inspector and the grid's header band read them, and the worker read behind each. |
+| `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
+| `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, and the re-binning reads its cards ask for. |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
 | `grants.rs` | The folders the window asks for: the Protocols-folder question and the folder grants an open, a move or the sources browser needs. |
-| `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's switches of layout and scale, and a selection kept as a filter. |
+| `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's title and notes, and a selection kept as a filter. |
 | `keys.rs` | The window's keys: keystroke tokens read as egui keys, the bindings of the navigation, grid and Versions families, and the handlers that take a command's key. |
 | `menus.rs` | The menu bar: its rows read against what the window holds, and the commands chosen from a menu. |
 | `model_pane.rs` | The model pane of an own-files Protocol: its document and spine, its keys and actions, its rows in the grid, and its drawing. |
@@ -80,7 +81,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `preferences.rs` | Preferences and what the sheet reaches: choosing the Protocols folder, the default-app question, and usage telemetry. |
 | `preview_run.rs` | A node no run has reached running on its own as a preview, one at a time, and the move that completes when it lands. |
 | `protocol_folder.rs` | The folder of the Protocol the window holds: renaming the Protocol or moving its folder, and what the window says when the folder is gone. |
-| `rails.rs` | The navigator rail, the inspector rail and the console: their widths and collapse, the inspector's sections, and the extents a rail declares. |
+| `rails.rs` | The navigator rail, the right rail and the console: their widths and collapse, the inspector's sections, what an ask borrows of the right rail and gives back (`RailBeforeAsk`), and the extents a rail declares. |
 | `recents.rs` | Recents bookkeeping: the id a document is remembered under, and putting an own-files Protocol at the head of the list. |
 | `secret_gate.rs` | A run waiting for the secrets its steps read: the open-time check behind the canvas banner, the `arc secrets check --runnable` worker, and Secrets for this run ahead of the pack gate. |
 | `ribbon.rs` | The ribbon in the window: its keys and verbs, the commands its selected tab lists, its command row, and the sentence a greyed command or refused key says. |
@@ -101,6 +102,16 @@ Code for a region goes in that region's module. What a verb does once its key or
 ## The one long function
 
 `MeridianApp::draw` lives whole in `frame.rs`. At about 2,900 lines it is the one long function left in the family, and the reason `frame.rs` is allowed past the 3,500-line limit of the other modules. Cutting it into a function per region changes code, so it is not a move and is not done as part of a split.
+
+## The column explorer's modules
+
+`crates/brightfield-shell/src/column_explorer.rs` holds the explorer's module doc comment, `mod` declarations and `pub use` re-exports, `ExplorerColumn` and `explorer_columns`, `ColumnExplorerState`, `ExplorerInput`, `RebinState`, `ExplorerAction`, `ColumnExplorerDrawn`, the header strip (filter, sort words and the `Examples` switch), `listed` and `draw_column_explorer`. It paints over profiles and reads no database. The window's side is `window/explorer_rail.rs`, and the worker reads of a card's `log` or `symlog` bins are `explorer_rebin.rs` (`ExplorerRebins`, `RebinKey`, `RebinFrom`). `docs/column-explorer.md` says what each draws.
+
+| Module | Holds |
+| --- | --- |
+| `row.rs` | `RowDrawn`, `VisualKind`, a column's shape (`shape_of`), the rows the scroll shows, and each closed row's glyph, name, picture, summary and share of rows not valid. |
+| `card.rs` | `CardDrawn`, `CardParts`, `NumericCardDrawn`, `TemporalCardDrawn`, `CategoryRowDrawn`, `Picture`, the type-tinted header strip, and the numeric, temporal, categorical and words bodies with the scale switch. |
+| `words.rs` | Compact counts and ranges, `value_label`, `not_valid_share`, span words, and `is_known_sentinel`. |
 
 ## The render crate's mark and scale modules
 

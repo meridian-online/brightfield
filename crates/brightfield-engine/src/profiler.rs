@@ -851,8 +851,8 @@ impl<'a> Profiler<'a> {
                 selects.push(format!("CAST(approx_top_k(\"{q}\", 10) AS VARCHAR[])"));
             }
             topped.push(t);
-            // One value from the column, for the column list to show in place
-            // of its sparkline. `any_value` keeps the first non-null value the
+            // One value from the column, for the Columns tab to show in place
+            // of a row's picture. `any_value` keeps the first non-null value the
             // scan reaches, one value of state whatever the column holds. It
             // is asked of the types the bounds and the most frequent value
             // are, which are the ones whose text cast cannot fail: a BLOB

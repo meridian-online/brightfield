@@ -221,7 +221,7 @@ fn stored_id() -> egui::Id {
 
 /// Whether the grid shows each cell's stored value in place of the text its
 /// column's type formats it as. One choice for the window, shared by every
-/// grid, held for the session and never saved, as the column lists' example
+/// grid, held for the session and never saved, as the Columns tab's example
 /// values are.
 #[must_use]
 pub fn showing_stored(ctx: &egui::Context) -> bool {

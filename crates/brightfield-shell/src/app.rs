@@ -1402,7 +1402,7 @@ impl ChartDoc {
     /// the page's own layout (`None`) and recomposing immediately
     /// (`bench_focus_tile_switches_between_single_tile_and_all_tiles`). The
     /// page's own layout is the one it opened with
-    /// ([`Self::opening_placements_for`]): an authored dashboard's whole page,
+    /// (`opening_placements_for`): an authored dashboard's whole page,
     /// a generated one's hero alone.
     #[cfg(feature = "bench-hooks")]
     pub fn bench_focus_tile(&mut self, plot: Option<usize>) -> bool {

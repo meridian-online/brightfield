@@ -292,7 +292,7 @@ The chrome is what the window draws around the content: the menu bar, the title 
 - **The ribbon's command row** is a band under it for the selected tab, which collapses to the tabs (`docs/ribbon.md`). Open, the header is two rows, and collapsed it is one.
 - **The navigator rail** lists the open places above the spine of the Protocol's steps (`docs/open-places.md`). ⇧⌘B takes the spine between a thin column of state marks, a list and the graph, and ⌘P opens any table or view by name.
 - **The canvas** shows one node in one activity. Its pane header names the node and the step that made it and switches between Grid, Chart and Model, and ⌘\ splits it into a chart and the rows it reads.
-- **The inspector** is the right rail, one stack of sections describing the selection (`docs/inspector.md`).
+- **The right rail** has two tabs: Columns, one row and an optional card for each column of the table in the grid (`docs/column-explorer.md`), and Inspector, one stack of sections describing the selection (`docs/inspector.md`).
 - **The console** is the bottom rail (below).
 - **The status band** names the focused node, activity and column at its left end and the count and the engine's state at its right. After a command is chosen with the pointer, its centre names the command's key for four seconds.
 

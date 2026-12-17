@@ -1326,7 +1326,7 @@ fn draw_bars(
 /// the order they were painted — the empty ones recorded as zero.
 ///
 /// What the crate-private `draw_rug_in` returns, so that a surface drawing a
-/// rug beside the grid head's — the Outline's column list is one — records it
+/// rug beside the grid head's — the shelf's column list is one — records it
 /// the way [`ColumnBandDrawn::rug`] and [`ColumnBandDrawn::rug_alphas`] do, and
 /// a test compares the two off the drawing rather than off the values they
 /// were drawn from.
@@ -1339,7 +1339,7 @@ pub struct RugDrawn {
 }
 
 /// The rug a column of `moments` draws, inside `row`: the compact band's own
-/// painter, geometry and ink, for the grid head and the Outline's column list
+/// painter, geometry and ink, for the grid head and the shelf's column list
 /// alike.
 ///
 /// `row` is the whole row the rug sits in — [`RUG_ROW`] tall in the grid head,

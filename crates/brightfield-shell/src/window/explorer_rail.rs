@@ -562,7 +562,7 @@ impl MeridianApp {
     }
 
     /// Act on what the reader asked of the explorer: a row's click selects
-    /// its column as the spine's column list did, without leaving the tab.
+    /// its column, without leaving the tab.
     pub(super) fn take_explorer_action(&mut self, action: ExplorerAction) {
         match action {
             ExplorerAction::SelectColumn(column) => {

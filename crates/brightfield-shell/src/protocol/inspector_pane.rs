@@ -37,8 +37,7 @@ impl Item<ProtocolDoc> for InspectorPane {
                 // one table (dashboard or grid), which has no node on it at
                 // all — an "or" rather than a "click both" leaves the second
                 // reader with one fewer option rather than a false one.
-                // Neither names "the outline": that word is the column list
-                // under the spine now, not this whole rail, whose own strip
+                // Neither names "the outline", since this rail's own strip
                 // reads "Protocol".
                 "Click a node in the canvas, or an asset row in the rail, to \
                  see its facts here.",
