@@ -1525,10 +1525,12 @@ fn open_scan_methodology() -> Vec<String> {
          against `materialised_spill` (`CREATE TABLE` bypassing `MATERIALISE_UNDER_BYTES` with \
          `SET memory_limit = '512MiB'` matching `MATERIALISE_BUDGET_BYTES` and `SET \
          temp_directory` pointed at `benchmarks/.data/spill`). Both arms run identical plain \
-         DuckDB profiling, dashboard composition, and first crossfilter brush at default \
-         parallelism (`copy_threads` and `preserve_insertion_order = false` apply only during \
-         the `CREATE TABLE` copy and are restored immediately after), without altering shipping \
-         thresholds."
+         DuckDB profiling, dashboard composition, and first crossfilter brush; `materialised_spill` \
+         enforces `memory_limit = '512MiB'`, `threads = spill_threads`, and \
+         `preserve_insertion_order = false` across materialisation, dashboard composition, and \
+         first brush (lifting to baseline only around `profile_sources()` whose unspillable exact \
+         quantiles exceed 512 MiB on 8M rows, then immediately re-applying the spill cap before \
+         composition), without altering shipping thresholds."
             .to_string(),
     ]
 }
