@@ -449,28 +449,14 @@ fn shape_of(row: &SpineRowDrawn) -> (SpineRole, &str, &str, u8, Option<StepMark>
     )
 }
 
-/// The nine columns of the fixture, in the file's own order, with the leaf of
-/// the type each row draws at its trailing end.
-const HOUSING_COLUMNS: &[(&str, &str)] = &[
-    ("median_income", "DOUBLE"),
-    ("house_age", "BIGINT"),
-    ("avg_rooms", "DOUBLE"),
-    ("avg_bedrooms", "DOUBLE"),
-    ("population", "BIGINT"),
-    ("avg_occupancy", "DOUBLE"),
-    ("latitude", "DOUBLE"),
-    ("longitude", "DOUBLE"),
-    ("median_house_value", "DOUBLE"),
-];
-
 // ---------------------------------------------------------------------------
 // AC1 — the rows, in order, each with its label, kind, depth and marker
 // ---------------------------------------------------------------------------
 
 /// **AC1.** Opening the fixture draws the spine: the file, the step that reads
 /// it with its kind and run state, the table, that table's grid as a child
-/// row, the dashboard that reads the table as an asset of its own, then the
-/// outline's caption and the column rows.
+/// row, and the dashboard that reads the table as an asset of its own. No
+/// column is listed under them: the Columns tab lists the table's columns.
 ///
 /// The whole list is asserted, in order, rather than a row at a time: a missing
 /// row, a row in the wrong place and a step row carrying a run state the model
@@ -488,7 +474,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
 
     // Nothing has run, so no row has measured output to show at its trailing
     // end: the list says what a row produced, and its state is its mark.
-    let mut want: Vec<(SpineRole, &str, &str, u8, Option<StepMark>)> = vec![
+    let want: Vec<(SpineRole, &str, &str, u8, Option<StepMark>)> = vec![
         (SpineRole::Caption, "SPINE   \u{b7}   1 step", "", 0, None),
         // The file is on disk — the Protocol was opened by reading it — so it
         // is the one thing here that exists.
@@ -517,20 +503,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
         // Brightfield composed it when the file opened and no step of the
         // Protocol makes it, so it is there and says so.
         (SpineRole::Asset, "dashboard", "", 0, Some(StepMark::Ok)),
-        // No table clause: at 240 points the caption that named it clipped
-        // mid-word and took the count off the edge with it, and the table's own
-        // name is three rows above in full.
-        (
-            SpineRole::Caption,
-            "OUTLINE   \u{b7}   9 columns",
-            "",
-            0,
-            None,
-        ),
     ];
-    for (column, leaf) in HOUSING_COLUMNS {
-        want.push((SpineRole::Column, column, leaf, 1, None));
-    }
 
     assert_eq!(
         drawn, want,
@@ -1392,55 +1365,6 @@ fn opening_a_second_file_over_a_grid_resets_the_latch_to_the_new_tables_dashboar
     );
 }
 
-/// **AC2, the two marks are two mechanisms.** Picking a column washes that row
-/// and moves nothing: the bar stays where the canvas is.
-///
-/// This is the assertion a shared mechanism fails. A rail that drew one mark
-/// for both states passes every test above — the bar would simply follow the
-/// selection and there would be no frame in which they disagree.
-#[test]
-fn selecting_a_column_washes_that_row_and_leaves_the_bar_where_the_canvas_is() {
-    let mut win = Live::open(housing_boot());
-    win.settle();
-    win.expand_spine();
-    win.show_dashboard();
-    let before = win.row("dashboard").rect;
-
-    win.click_row("house_age");
-
-    let washed: Vec<String> = win
-        .rows()
-        .iter()
-        .filter(|row| row.washed)
-        .map(|row| row.label.clone())
-        .collect();
-    assert_eq!(
-        washed,
-        vec!["house_age".to_string()],
-        "the picked column, and only it, carries the wash"
-    );
-
-    let dashboard = win.row("dashboard");
-    assert!(
-        dashboard.on_canvas.is_some(),
-        "the canvas still holds the dashboard, so its row still carries the bar"
-    );
-    assert_eq!(
-        dashboard.rect, before,
-        "picking a column moved a row of the spine"
-    );
-    assert!(
-        !dashboard.washed,
-        "the row on the canvas is not the row that was picked, and must not \
-         wear the picked row's mark"
-    );
-    assert_eq!(
-        win.app.canvas_holds(),
-        &the_dashboard(&win.app),
-        "a column pick is not a canvas move"
-    );
-}
-
 /// **The latch and the derived answer agree about the graph.**
 ///
 /// `graph_on_canvas` reads [`CanvasHolds`], the latch, directly; it performs
@@ -1552,7 +1476,7 @@ fn the_spines_measurements_hold_at_both_windows() {
         win.show_dashboard();
         let rows = win.rows();
         assert!(
-            rows.len() > 6,
+            rows.len() >= 6,
             "at {size:?} the rail drew {} rows",
             rows.len()
         );
@@ -1617,7 +1541,7 @@ fn the_spines_measurements_hold_at_both_windows() {
             }
         }
 
-        // **Both captions fit the rail.** The rect is the galley's own whether
+        // **The caption fits the rail.** The rect is the galley's own whether
         // the clip cut it or not, so a caption too wide for the pane fails here
         // rather than being cropped quietly and shipped half-read — which is
         // what the caption naming the table did on its first render.
@@ -1786,19 +1710,6 @@ fn a_manifest_of_many_steps_puts_each_step_above_the_asset_it_produced() {
         rows.iter().all(|row| row.role != SpineRole::View),
         "a manifest declares relations and profiles no table, so it has no \
          views to list"
-    );
-    let outline = rows
-        .iter()
-        .filter(|row| row.role == SpineRole::Caption)
-        .nth(1)
-        .expect("the outline's caption is drawn too");
-    assert_eq!(
-        outline.label, "OUTLINE   \u{b7}   0 columns",
-        "a manifest profiles no table and has no columns, and says so"
-    );
-    assert!(
-        rows.iter().all(|row| row.role != SpineRole::Column),
-        "…and lists none"
     );
 
     // The graph holds this canvas and the graph is not a row of the LIST, so
@@ -3712,8 +3623,8 @@ fn a_protocol_folder_reads_its_joins_from_its_model_file() {
 /// `UPDATE_SNAPSHOTS=1` a snapshot writes whatever it is handed, so a guard
 /// behind it would author a golden of the wrong window.
 fn spine_model_first_surface(mode: Mode, name: &str) {
-    // Tall enough for the whole spine — each source's rows, the model step,
-    // the heading and the loose sources — to stand above the outline's caption.
+    // Tall enough for the whole spine (each source's rows, the model step,
+    // the heading and the loose sources) to stand inside the rail.
     let size = (1280.0, 1300.0);
     let mut win = Live::at(star_boot(Some(&STAR_JOINS)), size);
     win.settle();
@@ -3723,14 +3634,13 @@ fn spine_model_first_surface(mode: Mode, name: &str) {
         "{name}: the guard window drew no curves"
     );
     let body = win.app.spine_body().expect("the rail drew its spine");
-    let outline = win
+    let last = win
         .rows()
         .into_iter()
-        .filter(|row| row.role == SpineRole::Caption)
-        .nth(1)
-        .expect("the outline's caption is drawn");
+        .last()
+        .expect("the spine drew its rows");
     assert!(
-        outline.rect.bottom() <= body.bottom(),
+        last.rect.bottom() <= body.bottom(),
         "{name}: the spine runs past the rail at {size:?}, so the picture would not show it whole"
     );
     let out =

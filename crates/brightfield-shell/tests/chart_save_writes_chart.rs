@@ -231,13 +231,7 @@ impl Session {
 
     /// The plot the tile for `column` draws on.
     fn plot_of(&self, column: &str) -> usize {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot
+        crate::support::harness::tile_plot(self.app.chart_doc(), column)
     }
 
     /// Write `yScale: log` onto `column`'s tile through the document's entry

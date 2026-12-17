@@ -489,12 +489,6 @@ fn rows_read_again_after_a_run_show_what_it_made() {
     );
 }
 
-/// Move the pointer to `at` and let the frames after it settle.
-fn point(win: &mut scenes::Window, at: egui::Pos2) {
-    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
-    win.settle();
-}
-
 #[test]
 fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
     use brightfield_workbench::channel::ShelfChannel;
@@ -512,24 +506,18 @@ fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
         win.said()
     );
     win.settle();
-    // `total` is a column of the moved-to table that the opened one lacks.
+    // `total` is a column of the moved-to table that the opened one lacks:
+    // put on x through the band's list.
+    let cell = win.app.shelf_drawn().expect("the band drew").cells[ShelfChannel::X.index()];
+    win.click(cell.center());
     let row = win
         .app
         .spine_rows()
         .iter()
         .find(|r| r.role == SpineRole::Column && r.label == "total")
-        .unwrap_or_else(|| panic!("the Outline drew no row for total"))
-        .clone();
-    point(&mut win, row.name_rect.center());
-    let chip = win
-        .app
-        .outline_chips()
-        .iter()
-        .find(|c| c.column == "total" && c.channel == ShelfChannel::X)
-        .expect("total's row drew an x chip")
-        .clone();
-    win.click(chip.rect.center());
-    point(&mut win, egui::pos2(1.0, 1.0));
+        .unwrap_or_else(|| panic!("the list under the spine drew no row for total"))
+        .rect;
+    win.click(row.center());
     assert_eq!(
         win.app
             .shelf_band()

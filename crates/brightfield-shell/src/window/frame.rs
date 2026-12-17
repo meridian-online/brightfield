@@ -431,9 +431,6 @@ impl MeridianApp {
         self.protocol.doc.pending_step = self.pending_spine_step();
         // …and the canvas's record of the chips it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
-        // …and the Outline's column verbs, which a frame that draws its list,
-        // or no Outline, does not draw.
-        self.protocol.doc.outline_chips.clear();
         // …and the chart pane's record of its controls and the grid pane's two
         // switches, which a frame with the graph or the front door on the
         // canvas does not draw.

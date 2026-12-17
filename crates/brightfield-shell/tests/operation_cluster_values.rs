@@ -96,19 +96,30 @@ fn cluster_values_starts_from_header_menu_and_palette_with_the_same_draft() {
             brightfield_shell::operation_ui::HeaderPart::Menu,
             brightfield_shell::operation_ui::header::Gesture::Secondary,
         );
+        // A retry, while arc's description is still being read, opens the
+        // menu again where the last pass left its scroll, at the bottom.
         let menu_pos = win
             .text_rects
             .iter()
             .find(|(text, _)| text.contains("Hide a column"))
-            .map(|(_, rect)| rect.center())
-            .expect("header menu opened with Hide a column");
-        win.run(vec![egui::Event::PointerMoved(menu_pos)]);
-        win.run(vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -600.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        }]);
+            .map(|(_, rect)| rect.center());
+        let scrolled = win
+            .text_rects
+            .iter()
+            .any(|(text, _)| text.contains("Merge near-duplicate values"));
+        assert!(
+            menu_pos.is_some() || scrolled,
+            "the header menu opened with neither its first row nor its last"
+        );
+        if let Some(menu_pos) = menu_pos {
+            win.run(vec![egui::Event::PointerMoved(menu_pos)]);
+            win.run(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -600.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }]);
+        }
         win.settle();
         let bottom_rect = win
             .text_rects

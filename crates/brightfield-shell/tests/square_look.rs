@@ -15,7 +15,7 @@
 //! WHICH SURFACES. The gallery's specimens of the status pill, the key, the
 //! picker, the modal card and the focus ring, the toast the feedback specimen
 //! raises, and the two overlays the window opens on a key: the command palette
-//! and the help sheet. And the rows of the Protocol's spine and of the Outline,
+//! and the help sheet. And the rows of the Protocol's spine,
 //! drawn in the shipped window over a data file: what each draws at rest, under
 //! the pointer, when picked, and when the canvas holds it.
 //!
@@ -338,11 +338,11 @@ fn a_focused_controls_ring_is_inside_its_edge() {
 }
 
 // ---------------------------------------------------------------------------
-// The rows of the Protocol's spine and of the Outline.
+// The rows of the Protocol's spine.
 // ---------------------------------------------------------------------------
 
-/// The committed table the rail's rows are drawn over: nine columns, so the
-/// Outline lists them and the spine lists a file, a table and a dashboard.
+/// The committed table the rail's rows are drawn over: the spine lists a file,
+/// a table and a dashboard.
 fn housing_boot() -> Boot {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/california_housing_sample.csv");
@@ -460,14 +460,13 @@ fn bar_of(row: &SpineRowDrawn) -> egui::Rect {
     egui::Rect::from_min_size(row.rect.min, egui::vec2(ROW_BAR_WIDTH, row.rect.height()))
 }
 
-/// **A row of the spine and of the Outline draws no fill at rest and the rows
-/// token's hover fill under the pointer** — the spine's asset rows and the
-/// Outline's column rows, in both modes.
+/// **A row of the spine draws no fill at rest and the rows token's hover fill
+/// under the pointer**: the spine's asset rows, in both modes.
 ///
 /// The row the canvas holds is the exception at rest: the step row draws it
 /// focused, in the selection wash, which the next test pins.
 #[test]
-fn a_row_of_the_spine_and_the_outline_is_flat_at_rest_and_fills_under_the_pointer() {
+fn a_row_of_the_spine_is_flat_at_rest_and_fills_under_the_pointer() {
     for mode in MODES {
         let mut rail = Rail::open(mode);
         let hover = to_color32(rail.ink().rows.hover_background);
@@ -482,10 +481,6 @@ fn a_row_of_the_spine_and_the_outline_is_flat_at_rest_and_fills_under_the_pointe
             .iter()
             .find(|r| r.role == SpineRole::Asset)
             .unwrap_or_else(|| panic!("{mode:?}: no asset row that acts and is off the canvas"));
-        let column = acts
-            .iter()
-            .find(|r| r.role == SpineRole::Column)
-            .unwrap_or_else(|| panic!("{mode:?}: the Outline drew no column row"));
         for row in rows.iter().filter(|r| r.on_canvas.is_none()) {
             assert!(
                 fills_over(&rest, row.rect).is_empty(),
@@ -496,7 +491,8 @@ fn a_row_of_the_spine_and_the_outline_is_flat_at_rest_and_fills_under_the_pointe
             );
         }
 
-        for target in [asset, column] {
+        {
+            let target = asset;
             let under = rail.hover(target.rect.center());
             assert_eq!(
                 fills_over(&under, target.rect),
@@ -534,8 +530,8 @@ fn a_row_of_the_spine_and_the_outline_is_flat_at_rest_and_fills_under_the_pointe
 }
 
 /// **A picked row draws the cursor fill and a 3px bar in the focus ink on its
-/// leading edge, with no outline and no corner** — an asset of the spine and a
-/// column of the Outline, each picked by a click.
+/// leading edge, with no outline and no corner**: an asset of the spine,
+/// picked by a click.
 #[test]
 fn a_picked_row_draws_the_cursor_fill_and_a_three_wide_bar_in_the_focus_ink() {
     for mode in MODES {
@@ -548,7 +544,8 @@ fn a_picked_row_draws_the_cursor_fill_and_a_three_wide_bar_in_the_focus_ink() {
             .into_iter()
             .find(|r| r.role == SpineRole::Asset && r.control && r.on_canvas.is_none())
             .expect("an asset row that acts and is off the canvas");
-        for label in [asset.label.as_str(), "house_age"] {
+        {
+            let label = asset.label.as_str();
             let mut rail = Rail::open(mode);
             let at = rail.row(label).rect.center();
             let rects = rail.click_then_leave(at);

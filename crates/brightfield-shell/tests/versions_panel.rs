@@ -44,7 +44,6 @@ use crate::support::harness::housing;
 use brightfield_protocol::chart_history::LocalHistory;
 use brightfield_protocol::HistoryStore;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::text_ink;
 use brightfield_shell::versions::{Clock, Listing, ROW_HEIGHT};
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -257,11 +256,6 @@ impl Session {
         self.run(Vec::new());
     }
 
-    fn point(&mut self, at: egui::Pos2) {
-        self.run(vec![egui::Event::PointerMoved(at)]);
-        self.settle();
-    }
-
     /// Press and release the primary button over `pos`, as five frames.
     fn click(&mut self, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
@@ -283,14 +277,7 @@ impl Session {
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self
-            .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,
@@ -304,28 +291,21 @@ impl Session {
         );
     }
 
-    /// Put `column` on `channel`, by the chip on its row in the Outline.
+    /// Put `column` on `channel`: select it, which puts the Outline's cursor
+    /// on it, and choose the put verb for the channel, as the palette does.
     fn put(&mut self, column: &str, channel: ShelfChannel) {
-        let row = self
-            .app
-            .spine_rows()
+        self.app.chart_doc_mut().select_column(column);
+        self.settle();
+        let verb = brightfield_shell::protocol::PUT_COLUMN_VERBS
             .iter()
-            .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-            .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-            .clone();
-        self.point(row.name_rect.center());
-        let chip = self
-            .app
-            .outline_chips()
-            .iter()
-            .find(|c| c.column == column && c.channel == channel)
-            .unwrap_or_else(|| panic!("{column}'s row drew no {channel:?} chip"))
-            .clone();
-        self.click(chip.rect.center());
-        self.point(egui::pos2(1.0, 1.0));
+            .find(|(c, _)| *c == channel)
+            .map(|(_, v)| *v)
+            .expect("a put verb for the channel");
+        self.app.open_queue().ask_verb(verb);
+        self.settle();
         assert!(
             self.marked(),
-            "a click on {column}'s {channel:?} chip left the title unmarked"
+            "putting {column} on {channel:?} left the title unmarked"
         );
     }
 

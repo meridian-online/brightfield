@@ -217,27 +217,14 @@ impl Session {
         }
     }
 
-    /// The state `column`'s tile is drawn on, read off the composed plot.
+    /// The scale `column`'s tile is on, read off the spec the page was loaded from.
     fn active(&self, column: &str) -> ScaleType {
-        self.app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .active
+        crate::support::harness::tile_x_scale(self.app.chart_doc(), column)
     }
 
     /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let plot = self
-            .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .plot;
+        let plot = crate::support::harness::tile_plot(self.app.chart_doc(), column);
         assert!(self.app.chart_doc_mut().set_plot_scale(
             plot,
             brightfield_spec::layout::PlotAxis::X,

@@ -64,12 +64,6 @@ pub(super) struct ShelfHold {
     /// is authoring chrome, and a picture of the dashboard derives from the spec
     /// alone.
     pub(super) enabled: bool,
-    /// The column and channel of the Outline chip the pointer is on, while the
-    /// hero is drawn with it as a preview. The preview is the chart document's
-    /// one record; this says it is the chip's, so the band's list does not
-    /// back out of it as its own and the chip's does not back out of the
-    /// list's.
-    chip_preview: Option<(ShelfChannel, String)>,
     /// The card the list was drawn as on the last frame, with the navigator rail
     /// shut. `None` on a frame that drew the list in the Outline, or had no list
     /// open: cleared with the frame's other records and written by
@@ -777,11 +771,8 @@ impl MeridianApp {
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.leave();
         }
-        // A column the list drew and nobody kept goes with the list. A column
-        // an Outline chip is drawing is the chip's, and goes with the pointer.
-        if !self.chip_preview_is_up() {
-            self.charts.doc.drop_shelf_preview();
-        }
+        // A column the list drew and nobody kept goes with the list.
+        self.charts.doc.drop_shelf_preview();
         if self.charts.shelf.holds {
             self.charts.shelf.holds = false;
             self.protocol.doc.model.close_column_list();
@@ -886,19 +877,8 @@ impl MeridianApp {
         }
     }
 
-    /// Whether the chart document's preview is the one an Outline chip put up.
-    fn chip_preview_is_up(&self) -> bool {
-        match (
-            &self.charts.shelf.chip_preview,
-            self.charts.doc.shelf_preview_asked(),
-        ) {
-            (Some((channel, column)), Some((up, shown))) => *channel == up && column == shown,
-            _ => false,
-        }
-    }
-
-    /// **Keep a column put on a channel from the Outline** — by `z` and the
-    /// channel, by a chip on its row, or by the palette — on the hero, as the
+    /// **Keep a column put on a channel from the Outline**, by `z` and the
+    /// channel or by the palette, on the hero, as the
     /// band's list keeps one: [`ChartDoc::keep_shelf_column`] on the hero's
     /// plot, which draws it, joins its edits to the edits Save writes and marks
     /// the window unsaved. One route for the list's keep and this one, so the
@@ -917,53 +897,9 @@ impl MeridianApp {
         }
         let table: &[brightfield_engine::ColumnProfile] =
             node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-        self.charts.shelf.chip_preview = None;
         self.charts
             .doc
             .keep_shelf_column(HERO_PLOT, channel, &column, table);
-    }
-
-    /// **Draw the hero with the column of the Outline chip the pointer is on**,
-    /// on the chip's channel, as a preview: [`ChartDoc::preview_shelf_column`],
-    /// the route the band's list previews by, so the band's cell for that
-    /// channel says *preview* and names the column, and Save's edits are left
-    /// as they were. The pointer leaving the chip backs out of it
-    /// ([`ChartDoc::drop_shelf_preview`]) and the kept chart is drawn again.
-    pub(super) fn outline_chip_preview(&mut self, graph_on_canvas: bool) {
-        let on = self
-            .protocol
-            .doc
-            .outline_chips
-            .iter()
-            .find(|c| c.hovered)
-            .map(|c| (c.channel, c.column.clone()))
-            .filter(|_| !graph_on_canvas && self.charts.shelf.drawn.is_some());
-        match on {
-            Some((channel, column)) => {
-                if self.charts.shelf.chip_preview.as_ref() == Some(&(channel, column.clone())) {
-                    return;
-                }
-                let table: &[brightfield_engine::ColumnProfile] =
-                    node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-                self.charts
-                    .doc
-                    .preview_shelf_column(HERO_PLOT, channel, &column, table);
-                self.charts.shelf.chip_preview = Some((channel, column));
-            }
-            None => {
-                if self.chip_preview_is_up() {
-                    self.charts.doc.drop_shelf_preview();
-                }
-                self.charts.shelf.chip_preview = None;
-            }
-        }
-    }
-
-    /// The column verbs the Outline drew on the last frame — the chips on the
-    /// column row under the pointer, and which the pointer was on.
-    #[must_use]
-    pub fn outline_chips(&self) -> &[crate::protocol::OutlineChipDrawn] {
-        &self.protocol.doc.outline_chips
     }
 
     /// The band under the hero's header, as the last frame drew it. `None` on a

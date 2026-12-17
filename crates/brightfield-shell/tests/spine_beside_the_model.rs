@@ -339,8 +339,7 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) 
     assert!(expected > 0);
 }
 
-/// The labels of the spine's rows as drawn, the head row first, without the column outline the
-/// grid's table adds below them.
+/// The labels of the spine's rows as drawn, the head row first.
 fn spine_labels(win: &Window, count: usize) -> Vec<String> {
     win.app
         .spine_rows()
@@ -382,14 +381,24 @@ fn a_click_on_a_tables_row_opens_its_grid_and_keeps_the_spine() {
         .and_then(|head| head.chip)
         .expect("the head row drew the graph chip");
     assert!(!chip.live, "the graph chip is a control beside the grid");
-    // The column outline under the spine is the opened table's.
-    let columns: Vec<String> = win
-        .app
-        .spine_rows()
-        .iter()
-        .filter(|r| r.role == SpineRole::Column)
-        .map(|r| r.label.clone())
-        .collect();
+    // The Columns tab beside the grid lists the opened table's columns, once
+    // its profile has been read on a worker.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let columns: Vec<String> = loop {
+        win.frame(Vec::new());
+        if let Some(drawn) = win
+            .app
+            .column_explorer_drawn()
+            .filter(|d| !d.rows.is_empty())
+        {
+            break drawn.rows.iter().map(|r| r.column.clone()).collect();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Columns tab beside the grid listed no column"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
     let customers = win
         .pane()
         .model
@@ -400,7 +409,7 @@ fn a_click_on_a_tables_row_opens_its_grid_and_keeps_the_spine() {
     for field in &customers.fields {
         assert!(
             columns.contains(&field.name),
-            "the outline lists no {} in {columns:?}",
+            "the Columns tab lists no {} in {columns:?}",
             field.name
         );
     }

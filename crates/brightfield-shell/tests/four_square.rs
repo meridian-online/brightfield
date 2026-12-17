@@ -72,39 +72,26 @@ fn suggested(win: &scenes::Window) -> [Cell; 4] {
     four_square::suggestions(&source.profiles, &label, &source.data, Some(&source.dir))
 }
 
-/// Move the pointer to `at` and let the frames after it settle.
-fn point(win: &mut scenes::Window, at: egui::Pos2) {
-    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
-    win.settle();
-}
-
-/// Put `column` on `channel`, by the chip on its row in the Outline.
+/// Put `column` on `channel` through the band: a click on the channel's
+/// cell opens its list of columns under the spine, and a click on the
+/// column's row there keeps it.
 ///
-/// The window is made taller first: the Outline lists the housing sample's
-/// columns below the spine, and in the scene's 820-point window the later
-/// rows are drawn under the bottom console and the status band, where the
-/// pointer reaches no row and the row draws no chips.
+/// The window is made taller and the spine opened first, so the list has the
+/// room under the spine to be drawn there rather than as a card over the plot.
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
     win.settle();
     win.expand_spine();
+    let cell = win.app.shelf_drawn().expect("the band drew").cells[channel.index()];
+    win.click(cell.center());
     let row = win
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-        .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-        .clone();
-    point(win, row.name_rect.center());
-    let chip = win
-        .app
-        .outline_chips()
-        .iter()
-        .find(|c| c.column == column && c.channel == channel)
-        .unwrap_or_else(|| panic!("{column}'s row drew no {channel:?} chip"))
-        .clone();
-    win.click(chip.rect.center());
-    point(win, egui::pos2(1.0, 1.0));
+        .find(|r| r.role == SpineRole::Column && r.label == column)
+        .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+        .rect;
+    win.click(row.center());
 }
 
 #[test]

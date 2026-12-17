@@ -252,8 +252,8 @@ const TYPED_LABELS: &[(&str, &str)] = &[
 ];
 
 /// Open the committed `typed_formats.csv` through the flat-file route with
-/// nominated labels, returning a headless window holding the generated
-/// dashboard (whose hero tile is the scaled `revenue` histogram).
+/// nominated labels, returning a headless window showing the generated
+/// dashboard (whose hero is the scaled `revenue` histogram).
 fn generated_typed_formats_window() -> MeridianApp {
     scratch_config();
     let thread = std::thread::current();
@@ -282,7 +282,11 @@ fn generated_typed_formats_window() -> MeridianApp {
     };
     let boot = Boot::data_file_with(&path.to_string_lossy(), &options)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    MeridianApp::headless(boot, Mode::Light)
+    let app = MeridianApp::headless(boot, Mode::Light);
+    // A data file opens on its grid, which draws rows alone; the hero is
+    // drawn on the dashboard, which the first frame puts on the canvas.
+    app.open_queue().ask_verb("show-chart");
+    app
 }
 
 /// Window-space point for `(x, y)` on composed plot `plot`.

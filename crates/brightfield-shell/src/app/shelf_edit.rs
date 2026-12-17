@@ -894,19 +894,6 @@ impl ChartDoc {
         self.shelf_pages_on_a_worker = on;
     }
 
-    /// The column, and its channel, the shelf last asked to draw as a preview:
-    /// the one whose page is loading on a worker, or else the one drawn
-    /// ([`Self::shelf_preview`]).
-    #[must_use]
-    pub fn shelf_preview_asked(&self) -> Option<(ShelfChannel, &str)> {
-        match self.shelf_load.as_ref() {
-            Some(load) if load.keep.is_none() && load.row.is_none() => {
-                Some((load.channel, load.column.as_str()))
-            }
-            _ => self.shelf_preview(),
-        }
-    }
-
     /// How many of the shelf's pages have begun loading on its worker.
     #[must_use]
     pub fn shelf_pages_begun(&self) -> usize {

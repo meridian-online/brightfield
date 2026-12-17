@@ -81,11 +81,6 @@ impl Probe {
         }
     }
 
-    fn point(&mut self, at: egui::Pos2) {
-        self.run(vec![egui::Event::PointerMoved(at)]);
-        self.settle();
-    }
-
     fn click(&mut self, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -104,25 +99,21 @@ impl Probe {
         }
     }
 
-    /// Put `column` on `channel`, by the chip on its row in the Outline.
+    /// Put `column` on `channel` through the band, in recorded frames: a
+    /// click on the channel's cell opens its list of columns under the
+    /// spine, and a click on the column's row there keeps it.
     fn put(&mut self, column: &str, channel: ShelfChannel) {
+        let cell = self.app.shelf_drawn().expect("the band drew").cells[channel.index()];
+        self.click(cell.center());
         let row = self
             .app
             .spine_rows()
             .iter()
-            .find(|r| r.role == SpineRole::Column && r.depth == 1 && r.label == column)
-            .unwrap_or_else(|| panic!("the Outline drew no row for {column}"))
-            .clone();
-        self.point(row.name_rect.center());
-        let chip = self
-            .app
-            .outline_chips()
-            .iter()
-            .find(|c| c.column == column && c.channel == channel)
-            .unwrap_or_else(|| panic!("{column}'s row drew no {channel:?} chip"))
-            .clone();
-        self.click(chip.rect.center());
-        self.point(egui::pos2(1.0, 1.0));
+            .find(|r| r.role == SpineRole::Column && r.label == column)
+            .unwrap_or_else(|| panic!("the list under the spine drew no row for {column}"))
+            .rect;
+        self.click(row.center());
+        self.settle();
     }
 }
 
@@ -155,7 +146,7 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
     // A raw single-file drop opens on calm Grid with a thin spine; switch to
     // the live dashboard (`Cmd+Alt+C`) and expand the spine to List
     // (`Cmd+Shift+B`) via recorded frames so `capture_png_staged` replays the
-    // exact same path before the Outline chip edit.
+    // exact same path before the band's edit.
     probe.run(vec![egui::Event::Key {
         key: egui::Key::C,
         physical_key: None,
@@ -200,8 +191,8 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
         },
         |app| {
             // The shelf band is authoring chrome, which a capture leaves out;
-            // the column is put by the Outline's chips, which it holds, and
-            // the accepted frame draws it.
+            // the column is put through the band, which it holds, and the
+            // accepted frame draws it.
             app.set_shelf_band_drawn(true);
             app.set_history(Some(store));
             app.set_versions_env(Clock::System, Some(home));

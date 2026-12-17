@@ -875,8 +875,8 @@ fn click_spine_row(win: &mut Window, role: brightfield_shell::protocol::SpineRol
 }
 
 /// **Landing on a grid leaves the rail on Columns over the frames after**,
-/// as the spine's selection settles on the node the grid shows, and so do a
-/// pick of that node's own row and of its columns' rows; **a pick on the
+/// as the spine's selection settles on the node the grid shows, and so does a
+/// pick of that node's own row; **a pick on the
 /// spine of a node the canvas does not show, with the grid still up, shows
 /// that node's details** on Inspector.
 ///
@@ -900,8 +900,6 @@ fn a_spine_pick_that_leaves_the_grid_shows_the_picked_nodes_details() {
         win.app.protocol_model().selected().map(String::as_str),
         Some("asset.prices.prices")
     );
-    click_spine_row(&mut win, SpineRole::Column, "beds");
-    assert_eq!(win.app.canvas_holds(), &canvas);
     for _ in 0..10 {
         win.run(vec![Vec::new()]);
     }

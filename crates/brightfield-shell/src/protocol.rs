@@ -290,27 +290,27 @@ pub struct ProtocolModel {
     /// The columns of a step's preview while the grid shows one in place of
     /// the held table's rows ([`Self::set_previewed_columns`]).
     previewed_columns: Option<(AssetId, Vec<PreviewedColumn>)>,
-    /// A column row the reader clicked, drained by the window and handed to
-    /// the chart document. The outline cannot write the chart document itself
-    /// — an item is handed its own document and no other — so the pick is
-    /// recorded here and carried across after the frame.
+    /// A column the reader picked in the Columns tab, drained by the window
+    /// and handed to the chart document. The rail cannot write the chart
+    /// document itself, so the pick is recorded here and carried across after
+    /// the frame.
     column_pick: Option<String>,
-    /// **Whether the Outline's cursor is on a column's row** rather than on a
-    /// spine row: a click on a column's row, or a column selected on the
-    /// dashboard, puts it there, and a spine row selected by any gesture —
-    /// a click, the jump, `h j k l`, a drill or a fold — takes it off. The
+    /// **Whether the Outline's cursor is on a column** rather than on a spine
+    /// row: a column picked in the Columns tab, or selected on the dashboard,
+    /// puts it there, and a spine row selected by any gesture (a click, the
+    /// jump, `h j k l`, a drill or a fold) takes it off. The
     /// column it is on is [`Self::selected_column`]. A column is put on a
     /// channel from here ([`Self::outline_column`]), so `z c` on a spine row
     /// puts no column, with or without one selected before it —
     /// `z_c_on_a_spine_row_changes_nothing`.
     on_column_row: bool,
-    /// A column put on a channel from the Outline this frame — by `z` and the
-    /// channel, by the palette or by a chip on its row — drained by the window,
+    /// A column put on a channel from the Outline this frame, by `z` and the
+    /// channel or by the palette, drained by the window,
     /// which keeps it on the hero's shelf. Recorded here for the reason
     /// [`Self::column_pick`] is: the outline cannot write the chart document.
     column_put: Option<(ShelfChannel, String)>,
     /// The list of a channel's columns, while a shelf cell is active. The
-    /// Outline draws it in place of the plain column rows.
+    /// Outline draws it under the spine.
     column_list: Option<ColumnList>,
     /// What a click on a row of that list decided, drained by the window with
     /// what the list's keys decided.
@@ -828,12 +828,6 @@ pub struct ProtocolDoc {
     /// again would be comparing the arithmetic with itself and would stay green
     /// through a canvas that drew none of it. Cleared per frame by the window.
     pub canvas_chips: Vec<CanvasChipDrawn>,
-    /// **The column verbs the Outline drew in the last frame** — the chips on
-    /// the column row under the pointer — with which one the pointer was on.
-    /// Read by the window, which draws the hero with that column as a preview,
-    /// and cleared per frame by it for the reason
-    /// [`ProtocolDoc::canvas_chips`] is.
-    pub outline_chips: Vec<OutlineChipDrawn>,
     /// What the Step section draws below the node's facts when the producing
     /// step is an operator step. Written by the window each frame from
     /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
@@ -1023,9 +1017,8 @@ pub struct SpineRowDrawn {
     pub label: String,
     /// What it said at its trailing end — on a spine row, what it produced
     /// (its [`SpineRow::output`]), and empty where it drew no output; empty on
-    /// a caption row, which is one string across the row, on a column row of the open list that drew a
-    /// rug there in its place ([`Self::rug`]), and on a column row that drew
-    /// the column verbs there ([`ProtocolDoc::outline_chips`]).
+    /// a caption row, which is one string across the row, and on a column row of the open list that
+    /// drew a rug there in its place ([`Self::rug`]).
     pub kind: String,
     /// How far it was indented.
     pub depth: u8,
@@ -1089,25 +1082,6 @@ pub struct SpineRowDrawn {
     /// Whether the row was drawn faded: while the spine picks a table for an
     /// operation, a row that is not a table and a table the pick dims.
     pub muted: bool,
-}
-
-/// One of the **column verbs** on an Outline row as it was drawn: the chip that
-/// puts the row's column on a channel of the hero's shelf, and where it is.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OutlineChipDrawn {
-    /// The column the row lists.
-    pub column: String,
-    /// The channel the chip puts it on.
-    pub channel: ShelfChannel,
-    /// The verb a click on the chip dispatches — one of [`PUT_COLUMN_VERBS`].
-    pub verb: &'static str,
-    /// The chip's box, in screen coordinates.
-    pub rect: egui::Rect,
-    /// Whether the pointer was on the chip: the hero is drawn with the column
-    /// on the chip's channel, as a preview, while it is.
-    pub hovered: bool,
-    /// Whether the chip was clicked on this frame.
-    pub clicked: bool,
 }
 
 /// The graph chip in the spine's head **as it was drawn**.
@@ -1348,7 +1322,6 @@ impl ProtocolDoc {
             spine_pick_click: None,
             returns_to: None,
             canvas_chips: Vec::new(),
-            outline_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_step: None,
@@ -1385,7 +1358,6 @@ impl ProtocolDoc {
             spine_pick_click: None,
             returns_to: None,
             canvas_chips: Vec::new(),
-            outline_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
             pending_step: None,
