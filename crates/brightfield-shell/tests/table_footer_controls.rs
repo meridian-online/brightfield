@@ -3,7 +3,7 @@
 //! dashboard split view and full-width grid view, without requiring a prior
 //! click on a grid cell.
 
-use crate::support::harness::{button, housing};
+use crate::support::harness::{button, housing, runner};
 
 use brightfield_engine::{RowsAudience, RowsView};
 use brightfield_keys::ribbon::Stage;
@@ -15,6 +15,7 @@ use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::ribbon::RibbonPick;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 use egui_kittest::Harness;
 
 const VIEWPORT: egui::Vec2 = egui::vec2(1440.0, 900.0);
@@ -461,4 +462,224 @@ fn column_targeted_foot_operation_without_cursor_prefills_or_refuses_missing_col
         said.contains("no_such_column"),
         "refusal sentence must name the missing column, got {said:?}"
     );
+}
+
+fn collect_clipped_text(
+    shape: &egui::Shape,
+    clip: egui::Rect,
+    out: &mut Vec<(egui::Rect, egui::Rect, String)>,
+) {
+    match shape {
+        egui::Shape::Text(text) => {
+            let rect = text.visual_bounding_rect();
+            out.push((rect, clip, text.galley.text().to_owned()));
+        }
+        egui::Shape::Vec(shapes) => {
+            for s in shapes {
+                collect_clipped_text(s, clip, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// **Clicking `Sort rows` in the ribbon with a cell selected** lets the reader
+/// type a new sort expression (`altitude desc` + Return) immediately without
+/// manually selecting all first, gives the `order by` input adequate room, and
+/// renders the Inspector's operation help without raw backticks or mid-sentence
+/// clipping.
+#[test]
+fn sort_rows_from_ribbon_accepts_immediate_typing_and_renders_clean_inspector_help() {
+    let dir = std::env::temp_dir().join(format!("bf-sort-rows-repro-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir creates");
+    let csv_path = dir.join("peaks.csv");
+    std::fs::write(
+        &csv_path,
+        "name,altitude,latitude,longitude,region\n\
+         Kosciuszko,2228,-36.4559,148.2636,NSW\n\
+         Townsend,2209,-36.4214,148.2597,NSW\n\
+         Bogong,1986,-36.7325,147.3056,VIC\n\
+         Ossa,1617,-41.8708,146.0333,TAS\n\
+         Everest,8849,27.9881,86.9250,NP\n",
+    )
+    .expect("csv writes");
+
+    let boot = Boot::data_file(csv_path.to_str().expect("utf-8 path")).expect("csv opens");
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner()));
+    let mut harness = Harness::builder()
+        .with_size(VIEWPORT)
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+    settle(&mut harness);
+    if harness.state().ribbon().collapsed {
+        harness.state().open_queue().ask_verb("toggle-ribbon");
+        settle(&mut harness);
+    }
+    // Open dashboard split view as well so the grid pane is narrower (1440x900
+    // split view where the footer is tightest).
+    harness.state().open_queue().ask_verb("show-chart");
+    settle(&mut harness);
+
+    // Click `order by` while empty then press Escape first so egui's persistent
+    // TextEditState holds a stale cursor at index 0 - the exact precondition
+    // that used to leave the caret before pre-filled `"name"` on Sort rows.
+    let initial_foot = foot_drawn(&harness);
+    click_at(&mut harness, initial_foot.order_word_rect.center());
+    press_key(&mut harness, egui::Key::Escape, egui::Modifiers::NONE);
+
+    // Click row 0, col 0 (`name`, a DuckDB keyword that quotes as `"name"`).
+    let drawn = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("grid drew")
+        .clone();
+    let (_, head, head_clip) = drawn
+        .header_cells
+        .iter()
+        .find(|(c, ..)| *c == 0)
+        .expect("col 0 header");
+    let (_, row_rect, row_clip) = drawn
+        .row_cells
+        .iter()
+        .find(|(r, ..)| *r == 0)
+        .expect("row 0");
+    let cell0 = egui::pos2(
+        head.intersect(*head_clip).center().x,
+        row_rect.intersect(*row_clip).center().y,
+    );
+    click_at(&mut harness, cell0);
+    assert!(harness.state().chart_doc().grid_cursor.is_some());
+
+    // Click `Sort rows` in the top ribbon.
+    let sort_btn = ribbon_command_rect(&harness, "sort-rows-at-cursor");
+    click_at(&mut harness, sort_btn.center());
+
+    // Wait for arc's description of `sort-rows` to land in the Inspector.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        harness.step();
+        let ready = matches!(
+            harness.state().chart_doc().described(),
+            brightfield_shell::operation_panel::Described::Ready(_)
+        );
+        if ready || std::time::Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    settle(&mut harness);
+
+    let foot = foot_drawn(&harness);
+    let input_width = (foot.order_rect.right() - foot.order_word_rect.right()).max(0.0);
+    let cursor = egui::TextEdit::load_state(&harness.ctx, FootField::OrderBy.id())
+        .and_then(|s| s.cursor.char_range())
+        .expect("order by editor holds a cursor range");
+    let (sel_a, sel_b) = (cursor.primary.index.0, cursor.secondary.index.0);
+    assert_eq!(
+        (sel_a.min(sel_b), sel_a.max(sel_b)),
+        (0, "\"name\"".chars().count()),
+        "pre-filled `\"name\"` must be selected whole rather than leaving a caret at 0"
+    );
+
+    // Inspect the clipped shapes drawn in the Inspector rail.
+    let inspector_rect = harness
+        .state()
+        .region_rect(INSPECTOR_RAIL)
+        .expect("inspector rail drew");
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, VIEWPORT)),
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    let out = ctx.run_ui(raw, |ui| harness.state_mut().draw(ui));
+    let mut rail_texts = Vec::new();
+    for clipped in &out.shapes {
+        if clipped.clip_rect.intersects(inspector_rect) {
+            collect_clipped_text(&clipped.shape, clipped.clip_rect, &mut rail_texts);
+        }
+    }
+    let rail_texts: Vec<_> = rail_texts
+        .into_iter()
+        .filter(|(rect, _, _)| inspector_rect.intersects(*rect))
+        .collect();
+
+    // 1. Adequate input width for typing a sort expression (not a 50 px sliver).
+    assert!(
+        input_width >= 150.0,
+        "order by input is too cramped ({input_width:.1} px); order_rect={:?}, order_word_rect={:?}",
+        foot.order_rect,
+        foot.order_word_rect
+    );
+
+    // 2. Inspector Operation help renders without raw markdown backticks and
+    //    without vertical mid-sentence clipping.
+    assert!(
+        rail_texts.iter().any(|(_, _, t)| t.contains("ORDER BY")),
+        "Inspector should show Sort rows description mentioning ORDER BY: {rail_texts:?}"
+    );
+    let mut saw_directions_sentence = false;
+    for (rect, clip, text) in &rail_texts {
+        assert!(
+            !text.contains('`'),
+            "Inspector Operation help must not render raw markdown backticks: {text:?}"
+        );
+        if text.contains("directions listed") {
+            saw_directions_sentence = true;
+            assert!(
+                text.contains("word, not a limit."),
+                "order_by description text incomplete: {text:?}"
+            );
+            assert!(
+                rect.bottom() <= clip.bottom() + 1.0,
+                "order_by description is vertically clipped ({rect:?} vs {clip:?}): {text:?}"
+            );
+        }
+    }
+    assert!(
+        saw_directions_sentence,
+        "Inspector should render the full order_by help prose: {rail_texts:?}"
+    );
+    assert!(
+        rail_texts
+            .iter()
+            .any(|(rect, clip, t)| t == "descending" && rect.bottom() <= clip.bottom() + 1.0),
+        "Inspector should show offered directions unclipped below the order_by help"
+    );
+
+    // 3. Immediately type `altitude desc` + Return without manually selecting all.
+    type_and_enter(&mut harness, "altitude desc");
+    assert_eq!(
+        harness.state().chart_doc().grid_foot().said(),
+        None,
+        "typing `altitude desc` + Return must not produce a SQL parser error"
+    );
+    assert_eq!(
+        harness.state().chart_doc().foot_asking(),
+        None,
+        "Enter should apply the sort and close the foot field"
+    );
+    assert_eq!(
+        harness.state().chart_doc().grid_view().order.as_deref(),
+        Some("altitude desc")
+    );
+    let first_name = {
+        let doc = harness.state_mut().chart_doc_mut();
+        let mark = doc.live_dashboard().map_or(0, LiveDashboard::rows_mark);
+        let view = doc.grid_view().clone();
+        let session = doc.live_coordinator().expect("live session").session();
+        format!(
+            "{:?}",
+            session
+                .cell_literal(mark, RowsAudience::Reader, &view, 0, "name")
+                .expect("row 0 name reads")
+        )
+    };
+    assert!(
+        first_name.contains("Everest"),
+        "sorting altitude desc should place Everest (8849) in row 0, got {first_name}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

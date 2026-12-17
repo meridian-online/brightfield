@@ -388,20 +388,29 @@ fn the_panel_shows_sort_rows_for_order_by() {
     win.key(egui::Key::O);
     assert!(win.showing_operation_pane());
 
-    let drawn = win.until_rail_draws(&order_by.description);
+    let drawn = win.until_rail_draws(
+        brightfield_shell::operation_panel::plain_prose(&order_by.description).as_str(),
+    );
+    let order_by_prose = brightfield_shell::operation_panel::plain_prose(&order_by.description);
+    let summary_prose = brightfield_shell::operation_panel::plain_prose(&arc.summary);
     for expected in [
         "Sort rows",
+        summary_prose.as_str(),
         TABLE,
         "house_age",
         "the cursor",
         "order_by",
-        order_by.description.as_str(),
+        order_by_prose.as_str(),
     ] {
         assert!(
             has(&drawn, expected),
             "the panel did not draw {expected:?}: {drawn:?}"
         );
     }
+    assert!(
+        drawn.iter().all(|t| !t.contains('`')),
+        "the panel rendered raw markdown backticks: {drawn:?}"
+    );
     for offered in &order_by.offered {
         assert!(
             has(&drawn, &offered.word),
