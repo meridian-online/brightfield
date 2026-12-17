@@ -104,6 +104,7 @@ impl MeridianApp {
                 .into_iter()
                 .any(crate::pipeline::is_countries_backdrop)
         });
+        let mut added_countries = None;
         let keep_countries_backdrop = match self
             .protocol
             .doc
@@ -115,8 +116,20 @@ impl MeridianApp {
                 if crate::boundaries::has_bundled_countries(&dir) {
                     true
                 } else if let Some(runner) = self.runner.clone() {
+                    let before = crate::boundaries::before(&dir).ok();
                     match crate::boundaries::add_countries(&runner, &dir) {
-                        Ok(_) => true,
+                        Ok(crate::boundaries::Added::Recorded) => {
+                            if let Some(before) = before {
+                                if let Ok(written) = crate::boundaries::written_since(&dir, &before)
+                                {
+                                    if !written.is_empty() {
+                                        added_countries = Some((runner, dir, written));
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        Ok(crate::boundaries::Added::AlreadyThere) => true,
                         Err(e) => {
                             eprintln!(
                                 "warning: {}: saving map without countries backdrop: {e}",
@@ -151,6 +164,9 @@ impl MeridianApp {
         let not_recorded = match written {
             Ok(not_recorded) => not_recorded,
             Err(why) => {
+                if let Some((runner, dir, added)) = added_countries {
+                    let _ = crate::boundaries::undo(&runner, &dir, &added);
+                }
                 self.notifications.raise(
                     Notification::new(banner, Severity::Error, format!("Could not save {name}"))
                         .body(why.clone()),
