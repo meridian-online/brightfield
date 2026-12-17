@@ -890,11 +890,14 @@ pub(crate) fn is_countries_backdrop(mark: &Mark) -> bool {
 ///
 /// The subset mark of the first ghost/subset device `ghost_subset_marks`
 /// finds; otherwise the first mark that is not a countries backdrop layer
-/// ([`is_countries_backdrop`]), falling back to mark `0` when no non-backdrop
-/// mark is present (`presenting_rows_mark_and_reads_source_skip_the_countries_backdrop_on_a_choropleth`). A one-mark spec therefore resolves to its only mark, a hand-authored
+/// (`is_countries_backdrop`), falling back to mark `0` when no non-backdrop
+/// mark is present
+/// (`presenting_rows_mark_falls_back_to_zero_when_only_a_countries_backdrop_is_present`).
+/// A one-mark spec therefore resolves to its only mark, a hand-authored
 /// single layer bound `filterBy:` resolves to itself, and a choropleth whose
 /// mark `0` is the literal-filled `countries` backdrop resolves to its data
-/// layer rather than the 176-row geometry backdrop.
+/// layer rather than the 176-row geometry backdrop
+/// (`presenting_rows_mark_and_reads_source_skip_the_countries_backdrop_on_a_choropleth`).
 ///
 /// # Why a literal was wrong, and why the obvious repair is also wrong
 ///
@@ -1432,6 +1435,19 @@ plot:
   - mark: geo
     data: { from: countries }
     fill: continent
+";
+        let spec = parse_spec(spec_src, Format::Yaml).expect("parse").spec;
+        assert_eq!(presenting_rows_mark(&spec), 0);
+        assert_eq!(reads_source(&spec), Some((0, "countries".to_string())));
+    }
+
+    #[test]
+    fn presenting_rows_mark_falls_back_to_zero_when_only_a_countries_backdrop_is_present() {
+        let spec_src = "\
+plot:
+  - mark: geo
+    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }
+    fill: \"#7f7a7530\"
 ";
         let spec = parse_spec(spec_src, Format::Yaml).expect("parse").spec;
         assert_eq!(presenting_rows_mark(&spec), 0);

@@ -569,21 +569,100 @@ fn write_filtered_orders_protocol(dir: &Path) -> PathBuf {
     csv
 }
 
+fn harness_settle(h: &mut egui_kittest::Harness<'_, brightfield_shell::window::MeridianApp>) {
+    for _ in 0..8 {
+        h.step();
+    }
+}
+
+fn harness_press_chord(
+    h: &mut egui_kittest::Harness<'_, brightfield_shell::window::MeridianApp>,
+    modifiers: egui::Modifiers,
+    key: egui::Key,
+) {
+    h.input_mut()
+        .events
+        .push(crate::support::harness::press(key, modifiers));
+    h.step();
+    harness_settle(h);
+}
+
+fn harness_click_at(
+    h: &mut egui_kittest::Harness<'_, brightfield_shell::window::MeridianApp>,
+    pos: egui::Pos2,
+) {
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    h.input_mut()
+        .events
+        .push(crate::support::harness::button(pos, true));
+    h.step();
+    h.input_mut()
+        .events
+        .push(crate::support::harness::button(pos, false));
+    harness_settle(h);
+}
+
+fn harness_open_inspector(
+    h: &mut egui_kittest::Harness<'_, brightfield_shell::window::MeridianApp>,
+) {
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
+        harness_press_chord(
+            h,
+            egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+            egui::Key::B,
+        );
+    }
+    assert!(
+        !h.state().rail_is_collapsed(INSPECTOR_RAIL),
+        "inspector rail did not open"
+    );
+    h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
+    harness_settle(h);
+}
+
+fn harness_live_grid_columns(
+    h: &mut egui_kittest::Harness<'_, brightfield_shell::window::MeridianApp>,
+) -> Vec<String> {
+    let mark = h
+        .state()
+        .chart_doc()
+        .live_dashboard()
+        .expect("live dashboard")
+        .rows_mark();
+    let batches = h
+        .state_mut()
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session_mut()
+        .execute_step_rows(mark, brightfield_engine::RowsAudience::Reader)
+        .expect("step rows execute");
+    batches
+        .first()
+        .expect("at least one batch")
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect()
+}
+
 /// Creating, saving, closing, and reopening a choropleth over a 25-row
 /// filtered orders table keeps the filtered table's rows and columns in Grid
 /// and its row count in Inspector `READS`, rather than the 176-row `countries`
 /// geometry table.
 #[test]
 fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
-    use brightfield_engine::RowsAudience;
     use brightfield_protocol::layout::Flow;
     use brightfield_shell::design::Mode;
     use brightfield_shell::node_activity::NodeActivity;
     use brightfield_shell::protocol::{NodeView, SpineRole};
     use brightfield_shell::spine::SpineWidth;
     use brightfield_shell::startup::default_layout;
-    use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
-    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    use brightfield_shell::window::{Boot, MeridianApp};
     use egui_kittest::Harness;
 
     let runner = crate::support::harness::runner();
@@ -607,76 +686,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         .with_pixels_per_point(1.0)
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
 
-    let settle = |h: &mut Harness<'_, MeridianApp>| {
-        for _ in 0..8 {
-            h.step();
-        }
-    };
-    let press_chord =
-        |h: &mut Harness<'_, MeridianApp>, modifiers: egui::Modifiers, key: egui::Key| {
-            h.input_mut().events.push(egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            });
-            h.step();
-            settle(h);
-        };
-    let click_at = |h: &mut Harness<'_, MeridianApp>, pos: egui::Pos2| {
-        h.input_mut().events.push(egui::Event::PointerMoved(pos));
-        h.step();
-        h.input_mut()
-            .events
-            .push(crate::support::harness::button(pos, true));
-        h.step();
-        h.input_mut()
-            .events
-            .push(crate::support::harness::button(pos, false));
-        settle(h);
-    };
-    let open_inspector = |h: &mut Harness<'_, MeridianApp>| {
-        if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
-            press_chord(
-                h,
-                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-                egui::Key::B,
-            );
-        }
-        assert!(
-            !h.state().rail_is_collapsed(INSPECTOR_RAIL),
-            "inspector rail did not open"
-        );
-        h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
-        settle(h);
-    };
-    let live_grid_columns = |h: &mut Harness<'_, MeridianApp>| -> Vec<String> {
-        let mark = h
-            .state()
-            .chart_doc()
-            .live_dashboard()
-            .expect("live dashboard")
-            .rows_mark();
-        let batches = h
-            .state_mut()
-            .chart_doc_mut()
-            .live_coordinator()
-            .expect("live coordinator")
-            .session_mut()
-            .execute_step_rows(mark, RowsAudience::Reader)
-            .expect("step rows execute");
-        batches
-            .first()
-            .expect("at least one batch")
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect()
-    };
-
-    settle(&mut harness);
+    harness_settle(&mut harness);
     // Save the Protocol so we can record a filtered step and pick a choropleth.
     let ctx = harness.ctx.clone();
     harness
@@ -684,7 +694,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         .save_protocol(&ctx)
         .expect("protocol saves")
         .expect("protocol save succeeds");
-    settle(&mut harness);
+    harness_settle(&mut harness);
 
     let dir = harness
         .state()
@@ -719,7 +729,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         .with_size(egui::vec2(1440.0, 900.0))
         .with_pixels_per_point(1.0)
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
-    settle(&mut harness);
+    harness_settle(&mut harness);
 
     // Move onto the filtered table's Grid.
     let filtered_node = harness
@@ -737,8 +747,8 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
             .move_to_node(&ctx, &filtered_node, NodeActivity::Grid),
         "failed to move to filtered table"
     );
-    settle(&mut harness);
-    open_inspector(&mut harness);
+    harness_settle(&mut harness);
+    harness_open_inspector(&mut harness);
 
     let expected_columns = vec![
         "order_id".to_string(),
@@ -757,10 +767,10 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         "filtered table must start at 25 rows"
     );
     assert_eq!(before_drawn.columns, expected_columns.len());
-    assert_eq!(live_grid_columns(&mut harness), expected_columns);
+    assert_eq!(harness_live_grid_columns(&mut harness), expected_columns);
 
     // Build a choropleth from the filtered table.
-    press_chord(
+    harness_press_chord(
         &mut harness,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::N,
@@ -778,8 +788,8 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         harness.state_mut().pick_suggestion(&ctx, at),
         "choropleth pick failed"
     );
-    settle(&mut harness);
-    open_inspector(&mut harness);
+    harness_settle(&mut harness);
+    harness_open_inspector(&mut harness);
 
     // While the choropleth draft is open, Inspector READS must name the joined
     // data step and report its 25 rows (never countries' 176 rows).
@@ -800,8 +810,8 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
 
     // Save the choropleth, then close its chart tab to return to the filtered
     // table's Grid.
-    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
-    open_inspector(&mut harness);
+    harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+    harness_open_inspector(&mut harness);
     assert_eq!(
         harness.state().inspector_reads().as_deref(),
         Some("ecommerce_orders_filtered_by_status_countries \u{b7} 25 rows"),
@@ -809,8 +819,8 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     );
 
     // Close the saved choropleth tab (`⌘W`).
-    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
-    open_inspector(&mut harness);
+    harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    harness_open_inspector(&mut harness);
 
     assert_eq!(
         harness.state().canvas_holds(),
@@ -834,7 +844,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         expected_columns.len(),
         "Grid after closing choropleth must show the 5 filtered order columns"
     );
-    let cols_after_close = live_grid_columns(&mut harness);
+    let cols_after_close = harness_live_grid_columns(&mut harness);
     assert_eq!(
         cols_after_close, expected_columns,
         "Grid columns after closing choropleth must be the filtered order columns, not countries geometry"
@@ -855,7 +865,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     // Reopen the saved choropleth from the spine, then close it again:
     // returning to the filtered table's Grid must still show the 25 filtered rows.
     if harness.state().spine_width() == SpineWidth::Thin {
-        press_chord(
+        harness_press_chord(
             &mut harness,
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             egui::Key::B,
@@ -878,7 +888,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
                     .collect::<Vec<_>>()
             )
         });
-    click_at(&mut harness, choro_row.center());
+    harness_click_at(&mut harness, choro_row.center());
     assert!(
         matches!(
             harness.state().canvas_holds(),
@@ -894,8 +904,8 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     );
 
     // Close the reopened choropleth tab (`⌘W`) and verify Grid and Inspector again.
-    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
-    open_inspector(&mut harness);
+    harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    harness_open_inspector(&mut harness);
     assert_eq!(
         harness.state().canvas_holds(),
         &CanvasHolds::View {
@@ -910,7 +920,7 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
         .expect("filtered table grid drew after closing reopened choropleth");
     assert_eq!(after_reopen_close.rows, 25);
     assert_eq!(after_reopen_close.columns, expected_columns.len());
-    assert_eq!(live_grid_columns(&mut harness), expected_columns);
+    assert_eq!(harness_live_grid_columns(&mut harness), expected_columns);
     let reads_after_reopen = harness
         .state()
         .inspector_reads()
@@ -921,19 +931,18 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     );
 }
 
-/// Saving and closing a choropleth over the opened root table (including a row
-/// whose country is unmatched) restores the root table's full rows and columns
-/// on Grid, and closing an edited saved choropleth asks once and restores Grid
-/// cleanly without re-asking.
+/// Switching to Grid from an unsaved choropleth draft, or saving and closing a
+/// choropleth over the opened root table (including a row whose country is
+/// unmatched), restores the root table's full rows and columns on Grid, and
+/// closing an edited saved choropleth asks once and restores Grid cleanly
+/// without re-asking.
 #[test]
 fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when_edited() {
-    use brightfield_engine::RowsAudience;
     use brightfield_protocol::layout::Flow;
     use brightfield_shell::design::Mode;
     use brightfield_shell::protocol::NodeView;
     use brightfield_shell::startup::default_layout;
-    use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
-    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    use brightfield_shell::window::{Boot, MeridianApp};
     use brightfield_workbench::channel::ShelfChannel;
     use egui_kittest::Harness;
 
@@ -975,64 +984,7 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         .with_pixels_per_point(1.0)
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
 
-    let settle = |h: &mut Harness<'_, MeridianApp>| {
-        for _ in 0..8 {
-            h.step();
-        }
-    };
-    let press_chord =
-        |h: &mut Harness<'_, MeridianApp>, modifiers: egui::Modifiers, key: egui::Key| {
-            h.input_mut().events.push(egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            });
-            h.step();
-            settle(h);
-        };
-    let open_inspector = |h: &mut Harness<'_, MeridianApp>| {
-        if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
-            press_chord(
-                h,
-                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-                egui::Key::B,
-            );
-        }
-        assert!(
-            !h.state().rail_is_collapsed(INSPECTOR_RAIL),
-            "inspector rail did not open"
-        );
-        h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
-        settle(h);
-    };
-    let live_grid_columns = |h: &mut Harness<'_, MeridianApp>| -> Vec<String> {
-        let mark = h
-            .state()
-            .chart_doc()
-            .live_dashboard()
-            .expect("live dashboard")
-            .rows_mark();
-        let batches = h
-            .state_mut()
-            .chart_doc_mut()
-            .live_coordinator()
-            .expect("live coordinator")
-            .session_mut()
-            .execute_step_rows(mark, RowsAudience::Reader)
-            .expect("step rows execute");
-        batches
-            .first()
-            .expect("at least one batch")
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect()
-    };
-
-    settle(&mut harness);
+    harness_settle(&mut harness);
     let root_node = harness
         .state()
         .protocol_model()
@@ -1045,8 +997,8 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         "amount".to_string(),
     ];
 
-    // Pick choropleth and save it.
-    press_chord(
+    // Pick choropleth (unsaved draft).
+    harness_press_chord(
         &mut harness,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::N,
@@ -1060,8 +1012,8 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         .expect("choropleth offered");
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().pick_suggestion(&ctx, at));
-    settle(&mut harness);
-    open_inspector(&mut harness);
+    harness_settle(&mut harness);
+    harness_open_inspector(&mut harness);
     // While the choropleth draft is open over the 6-row table with 1 unmatched
     // country, READS names the joined step and counts its 5 matched rows
     // rather than misattributing 5 rows to `root_orders` or showing 176 rows.
@@ -1070,11 +1022,88 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         Some("root_orders_countries \u{b7} 5 rows"),
         "Inspector READS on choropleth draft must name the joined step and its 5 drawn rows"
     );
-    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
 
-    // Edit the saved choropleth, then press ⌘W to close it onto the root
-    // table's Grid: it must ask the close question once and restore the full
-    // 6-row root table without re-asking.
+    // Pressing ⌘⌥G before saving leaves the choropleth draft (asking first
+    // because the draft reads `root_orders_countries`, not `root_orders`), so
+    // `Grid · root_orders` never displays the joined 5-row table.
+    harness_press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::G,
+    );
+    assert_eq!(
+        harness.state().open_overlay(),
+        Some("close-question"),
+        "switching to Grid from an unsaved choropleth draft must ask before leaving it"
+    );
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
+    harness_settle(&mut harness);
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::Draft {
+            table: root_node.clone(),
+        },
+        "KeepEditing must stay on the choropleth draft"
+    );
+
+    // Pressing ⌘⌥G again and choosing Save saves the choropleth and lands on
+    // `Grid · root_orders` with all 6 rows and 3 columns (not the 5 joined rows).
+    harness_press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::G,
+    );
+    assert_eq!(harness.state().open_overlay(), Some("close-question"));
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    harness_settle(&mut harness);
+    assert_eq!(harness.state().open_overlay(), None);
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: root_node.clone(),
+            view: NodeView::Grid,
+        }
+    );
+    let after_draft_grid = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("root table grid drew after saving choropleth draft onto Grid");
+    assert_eq!(after_draft_grid.rows, 6);
+    assert_eq!(after_draft_grid.columns, expected_columns.len());
+    assert_eq!(harness_live_grid_columns(&mut harness), expected_columns);
+
+    // Reopen the saved choropleth from the spine, edit it, then press ⌘W to
+    // close it onto the root table's Grid: it must ask the close question once
+    // and restore the full 6-row root table without re-asking.
+    if harness.state().spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        harness_press_chord(
+            &mut harness,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::B,
+        );
+    }
+    let choro_row = harness
+        .state()
+        .spine_rows()
+        .iter()
+        .find(|row| {
+            row.role == brightfield_shell::protocol::SpineRole::Asset
+                && row.label.ends_with("_choropleth")
+        })
+        .map(|row| row.rect)
+        .expect("saved choropleth row in spine");
+    harness_click_at(&mut harness, choro_row.center());
+    assert!(matches!(
+        harness.state().canvas_holds(),
+        CanvasHolds::Dashboard { .. }
+    ));
     let profiles = harness
         .state()
         .protocol_model()
@@ -1091,10 +1120,10 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         ),
         "changing colour column on saved choropleth failed"
     );
-    settle(&mut harness);
+    harness_settle(&mut harness);
     assert!(harness.state().has_unsaved_work());
 
-    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
     assert_eq!(
         harness.state().open_overlay(),
         Some("close-question"),
@@ -1105,13 +1134,13 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
     harness
         .state_mut()
         .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
-    settle(&mut harness);
+    harness_settle(&mut harness);
     assert_eq!(
         harness.state().open_overlay(),
         None,
         "close question must not re-open after CloseWithoutSaving"
     );
-    open_inspector(&mut harness);
+    harness_open_inspector(&mut harness);
     assert_eq!(
         harness.state().canvas_holds(),
         &CanvasHolds::View {
@@ -1129,7 +1158,7 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         "Grid must restore all 6 root rows including unmatched country, not 5 joined or 176 countries"
     );
     assert_eq!(drawn.columns, expected_columns.len());
-    assert_eq!(live_grid_columns(&mut harness), expected_columns);
+    assert_eq!(harness_live_grid_columns(&mut harness), expected_columns);
     let reads = harness
         .state()
         .inspector_reads()
@@ -1150,8 +1179,7 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
     use brightfield_shell::design::Mode;
     use brightfield_shell::protocol::NodeView;
     use brightfield_shell::startup::default_layout;
-    use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
-    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    use brightfield_shell::window::{Boot, MeridianApp};
     use brightfield_workbench::channel::ShelfChannel;
     use egui_kittest::Harness;
 
@@ -1188,47 +1216,14 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
         .with_pixels_per_point(1.0)
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
 
-    let settle = |h: &mut Harness<'_, MeridianApp>| {
-        for _ in 0..8 {
-            h.step();
-        }
-    };
-    let press_chord =
-        |h: &mut Harness<'_, MeridianApp>, modifiers: egui::Modifiers, key: egui::Key| {
-            h.input_mut().events.push(egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            });
-            h.step();
-            settle(h);
-        };
-    let open_inspector = |h: &mut Harness<'_, MeridianApp>| {
-        if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
-            press_chord(
-                h,
-                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-                egui::Key::B,
-            );
-        }
-        assert!(
-            !h.state().rail_is_collapsed(INSPECTOR_RAIL),
-            "inspector rail did not open"
-        );
-        h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
-        settle(h);
-    };
-
-    settle(&mut harness);
+    harness_settle(&mut harness);
     let ctx = harness.ctx.clone();
     harness
         .state_mut()
         .save_protocol(&ctx)
         .expect("protocol saves")
         .expect("protocol save succeeds");
-    settle(&mut harness);
+    harness_settle(&mut harness);
 
     let dir = harness
         .state()
@@ -1266,7 +1261,7 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
         .with_size(egui::vec2(1440.0, 900.0))
         .with_pixels_per_point(1.0)
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
-    settle(&mut harness);
+    harness_settle(&mut harness);
 
     let table_node = harness
         .state()
@@ -1279,12 +1274,12 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
 
     // Open the saved derived chart via the Which chart sheet (starting from
     // Grid so Chart asks which reader of the table to open).
-    press_chord(
+    harness_press_chord(
         &mut harness,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::G,
     );
-    press_chord(
+    harness_press_chord(
         &mut harness,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::C,
@@ -1299,9 +1294,9 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
         })
         .expect("derived_scatter offered in Which chart sheet");
     for _ in 0..at {
-        press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::ArrowDown);
+        harness_press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::ArrowDown);
     }
-    press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::Enter);
+    harness_press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::Enter);
     assert_eq!(
         harness.state().canvas_holds(),
         &CanvasHolds::Dashboard {
@@ -1313,7 +1308,7 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
 
     // Inspector READS substitutes the Protocol's table name rather than the
     // synthetic `_derived` query name.
-    open_inspector(&mut harness);
+    harness_open_inspector(&mut harness);
     assert_eq!(
         harness.state().inspector_reads().as_deref(),
         Some(format!("{table_name} \u{b7} 10 rows").as_str()),
@@ -1339,10 +1334,10 @@ fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() 
         ),
         "editing y channel on derived chart failed"
     );
-    settle(&mut harness);
+    harness_settle(&mut harness);
     assert!(harness.state().has_unsaved_work());
 
-    press_chord(
+    harness_press_chord(
         &mut harness,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
         egui::Key::G,

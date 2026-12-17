@@ -640,6 +640,28 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the open draft's live presenting mark reads `table` itself
+    /// (directly, via [`crate::data_file::SOURCE`], or via `<table>_derived`),
+    /// so showing `table`'s Grid over the draft shows `table`'s rows rather
+    /// than a joined table such as a choropleth's `<table>_countries`.
+    fn draft_reads_table(&self, table: &AssetId) -> bool {
+        let Some(source) = self.charts.doc.presenting_source_name() else {
+            return true;
+        };
+        let Some(label) = self
+            .protocol
+            .doc
+            .model
+            .tabular_label_of(table)
+            .or_else(|| self.protocol.doc.model.label_of(table))
+        else {
+            return true;
+        };
+        source == crate::data_file::SOURCE
+            || source.eq_ignore_ascii_case(label)
+            || crate::chart_kinds::is_derived_source_of(&source, label)
+    }
+
     /// **Keep the draft in line with the canvas**, at the head of each frame,
     /// before a move is made.
     ///
@@ -666,8 +688,9 @@ impl MeridianApp {
             return;
         };
         let keeps = match &self.canvas_holds {
-            CanvasHolds::Draft { table } | CanvasHolds::View { node: table, .. } => {
-                *table == draft.table
+            CanvasHolds::Draft { table } => *table == draft.table,
+            CanvasHolds::View { node: table, .. } => {
+                *table == draft.table && self.draft_reads_table(table)
             }
             CanvasHolds::Graph => true,
             CanvasHolds::Dashboard { .. } | CanvasHolds::Report { .. } | CanvasHolds::Chart => {
@@ -715,6 +738,20 @@ impl MeridianApp {
                 if let Some(sentence) = sentence {
                     self.toasts.push(Toast::new(Severity::Warning, sentence));
                 }
+                ctx.request_repaint();
+            }
+            CanvasHolds::View {
+                node,
+                view: crate::protocol::NodeView::Grid,
+            } if node == table => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                self.leave(
+                    ctx,
+                    Leaving::Focus {
+                        node,
+                        then: NodeActivity::Grid,
+                    },
+                );
                 ctx.request_repaint();
             }
             // Another node: the move asks, and the draft goes with it.
