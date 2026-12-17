@@ -126,11 +126,11 @@ fn x_column(plot: &PlotNode) -> Option<&str> {
     })
 }
 
-/// The window composes a generated dashboard's hero alone, so the year tile's
-/// band is not composed in it; the edit is read off the plot, whose bars now
-/// read `notes` over a band no listed domain pins to years.
+/// The edit is read off the year tile's plot, whose bars read `notes` over a
+/// band no listed domain pins to years. The window composes a generated
+/// dashboard's hero alone, so the tile itself is not drawn to check.
 #[test]
-fn a_column_put_on_the_year_tile_drops_its_listed_years_and_draws_its_own_bars() {
+fn a_column_put_on_the_year_tile_drops_its_listed_years_and_reads_the_new_column() {
     let (mut app, table) = window();
     let doc = app.chart_doc_mut();
     let year = tile_of(doc, "year");

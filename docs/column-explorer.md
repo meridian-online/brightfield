@@ -10,11 +10,11 @@ Which tab is shown (`window/explorer_rail.rs`):
 
 - **The canvas chooses.** A canvas that moves to a table's grid, alone or in a split, shows Columns; a canvas that moves to anything else (a chart alone, a dashboard, the graph, a report) shows Inspector. Rows the model pane opened in the grid are a grid; the model pane itself on the canvas is not.
 - **A tab the reader picks stays** until the canvas moves to another node or view.
-- **A click on the node already on the canvas keeps Columns.** A click on the grid's own node or one of its columns, and the selection that settles on the node a grid shows a frame after it opens, leave the tab as it is. Only a pick of a node with no grid of its own, such as the source file's spine row, with the canvas where it was, shows Inspector, where that node's details are.
+- **A click on the node already on the canvas keeps Columns.** A click on the grid's own node or one of its columns, and the selection that settles on the node a grid shows a frame after it opens, leave the tab as it is. Any pick of a node other than the one the canvas shows, with the canvas where it was, shows Inspector, where that node's details are.
 - **An ask borrows Inspector and gives the tab back.** A foot field, an operation form, `add-check`, by-example or Retype opening the rail shows Inspector. However the ask ends (Esc, Enter on a foot field, Keep or Cancel on a form, a type chosen or the picker closed for Retype), the tab, the collapse and each section the ask opened go back as the reader left them, once nothing else is still asking: an ask that ends while another holds the rail leaves it to the last one's end, and an ask begun while another is open changes nothing that is put back. Another document drops the record, and opens at its own defaults (`window/rails.rs`, `RailBeforeAsk`).
 - **Keeping a step reopens a shut rail.** A step kept from a form grows the Protocol, and a grown Protocol takes its rails' defaults however the step was kept, so the collapse after Keep may be the default's rather than the reader's.
 
-With the rail shut over a chart, a column is picked by opening the Columns tab: a command greyed for want of a column says to open Columns in the right rail. Over a grid, alone or in the split, the rail's key opens it on Columns; over a dashboard alone it opens on Inspector, and a click on the Columns tab shows the columns.
+With the rail shut over a chart, a column is picked by opening the Columns tab: a command greyed for want of a column says to open Columns in the right rail, since the grid's lists that picked columns are gone and the rail is the one place the columns are listed. Over a grid, alone or in the split, the rail's key opens it on Columns; over a dashboard alone it opens on Inspector, and a click on the Columns tab shows the columns.
 
 ## What it describes
 
@@ -24,6 +24,7 @@ One rule: the Columns tab describes exactly the rows and table the grid's header
 - **Under an applied `where`**, the rows it keeps, measured by the same read as the header band's. While a new read runs the tab holds the last answer under `Reading the rows the filter keeps…`. A `where` whose rows cannot be profiled leaves the whole table's figures, under `Showing whole-table profiles (filter preview limit)`.
 - **An unrun step**, from its preview, under `Not run: profiled from a preview of the step's rows`.
 - **A statement on the statement form**, from the statement's own rows, each column keeping the loaded table's type and share of values not valid, as the band does. A new answer to the statement forgets the open cards, the filter and the scales; typing that has not yet brought one leaves them.
+- **Rows with no profile**: `Columns not profiled`, with the reason: the rows of an operation being made, a statement or a step's preview whose profile failed or was stopped, a preview with no data file to read, or a model's table whose source copies could not be made.
 - **No table on the canvas**: `No table on the canvas`, and a line saying to open a table's grid. Over a node whose rows the window does not hold, the tab says what the grid's pane says, such as a preview waiting for Run because a step it stands on reads a secret.
 
 Its reads are the grid's own, made on workers, so the rail reads nothing on the UI thread. A Columns tab that is not drawn, behind Inspector or in a shut rail, starts no read of its own: it counts the columns of a read already made, and says plain `Columns` otherwise.
@@ -45,13 +46,13 @@ A closed row is 25 points tall, divided by hairlines and drawn with no border, i
 - **A summary**: a number's range through its representation (`-1.3k..14k`); a date's range or span (`5 days`); the leading value and its share (`\N 21%`, the empty string as `(empty)`); the distinct count in at most three figures (`7.68K`, with `~` before an estimate); `1 const` for one value.
 - **The share of rows not valid**: a muted `-` when every row is valid, otherwise the share of rows that are null or fail their type, rounded as the receipt rounds (never `0%` or `100%` unless exact), and never clipped.
 
-A row with no picture says why in words: `all null`, `no rows` over a table with none, and the storage type of a nested or binary column. No row draws an empty box. A leading value that is one of the strings sources write for a missing value (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`, `-` or the empty string, matched exactly) is drawn in the sentinel ink, so it is not read as data.
+A row with no picture says why in words: `all null`, `no rows` over a table with none, the storage type of a nested or binary column, and the range (`2024-01-01..2024-12-31`) of a date column the profile gave no bins. No row draws an empty box. A leading value that is one of the strings sources write for a missing value (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`, `-` or the empty string, matched exactly) is drawn in the sentinel ink, so it is not read as data.
 
 Rows the scroll leaves off screen are neither laid out nor painted, so a table of hundreds of columns costs what the visible rows cost.
 
 ## An open card
 
-A click on a row, or Enter or Space on a focused one, opens its card beneath it, and a second click closes it. Several cards may stay open. The click also selects the column, as a click on a column does elsewhere in the window, and the rail stays on Columns (`column_explorer/card.rs`).
+A click on a row, or Enter or Space on a focused one, opens its card beneath it, and a second click closes it. Several cards may stay open. The click also selects the column, as a click on a column does elsewhere in the window, and the rail stays on Columns (`column_explorer/row.rs` handles the click; `column_explorer/card.rs` draws the card).
 
 Every card opens on a header strip tinted in its type's hue: the full name, the FineType leaf and storage type, the distinct count, and the valid, null and failed counts. Under it, one of four bodies:
 
@@ -80,13 +81,13 @@ The explorer itself (`column_explorer.rs`) is painting over profiles and reads n
 
 ## A card on `log` or `symlog`
 
-Each numeric card has its own scale switch. The choice is per card, forgotten with the card, and never saved. It resolves by `grid_scale::resolve`, the rule the grid's header band uses:
+Each numeric card has its own scale switch. The choice is per card, forgotten with the card, and never saved. It resolves by `grid_scale::resolve`, a rule of the card's own; the grid's header band has no scale switch:
 
 - **`auto`** draws `log`, noting `log x`, when the column's skew is past 3 and its minimum is above zero, and `linear` otherwise.
 - **`log`** draws `log` when the minimum is above zero, and otherwise `linear` with the note `linear: has zeros or negatives`.
 - **`linear`** and **`symlog`** draw as chosen.
 
-The profile's bins are equal widths in the column's own units, so a card on `log` or `symlog` draws the column binned again in that scale's space (`explorer_rebin.rs`). The bins are read on a worker over a second connection to the window's session, under the condition whose kept rows the card describes, so they cover the rows its linear picture covers; until they land the card draws the linear bins and says `Reading the column on a log scale…`. A `log` picture says how many rows at or below zero it leaves out.
+The profile's bins are equal widths in the column's own units, so a card on `log` or `symlog` draws the column binned again in that scale's space (`explorer_rebin.rs`). The bins are read on a worker over a second connection to the window's session, under the condition whose kept rows the card describes, so they cover the rows its linear picture covers; until they land the card draws the linear bins and says `Reading the column on a log scale…`. A `log` picture says how many rows at or below zero it leaves out, and a scale that leaves no row to bin says `No rows to draw on a log scale` (or `symlog`).
 
 - **One read at a time, for a card that is drawn.** A second card waits behind the read under way, and the window draws again for a waiting card only when that read has landed. A read whose card is closed, or hidden behind Inspector or a shut rail, is stopped.
 - **What an answer is kept against**: the session, the table, the data file's path, modified time and length (looked at only for a card that asks, at most once each 300 ms), the condition, the column, the scale and the column's linear counts and extremes, so a file rewritten under the window is read again. Answers every card on screen shows are all kept, so none is read twice; past 16, those no card shows go first.
@@ -108,19 +109,19 @@ All five are gone, and with them the saved `grid_layout` and `grid_scale`. The g
 
 Why: the five places drew the same columns with different figures, sorts and states, so a reader could not tell which to trust, and each took room from the rows or the chart. One list beside the grid, describing exactly what the grid's header band describes, leaves the grid to its rows and gives every table the same view.
 
-The shelf keeps its x, y and colour pickers under the spine while a shelf cell is open. `z x`, `z y` and `z c` put the selected column on a channel from the navigator, and the ribbon's chart tab and the column menu do it from anywhere.
+The shelf keeps its x, y and colour pickers under the spine while a shelf cell is open, since they are the only way to edit an encoding there. `z x`, `z y` and `z c` put the selected column on a channel from the navigator, and the ribbon's chart tab and the column menu do it from anywhere.
 
 What is not in the Columns tab: filtering or brushing from a row or a card, and from the grid's header. A brush on a chart is kept as a filter with `Keep as filter` (`docs/grid-columns.md`).
 
 ## Rulings and their reasons
 
 - **One rule for data.** The tab describes exactly the rows and table the grid's header band describes, so the two never disagree about a column on the same screen.
-- **The tab follows the canvas, and a reader's pick stays.** A click on the node already on the canvas keeps Columns, because the reader is still looking at that table; only a pick of a node with no grid of its own shows Inspector, since that node's details are all there is to show.
+- **The tab follows the canvas, and a reader's pick stays.** A click on the node already on the canvas keeps Columns, because the reader is still looking at that table; a pick of any other node that leaves the canvas where it was shows Inspector, since the Columns tab still describes the canvas's table and the picked node's details are in Inspector.
 - **An ask borrows the Inspector and gives the tab back** once nothing is still asking, so an operation does not leave the reader on a tab they did not choose.
 - **Keeping a step reopens a shut rail**, as every growth of a Protocol does, rather than making Keep a special case.
 - **A row's click also selects its column.** The retired lists were how a column was selected for the shelf, the ribbon and the column menu, so the tab carries that on.
 - **Sort is kept per document, scale per card.** The sort is how a reader arranges a table they come back to, so it is saved with the document; a card's scale is a look at one column, so it goes with the card.
 - **Quiet text is in the secondary ink.** The muted ink measures 4.08:1 on the light ground, under the 4.5:1 text needs, so the tab's quieter words use the secondary ink.
 - **Cards over rows no connection keeps stay linear and say why**, rather than drawing a `log` picture of other rows or reading the preview again.
-- **A generated dashboard composes its hero alone.** Its other tiles were drawn only in the grid's list and charts layouts, so with those gone no surface draws them (`docs/charts-and-dashboards.md`).
+- **Only the generated dashboard composes its hero alone.** Its other tiles were drawn only in the grid's list and charts layouts, so with those gone no surface draws them. A dashboard draft, a saved dashboard and an authored one compose their whole page, since the page is what the reader picked or wrote (`docs/charts-and-dashboards.md`).
 - **Say plainly what is not there.** No control, cursor or hover in the tab promises filtering or brushing; `Keep as filter` is reached from a brush on a chart.

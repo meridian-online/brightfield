@@ -310,4 +310,4 @@ Things the audit saw and left alone:
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
 | `versions_step_back_light` | `versions_step_back.rs::the_versions_cursor_light_baseline` | keep | The panel with the cursor on the older version: row wash, the Step back control and Enter chip, the chart drawn as that version, the status line. |
 | `workflow_graph_dark` | `workflow_graph_baseline.rs::the_workflow_graph_dark_baseline` | keep | The graph in dark. |
-| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, both rails collapsed. |
+| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine, the right rail open on its Inspector tab, and the console collapsed to its strip. |

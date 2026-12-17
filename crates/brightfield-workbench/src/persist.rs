@@ -338,7 +338,8 @@ pub enum SortField {
     Index,
     /// The column's name, ignoring case.
     Name,
-    /// The share of rows that carry a value.
+    /// The share of rows that are valid: a null or a value that fails the
+    /// column's type counts against it.
     Valid,
     /// How many distinct values the column holds.
     Distinct,

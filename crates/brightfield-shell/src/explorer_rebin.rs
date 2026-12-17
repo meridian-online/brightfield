@@ -3,7 +3,7 @@
 //! An open numeric card in the column explorer draws its histogram from the
 //! column's profile, whose bins are equal widths in the column's own units. A
 //! card whose scale resolves to `log` or `symlog` ([`crate::grid_scale::resolve`],
-//! the rule the grid's header band follows) asks for the column's values
+//! the card's own rule) asks for the column's values
 //! binned again in that scale's space, and draws the linear bins until the
 //! answer lands.
 //!

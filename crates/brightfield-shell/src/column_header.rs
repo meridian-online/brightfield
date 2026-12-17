@@ -1326,7 +1326,7 @@ fn draw_bars(
 /// the order they were painted — the empty ones recorded as zero.
 ///
 /// What the crate-private `draw_rug_in` returns, so that a surface drawing a
-/// rug beside the grid head's — the shelf's column list is one — records it
+/// rug beside the grid head's (the shelf's column list is one) records it
 /// the way [`ColumnBandDrawn::rug`] and [`ColumnBandDrawn::rug_alphas`] do, and
 /// a test compares the two off the drawing rather than off the values they
 /// were drawn from.

@@ -53,7 +53,7 @@ These hold even when everything works, and a change that breaks one is wrong wha
 ┌ ● ● ●  ≡ brewtrend   Connect · Shape · Model · Publish │ Grid · ranking    ◐ ran 23 Oct · 29 days ago    ▶ Run ⌘↩ ┐  title band
 │ [command key] [command key] [command key] │ [command key] [command key]                                    │  command row
 ├ open places ───────┬ rank › ranking   [Grid ⌥⌘G] Chart ⌥⌘C        table · 19,028 rows ┬ Columns · Inspector ───┤
-│ ranking · Grid     │                                                                 │ installs_30d   0..41K  │
+│ ranking · Grid     │                                                                 │ installs_30d   0..41k  │
 │ measures · Chart   │            one activity, full attention                         │ rating         1..5    │
 ├ spine ─────────────┤                                                                 │                        │
 │ ● fetch ×6   2.3s  │                                                                 │                        │
@@ -182,8 +182,8 @@ He agreed these looked right, and each can be changed without undoing the rest.
 ### Made in the build
 
 - **The locator band went.** With the title band and the command row it would have made the open header three rows. Its contents moved: the Protocol's name and place to the title band, the crumbs to the pane header, the counts to the pane header's right end, and the source file's name to a hover on the title band's name.
-- **The right rail's three tabs became one inspector of stacked sections,** most specific first, because the inspector describes the selection and a stack of titled sections says more of it at once than three tabs, one of which had to be guessed.
-- **The table's columns moved into the right rail as its Columns tab,** beside the Inspector tab. The grid's list and charts layouts, the column list beside the rows on a wide pane, the column list under the spine and the inspector's Fields and Encoding sections drew the same columns five ways; the grid now draws rows alone and the Columns tab is the one view of a table's columns.
+- **The right rail's three tabs became one inspector of stacked sections,** most specific first, because the inspector describes the selection and a stack of titled sections says more of it at once than three tabs, one of which had to be guessed. The rail has two tabs again since the Columns tab below joined it: the table's columns are a list of their own, not a section of the selection's details.
+- **The table's columns moved into the right rail as its Columns tab,** beside the Inspector tab. The grid's list and charts layouts, the column list beside the rows on a wide pane, the column list under the spine and the inspector's Fields and Encoding sections drew the same columns five ways; the grid draws rows alone and the Columns tab is the one view of a table's columns.
 - **The bottom band's tabs became the console's:** Log is Run log, Quality is Problems (it drew only a run header), Rows was retired, and Editor and Versions stayed.
 - **Run moved to the title band,** and the ledger strip's Run was removed. Two Run controls would be two places to learn one thing.
 - **The ribbon opens on Shape and stays where the analyst puts it.** Moving the canvas changes only the contextual tab's name and commands, because a tab that jumped by itself would be chrome coming and going.

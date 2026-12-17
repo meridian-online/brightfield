@@ -3195,10 +3195,11 @@ fn resolve_gesture(
             // area, into the grid pane or off a zoomed plot's edge, stops at
             // that edge in the clause as it does on the screen.
             let inked = drag_rect(plot, drag);
-            // Ink with no width on an axis the brush sweeps lies wholly past
-            // the data area's edge, in its margin: it covers no row, so a
-            // sweep commits nothing and leaves any standing brush as it was,
-            // and a move leaves the brush where the press found it
+            // Ink with no width on an axis the brush sweeps covers no row:
+            // a drag wholly past the data area's edge, in its margin, or a
+            // level drag on a brush that sweeps both axes. A sweep then
+            // commits nothing and leaves any standing brush as it was, and a
+            // move leaves the brush where the press found it
             // (`a_gesture_with_no_width_on_a_swept_axis_commits_nothing`).
             let sweeps_x = !matches!(binding.kind, BrushKind::IntervalY);
             let sweeps_y = !matches!(binding.kind, BrushKind::IntervalX);
