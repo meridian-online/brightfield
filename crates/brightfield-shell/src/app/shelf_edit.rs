@@ -635,8 +635,10 @@ impl ChartDoc {
     /// for a generated tile grid (a shown version of one included) its first
     /// plot alone, by the rule a data file opens with
     /// ([`crate::pipeline::opening_placements`]), and `None`, each plot, for
-    /// any other page, so an authored dashboard and its versions compose every
-    /// plot. The window's own placements replace these at its next reflow.
+    /// any other page, so an authored dashboard and its versions compose
+    /// their whole page
+    /// (`a_page_loaded_again_composes_its_hero_alone_only_on_a_generated_tile_grid`).
+    /// The window's own placements replace these at its next reflow.
     pub(super) fn opening_placements_for(
         &self,
         spec: &brightfield_spec::ast::Spec,
