@@ -855,6 +855,87 @@ fn copy_failure_surfaces_profile_error_instead_of_reading_forever() {
     );
 }
 
+/// **A stale model copy is written before the Columns tab's read starts**:
+/// the grid's preview of a kept step writes it while the frame asks what the
+/// grid shows, before the profile's key is worked out, so the one read the tab
+/// starts reads the copy just written rather than starting over the copy-less
+/// chain and again on the next frame once the copy is current.
+#[test]
+fn the_columns_tab_starts_one_read_over_a_rewritten_model_copy() {
+    let data_dir = write_two_csv_folder("geo_copy_rewritten");
+    let mut win = Window::open_folder(&data_dir);
+    let protocol_dir = win
+        .app
+        .model_pane()
+        .expect("model pane open")
+        .protocol
+        .dir
+        .clone();
+    let cities_row = win.drawn_row("world_cities");
+    win.click(cities_row.rect.center());
+    assert!(win
+        .app
+        .focus_pane(PaneKey::new(brightfield_shell::data_grid::DATA)));
+    win.frame(Vec::new());
+
+    let join_spec = brightfield_shell::operation_ui::by_verb("join-tables")
+        .expect("join-tables operation is registered");
+    let from = brightfield_shell::operation_ui::Start::Spine { role: "other" };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let ctx = win.ctx.clone();
+    while !win
+        .app
+        .start_operation_spec(&ctx, join_spec, from, Some("country_code"))
+    {
+        assert!(Instant::now() < deadline, "arc never described join-tables");
+        std::thread::sleep(Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    while win
+        .app
+        .spine_pick()
+        .is_some_and(|p| p.candidates().iter().any(|c| c.columns.is_none()))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "spine pick columns never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+    win.frame(vec![key_event(egui::Key::Enter)]);
+    win.frame(Vec::new());
+    assert!(
+        win.app.finish_operation_reads(Duration::from_secs(120)),
+        "join-tables draft reads did not finish"
+    );
+    win.frame(Vec::new());
+
+    // The copy goes and the database stays, so the copy can be written again.
+    let copy = protocol_dir.join(".grid").join("countries.parquet");
+    std::fs::remove_file(&copy).expect("remove the countries copy");
+    let started = win.app.column_profiles_started();
+
+    win.frame(vec![key_event(egui::Key::Enter)]);
+    while win.app.column_explorer_drawn().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the Columns tab never listed the kept step: {:?}",
+            win.app.column_explorer_said()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        win.frame(Vec::new());
+    }
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert!(copy.is_file(), "the copy was written again");
+    assert_eq!(
+        win.app.column_profiles_started() - started,
+        1,
+        "one read over the rewritten copy"
+    );
+}
+
 /// What `column`'s open numeric card in the Columns tab drew on the last
 /// frame, if it is open.
 fn explorer_numeric_card(
@@ -876,8 +957,8 @@ fn explorer_numeric_card(
 /// **The Columns tab describes a joined grid after a run** as it does any
 /// grid: the run moves the canvas to the joined table's grid and the tab to
 /// Columns, the tab lists the columns the grid's header band describes, and
-/// a card put on `log` says why it cannot read the joined table's rows
-/// again: the window holds no session of its own for a model's grid.
+/// a card put on `log` reads the joined table's rows again, each of its six
+/// positive populations, through the session the grid's rows are held in.
 #[test]
 fn the_columns_tab_describes_the_joined_grid_a_run_moves_to() {
     let data_dir = write_two_csv_folder("geo_columns_tab");
@@ -1038,22 +1119,31 @@ fn the_columns_tab_describes_the_joined_grid_a_run_moves_to() {
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    // A model's grid is read through the model's own views, which hold no
-    // session for these rows: the card says so and keeps its linear picture.
+    // A model table's grid is held in a session of the window's own, so the
+    // card's rows are read again there: one read, over every joined row.
     assert_eq!(
         card.picture,
-        brightfield_shell::column_explorer::Picture::Linear
-    );
-    assert!(
-        card.note
-            .as_deref()
-            .is_some_and(|n| n.contains(brightfield_shell::explorer_rebin::NO_CONNECTION_HELD)),
+        brightfield_shell::column_explorer::Picture::Rebinned(brightfield_engine::RebinScale::Log),
         "{:?}",
         card.note
     );
     assert_eq!(
         win.app.explorer_rebins().started(),
-        0,
-        "no read was started"
+        1,
+        "one read was started"
     );
+    let (rows, included) = win
+        .app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == "population")
+        .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
+        .expect("an answer is kept for the card");
+    assert_eq!(rows.condition, None);
+    assert!(
+        rows.data.is_file(),
+        "the rows are read from {:?}",
+        rows.data
+    );
+    assert_eq!(included, Some(6), "the bins cover the six joined rows");
 }

@@ -1239,3 +1239,169 @@ fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
         "the picker drew"
     );
 }
+
+/// Open the Columns tab's card for `column` and put it on `log`, then frames until its
+/// picture is binned again or the card says why it cannot. Answers the card.
+fn log_card_of(
+    win: &mut Window,
+    column: &str,
+) -> brightfield_shell::column_explorer::NumericCardDrawn {
+    use brightfield_shell::column_explorer::{CardParts, Picture};
+    use brightfield_shell::grid_scale::GridScale;
+    let card = |win: &Window| {
+        win.app
+            .column_explorer_drawn()
+            .and_then(|drawn| drawn.cards.iter().find(|card| card.column == column))
+            .and_then(|card| match &card.parts {
+                CardParts::Numeric(numeric) => Some(numeric.clone()),
+                _ => None,
+            })
+    };
+    let row = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.iter().find(|row| row.column == column))
+        .unwrap_or_else(|| panic!("no row for {column}: {:?}", win.app.column_explorer_said()))
+        .name_rect
+        .center();
+    win.click(row);
+    let log = card(win)
+        .expect("the card opened")
+        .switch
+        .iter()
+        .find(|(scale, _)| *scale == GridScale::Log)
+        .expect("the switch offers log")
+        .1
+        .center();
+    win.click(log);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        win.frame(Vec::new());
+        let drawn = card(win).expect("the card stays open");
+        if matches!(drawn.picture, Picture::Rebinned(_))
+            || drawn.note.as_deref().is_some_and(|n| {
+                n.starts_with("Could not")
+                    || n.contains(brightfield_shell::explorer_rebin::NO_CONNECTION_HELD)
+            })
+        {
+            return drawn;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the log picture never landed: {:?}",
+            drawn.note
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// **A card on `log` reads a model table's rows again, and says why it cannot for a join's.**
+/// A table's grid holds its rows in a session of the window's own, read from the table's
+/// snapshot, so the card is binned again there. A join's rows are no table a step makes, and
+/// the card keeps its linear picture and says the window holds no connection to them.
+#[test]
+fn a_log_card_reads_a_model_tables_rows_and_refuses_a_joins() {
+    use brightfield_shell::column_explorer::Picture;
+    use brightfield_shell::window::RightRailTab;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("transactions".into())));
+    win.frame(Vec::new());
+    win.open_inspector();
+    if win.app.right_rail_tab() != RightRailTab::Columns {
+        win.app.set_right_rail_tab(RightRailTab::Columns);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.column_explorer_drawn().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Columns tab never listed the table: {:?}",
+            win.app.column_explorer_said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        win.frame(Vec::new());
+    }
+    let table = log_card_of(&mut win, "amount");
+    assert_eq!(
+        table.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log),
+        "{:?}",
+        table.note
+    );
+    let (rows, included) = win
+        .app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == "amount")
+        .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
+        .expect("an answer is kept for the table's card");
+    assert!(
+        rows.data.is_file(),
+        "the rows are read from {:?}",
+        rows.data
+    );
+    assert!(included.is_some_and(|n| n > 0), "{included:?}");
+
+    // A join names each column by the table it comes from.
+    const JOINED: &str = "transactions.amount";
+    assert!(win.app.back_to_model());
+    win.frame(Vec::new());
+    let pane = win.app.model_pane().expect("the pane is back");
+    let join = pane
+        .model
+        .relationships
+        .iter()
+        .find(|r| {
+            model_inspector::materialised(&pane.model, &r.from)
+                && model_inspector::materialised(&pane.model, &r.to)
+                && (r.from == "transactions" || r.to == "transactions")
+        })
+        .expect("a join over transactions")
+        .name
+        .clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Relationship(join)));
+    win.frame(Vec::new());
+    if win.app.right_rail_tab() != RightRailTab::Columns {
+        win.app.set_right_rail_tab(RightRailTab::Columns);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while win
+        .app
+        .column_explorer_drawn()
+        .is_none_or(|drawn| !drawn.rows.iter().any(|row| row.column == JOINED))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Columns tab never listed {JOINED}: {:?} {:?}",
+            win.app.column_explorer_said(),
+            win.app.column_explorer_drawn().map(|drawn| drawn
+                .rows
+                .iter()
+                .map(|row| row.column.clone())
+                .collect::<Vec<_>>())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        win.frame(Vec::new());
+    }
+    let started = win.app.explorer_rebins().started();
+    let joined = log_card_of(&mut win, JOINED);
+    assert_eq!(joined.picture, Picture::Linear);
+    assert!(
+        joined
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains(brightfield_shell::explorer_rebin::NO_CONNECTION_HELD)),
+        "{:?}",
+        joined.note
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        started,
+        "a read was started over the join's rows"
+    );
+}

@@ -517,10 +517,12 @@ impl MeridianApp {
 
     /// **Where the rows the window's session holds are read again** for an
     /// open card: the table its rows mark reads, under `condition` when the
-    /// profiles shown describe the rows that keeps. A model's join, or a
-    /// document with no session or data file behind it, has no such rows.
+    /// profiles shown describe the rows that keeps. A model table's grid is
+    /// such a session, loaded from the table's snapshot (or the rows a run
+    /// moved to). A model's join, or a document with no session or data file
+    /// behind it, has no such rows.
     fn held_rebin(&self, condition: Option<&str>) -> RebinFrom {
-        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
+        let in_join = self.model.as_ref().is_some_and(|m| m.grid_join.is_some());
         let Some(live) = self.charts.doc.live_dashboard().filter(|_| !in_join) else {
             return RebinFrom::Nowhere(NO_CONNECTION_HELD);
         };
