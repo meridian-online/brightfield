@@ -525,7 +525,13 @@ impl MeridianApp {
                 self.remember_own_protocol(&new, false);
                 self.forget_door_listing();
                 match reopen {
-                    PromoteReopen::None => {}
+                    PromoteReopen::None => {
+                        // The staged folder has moved to `new`; clear the window's stale staged
+                        // path so a following worker open or refused open never treats it as still
+                        // staged or hits a folder-gone error.
+                        self.empty_documents();
+                        self.retitle(ctx);
+                    }
                     PromoteReopen::Async => self.reopen_moved(ctx, &new),
                     PromoteReopen::Sync => {
                         self.open_protocol_path_then(

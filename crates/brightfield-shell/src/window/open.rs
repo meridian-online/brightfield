@@ -1222,8 +1222,9 @@ impl MeridianApp {
     }
 
     /// Remove an abandoned container-staged Protocol folder `dir` once nothing in this window
-    /// holds or writes into it.
-    pub(super) fn discard_staged_dir(&self, dir: &std::path::Path) {
+    /// holds or writes into it. If a background run is still writing into `dir`, queue it for
+    /// removal as soon as its run lands ([`Self::cleanup_abandoned_staged_dirs`]).
+    pub(super) fn discard_staged_dir(&mut self, dir: &std::path::Path) {
         if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
             return;
         }
@@ -1231,13 +1232,43 @@ impl MeridianApp {
             return;
         }
         if self.running.iter().any(|r| r.run.dir() == dir) {
+            if !self
+                .abandoned_staged_dirs
+                .iter()
+                .any(|queued| queued == dir)
+            {
+                self.abandoned_staged_dirs.push(dir.to_path_buf());
+            }
             return;
         }
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Retry removing abandoned staged Protocol folders whose background runs have finished.
+    pub(super) fn cleanup_abandoned_staged_dirs(&mut self) {
+        if self.abandoned_staged_dirs.is_empty() {
+            return;
+        }
+        let open = self.open_protocol_dir();
+        let running: Vec<PathBuf> = self
+            .running
+            .iter()
+            .map(|r| r.run.dir().to_path_buf())
+            .collect();
+        self.abandoned_staged_dirs.retain(|dir| {
+            if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
+                return false;
+            }
+            if open.as_deref() == Some(dir.as_path()) || running.iter().any(|r| r == dir) {
+                return true;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            false
+        });
+    }
+
     /// Remove a previously open staged Protocol folder once a different document has replaced it.
-    pub(super) fn discard_replaced_staged(&self, previous: Option<PathBuf>) {
+    pub(super) fn discard_replaced_staged(&mut self, previous: Option<PathBuf>) {
         if let Some(dir) = previous {
             if self.held_protocol_dir().as_deref() != Some(dir.as_path()) {
                 self.discard_staged_dir(&dir);

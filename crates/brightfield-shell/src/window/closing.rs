@@ -421,6 +421,19 @@ impl MeridianApp {
             Leaving::Close | Leaving::Home => self.open_home(ctx),
             Leaving::Quit => self.close_once_runs_land(ctx),
             Leaving::Open(request) => {
+                let replaces = !matches!(
+                    request,
+                    crate::open_queue::OpenRequest::AddSource(_)
+                        | crate::open_queue::OpenRequest::AddSources(_)
+                        | crate::open_queue::OpenRequest::AddJoined(..)
+                );
+                if replaces {
+                    if let Some(staged) = self.staged_protocol_dir() {
+                        self.empty_documents();
+                        self.discard_staged_dir(&staged);
+                        self.retitle(ctx);
+                    }
+                }
                 let how = self
                     .leaving_open_how
                     .take()
@@ -428,7 +441,14 @@ impl MeridianApp {
                 self.take_open_request_how(ctx, request, how);
             }
             Leaving::Move(to) => self.move_open_protocol(ctx, &to),
-            Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
+            Leaving::Make(parent) => {
+                if let Some(staged) = self.staged_protocol_dir() {
+                    self.empty_documents();
+                    self.discard_staged_dir(&staged);
+                    self.retitle(ctx);
+                }
+                self.make_new_protocol_in(ctx, &parent);
+            }
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
             Leaving::Reload => self.reload_now(ctx),
             // A draft not saved is dropped as the window leaves it; the close
@@ -955,6 +975,7 @@ impl MeridianApp {
         if let Some(dir) = staged {
             self.discard_staged_dir(&dir);
         }
+        self.cleanup_abandoned_staged_dirs();
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

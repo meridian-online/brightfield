@@ -1025,3 +1025,146 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         "Focus target node was preserved after synchronous promotion"
     );
 }
+
+#[test]
+fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once() {
+    let _clean = clean_first_launch();
+    if !managed() {
+        return;
+    }
+
+    let first_csv = make_csv("worker-replace-1", "alpha.csv");
+    let second_csv = make_csv("worker-replace-2", "beta.csv");
+    let third_csv = make_csv("worker-replace-3", "gamma.csv");
+    let panel = LateProtocolsPanel::default();
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .opening_protocols_on_a_worker()
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel.raiser());
+
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 2, "worker cold launch");
+
+    // Stage alpha.csv on a worker.
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::Path(first_csv));
+    for _ in 0..80 {
+        step_checked(&mut harness, Some(&panel), 1, "waiting for alpha open");
+        if harness.state().staged_protocol_dir().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let alpha_staged = harness
+        .state()
+        .staged_protocol_dir()
+        .expect("alpha staged in container");
+
+    // 1. Open beta.csv over staged alpha.csv -> asks close question once; Close without saving
+    //    discards alpha and lands beta on the worker with no second close question.
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::Path(second_csv));
+    step_checked(&mut harness, Some(&panel), 2, "beta opens close question");
+    assert_eq!(harness.state().open_overlay(), Some("close-question"));
+
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    for _ in 0..80 {
+        step_checked(
+            &mut harness,
+            Some(&panel),
+            1,
+            "waiting for beta open after discard",
+        );
+        assert_ne!(
+            harness.state().open_overlay(),
+            Some("close-question"),
+            "Close without saving must not trigger a second close question when beta lands"
+        );
+        if harness
+            .state()
+            .staged_protocol_dir()
+            .is_some_and(|dir| dir != alpha_staged)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !alpha_staged.exists(),
+        "discarded alpha staging folder was deleted"
+    );
+    let beta_staged = harness
+        .state()
+        .staged_protocol_dir()
+        .expect("beta landed staged in container");
+    assert!(beta_staged.ends_with("beta"));
+
+    // 2. Open gamma.csv over staged beta.csv -> asks close question once; Save and close grants
+    //    the Protocols folder, promotes beta, and lands gamma in the granted folder with no
+    //    second close question.
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::Path(third_csv));
+    step_checked(&mut harness, Some(&panel), 2, "gamma opens close question");
+    assert_eq!(harness.state().open_overlay(), Some("close-question"));
+
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "Save and close raises Protocols-folder sheet",
+    );
+    let chosen = scratch()
+        .join("chosen")
+        .join("worker-replace-saved")
+        .join("Protocols");
+    panel.answer_last(Some(chosen.clone()));
+    for _ in 0..80 {
+        step_checked(
+            &mut harness,
+            Some(&panel),
+            1,
+            "waiting for gamma open after Save and close",
+        );
+        assert_ne!(
+            harness.state().open_overlay(),
+            Some("close-question"),
+            "Save and close must not trigger a second close question when gamma lands"
+        );
+        if harness
+            .state()
+            .held_protocol_dir()
+            .is_some_and(|dir| dir.ends_with("gamma"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        chosen.join("beta").join("arcform.yaml").is_file(),
+        "beta was promoted into the chosen Protocols folder"
+    );
+    let gamma_dir = harness
+        .state()
+        .held_protocol_dir()
+        .expect("gamma landed open");
+    assert_eq!(
+        gamma_dir.parent(),
+        Some(chosen.as_path()),
+        "gamma opened directly in the newly granted Protocols folder"
+    );
+    assert_eq!(harness.state().staged_protocol_dir(), None);
+}
