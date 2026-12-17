@@ -36,13 +36,17 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
-/// Whether `dir` is an existing writable Protocol folder on disk for the
-/// current user: when `arcform.yaml` exists, checks real OS write access by
-/// opening it with `.write(true)` (without truncating or creating, so bytes
-/// and `mtime` stay untouched); otherwise falls back to directory permission
-/// metadata.
+/// Whether `dir` is an existing writable Protocol folder on disk: verifies
+/// `dir` is a directory whose permissions are not read-only (since arc writes
+/// `arcform.yaml` via an atomic temporary file and rename inside `dir`) and,
+/// when `arcform.yaml` exists, verifies OS write access by opening it with
+/// `.write(true)` without creating or truncating (leaving bytes and `mtime`
+/// untouched and avoiding directory-`mtime` churn from probe files).
 fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
     if dir.as_os_str().is_empty() || !dir.is_dir() {
+        return false;
+    }
+    if std::fs::metadata(dir).is_ok_and(|m| m.permissions().readonly()) {
         return false;
     }
     let manifest = dir.join("arcform.yaml");
@@ -52,7 +56,7 @@ fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
             .open(&manifest)
             .is_ok();
     }
-    std::fs::metadata(dir).is_ok_and(|m| !m.permissions().readonly())
+    true
 }
 
 impl MeridianApp {
@@ -786,7 +790,17 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644));
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644))
+                .expect("restore manifest perms");
+            // Read-only folder (0555) with writable manifest (0644): arc's
+            // atomic rename cannot create a temp file in `dir`, so it must be
+            // treated as non-writable.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+                .expect("set dir readonly");
+            assert!(!is_writable_protocol_dir(&dir));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+                .expect("restore dir perms");
+            assert!(is_writable_protocol_dir(&dir));
         }
         assert!(!is_writable_protocol_dir(&dir.join("missing")));
         let _ = std::fs::remove_dir_all(&dir);

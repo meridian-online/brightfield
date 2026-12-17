@@ -166,9 +166,63 @@ fn every_explorer_operator_arc_holds_has_a_keys_entry_and_catalogue_words() {
     }
 }
 
+fn assert_slot_matches_keys_entry(
+    ui: &'static brightfield_shell::operator_ui::OperatorUi,
+    entries: &[(bool, Stage, brightfield_keys::VerbEntry)],
+    reg: &[brightfield_keys::VerbEntry],
+) {
+    let (_, keys_stage, keys_entry) = entries
+        .iter()
+        .find(|(_, _, entry)| entry.longname == ui.verb)
+        .unwrap_or_else(|| panic!("{} missing from brightfield-keys", ui.verb));
+    let derived = brightfield_shell::operator_ui::verb_entry(ui);
+    assert_eq!(ui.stage, *keys_stage, "{} stage mismatch", ui.verb);
+    assert_eq!(
+        derived.label, keys_entry.label,
+        "{} label mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.needs, keys_entry.needs,
+        "{} needs mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.scope_applicability, keys_entry.scope_applicability,
+        "{} scope_applicability mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.binding_specs, keys_entry.binding_specs,
+        "{} binding_specs mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.scores.is_some(),
+        keys_entry.scores.is_some(),
+        "{} scores presence mismatch",
+        ui.verb
+    );
+    assert!(
+        reg.iter().any(|v| v.longname == ui.verb),
+        "{} is built in OPERATORS but absent from registry()",
+        ui.verb
+    );
+}
+
+fn empty_registry_test_defaults(
+    _: &brightfield_shell::operator_ui::OperatorBegin<'_>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    std::collections::BTreeMap::new()
+}
+
+fn registry_test_step_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String {
+    brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
+}
+
 #[test]
 fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
-    use brightfield_shell::operator_ui;
+    use brightfield_shell::operator_ui::{self, OperatorStart, OperatorUi};
 
     let entries = brightfield_keys::operations::all_operator_entries();
     let built_in_keys: BTreeSet<&str> = entries
@@ -176,7 +230,7 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
         .filter(|(built, _, _)| *built)
         .map(|(_, _, entry)| entry.longname)
         .collect();
-    let built_slots: Vec<&'static operator_ui::OperatorUi> = operator_ui::OPERATORS
+    let built_slots: Vec<&'static OperatorUi> = operator_ui::OPERATORS
         .iter()
         .filter_map(|(name, slot)| {
             let ui = slot()?;
@@ -192,28 +246,43 @@ fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
 
     let reg = registry();
     for ui in built_slots {
-        let (_, keys_stage, keys_entry) = entries
-            .iter()
-            .find(|(_, _, entry)| entry.longname == ui.verb)
-            .unwrap_or_else(|| panic!("{} missing from brightfield-keys", ui.verb));
-        let derived = operator_ui::verb_entry(ui);
-        assert_eq!(ui.stage, *keys_stage, "{} stage mismatch", ui.verb);
-        assert_eq!(
-            derived.needs, keys_entry.needs,
-            "{} needs mismatch",
-            ui.verb
-        );
-        assert_eq!(
-            derived.scope_applicability, keys_entry.scope_applicability,
-            "{} scope_applicability mismatch",
-            ui.verb
-        );
-        assert!(
-            reg.iter().any(|v| v.longname == ui.verb),
-            "{} is built in OPERATORS but absent from registry()",
-            ui.verb
-        );
+        assert_slot_matches_keys_entry(ui, &entries, &reg);
     }
+
+    // Exercise the per-slot derivation check immediately via scoped test slots
+    // so `verb_entry` drift against `all_operator_entries` is caught even while
+    // production `OPERATORS` is empty.
+    static TEST_PARQUET: OperatorUi = OperatorUi {
+        op_name: "parquet_export",
+        op_ref: "parquet_export@1",
+        verb: "op-parquet-export",
+        stage: Stage::Publish,
+        icon: "download",
+        start: OperatorStart::Table { role: "input" },
+        binding_specs: &[],
+        defaults: empty_registry_test_defaults,
+        field_widget: None,
+        name_rule: registry_test_step_name,
+    };
+    static TEST_FETCH: OperatorUi = OperatorUi {
+        op_name: "http_fetch",
+        op_ref: "http_fetch@1",
+        verb: "op-http-fetch",
+        stage: Stage::Connect,
+        icon: "download",
+        start: OperatorStart::Protocol,
+        binding_specs: &[],
+        defaults: empty_registry_test_defaults,
+        field_widget: None,
+        name_rule: registry_test_step_name,
+    };
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET, &TEST_FETCH];
+    operator_ui::with_test_slots(&TEST_SLOTS, || {
+        let test_reg = registry();
+        for ui in &TEST_SLOTS {
+            assert_slot_matches_keys_entry(ui, &entries, &test_reg);
+        }
+    });
 }
 
 #[test]
