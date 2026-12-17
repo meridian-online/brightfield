@@ -225,9 +225,9 @@ pub struct CalmScreen1Workload {
     /// Extension point for Column Explorer rail profile + initial render timing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_explorer_profile_ms: Option<f64>,
-    /// Left empty: the Columns tab's scroll is what
-    /// [`Self::frames_column_list_scroll`] times, so this field has nothing of
-    /// its own to hold. Kept so the record's schema does not change.
+    /// Left empty: the Columns tab's scroll is timed as
+    /// [`Self::frames_column_list_scroll`] instead. Kept so the record's
+    /// schema does not change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames_column_explorer_scroll: Option<Stats>,
     /// Extension point for Column Explorer histogram brush / categorical bar crossfilter timing.
