@@ -1074,21 +1074,21 @@ impl ChannelMap {
     }
 
     /// Bind the value axis's INTERVAL channels to the reserved stack-offset
-    /// columns, for a binned rect whose `fill:` splits each bin into groups.
+    /// columns, for a binned rect whose `fill:` splits each bin into groups —
+    /// and, when `include_ungrouped` is set (under a plot's
+    /// `stackOffset: normalize`), for an ungrouped constant-fill binned count
+    /// rect too so it shares the normalised `[0, 1]` value axis with its
+    /// grouped sibling.
     ///
     /// A plain histogram's bar runs from the zero baseline to its count, so the
     /// value channel alone says where it is. A stacked one's segment runs from
     /// the running total beneath it to the running total including it, and
     /// neither number is the count — so the lowerer emits both and this binds
-    /// them, leaving the bare value channel on the count column so the axis
-    /// still derives its title from the aggregate the author asked for.
-    ///
-    /// Run last, after the channel loop, because the condition is a property of
-    /// the WHOLE mark: a positional bin on one axis, a count on the other, and a
-    /// `fill` the loop resolved to a column rather than to constant ink. A
-    /// `fill: steelblue` binds no column, so `get(Fill)` is `None` and no stack
-    /// is bound — which is the same discriminator the parser and the lowerer
-    /// use, reached from the map the loop just built.
+    /// them. Without `include_ungrouped`, a `fill: steelblue` binds no column
+    /// (`get(Fill)` is `None`) and stays on the raw count column, matching the
+    /// parser and lowerer. Under `stackOffset: normalize`, the lowerer also
+    /// emits `[0.0, 1.0]` stack edges for ungrouped binned rects and
+    /// [`ChannelMap::from_mark_in_spec`] passes `include_ungrouped = true`.
     fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
         if !include_ungrouped && self.get(Channel::Fill).is_none() {
             return;
@@ -1247,11 +1247,12 @@ impl ChannelMap {
     /// whose `fill:` named one — the question a surface asks to find out
     /// whether the picture in front of it is a stack.
     ///
-    /// Answered off the reserved stack columns rather than off the `fill`
-    /// binding alone, because a `fill` column on a mark that does not bin is a
-    /// colour and not a stack. The private `bind_stacked_value_axis` binds
-    /// those two channels exactly when the lowerer emits them, so this is the
-    /// same condition read back rather than a second derivation of it.
+    /// Answered off the reserved stack columns together with `Channel::Fill`,
+    /// because a `fill` column on a mark that does not bin is a colour and not
+    /// a stack, while an ungrouped constant-fill rect bound to unit `[0, 1]`
+    /// stack edges under `stackOffset: normalize` binds no `Fill` column and
+    /// still returns `None` here
+    /// (`ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group`).
     #[must_use]
     pub fn stacked_group(&self) -> Option<&str> {
         let stacked = [(Channel::Y1, STACK_LO_Y_COL), (Channel::X1, STACK_LO_X_COL)]

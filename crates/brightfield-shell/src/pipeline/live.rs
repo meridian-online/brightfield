@@ -20,7 +20,7 @@ use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, Spec
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::edit::{plot_at_path, plot_at_path_mut};
 use brightfield_spec::layout::{
-    collect_plot_nodes, Rect, ScaleType, StackOffset, STACK_OFFSET_KEY,
+    collect_plot_nodes, resolve_plot_stack_offset, Rect, ScaleType, StackOffset, STACK_OFFSET_KEY,
 };
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
@@ -920,12 +920,16 @@ impl LiveDashboard {
 
     /// Apply a view-only `stackOffset` toggle on the plot at `path` in memory
     /// without recording a persistent document edit or dropping active
-    /// crossfilter selections.
+    /// crossfilter selections. Returns `Ok(None)` when the plot already shows
+    /// `offset`, leaving domain pins and zoom extents untouched.
     pub(crate) fn set_plot_stack_offset(
         &mut self,
         path: &str,
         offset: StackOffset,
-    ) -> Result<Composed, String> {
+    ) -> Result<Option<Composed>, String> {
+        if plot_at_path(&self.spec, path).map(resolve_plot_stack_offset) == Some(offset) {
+            return Ok(None);
+        }
         let mut new_spec = self.spec.clone();
         let edit = brightfield_spec::edit::ChartEdit::SetPlotAttribute {
             plot: ComponentPath(path.to_string()),
@@ -996,7 +1000,7 @@ impl LiveDashboard {
         }
 
         match self.present() {
-            Ok(composed) => Ok(composed),
+            Ok(composed) => Ok(Some(composed)),
             Err(e) => {
                 if let Ok(prev_analysis) = analyse_spec(&prev_spec) {
                     self.reload_preserving_state(prev_spec, prev_analysis, None);

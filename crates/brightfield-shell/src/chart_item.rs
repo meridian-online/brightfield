@@ -2143,8 +2143,8 @@ impl Item<ChartDoc> for ChartItem {
                     cx.request_repaint();
                 }
             }
-            // The regions pick, on the same footing — see
-            // [`ChartDoc::set_plot_regions`].
+            // The regions pick follows the scale switch's saved-edit path —
+            // see [`ChartDoc::set_plot_regions`].
             if let Some((plot, on)) = regions_picked {
                 if doc.set_plot_regions(plot, on) {
                     cx.request_repaint();

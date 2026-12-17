@@ -6,7 +6,9 @@ use brightfield_engine::ColumnProfile;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::edit::{self, ChartEdit, UndoOutcome, UndoStack};
-use brightfield_spec::layout::{plot_scale_key, PlotAxis, ScaleType, StackOffset};
+use brightfield_spec::layout::{
+    plot_scale_key, PlotAxis, ScaleType, StackOffset, STACK_OFFSET_KEY,
+};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::Activity;
@@ -494,8 +496,7 @@ impl ChartDoc {
     ///
     /// This is a view-only interaction toggle: it updates the live spec and
     /// re-presents while preserving active crossfilter selections, leaving
-    /// [`Self::pending_edits`], [`Self::shelf_undo`], and
-    /// [`Self::has_unsaved_edit`] untouched
+    /// `pending_edits`, `shelf_undo`, and [`Self::has_unsaved_edit`] untouched
     /// (`throwing_the_normalise_control_leaves_the_title_unmarked`,
     /// `online_retail_count_share_toggle_preserves_colours_axis_crossfilter_and_clean_state`).
     ///
@@ -515,12 +516,13 @@ impl ChartDoc {
         let result = live.set_plot_stack_offset(&path, offset);
         self.activity.end(Activity::EngineQuery);
         match result {
-            Ok(composed) => {
+            Ok(Some(composed)) => {
                 self.composed = composed;
                 self.interaction_fault = None;
                 self.canvas.invalidate();
                 true
             }
+            Ok(None) => false,
             Err(e) => {
                 self.interaction_fault = Some(ChartFault {
                     title: "the normalise control was refused".to_string(),
@@ -534,13 +536,14 @@ impl ChartDoc {
     /// Write one string attribute onto one plot's node in the LIVE spec and
     /// rebuild the page from it.
     ///
-    /// The one write path both tile controls take, so what survives a pick —
-    /// the viewport, the hero bound, the ink mode; not the engine session —
-    /// cannot come to depend on which control was thrown. It holds the edit
-    /// for the next Save, which marks the document [`Self::has_unsaved_edit`],
-    /// after the rebuild succeeds: a refused switch leaves the previous page
-    /// standing, and a page rebuilt over the spec it already had is not an
-    /// edit.
+    /// Shared by the saved tile controls (`set_plot_scale` and
+    /// `set_plot_regions`; the view-only `count · share` normalise toggle goes
+    /// through [`Self::set_plot_stack_offset`] instead), so what survives a
+    /// pick — the viewport, the hero bound, the ink mode; not the engine
+    /// session — stays consistent across them. It holds the edit for the next
+    /// Save, which marks the document [`Self::has_unsaved_edit`], after the
+    /// rebuild succeeds: a refused switch leaves the previous page standing,
+    /// and a page rebuilt over the spec it already had is not an edit.
     fn set_plot_attribute(&mut self, plot: usize, key: &str, value: &str, refused: &str) -> bool {
         let edit = |plot| ChartEdit::SetPlotAttribute {
             plot,
@@ -1832,7 +1835,29 @@ impl ChartDoc {
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
-        match self.rebuild(before.clone(), edit.stacked) {
+        let mut restored = before.clone();
+        // Preserve each plot's current view-only `stackOffset` across a shelf
+        // undo so taking back a shelf edit does not silently flip `count · share`.
+        if let Some(live) = self.live.as_ref() {
+            let current_offsets: Vec<(String, Option<SpecValue>)> =
+                brightfield_spec::layout::collect_plot_nodes(live.spec())
+                    .into_iter()
+                    .map(|(path, node)| (path, node.attributes.get(STACK_OFFSET_KEY).cloned()))
+                    .collect();
+            for (path, current_offset) in current_offsets {
+                if let Some(plot) = edit::plot_at_path_mut(&mut restored, &path) {
+                    match current_offset {
+                        Some(val) => {
+                            plot.attributes.insert(STACK_OFFSET_KEY.to_string(), val);
+                        }
+                        None => {
+                            plot.attributes.shift_remove(STACK_OFFSET_KEY);
+                        }
+                    }
+                }
+            }
+        }
+        match self.rebuild(restored, edit.stacked) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
