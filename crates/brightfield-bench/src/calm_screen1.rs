@@ -171,7 +171,7 @@ pub struct ScrollVerification {
 ///
 /// Top-level `open_ms` and `frames_*` summarise the largest measured table
 /// (`100k` rows) for direct regression tracking, while `workloads` carries the
-/// full breakdown for every table size (`14k` and `100k`).
+/// breakdown for both table sizes (`14k` and `100k`).
 #[derive(Debug, Clone, Serialize)]
 pub struct CalmScreen1Record {
     pub schema: &'static str,

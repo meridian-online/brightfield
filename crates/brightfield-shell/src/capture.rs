@@ -958,8 +958,8 @@ pub struct BenchFrameRun {
     /// Offscreen render target dimensions in device pixels `[width, height]`.
     pub size_px: [u32; 2],
     /// Device pixels in the final rendered frame that differ from the cleared
-    /// page tone. Read back once after all timed frames finish so readback
-    /// never perturbs [`Self::durations`].
+    /// page tone. Read back once after the timed loop finishes so readback sits
+    /// outside [`Self::durations`].
     pub inked_pixels: u64,
     /// Total device pixels in the offscreen render target.
     pub total_pixels: u64,
@@ -984,13 +984,13 @@ pub struct BenchFrameConfig {
 }
 
 /// [`bench_frames`] at an explicit logical window size, feeding synthetic
-/// [`egui::Event`]s per frame and reading back final-frame ink once after all
+/// [`egui::Event`]s per frame and reading back final-frame ink once after the
 /// timed frames complete.
 ///
 /// `prepare` runs once before frame 0 (outside the frame clock); `events_for_frame`
 /// builds each frame's input events before that frame's timer starts; and
 /// `observe_frame` inspects `MeridianApp` after each frame's GPU completion so
-/// non-vacuity checks never add overhead to [`BenchFrameRun::durations`].
+/// non-vacuity checks stay outside [`BenchFrameRun::durations`].
 ///
 /// # Errors
 /// Returns a message if no GPU adapter/device is available or GPU polling fails.
