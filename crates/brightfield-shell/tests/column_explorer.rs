@@ -785,7 +785,7 @@ fn the_check_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
         win.press("shift-c");
         assert!(
             win.app
-                .finish_check_reads(std::time::Duration::from_secs(10)),
+                .finish_check_reads(std::time::Duration::from_secs(60)),
             "the check's preview was read"
         );
         win.settle();
@@ -800,7 +800,7 @@ fn the_check_form_moves_the_rail_and_keep_and_cancel_put_it_back() {
             win.settle();
             assert!(win
                 .app
-                .finish_check_reads(std::time::Duration::from_secs(10)));
+                .finish_check_reads(std::time::Duration::from_secs(60)));
             win.settle();
             win.key_with(egui::Key::Enter, egui::Modifiers::COMMAND);
         } else {

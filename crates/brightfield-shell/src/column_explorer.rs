@@ -1832,6 +1832,49 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_column_keeps_the_glyph_the_grid_header_draws() {
+        // A profile of the rows a `where` keeps carries no FineType type: the
+        // label and icon are the opened table's, in its facts.
+        let profiles = vec![text("opened", 10, 0, 10, &[])];
+        assert_eq!(
+            profiles[0].semantic,
+            brightfield_engine::SemanticType::NotAsked
+        );
+        let mut facts = crate::one_step::ColumnFacts {
+            column: "opened".to_owned(),
+            label: Some("datetime.date.iso".to_owned()),
+            leaf: "iso".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 10,
+            nulls: 0,
+            invalid: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: Representation::default(),
+        };
+        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
+            r#"[{"x-finetype-label": "finance.currency.amount", "pattern": ".+", "title": "Amount"}]"#,
+        )
+        .expect("the catalogue parses");
+        for icon in [None, Some("mail".to_owned())] {
+            facts.icon = icon;
+            let header = crate::column_header::glyph_for(&facts);
+            let band = ColumnBandFacts::new(std::slice::from_ref(&facts));
+            for catalogue in [None, Some(&catalogue)] {
+                let cols = explorer_columns(&profiles, &band, catalogue);
+                assert_eq!(cols[0].glyph, header, "icon {:?}", facts.icon);
+            }
+        }
+    }
+
+    #[test]
     fn a_column_no_fact_names_takes_its_title_from_the_catalogue() {
         let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
             r#"[{"x-finetype-label": "finance.currency.amount", "pattern": ".+", "title": "Amount"}]"#,
