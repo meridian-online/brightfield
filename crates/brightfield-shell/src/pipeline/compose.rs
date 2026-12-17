@@ -213,8 +213,36 @@ fn skipped_plot_handle(
         legend_right: None,
         axes: PlotAxes::default(),
         title_box: None,
+        y_tick_label_boxes: Vec::new(),
+        bar_label_boxes: Vec::new(),
         shapes: None,
     }
+}
+
+/// Count distinct non-null categories on `Channel::Y` when the plot's y-axis
+/// is a categorical band axis; returns `0` for continuous or absent y-axes.
+fn band_y_category_count(chart_data: &[ChartData<'_>]) -> usize {
+    let pairs: Vec<(&arrow::record_batch::RecordBatch, &ChannelMap)> = chart_data
+        .iter()
+        .map(|d| (d.batch, d.channel_map))
+        .collect();
+    if brightfield_render::scale::positional_axis_class(&pairs, Channel::Y)
+        != Some(brightfield_render::scale::AxisClass::Band)
+    {
+        return 0;
+    }
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (batch, map) in pairs {
+        let Some(col) = map.get(Channel::Y) else {
+            continue;
+        };
+        if let Some(vals) = super::handles::text_column(batch, col) {
+            for v in vals.into_iter().flatten() {
+                seen.insert(v);
+            }
+        }
+    }
+    seen.len()
 }
 
 /// Read-only inputs shared by one-shot and live dashboard composition.
@@ -329,9 +357,12 @@ pub(super) fn compose_from_results(
     let any_real_batch = plot_placements.is_some() || batches.iter().any(Option::is_some);
 
     let concat_title_height = |title: &str, width: f64| {
-        let lines = brightfield_render::axis::heading_lines(title, width)
-            .lines
-            .len();
+        let lines = brightfield_render::axis::heading_lines(
+            title,
+            brightfield_render::axis::plot_title_width(width),
+        )
+        .lines
+        .len();
         PLOT_TITLE_BAND
             + brightfield_render::axis::HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64)
     };
@@ -735,6 +766,16 @@ pub(super) fn compose_from_results(
             let title_top_floor = titles.plot.as_deref().map_or(0.0, |title| {
                 brightfield_render::axis::heading_text_height(title, rect.width)
             });
+            let band_y_count = band_y_category_count(&chart_data);
+            let band_top_floor = if titles.plot.is_some() {
+                title_top_floor + 2.0
+            } else {
+                6.0
+            };
+            let base_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
+                titles.x.is_some(),
+                plot_sample.is_some(),
+            );
             let base_margins = sample_band_margins(
                 grow_margins_at(
                     Margins::default().with_declared(declared_margins),
@@ -743,7 +784,8 @@ pub(super) fn compose_from_results(
                 ),
                 plot_sample.is_some(),
             )
-            .fit_in(rect.width, rect.height, title_top_floor);
+            .fit_in(rect.width, rect.height, title_top_floor)
+            .fit_band_y(rect.height, band_y_count, band_top_floor, base_bottom_floor);
             let base_layout =
                 ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
             for d in &mut chart_data {
@@ -768,11 +810,18 @@ pub(super) fn compose_from_results(
                         ink,
                     )
                 };
-                let grown = rows_past_band_margins(base_margins, &titles, past).fit_in(
-                    rect.width,
-                    rect.height,
-                    title_top_floor,
+                let grown_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
+                    titles.x.is_some() || !past.x.is_empty(),
+                    plot_sample.is_some(),
                 );
+                let grown = rows_past_band_margins(base_margins, &titles, past)
+                    .fit_in(rect.width, rect.height, title_top_floor)
+                    .fit_band_y(
+                        rect.height,
+                        band_y_count,
+                        band_top_floor,
+                        grown_bottom_floor,
+                    );
                 let unchanged = (grown.bottom - base_margins.bottom).abs() < f64::EPSILON
                     && (grown.left - base_margins.left).abs() < f64::EPSILON;
                 (grown, unchanged.then_some((scales, past)))
@@ -937,6 +986,21 @@ pub(super) fn compose_from_results(
                 rows_past,
             );
             render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+            let bar_label_boxes: Vec<(String, kurbo::Rect)> = chart_data
+                .iter()
+                .zip(&plot_marks)
+                .filter(|(d, &kind)| kind == MarkKind::BarX && d.channel_map.label().is_some())
+                .flat_map(|(d, _)| {
+                    brightfield_render::mark::plan_bar_x_labels(
+                        d.batch,
+                        d.channel_map,
+                        &scales,
+                        d.highlight,
+                    )
+                    .into_iter()
+                    .map(|l| (l.text, l.rect))
+                })
+                .collect();
             drop(refs);
             drop(chart_data);
 
@@ -1073,6 +1137,27 @@ pub(super) fn compose_from_results(
                 }
                 (band, _) => band,
             };
+            let y_tick_label_boxes: Vec<(String, kurbo::Rect)> = scales
+                .get(Channel::Y)
+                .filter(|_| axes.y.is_some())
+                .map(|y_scale| {
+                    let y_ticks = brightfield_render::axis::compute_ticks_formatted(
+                        y_scale,
+                        tick_counts.y_target(),
+                        tick_formats.y.as_ref(),
+                    );
+                    brightfield_render::axis::plan_y_axis_labels(
+                        &layout,
+                        &y_ticks,
+                        titles.y.is_some(),
+                        brightfield_render::axis::axis_kind(y_scale)
+                            == Some(brightfield_render::axis::AxisKind::Category),
+                    )
+                    .into_iter()
+                    .map(|l| (l.label, l.rect))
+                    .collect()
+                })
+                .unwrap_or_default();
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,
@@ -1109,6 +1194,8 @@ pub(super) fn compose_from_results(
                     .plot
                     .as_deref()
                     .map(|title| brightfield_render::axis::plot_title_box(title, rect.width)),
+                y_tick_label_boxes,
+                bar_label_boxes,
             });
             let compose_ms = plot_started.elapsed().as_secs_f64() * 1000.0;
             let query_ms: f64 = group
@@ -1190,7 +1277,7 @@ pub(super) fn compose_from_results(
             &mut scene,
             ct.rect.x,
             ct.rect.y,
-            ct.rect.width,
+            brightfield_render::axis::plot_title_width(ct.rect.width),
             &ct.title,
             ink,
         );

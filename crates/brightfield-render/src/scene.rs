@@ -12,7 +12,9 @@ use vello::Scene;
 
 use crate::axis::{
     axis_kind, compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title,
-    render_x_axis, render_x_axis_with_reserves, render_y_axis_with_reserves, AxisKind, PlotAxes,
+    render_x_axis, render_x_axis_with_reserves, render_y_axis_with_options,
+    render_y_axis_with_reserves, y_title_right_edge, y_title_top_bound, AxisKind, PlotAxes,
+    YAxisOptions,
 };
 use crate::channel::{Channel, ChannelMap};
 use crate::grid::{render_x_grid, render_y_grid};
@@ -769,6 +771,7 @@ pub fn draw_plot_with_counting(
         tick_formats: opts.tick_formats,
         grid: opts.grid,
         rows_past,
+        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
     };
     let (scene, blank) = draw_multi_mark_scene(entries, &frame, &scales);
     DrawnPlot {
@@ -1441,6 +1444,7 @@ struct FrameOptions<'a> {
     tick_formats: &'a TickFormats,
     grid: GridLines,
     rows_past: PastEnds,
+    has_sample_notice: bool,
 }
 
 /// Draw a plot's two positional axes into `scene` and say where their parts
@@ -1476,13 +1480,33 @@ fn draw_axes(
             frame.tick_formats.y.as_ref(),
         );
         let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
-        render_y_axis_with_reserves(
+        let top_bound = frame
+            .titles
+            .plot
+            .as_deref()
+            .map_or(0.0, |title| y_title_top_bound(title, layout.width));
+        let mut bottom_bound = if frame.has_sample_notice {
+            (layout.height - crate::sample_notice::NOTICE_BAND).max(0.0)
+        } else {
+            layout.height
+        };
+        if let Some(x_title) = x
+            .as_ref()
+            .and_then(|axis| axis.title)
+            .filter(|x_title| x_title.x0 <= y_title_right_edge() + 4.0)
+        {
+            bottom_bound = bottom_bound.min((x_title.y0 - 4.0).max(0.0));
+        }
+        render_y_axis_with_options(
             scene,
             layout,
             &y_ticks,
-            frame.titles.y.as_deref(),
-            reserves,
-            axis_kind(y_scale) == Some(AxisKind::Category),
+            YAxisOptions {
+                title: frame.titles.y.as_deref(),
+                title_reserves: reserves,
+                title_bounds: (top_bound, bottom_bound),
+                ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
+            },
             ink,
         )
     });
@@ -1546,6 +1570,7 @@ pub fn plot_axis_targets_with_rows_past(
         tick_formats,
         grid: GridLines::default(),
         rows_past,
+        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
     };
     draw_axes(
         &mut Scene::new(),
@@ -1839,6 +1864,7 @@ pub fn build_multi_mark_scene_anchored(
         tick_formats: &tick_formats,
         grid: GridLines::default(),
         rows_past: PastEnds::default(),
+        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
     };
     let (scene, _) = draw_multi_mark_scene(entries, &frame, &anchored);
     (scene, anchored)
