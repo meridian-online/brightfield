@@ -94,6 +94,13 @@ pub(super) fn kept_words(step: &crate::typed_sql::TypedStep) -> String {
     if step.check.is_some() {
         return format!("check \u{b7} {}", step.name);
     }
+    if let Some(op) = &step.operator {
+        let bare = op
+            .op_ref
+            .split_once('@')
+            .map_or(op.op_ref.as_str(), |(name, _)| name);
+        return format!("{bare} \u{b7} {}", step.name);
+    }
     match &step.operation {
         Some(request) => format!("{} \u{b7} {}", request.long_name, step.name),
         None => format!("SQL step \u{b7} {}", step.name),
@@ -490,6 +497,30 @@ impl ChartDoc {
         // A statement typed over it is a statement, whatever made the step.
         step.operation = None;
         step.patch = None;
+        step.operator = None;
+        for step in &mut self.typed[at..] {
+            step.rows = None;
+        }
+    }
+
+    /// Correct the kept operator step `name` in place.
+    pub(crate) fn replace_operator(
+        &mut self,
+        name: &str,
+        operator: crate::typed_sql::OperatorStep,
+    ) {
+        let Some(at) = self.typed.iter().position(|s| s.name == name) else {
+            return;
+        };
+        let reads = operator.reads.iter().map(|a| a.name.clone()).collect();
+        let step = &mut self.typed[at];
+        step.statement.clear();
+        step.reads = reads;
+        step.operation = None;
+        step.check = None;
+        step.patch = None;
+        step.operator = Some(operator);
+        step.extensions.clear();
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
@@ -514,6 +545,7 @@ impl ChartDoc {
         step.statement = model;
         step.reads = crate::typed_sql::tables_read(&request);
         step.operation = Some(request);
+        step.operator = None;
         step.extensions = extensions;
         step.patch = patch;
         for step in &mut self.typed[at..] {
@@ -535,9 +567,23 @@ impl ChartDoc {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return Ok(());
         };
+        let produced: Vec<String> = if let Some(op) = &self.typed[at].operator {
+            op.produces.iter().map(|a| a.name.clone()).collect()
+        } else if self.typed[at].check.is_some() {
+            Vec::new()
+        } else {
+            vec![name.to_string()]
+        };
         let readers: Vec<String> = self.typed[at + 1..]
             .iter()
-            .filter(|later| later.reads.iter().any(|t| t.eq_ignore_ascii_case(name)))
+            .filter(|later| {
+                produced.iter().any(|out| {
+                    later.reads.iter().any(|t| t.eq_ignore_ascii_case(out))
+                        || later.operator.as_ref().is_some_and(|op| {
+                            op.reads.iter().any(|a| a.name.eq_ignore_ascii_case(out))
+                        })
+                })
+            })
             .map(|later| later.name.clone())
             .collect();
         if !readers.is_empty() {

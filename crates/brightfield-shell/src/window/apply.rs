@@ -665,7 +665,7 @@ impl MeridianApp {
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
                 StepEffect::Operation(_) => Some(Err((step.name.clone(), generated.dir.clone()))),
-                StepEffect::Sql | StepEffect::Check { .. } => None,
+                StepEffect::Sql | StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
             }
         })();
         let (name, dir) = match found {
@@ -707,6 +707,9 @@ impl MeridianApp {
     /// of a removal: it leaves the spine, and a step kept after it that reads its table refuses
     /// that, named in the banner (`remove_step_takes_a_kept_draft_back`).
     fn ask_remove_step(&mut self, step: &str) {
+        if self.editable_protocol_dir().is_none() {
+            return;
+        }
         let banner = NotificationId::new("remove-step");
         if self.protocol.doc.model.is_typed(step) {
             match self.charts.doc.discard_kept(step) {

@@ -445,9 +445,17 @@ impl ChartDoc {
                 }
                 PendingWork::Typed(name) => {
                     let step = self.typed.iter().find(|s| s.name == name)?;
+                    let sql = if let Some(op) = &step.operator {
+                        let body = serde_yaml::to_string(&op.with)
+                            .or_else(|_| serde_json::to_string_pretty(&op.with))
+                            .unwrap_or_default();
+                        format!("# op: {}\n{body}", op.op_ref)
+                    } else {
+                        step.statement.clone()
+                    };
                     Some(brightfield_protocol::PendingStep {
                         words: kept_words(step),
-                        sql: step.statement.clone(),
+                        sql,
                     })
                 }
                 // A removal carries no SQL of its own: the step is still in

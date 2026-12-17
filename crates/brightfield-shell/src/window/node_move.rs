@@ -375,6 +375,17 @@ impl MeridianApp {
     /// statement form stands: each draws rows of its own there.
     pub(super) fn node_the_canvas_wants(&self) -> Option<CanvasTarget> {
         let model = &self.protocol.doc.model;
+        let is_unsaved_operator = |node: &AssetId| {
+            model.node_step(node).is_some_and(|step| {
+                model.is_typed(step)
+                    && self
+                        .charts
+                        .doc
+                        .typed_steps()
+                        .iter()
+                        .any(|t| t.name == step && t.operator.is_some())
+            })
+        };
         if !self.can_move() {
             // A Protocol Brightfield did not make holds no table until a grid
             // or chart of one is asked for.
@@ -382,14 +393,18 @@ impl MeridianApp {
                 CanvasHolds::View {
                     node,
                     view: NodeView::Grid,
-                } if self.takes_run_tables() && model.is_viewable(node) => {
+                } if self.takes_run_tables()
+                    && model.is_viewable(node)
+                    && !is_unsaved_operator(node) =>
+                {
                     Some(CanvasTarget::Grid(node.clone()))
                 }
                 CanvasHolds::Dashboard { node, table }
                     if self.tiles.is_none()
                         && self.takes_run_tables()
                         && model.is_chart_node(node)
-                        && model.is_viewable(table) =>
+                        && model.is_viewable(table)
+                        && !is_unsaved_operator(table) =>
                 {
                     Some(CanvasTarget::Chart {
                         chart: node.clone(),
@@ -404,7 +419,8 @@ impl MeridianApp {
                 node,
                 view: NodeView::Grid,
             } if (model.table() != Some(node) || self.grid_needs_table_session(node))
-                && model.is_viewable(node) =>
+                && model.is_viewable(node)
+                && !is_unsaved_operator(node) =>
             {
                 (!self.grid_draws_own_rows()).then(|| CanvasTarget::Grid(node.clone()))
             }

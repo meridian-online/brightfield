@@ -217,9 +217,9 @@ impl MeridianApp {
     }
 
     /// [`Self::run_protocol`] over a trusted Protocol opened through arc's
-    /// reading with no table held: `arc run` on its folder as written, since
-    /// Brightfield has no data-file source or pending steps to write first.
-    /// The landed run reloads the Protocol through arc's reading.
+    /// reading with no table held: records any pending unsaved steps first (as
+    /// Save does), then runs `arc run` on its folder. The landed run reloads
+    /// the Protocol through arc's reading.
     fn run_reading_protocol(&mut self, ctx: &egui::Context, dir: PathBuf, name: String) -> bool {
         if self.run_in_progress() || self.runs_folder(&dir) {
             return true;
@@ -237,6 +237,20 @@ impl MeridianApp {
             self.notifications.raise(
                 Notification::new(banner, Severity::Error, "Could not run this Protocol")
                     .body(body),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        let recorded = self.record_pending();
+        self.refusal_title = None;
+        if self.charts.doc.take_pending_settled() {
+            self.adopt_saved_protocol();
+        }
+        if let Err(e) = recorded {
+            eprintln!("could not run the Protocol: {e}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol").body(e),
             );
             ctx.request_repaint();
             return false;
@@ -895,7 +909,11 @@ impl MeridianApp {
             source.inputs_with_typed(self.charts.doc.typed_steps())
         } else if self.reading_protocol().is_some() {
             let duckdb = crate::run::reading_duckdb();
-            crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())
+            crate::protocol::load_protocol_through_arc_with_typed(
+                &dir,
+                duckdb.as_deref(),
+                self.charts.doc.typed_steps(),
+            )
         } else {
             return;
         };

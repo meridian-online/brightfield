@@ -310,6 +310,56 @@ pub fn statement(name: &str, sql: &str, edition: Edition) -> Option<BeyondEditio
     })
 }
 
+/// Whether an `op:` operator step recorded as `name` with `op_ref` and `with`
+/// is beyond `edition`: an operator this Brightfield does not know, one that
+/// starts an outside program the managed edition cannot run, or one whose
+/// `with:` loads an extension file.
+#[must_use]
+pub fn operator_step(
+    name: &str,
+    op_ref: &str,
+    with: &serde_json::Value,
+    edition: Edition,
+) -> Option<BeyondEdition> {
+    if !crate::unknown_operator::is_known(op_ref) {
+        return Some(BeyondEdition {
+            step: name.to_string(),
+            reason: Reason::UnknownOperator(op_ref.trim().to_string()),
+        });
+    }
+    if !edition.allows(Capability::OutsidePrograms) {
+        let bare = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
+        match OPERATORS.iter().find(|(n, _)| *n == bare) {
+            Some((_, Some(program))) if *program != FINETYPE => {
+                return Some(BeyondEdition {
+                    step: name.to_string(),
+                    reason: Reason::OutsideProgram((*program).to_string()),
+                });
+            }
+            Some(_) => {}
+            None => {
+                return Some(BeyondEdition {
+                    step: name.to_string(),
+                    reason: Reason::OutsideProgram(bare.to_string()),
+                });
+            }
+        }
+    }
+    if !edition.allows(Capability::ExtensionInstall) {
+        if let Some(obj) = with.as_object() {
+            for key in EXTENSION_KEYS {
+                if let Some(file) = obj.get(*key).and_then(serde_json::Value::as_str) {
+                    return Some(BeyondEdition {
+                        step: name.to_string(),
+                        reason: Reason::Extension(file.to_string()),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The sentence that says why `b`'s step does not run, for the band and the banners.
 #[must_use]
 pub fn sentence(b: &BeyondEdition) -> String {
@@ -659,5 +709,45 @@ mod tests {
                 "hook {hook} with extensions: [fts] should be allowed in Full"
             );
         }
+    }
+
+    #[test]
+    fn operator_step_checks_edition_and_unknown_operators() {
+        let empty = serde_json::json!({});
+        assert_eq!(
+            operator_step("export", "parquet_export@1", &empty, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            operator_step("ingest", "dlt@1", &empty, Edition::Managed),
+            Some(BeyondEdition {
+                step: "ingest".to_string(),
+                reason: Reason::OutsideProgram("uv".to_string()),
+            })
+        );
+        assert_eq!(
+            operator_step("ingest", "dlt@1", &empty, Edition::Full),
+            None
+        );
+        assert_eq!(
+            operator_step("future", "future_op@1", &empty, Edition::Full),
+            Some(BeyondEdition {
+                step: "future".to_string(),
+                reason: Reason::UnknownOperator("future_op@1".to_string()),
+            })
+        );
+        let with_ext = serde_json::json!({ "extension": "vendor/custom.duckdb_extension" });
+        assert_eq!(
+            operator_step(
+                "validate",
+                "finetype_validate@1",
+                &with_ext,
+                Edition::Managed
+            ),
+            Some(BeyondEdition {
+                step: "validate".to_string(),
+                reason: Reason::Extension("vendor/custom.duckdb_extension".to_string()),
+            })
+        );
     }
 }

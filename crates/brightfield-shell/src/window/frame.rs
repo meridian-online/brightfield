@@ -1349,6 +1349,18 @@ impl MeridianApp {
                                     .unwrap_or_default(),
                             )
                         }
+                        None if model.node_step(&node).is_some_and(|step| {
+                            model.is_typed(step)
+                                && self
+                                    .charts
+                                    .doc
+                                    .typed_steps()
+                                    .iter()
+                                    .any(|t| t.name == step && t.operator.is_some())
+                        }) =>
+                        {
+                            UnheldGrid::UnsavedOperator
+                        }
                         None if model.source().is_none() && model.reading().is_some() => {
                             UnheldGrid::NotRun
                         }

@@ -67,13 +67,37 @@ impl MeridianApp {
     /// Save entry, which is a different write under the same verb name, so it
     /// offers neither — see [`crate::inspector::dispatchable`].
     ///
-    /// True for a window a data file opened, false for one over a chart spec,
-    /// a shipped start or the front door. Asked of the live document rather
-    /// than cached, so going Home greys the palette's row with the document
-    /// gone.
+    /// True for a trusted, writable Protocol (either a data-file / folder
+    /// Protocol or a trusted manifest-opened Protocol folder), false for a
+    /// chart spec, a shipped start, an untrusted/read-only Protocol, or the
+    /// front door. Asked of the live document rather than cached, so going
+    /// Home greys the palette's row with the document gone.
     #[must_use]
     pub fn has_protocol_to_save(&self) -> bool {
-        self.protocol.doc.model.source().is_some()
+        self.editable_protocol_dir().is_some()
+    }
+
+    /// The writable directory of the trusted Protocol this window holds, when
+    /// Brightfield may record steps into it: either the data-file / folder
+    /// Protocol's `source().dir`, or a trusted writable manifest-opened
+    /// Protocol folder (`model.manifest_dir()` opened through arc's reading).
+    /// Returns `None` on the front door, on a restricted or untrusted
+    /// Protocol, on an offline fixture, or on a read-only folder.
+    #[must_use]
+    pub fn editable_protocol_dir(&self) -> Option<PathBuf> {
+        if self.front_door_is_live() || self.restricted.is_some() || self.held_untrusted().is_some()
+        {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        if let Some(source) = model.source() {
+            return (!source.dir.as_os_str().is_empty()).then(|| source.dir.clone());
+        }
+        model.reading()?;
+        model
+            .manifest_dir()
+            .filter(|dir| is_writable_protocol_dir(dir))
+            .map(PathBuf::from)
     }
 
     /// Whether the window holds a trusted, writable Protocol (either a
@@ -81,12 +105,7 @@ impl MeridianApp {
     /// manifest-opened Protocol folder).
     #[must_use]
     pub fn has_editable_protocol(&self) -> bool {
-        if self.front_door_is_live() || self.restricted.is_some() || self.held_untrusted().is_some()
-        {
-            return false;
-        }
-        let model = &self.protocol.doc.model;
-        model.source().is_some() || model.manifest_dir().is_some_and(is_writable_protocol_dir)
+        self.editable_protocol_dir().is_some()
     }
 
     /// The folder and manifest name of a trusted Protocol opened through arc's
@@ -212,7 +231,10 @@ impl MeridianApp {
             protocol.selected().is_some() || self.canvas_holds.node().is_some(),
             Selected::Asset,
         );
-        hold(protocol.removable_step().is_some(), Selected::Step);
+        hold(
+            self.editable_protocol_dir().is_some() && protocol.removable_step().is_some(),
+            Selected::Step,
+        );
         let focus = self.node_in_focus();
         hold(
             focus.as_ref().and_then(|f| f.table()).is_some(),
@@ -369,7 +391,7 @@ impl MeridianApp {
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.
         let sources = self.model.as_ref().map_or_else(
-            || usize::from(self.has_protocol_to_save()),
+            || usize::from(self.protocol.doc.model.source().is_some()),
             |pane| pane.doc.model.datasets.len(),
         );
         brightfield_keys::Situation {

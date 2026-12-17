@@ -567,11 +567,12 @@ pub fn load_protocol_through_arc_with_typed(
     let mut manifest = crate::unknown_operator::load_manifest(dir).map_err(|e| e.to_string())?;
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     for step in typed {
-        let manifest_step = match &step.check {
-            Some(check) => {
-                crate::one_step::check_manifest_step(&step.name, &check.risk, check.severity)?
-            }
-            None => crate::one_step::typed_manifest_step(&step.name)?,
+        let manifest_step = if let Some(check) = &step.check {
+            crate::one_step::check_manifest_step(&step.name, &check.risk, check.severity)?
+        } else if let Some(op) = &step.operator {
+            crate::one_step::operator_manifest_step(&step.name, op)?
+        } else {
+            crate::one_step::typed_manifest_step(&step.name)?
         };
         manifest.steps.push(manifest_step);
         add_kept_step(&mut reading, step);
@@ -593,10 +594,99 @@ pub fn load_protocol_through_arc_with_typed(
 }
 
 /// Add the kept step `step` to `reading` as arc will read it once recorded:
-/// a SQL step of one statement that creates the step's table from the tables
-/// it reads.
+/// an `op:` step with its resolved typed reads/produces assets and remote
+/// sources, a `check:` step, or a SQL step of one statement creating its table.
 fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_sql::TypedStep) {
-    use arc::spec::{AssetReading, Declared, StatementReading, StepKind, StepReading};
+    use arc::spec::{AssetReading, Declared, OperatorRef, StatementReading, StepKind, StepReading};
+    // Before the hooks arc lists after the pipeline's steps, as a step of the
+    // pipeline is.
+    let at = reading
+        .steps
+        .iter()
+        .rposition(|s| s.kind != StepKind::Hook)
+        .map_or(0, |last| last + 1);
+
+    if let Some(op) = &step.operator {
+        let (raw_name, raw_ver) = op
+            .op_ref
+            .split_once('@')
+            .map_or((op.op_ref.trim(), ""), |(n, v)| (n.trim(), v.trim()));
+        let known = crate::unknown_operator::is_known(&op.op_ref);
+        let mut sources = serde_yaml::to_value(&op.with)
+            .ok()
+            .and_then(|yaml| {
+                brightfield_protocol::graph::operator_step_assets(&op.op_ref, Some(&yaml))
+            })
+            .map(|assets| assets.sources)
+            .unwrap_or_default();
+        let mut reads = Vec::new();
+        let mut creates = Vec::new();
+        let record_asset =
+            |list: &mut Vec<AssetReading>, name: &str, kind: &str, creator: Option<&str>| {
+                if let Some(existing) = list.iter_mut().find(|a| a.name == name) {
+                    if let Some(c) = creator {
+                        if !existing.created_by.iter().any(|s| s == c) {
+                            existing.created_by.push(c.to_string());
+                        }
+                    }
+                    if existing.kind == "source" && kind != "source" {
+                        existing.kind = kind.to_string();
+                    }
+                } else {
+                    list.push(AssetReading {
+                        name: name.to_string(),
+                        kind: kind.to_string(),
+                        created_by: creator.map(|c| vec![c.to_string()]).unwrap_or_default(),
+                        changed_by: Vec::new(),
+                    });
+                }
+            };
+        for asset in &op.reads {
+            if asset.kind.eq_ignore_ascii_case("remote") {
+                if !sources.iter().any(|s| s == &asset.name) {
+                    sources.push(asset.name.clone());
+                }
+                continue;
+            }
+            let lower = asset.name.to_lowercase();
+            reads.push(lower.clone());
+            record_asset(&mut reading.assets, &lower, &asset.kind, None);
+        }
+        for asset in &op.produces {
+            let lower = asset.name.to_lowercase();
+            creates.push(lower.clone());
+            record_asset(&mut reading.assets, &lower, &asset.kind, Some(&step.name));
+        }
+        reads.sort();
+        reads.dedup();
+        creates.sort();
+        creates.dedup();
+        sources.sort();
+        sources.dedup();
+        reading.assets.sort_by(|a, b| a.name.cmp(&b.name));
+        reading.steps.insert(
+            at,
+            StepReading {
+                name: step.name.clone(),
+                kind: StepKind::Op,
+                operator: Some(OperatorRef {
+                    name: raw_name.to_string(),
+                    version: raw_ver.to_string(),
+                    known,
+                }),
+                statements: Vec::new(),
+                reads,
+                creates,
+                changes: Vec::new(),
+                sources,
+                depends_on: Declared::Absent,
+                produces: Declared::Absent,
+                connection: None,
+            },
+        );
+        return;
+    }
+
     let is_check = step.check.is_some();
     let table = step.name.to_lowercase();
     // Before Save, a grid-edited `patch-rows` step's companion `read-file` step
@@ -614,13 +704,6 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
     } else {
         vec![table.clone()]
     };
-    // Before the hooks arc lists after the pipeline's steps, as a step of the
-    // pipeline is.
-    let at = reading
-        .steps
-        .iter()
-        .rposition(|s| s.kind != StepKind::Hook)
-        .map_or(0, |last| last + 1);
     reading.steps.insert(
         at,
         StepReading {

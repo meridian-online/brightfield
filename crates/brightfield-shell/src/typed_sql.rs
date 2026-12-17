@@ -195,12 +195,50 @@ pub struct PatchStep {
     pub column_types: std::collections::BTreeMap<String, String>,
 }
 
+/// One typed asset an unsaved operator step reads or produces, carrying the
+/// asset kind reported by `arc::spec::check_operator_with` (`"table"`,
+/// `"file"`, `"directory"`, `"pattern"`, or `"remote"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedAsset {
+    /// Asset name or path, as resolved by the operator's typed config parser.
+    pub name: String,
+    /// Asset kind string (`"table"`, `"file"`, `"directory"`, `"pattern"`, or `"remote"`).
+    pub kind: String,
+}
+
+impl From<arc::spec::OperatorStepAsset> for TypedAsset {
+    fn from(asset: arc::spec::OperatorStepAsset) -> Self {
+        Self {
+            name: asset.name,
+            kind: asset.kind,
+        }
+    }
+}
+
+/// What a kept `op:` operator step carries beyond its step name: its operator
+/// ref (`name@ver`), `with:` JSON block, resolved typed reads/produces assets,
+/// and optional one-line step description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorStep {
+    /// Operator reference written on record (for example `"parquet_export@1"`).
+    pub op_ref: String,
+    /// Candidate `with:` mapping passed to `arc operator record --with`.
+    pub with: serde_json::Value,
+    /// Typed assets this step reads (tables, files, directories, patterns, remotes).
+    pub reads: Vec<TypedAsset>,
+    /// Typed assets this step produces; empty for write-nothing operators
+    /// (such as `finetype_validate` or `ducklake_publish`).
+    pub produces: Vec<TypedAsset>,
+    /// Optional one-line step description (`--description`).
+    pub description: Option<String>,
+}
+
 /// **A statement kept from the palette and not yet saved**: a step of the
 /// Protocol that no file records, with the tables it reads and, once counted,
 /// the rows its table holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedStep {
-    /// The step's name, which is also the table it makes (except for a check step).
+    /// The step's name, which is also the table it makes (except for a check or operator step).
     pub name: String,
     /// The statement, as typed.
     pub statement: String,
@@ -219,6 +257,9 @@ pub struct TypedStep {
     /// Save writes its Parquet file under `patches/`, records its `read-file`
     /// step, and then records the `patch-rows` step through arc.
     pub patch: Option<PatchStep>,
+    /// Present for a kept `op:` operator step: Save records it through
+    /// `arc operator record` without executing a live DuckDB preview.
+    pub operator: Option<OperatorStep>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,
@@ -226,9 +267,9 @@ pub struct TypedStep {
 
 impl TypedStep {
     /// The step as one of the steps after the load, on the first table it
-    /// reads: a SQL step with the statement as its argument, a check step, or,
-    /// for a step an operation made, that operation's generated step with
-    /// arc's model as its argument.
+    /// reads: a SQL step with the statement as its argument, a check step, an
+    /// operator step, or, for a step an operation made, that operation's
+    /// generated step with arc's model as its argument.
     #[must_use]
     pub fn as_generated(&self) -> GeneratedStep {
         let effect = if let Some(check) = &self.check {
@@ -236,27 +277,41 @@ impl TypedStep {
                 risk: check.risk.clone(),
                 severity: check.severity,
             }
+        } else if let Some(op) = &self.operator {
+            StepEffect::Operator {
+                op_ref: op.op_ref.clone(),
+                produces_table: op
+                    .produces
+                    .iter()
+                    .find(|a| a.kind.eq_ignore_ascii_case("table"))
+                    .map(|a| a.name.clone()),
+            }
         } else if let Some(request) = &self.operation {
             StepEffect::Generated(request.long_name.clone())
         } else {
             StepEffect::Sql
         };
-        let on = self.reads.first().cloned().unwrap_or_default();
-        // Before Save, the patch file's `read-file` step is not yet in the
-        // manifest, so preview runs `setup_sql` ahead of arc's model and the
-        // unsaved step lists its base table in `reads`.
-        let (reads, argument) = if let Some(patch) = &self.patch {
+        let (reads, argument) = if let Some(op) = &self.operator {
+            let table_reads: Vec<String> = op
+                .reads
+                .iter()
+                .filter(|a| a.kind.eq_ignore_ascii_case("table"))
+                .map(|a| a.name.clone())
+                .collect();
+            (table_reads, op.op_ref.clone())
+        } else if let Some(patch) = &self.patch {
+            // Before Save, the patch file's `read-file` step is not yet in the
+            // manifest, so preview runs `setup_sql` ahead of arc's model and the
+            // unsaved step lists its base table in `reads`.
+            let on = self.reads.first().cloned().unwrap_or_default();
             (
-                if on.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![on.clone()]
-                },
+                if on.is_empty() { Vec::new() } else { vec![on] },
                 format!("{}\n{}", patch.setup_sql, self.statement),
             )
         } else {
             (self.reads.clone(), self.statement.clone())
         };
+        let on = reads.first().cloned().unwrap_or_default();
         GeneratedStep {
             name: self.name.clone(),
             effect,
