@@ -62,19 +62,21 @@ pub(super) struct ShelfLoad {
 
 /// **Load a page from `spec`**, set to what the window decided about the page
 /// it replaces: its viewport, ink mode, the profiled columns the region names
-/// read. `dir` is the base the first load resolved relative `file:` sources
-/// against.
+/// read, and which plots are composed (`placements`, `None` for each). `dir`
+/// is the base the first load resolved relative `file:` sources against.
 fn load_page(
     spec: brightfield_spec::ast::Spec,
     dir: Option<&std::path::Path>,
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
     region_columns: Vec<crate::regions::KnownColumn>,
+    placements: Option<Vec<crate::pipeline::PlotPlacement>>,
 ) -> LoadedPage {
     LiveDashboard::load(spec, dir).and_then(|mut live| {
         live.set_viewport(viewport);
         live.set_mode(mode);
         live.set_region_columns(region_columns);
+        let _ = live.set_plot_placements(placements);
         live.present().map(|composed| (live, composed))
     })
 }
@@ -87,6 +89,7 @@ struct PageRequest {
     viewport: brightfield_spec::layout::Rect,
     mode: Mode,
     region_columns: Vec<crate::regions::KnownColumn>,
+    placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     send: std::sync::mpsc::Sender<LoadedPage>,
 }
 
@@ -194,13 +197,21 @@ impl ShelfWorker {
                     viewport,
                     mode,
                     region_columns,
+                    placements,
                     send,
                 } = r;
                 // A load that panics fails its own request and no other: the
                 // thread goes on serving the slot, so a keep waiting on a later
                 // load is not left waiting on a thread that has gone.
                 let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load_page(spec, dir.as_deref(), viewport, mode, region_columns)
+                    load_page(
+                        spec,
+                        dir.as_deref(),
+                        viewport,
+                        mode,
+                        region_columns,
+                        placements,
+                    )
                 }))
                 .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
                 // A request replaced since has dropped its receiver.
@@ -620,9 +631,27 @@ impl ChartDoc {
             .retain(|(_, c)| c.0 == GRID_CONTRIBUTOR);
     }
 
+    /// **The plots a page loaded from `spec` composes on its first `present`**:
+    /// for a generated tile grid (a shown version of one included) its first
+    /// plot alone, by the rule a data file opens with
+    /// ([`crate::pipeline::opening_placements`]), and `None`, each plot, for
+    /// any other page, so an authored dashboard and its versions compose every
+    /// plot. The window's own placements replace these at its next reflow.
+    pub(super) fn opening_placements_for(
+        &self,
+        spec: &brightfield_spec::ast::Spec,
+    ) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+        self.supports_plot_placements().then(|| {
+            crate::pipeline::opening_placements(
+                brightfield_spec::layout::collect_plot_nodes(spec).len(),
+            )
+        })
+    }
+
     /// **Load the page again from `spec`**, with what the window decided about
     /// the page it replaces put back onto it: the viewport, the ink mode, the
-    /// table's profiled columns the region names read.
+    /// table's profiled columns the region names read, and the plots it
+    /// composes ([`Self::opening_placements_for`]).
     /// The engine session is the new load's, so a committed selection is not
     /// carried. `Err` with the engine's words for a spec it would not load or
     /// present. The one rebuild the tile switches and the shelf both take.
@@ -650,7 +679,15 @@ impl ChartDoc {
         // with the engine's refusal to query a file that is not there.
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         self.activity.begin(Activity::EngineQuery);
-        let rebuilt = load_page(spec, dir.as_deref(), viewport, mode, region_columns);
+        let placements = self.opening_placements_for(&spec);
+        let rebuilt = load_page(
+            spec,
+            dir.as_deref(),
+            viewport,
+            mode,
+            region_columns,
+            placements,
+        );
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
         if rebuilt.is_ok() {
@@ -928,6 +965,7 @@ impl ChartDoc {
         let mode = live.mode();
         let region_columns = live.region_columns().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        let placements = self.opening_placements_for(&spec);
         let (send, answer) = std::sync::mpsc::channel();
         let asked = self.shelf_worker.ask(PageRequest {
             spec,
@@ -935,6 +973,7 @@ impl ChartDoc {
             viewport,
             mode,
             region_columns,
+            placements,
             send,
         });
         if let Err(e) = asked {

@@ -2059,11 +2059,12 @@ fn a_card_asked_for_under_a_shelf_preview_is_read_on_the_next_frame() {
     );
 }
 
-/// **A column picked in the Columns tab is the one `z c` puts on colour**:
-/// a click on its row selects it and puts the Outline's cursor on it, the
-/// chart is shown, and `z c`, the Outline's chord, colours the hero by it.
+/// **`z c` puts the column picked in the Columns tab on colour once the
+/// navigator holds the keys.** A click on a row selects the column and puts
+/// the Outline's cursor on it; the chart is shown, the keys are given to the
+/// navigator, where `z c` is bound, and it colours the hero by that column.
 #[test]
-fn a_column_picked_in_the_columns_tab_is_put_on_colour_by_z_c() {
+fn z_c_puts_the_column_picked_in_the_columns_tab_on_colour_from_the_navigator() {
     use brightfield_render::channel::Channel;
     let mut win = scenes::data_file();
     win.press("cmd-alt-g");
@@ -2175,5 +2176,163 @@ fn a_sort_picked_in_the_columns_tab_comes_back_when_the_document_is_reopened() {
         rows(&win),
         by_name,
         "the reopened document's Columns tab lists its columns out of the order picked"
+    );
+}
+
+/// **A log card refused under a shelf preview in the split is read once the
+/// preview is backed out of.** The hero and the grid pane share the canvas,
+/// the Columns tab describes the grid, and the hero holds the keys with its
+/// x list open. One frame brings the click on the card's log switch and the
+/// `j` that previews the next column, so the preview stands when the next
+/// frame's head builds the card's read, which is refused against the
+/// preview's session. That frame backs out of the preview (the click landed
+/// off the band), puts the drawn session back and asks for one more frame;
+/// with no further input, the read starts on it.
+#[test]
+fn a_card_refused_under_a_shelf_preview_in_the_split_is_read_once_backed_out() {
+    use brightfield_shell::grid_scale::GridScale;
+    let path = rebin_file("put-back-split", 100);
+    let mut win = rebin_window(&path);
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert!(
+        win.app.canvas_panes().pane("grid").is_some(),
+        "fixture check: the grid pane is not beside the hero"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    toggle_card(&mut win, "pos");
+    let at = numeric_card(&win, "pos")
+        .switch
+        .iter()
+        .find(|(s, _)| *s == GridScale::Log)
+        .expect("the switch offers log")
+        .1
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::app::CHART
+    )));
+    win.settle();
+    win.press("e");
+    win.press("x");
+    assert!(
+        win.app.protocol_model().column_list().is_some(),
+        "fixture check: x's list is not open"
+    );
+    let mut release_and_j = vec![button(false)];
+    release_and_j.extend(scenes::events_for("j").pop().expect("j").1);
+    win.run(vec![
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        release_and_j,
+    ]);
+    assert!(
+        win.app.chart_doc().shelf_preview().is_some(),
+        "fixture check: `j` previewed no column"
+    );
+    assert_eq!(win.app.explorer_rebins().started(), 0);
+
+    win.run(vec![Vec::new()]);
+    assert!(
+        win.app.explorer_rebins().refuses_any(),
+        "fixture check: the card's read was not refused under the preview"
+    );
+    assert!(
+        win.app.chart_doc().shelf_preview().is_none(),
+        "fixture check: the preview was not backed out of"
+    );
+    assert!(
+        win.repaint_asked,
+        "the frame that put the session back asked for no other, so the refused card waits for input"
+    );
+    win.run(vec![Vec::new()]);
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        1,
+        "the frame after the session was put back started no read"
+    );
+    assert!(!win.app.explorer_rebins().refuses_any());
+}
+
+/// **A column picked in the Columns tab is put on colour from the ribbon**,
+/// by pointer alone. In the split the Columns tab is drawn beside the hero,
+/// and the chart's tab greys `Put column on colour` with a sentence that
+/// points at it; a click on a row there picks the column, the chart is
+/// shown, and a click on the command colours the hero by it.
+#[test]
+fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
+    use brightfield_render::channel::Channel;
+    use brightfield_shell::ribbon::RibbonPick;
+    const VERB: &str = "put-column-on-colour";
+    let ribbon_tab = |win: &Window| {
+        win.app
+            .ribbon_tab_rects()
+            .iter()
+            .find(|(pick, _)| *pick == RibbonPick::Context)
+            .map(|(_, rect)| rect.center())
+            .expect("the title band drew the chart's tab")
+    };
+    let command = |win: &Window| {
+        win.app
+            .ribbon_command_rects()
+            .iter()
+            .find(|(name, _)| *name == VERB)
+            .map(|(_, rect)| rect.center())
+            .expect("the chart's tab lists Put column on colour")
+    };
+    let fill = |win: &Window| {
+        win.app.chart_doc().composed.plots[0]
+            .hover
+            .as_ref()
+            .and_then(|layer| layer.column(Channel::Fill).map(str::to_owned))
+    };
+
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
+    let at = ribbon_tab(&win);
+    win.click(at);
+    // Greyed, and the sentence is true where it is shown: the Columns tab is
+    // drawn beside the hero.
+    let sentence = match win.app.availability_of(VERB) {
+        Some(brightfield_keys::Availability::Missing(sentence)) => sentence,
+        other => panic!("with no column picked the command reads {other:?}"),
+    };
+    assert!(
+        sentence.contains("Columns tab"),
+        "the greyed sentence reads {sentence:?}"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    let row = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.iter().find(|row| row.column == "house_age"))
+        .expect("the Columns tab the sentence names is drawn, with a house_age row")
+        .name_rect
+        .center();
+    win.click(row);
+    assert_eq!(
+        win.app.chart_doc().selected_column_name(),
+        Some("house_age")
+    );
+    assert_ne!(fill(&win).as_deref(), Some("house_age"));
+    let at = ribbon_tab(&win);
+    win.click(at);
+    win.applied.clear();
+    let at = command(&win);
+    win.click(at);
+    assert!(
+        win.applied.contains(&VERB),
+        "the click applied {:?}",
+        win.applied
+    );
+    assert_eq!(
+        fill(&win).as_deref(),
+        Some("house_age"),
+        "the ribbon did not colour the hero by the column picked in the Columns tab"
     );
 }

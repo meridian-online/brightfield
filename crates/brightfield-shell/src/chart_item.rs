@@ -310,11 +310,12 @@ struct Drag {
 }
 
 impl Drag {
-    /// The two opposite corners `drag_rect` (paint) and `resolve_gesture`
-    /// (commit) resolve the rectangle against — the moved committed
-    /// rectangle for a move, the press and the pointer for a draw. Both
-    /// callers already take two corner points for a fresh sweep, so this is
-    /// the one seam that lets a move reuse them unchanged.
+    /// The two opposite corners `drag_rect` resolves the rectangle against,
+    /// for the paint and for the commit (`resolve_gesture` reads
+    /// `drag_rect`): the moved committed rectangle for a move, the press and
+    /// the pointer for a draw. This is the one seam that lets a move reuse
+    /// the sweep's rectangle unchanged, so a brush moved against the data
+    /// area's edge narrows there, in its ink and its clause alike.
     fn corners(&self) -> (kurbo::Point, kurbo::Point) {
         match self.move_from {
             Some(origin) => {
@@ -2630,10 +2631,10 @@ fn plot_switch_clip(doc: &ChartDoc, laid: egui::Rect) -> egui::Rect {
 ///
 /// The offer is read off [`PlotHandle::group_column`], which the composition
 /// writes from the mark's own channel map — so the control appears exactly
-/// where a stack was drawn, and nowhere a stack was not. The generator gives
-/// each tile one column, so no tile it composes carries a group and the
-/// housing dashboard draws none of these;
-/// `the_housing_dashboard_draws_no_normalise_control` is that half.
+/// where a stack was drawn, and nowhere a stack was not.
+/// `a_histogram_hero_with_no_colour_group_draws_no_normalise_control` holds
+/// that half: a histogram hero with no colour group draws its scale switch
+/// and no normalise control.
 ///
 /// `switches` is the scale-switch record this frame has already written, and
 /// it decides only where this control ENDS: beside the switch on a tile that
@@ -3060,7 +3061,10 @@ fn crosshair_segments(
 
 /// The brush rectangle a drag paints, clamped to its plot's data area and
 /// axis-locked to the binding's brush kind (an x-interval sweeps the data
-/// area's full height, a y-interval its full width).
+/// area's full height, a y-interval its full width). It is also the
+/// rectangle a sweep commits (`resolve_gesture`), so the clause covers what
+/// the ink covers and no more
+/// (`a_sweep_past_a_zoomed_heros_edge_commits_only_what_is_in_view`).
 ///
 /// The data area, not the allocation: the margins around it hold the tick
 /// labels and the axis titles, and a rectangle spanning the allocation paints
@@ -3186,7 +3190,13 @@ fn resolve_gesture(
                     },
                 });
             }
-            let (a, b) = drag.corners();
+            // The rectangle the ink paints, so the clause is what the reader
+            // sees covered: a sweep the hand carried past the plot's data
+            // area, into the grid pane or off a zoomed plot's edge, stops at
+            // that edge in the clause as it does on the screen.
+            let inked = drag_rect(plot, drag);
+            let a = kurbo::Point::new(inked.x, inked.y);
+            let b = kurbo::Point::new(inked.x + inked.width, inked.y + inked.height);
             let predicate = interval_predicate(binding, plot, a, b)?;
             Some(Interaction::Select {
                 name: binding.selection.clone(),

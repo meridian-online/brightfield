@@ -9,7 +9,7 @@
 //! - the page and every plot composed lie inside the pane, and a press and a
 //!   drag in the grid pane select and commit nothing;
 //! - a sweep that starts on the hero and ends in the grid pane commits what
-//!   the hand swept, its far corner following the hand there;
+//!   its ink covers, which stops at the hero's data edge, zoomed in or not;
 //! - a pan that crosses into the grid pane moves the hero by the hand's whole
 //!   travel, as the same pan made inside the pane does.
 
@@ -234,78 +234,170 @@ fn a_press_and_a_drag_in_the_grid_pane_select_and_commit_nothing() {
     );
 }
 
-/// **A sweep from the hero into the grid pane commits what it swept, and its
-/// ink follows the hand.** While the hand is in the grid pane the brush's ink
-/// reaches the hand's height and runs to the hero's far edge. On release the
-/// `y` interval is the one a sweep inside the pane to the same height commits,
-/// and the `x` interval runs on past the one a sweep to the hero's edge
-/// commits, since the hand went further.
-#[test]
-fn a_sweep_from_the_chart_into_the_grid_pane_commits_what_it_swept() {
-    let mut inside = Window::open();
-    let from = inside.hero_point(0.4, 0.3);
-    let within = inside.hero_point(1.0, 0.75);
-    inside.gesture(egui::PointerButton::Primary, from, &[within]);
-    let expected = intervals(&inside.held().expect("the sweep inside the pane committed"));
+/// The data value under screen point `at` on the hero, on `axis`: the
+/// plot-local pixel inverted through the hero's scale, and through its
+/// projection when it has one, as a sweep's clause is.
+fn hero_value(win: &Window, axis: brightfield_render::channel::Channel, at: f32) -> f64 {
+    use brightfield_render::channel::Channel;
+    let plot = &win.app.chart_doc().composed.plots[0];
+    let drawn = win.app.composed_plot_rects()[0];
+    let local = match axis {
+        Channel::Y => f64::from(at - drawn.top()),
+        _ => f64::from(at - drawn.left()),
+    };
+    let scale = plot.scales.get(axis).expect("the hero has the axis");
+    let v = scale.inverse_f64(local).expect("the scale inverts");
+    match (plot.scales.projection(), axis) {
+        (None, _) => v,
+        (Some(p), Channel::Y) => p.invert_lat(v).expect("a latitude"),
+        (Some(p), _) => p.invert_lon(v).expect("a longitude"),
+    }
+}
 
-    let mut across = Window::open();
-    let grid = across.grid_pane();
-    let edge = across.hero_point(0.95, 0.5);
-    let past = egui::pos2(grid.left() + 80.0, across.hero_point(1.0, 0.75).y);
-    assert!(
-        grid.contains(past),
-        "the sweep's far end is not in the grid pane"
+/// `(column, lo, hi)` the brush's ink covers on the hero, in data terms.
+fn ink_intervals(win: &Window, ink: egui::Rect) -> Vec<(String, f64, f64)> {
+    use brightfield_render::channel::Channel;
+    let span = |a: f64, b: f64| if a <= b { (a, b) } else { (b, a) };
+    let (x0, x1) = span(
+        hero_value(win, Channel::X, ink.left()),
+        hero_value(win, Channel::X, ink.right()),
     );
-    across.frame(vec![
+    let (y0, y1) = span(
+        hero_value(win, Channel::Y, ink.top()),
+        hero_value(win, Channel::Y, ink.bottom()),
+    );
+    vec![
+        ("\"latitude\"".to_owned(), y0, y1),
+        ("\"longitude\"".to_owned(), x0, x1),
+    ]
+}
+
+/// Press at `from`, move through `via` a frame each, and return the ink the
+/// last frame drew, then release at the last point and settle.
+fn sweep_reading_ink(win: &mut Window, from: egui::Pos2, via: &[egui::Pos2]) -> egui::Rect {
+    win.frame(vec![
         egui::Event::PointerMoved(from),
         crate::support::harness::button(from, true),
     ]);
-    across.frame(vec![egui::Event::PointerMoved(edge)]);
-    across.frame(vec![egui::Event::PointerMoved(past)]);
-    let ink = across
+    for &at in via {
+        win.frame(vec![egui::Event::PointerMoved(at)]);
+    }
+    let ink = win
         .app
         .chart_doc()
         .gesture_ink
-        .expect("the sweep drew no ink while the hand was in the grid pane");
+        .expect("the sweep drew no ink");
+    let to = via.last().copied().unwrap_or(from);
+    win.frame(vec![crate::support::harness::button(to, false)]);
+    win.idle(2);
+    ink
+}
+
+/// Each committed bound equals the same bound of `want` within a tenth of a
+/// pixel's worth of the hero's span on that axis.
+fn assert_same_intervals(got: &[(String, f64, f64)], want: &[(String, f64, f64)], what: &str) {
+    assert_eq!(
+        got.iter().map(|c| &c.0).collect::<Vec<_>>(),
+        want.iter().map(|c| &c.0).collect::<Vec<_>>(),
+        "{what}: a different set of columns"
+    );
+    for ((column, lo_a, hi_a), (_, lo_b, hi_b)) in got.iter().zip(want) {
+        let tol = (hi_b - lo_b).abs().max(1e-9) * 2e-3;
+        assert!(
+            (lo_a - lo_b).abs() <= tol && (hi_a - hi_b).abs() <= tol,
+            "{what}: {column} is [{lo_a}, {hi_a}], expected [{lo_b}, {hi_b}]"
+        );
+    }
+}
+
+/// **A sweep from the hero into the grid pane commits what its ink covers.**
+/// While the hand is in the grid pane the ink reaches the hand's height and
+/// stops at the hero's data edge. The committed bounds are the ink's edges in
+/// data terms, and a sweep released at the hero's edge and one released well
+/// past it commit the same interval: no row the reader cannot see under the
+/// ink is taken.
+#[test]
+fn a_sweep_past_the_heros_edge_commits_what_its_ink_covers() {
+    let mut at_edge = Window::open();
+    let from = at_edge.hero_point(0.4, 0.3);
+    let edge = at_edge.hero_point(1.0, 0.75);
+    sweep_reading_ink(&mut at_edge, from, &[edge]);
+    let at_edge_held = intervals(&at_edge.held().expect("the sweep to the edge committed"));
+
+    let mut past = Window::open();
+    let grid = past.grid_pane();
+    let far = egui::pos2(grid.left() + 120.0, edge.y);
     assert!(
-        (ink.bottom() - past.y).abs() < 1.0,
+        grid.contains(far),
+        "the sweep's far end is not in the grid pane"
+    );
+    let near = past.hero_point(0.95, 0.5);
+    let ink = sweep_reading_ink(&mut past, from, &[near, far]);
+    assert!(
+        (ink.bottom() - far.y).abs() < 1.0,
         "the ink stops at {} with the hand at {}",
         ink.bottom(),
-        past.y
+        far.y
     );
     assert!(
-        (ink.right() - within.x).abs() < 1.0,
+        (ink.right() - edge.x).abs() < 1.0,
         "the ink runs to {} rather than the hero's edge at {}",
         ink.right(),
-        within.x
+        edge.x
     );
-    across.frame(vec![crate::support::harness::button(past, false)]);
-    across.idle(2);
     let got = intervals(
-        &across
+        &past
             .held()
             .expect("the sweep into the grid pane committed nothing"),
     );
-    let names = |v: &[(String, f64, f64)]| v.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&got), names(&expected));
-    for ((column, lo_a, hi_a), (_, lo_b, hi_b)) in got.iter().zip(&expected) {
-        assert!(
-            (lo_a - lo_b).abs() < 1e-6,
-            "{column}: the sweep into the grid pane starts at {lo_a}, inside at {lo_b}"
-        );
-        if column.contains("longitude") {
-            assert!(
-                hi_a > hi_b,
-                "longitude: the sweep into the grid pane stops at {hi_a}, no further than \
-                 the hero's edge at {hi_b}"
-            );
-        } else {
-            assert!(
-                (hi_a - hi_b).abs() < 1e-6,
-                "{column}: the sweep into the grid pane ends at {hi_a}, inside at {hi_b}"
-            );
-        }
+    assert_same_intervals(
+        &got,
+        &ink_intervals(&past, ink),
+        "the sweep past the edge against its ink",
+    );
+    assert_same_intervals(
+        &got,
+        &at_edge_held,
+        "the sweep past the edge against the one released at it",
+    );
+}
+
+/// **On a zoomed-in hero, a sweep past its edge commits only what is in view.**
+/// The wheel narrows the hero's domain, so the data past the pane's edge is
+/// rows the reader cannot see; the sweep's committed bounds are its ink's.
+#[test]
+fn a_sweep_past_a_zoomed_heros_edge_commits_only_what_is_in_view() {
+    let mut win = Window::open();
+    let before = win.x_domain();
+    let centre = win.hero_point(0.5, 0.5);
+    for _ in 0..6 {
+        win.frame(vec![
+            egui::Event::PointerMoved(centre),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 40.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            },
+        ]);
     }
+    win.idle(6);
+    let zoomed = win.x_domain();
+    assert!(
+        zoomed.1 - zoomed.0 < (before.1 - before.0) * 0.8,
+        "fixture check: the wheel did not zoom the hero in: {before:?} to {zoomed:?}"
+    );
+    let grid = win.grid_pane();
+    let from = win.hero_point(0.3, 0.3);
+    let far = egui::pos2(grid.left() + 120.0, win.hero_point(1.0, 0.7).y);
+    let near = win.hero_point(0.9, 0.5);
+    let ink = sweep_reading_ink(&mut win, from, &[near, far]);
+    let got = intervals(&win.held().expect("the sweep committed nothing"));
+    assert_same_intervals(
+        &got,
+        &ink_intervals(&win, ink),
+        "the zoomed sweep against its ink",
+    );
 }
 
 /// **A pan that crosses into the grid pane moves the hero by the hand's whole

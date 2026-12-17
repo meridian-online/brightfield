@@ -68,8 +68,9 @@ pub struct PlotHandle {
     /// Read off the drawn mark's channel map
     /// ([`ChannelMap::stacked_group`](brightfield_render::channel::ChannelMap::stacked_group)),
     /// so it is the group the picture was actually composed with. A plot whose
-    /// marks carry no stack has none, which is the case for a generated tile —
-    /// `the_housing_dashboard_draws_no_normalise_control` reads that page.
+    /// marks carry no stack has none, as a histogram hero of one column does:
+    /// `a_histogram_hero_with_no_colour_group_draws_no_normalise_control`
+    /// reads that hero's group as `None`.
     pub group_column: Option<String>,
     /// **What this plot's stacks were measured against** when it was composed
     /// — its resolved `stackOffset`. The state the normalise control shows,

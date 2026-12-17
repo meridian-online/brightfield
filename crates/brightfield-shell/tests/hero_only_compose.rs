@@ -304,6 +304,14 @@ fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
         .center();
     versioned.click(versions_panel);
     assert!(versioned.app.chart_doc_mut().move_version_cursor(true));
+    // The page the version's first `present` composed, before any frame
+    // reflows it.
+    assert!(versioned.doc().shown_version().is_some());
+    assert_eq!(
+        versioned.doc().composed_plots(),
+        1,
+        "the version's first present composed its tiles as well as its hero"
+    );
     versioned.settle();
     assert!(
         versioned.doc().shown_version().is_some(),

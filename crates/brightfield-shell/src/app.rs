@@ -2008,4 +2008,42 @@ vconcat:
         doc.set_plot_placements(Some(vec![crate::pipeline::PlotPlacement::Hero]));
         assert!(doc.plot_placements.is_none());
     }
+
+    /// A page loaded again over a document (a shown version, a shelf edit)
+    /// composes its first plot alone on a generated tile grid, and every plot
+    /// on an authored page, which has no tile columns.
+    #[test]
+    fn a_page_loaded_again_composes_its_hero_alone_only_on_a_generated_tile_grid() {
+        use crate::pipeline::PlotPlacement::{Hero, Skip};
+        let spec = brightfield_spec::parse_spec(
+            "vconcat:\n  - plot:\n      - mark: dot\n        data: { from: t }\n        x: a\n  - plot:\n      - mark: dot\n        data: { from: t }\n        x: b\n  - plot:\n      - mark: dot\n        data: { from: t }\n        x: c\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("the spec parses")
+        .spec;
+        let mut doc = ChartDoc::empty();
+        assert_eq!(doc.opening_placements_for(&spec), None);
+        doc.tile_columns = vec![crate::one_step::facts_of_column(
+            &brightfield_engine::ColumnProfile {
+                name: "x".to_string(),
+                type_name: "DOUBLE".to_string(),
+                non_null: 10,
+                nulls: 0,
+                distinct: 5,
+                min: None,
+                max: None,
+                semantic: brightfield_engine::SemanticType::NotAsked,
+                temporal: None,
+                top: None,
+                example: None,
+                moments: None,
+                distinct_approximate: false,
+                top_values: Vec::new(),
+            },
+        )];
+        assert_eq!(
+            doc.opening_placements_for(&spec),
+            Some(vec![Hero, Skip, Skip])
+        );
+    }
 }
