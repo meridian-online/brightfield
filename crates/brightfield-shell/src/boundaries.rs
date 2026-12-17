@@ -148,6 +148,55 @@ pub fn backdrop_copy(dir: &Path) -> Option<std::path::PathBuf> {
     Some(copy)
 }
 
+/// A process-scoped Parquet copy of the bundled countries table with `geom`
+/// cast to `VARCHAR`, built once from the embedded `countries_110m.parquet`
+/// bytes without requiring a Protocol folder or `arc` subprocess.
+///
+/// Guarantees that every auto-generated geographic point map (whether opened as
+/// a standalone file, a Protocol step table, or a four-square suggestion)
+/// always has bundled country and land backdrop borders available offline.
+#[must_use]
+pub fn bundled_backdrop_copy() -> Option<std::path::PathBuf> {
+    static BUNDLED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    BUNDLED
+        .get_or_init(|| {
+            let dir =
+                std::env::temp_dir().join(format!("brightfield-boundaries-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).ok()?;
+            let copy = dir.join(format!("{BACKDROP_COPY}.parquet"));
+            if copy.is_file() {
+                return Some(copy);
+            }
+            let raw = dir.join(format!("{BACKDROP_FRESH}.raw.parquet"));
+            let fresh = dir.join(format!("{BACKDROP_FRESH}.parquet"));
+            std::fs::write(&raw, COUNTRIES_BYTES).ok()?;
+            let conn = duckdb::Connection::open_in_memory().ok()?;
+            let raw_sql = raw.to_string_lossy().replace('\'', "''");
+            let fresh_sql = fresh.to_string_lossy().replace('\'', "''");
+            let export = conn.execute_batch(&format!(
+                "COPY (SELECT iso_a3, name, geom::VARCHAR AS geom \
+                 FROM read_parquet('{raw_sql}')) \
+                 TO '{fresh_sql}' (FORMAT PARQUET)"
+            ));
+            let _ = std::fs::remove_file(&raw);
+            if let Err(e) = export {
+                let _ = std::fs::remove_file(&fresh);
+                eprintln!("warning: could not prepare bundled countries backdrop: {e}");
+                return None;
+            }
+            if let Err(e) = std::fs::rename(&fresh, &copy) {
+                let _ = std::fs::remove_file(&fresh);
+                eprintln!(
+                    "warning: {}: could not place bundled countries backdrop: {e}",
+                    copy.display()
+                );
+                return None;
+            }
+            Some(copy)
+        })
+        .clone()
+}
+
 /// Whether the step `name`, whose model file is `model`, is the one
 /// [`add_countries`] records to read the bundled `file`.
 fn reads_bundled(dir: &Path, name: &str, file: &str, model: Option<&str>) -> bool {
@@ -736,4 +785,30 @@ pub fn undo(runner: &Runner, dir: &Path, written: &Written) -> Result<(), String
     // Only an empty folder goes; one holding anything else is the analyst's.
     let _ = std::fs::remove_dir(&folder);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundled_backdrop_copy;
+
+    #[test]
+    fn bundled_backdrop_copy_exports_varchar_geom_offline() {
+        let path = bundled_backdrop_copy().expect("bundled countries backdrop writes");
+        assert!(
+            path.is_file(),
+            "backdrop parquet exists at {}",
+            path.display()
+        );
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb opens");
+        let escaped = path.to_string_lossy().replace('\'', "''");
+        let (geom_type, rows): (String, i64) = conn
+            .query_row(
+                &format!("SELECT typeof(geom), count(*) FROM read_parquet('{escaped}') GROUP BY 1"),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("backdrop parquet reads");
+        assert_eq!(geom_type, "VARCHAR");
+        assert_eq!(rows, 177);
+    }
 }

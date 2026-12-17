@@ -98,18 +98,33 @@ pub(super) fn compose_chart_file(
     }
     // A name a query reads that no table or view of the graph has is the
     // query's own business, not a table to copy rows of.
+    let wants_bundled_countries = others
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
+        .filter(|name| {
+            !known_tables
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name))
+        })
+        .cloned();
     others.retain(|name| {
         known_tables
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
     });
+    let mut bound_rows: Vec<(String, std::path::PathBuf)> = mine
+        .into_iter()
+        .map(|name| (name, rows.to_path_buf()))
+        .chain(fetch_others(&others)?)
+        .collect();
+    if let Some(countries_name) = wants_bundled_countries {
+        if let Some(backdrop) = crate::boundaries::bundled_backdrop_copy() {
+            bound_rows.push((countries_name, backdrop));
+        }
+    }
     let drawn = crate::dashboard_file::DrawnOver {
         charts_dir,
-        rows: mine
-            .into_iter()
-            .map(|name| (name, rows.to_path_buf()))
-            .chain(fetch_others(&others)?)
-            .collect(),
+        rows: bound_rows,
     };
     let resolved = drawn.bind(&text)?;
     let spec = resolved.text.clone();

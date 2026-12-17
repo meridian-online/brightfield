@@ -690,6 +690,22 @@ pub fn point_map_tile_sized(
     height: u32,
     backdrop: Option<bool>,
 ) -> String {
+    point_map_tile_with(lon, lat, indent, width, height, backdrop, &[])
+}
+
+/// [`point_map_tile_sized`] with optional inferred identity columns attached to
+/// the subset `dot` layer via Mosaic's `channels:` option so hovering a point
+/// surfaces those fields alongside `lon` and `lat`.
+#[must_use]
+pub(crate) fn point_map_tile_with(
+    lon: &str,
+    lat: &str,
+    indent: usize,
+    width: u32,
+    height: u32,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
     let pad = " ".repeat(indent);
     let (xq, yq) = (yaml_quoted(lon), yaml_quoted(lat));
     let mut out = String::new();
@@ -714,6 +730,13 @@ pub fn point_map_tile_sized(
     );
     let _ = writeln!(out, "{pad}    x: {xq}");
     let _ = writeln!(out, "{pad}    y: {yq}");
+    if !tooltip_columns.is_empty() {
+        let _ = writeln!(out, "{pad}    channels:");
+        for col in tooltip_columns {
+            let cq = yaml_quoted(col);
+            let _ = writeln!(out, "{pad}      {cq}: {cq}");
+        }
+    }
     // The producer: a rectangle swept over the cloud publishes an interval on
     // each axis into the shared selection — the same two-dimensional device
     // the scatter's own tile writes.
@@ -736,6 +759,31 @@ pub fn point_map_tile_sized(
     // chart file's text writer adds a line after a mapping's last entry, so a
     // projection written last returns to the line it was taken from.
     let _ = writeln!(out, "{pad}  projectionType: {POINT_MAP_PROJECTION}");
+    out
+}
+
+/// A standalone point-map block (with its own `params:` and `hconcat:`),
+/// carrying an optional countries backdrop and inferred tooltip identity
+/// columns.
+#[must_use]
+pub(crate) fn point_map_block(
+    lon: &str,
+    lat: &str,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
+    let mut out = String::from("params:\n");
+    let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
+    out.push_str("hconcat:\n");
+    out.push_str(&point_map_tile_with(
+        lon,
+        lat,
+        2,
+        crate::dashboard::TILE_WIDTH,
+        crate::dashboard::TILE_HEIGHT,
+        backdrop,
+        tooltip_columns,
+    ));
     out
 }
 

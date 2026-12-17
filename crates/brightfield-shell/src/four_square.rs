@@ -129,6 +129,41 @@ pub fn suggestions(
                 continue;
             }
         }
+        if kind.id == chart_kinds::POINT_MAP {
+            match coordinate_pair(columns) {
+                Some((lon_i, lat_i, _)) if cells.len() < CHART_CELLS => {
+                    let lon = &columns[lon_i].name;
+                    let lat = &columns[lat_i].name;
+                    let backdrop = (!table.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
+                        .then(|| crate::dashboard::reaches_below_60s(&columns[lat_i]));
+                    let tooltip = crate::dashboard::point_map_tooltip_columns(columns, lon, lat);
+                    let built = rebind_source(
+                        &chart_kinds::point_map_block(lon, lat, backdrop, &tooltip),
+                        table,
+                    );
+                    match built {
+                        Ok(spec) => cells.push(Cell::Chart {
+                            kind: kind.id,
+                            title: kind.description.to_string(),
+                            spec,
+                        }),
+                        Err(why) => misses.push(format!("{}: {why}", kind.description)),
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let why = match kind.bind(&fields) {
+                        Err(why) => why,
+                        Ok(_) => format!(
+                            "{}: no longitude and latitude pair among the columns",
+                            kind.id
+                        ),
+                    };
+                    misses.push(format!("{}: {why}", kind.description));
+                }
+            }
+            continue;
+        }
         match fields_for(kind, columns, &fields) {
             Ok(bound) if cells.len() < CHART_CELLS => {
                 let built = kind
@@ -157,7 +192,10 @@ pub fn suggestions(
         cells.push(Cell::Reason { line });
     }
 
-    let dashboard = Dashboard::of(path, columns);
+    let mut dashboard = Dashboard::of(path, columns);
+    if !table.eq_ignore_ascii_case(crate::boundaries::COUNTRIES) {
+        dashboard = dashboard.with_countries_backdrop();
+    }
     let full = dashboard.to_spec();
     let preview = dashboard.to_preview_spec(PREVIEW_COLUMN_TILES);
     cells.push(
@@ -477,6 +515,23 @@ pub struct FourSquare {
     drawn: [egui::Rect; 4],
 }
 
+/// Bind `spec`'s `table` rows to `file`, and bind `countries` to the bundled
+/// backdrop Parquet when `spec` carries a countries backdrop layer.
+fn bind_cell_rows(spec: &str, table: &str, file: &Path) -> Option<String> {
+    let mut bound = crate::draft::with_node_rows(spec, table, file).ok()?;
+    let needs_countries = !table.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+        && crate::protocol_panels::protocol_tables(&bound)
+            .iter()
+            .any(|name| name == crate::boundaries::COUNTRIES);
+    if needs_countries {
+        if let Some(countries) = crate::boundaries::bundled_backdrop_copy() {
+            bound = crate::draft::with_node_rows(&bound, crate::boundaries::COUNTRIES, &countries)
+                .ok()?;
+        }
+    }
+    Some(bound)
+}
+
 impl FourSquare {
     /// The four-square over `node`, whose table the cells read as `table`
     /// from the rows in `file`.
@@ -485,12 +540,12 @@ impl FourSquare {
         let sources = std::array::from_fn(|i| {
             cells[i]
                 .spec()
-                .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
+                .and_then(|spec| bind_cell_rows(spec, table, file))
         });
         let preview_sources = std::array::from_fn(|i| {
             cells[i]
                 .preview_spec()
-                .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
+                .and_then(|spec| bind_cell_rows(spec, table, file))
         });
         Self {
             node: node.to_string(),

@@ -1271,12 +1271,33 @@ fn named_changes(old: &Spec, new: &Spec) -> Vec<ChartChange> {
     changes
 }
 
-/// The marks among a plot's items, in order. A legend or an interactor is not
-/// one, which is how a [`ChartEdit`](brightfield_spec::edit::ChartEdit) counts
-/// a mark's ordinal.
+/// Whether `mark` is the bundled countries backdrop behind a geographic map: a
+/// `geo` layer over `countries` filled in a literal colour (or unfilled).
+///
+/// Switching a point map's axis away from coordinates removes this automatic
+/// backdrop alongside `projectionType` (and putting coordinates back restores
+/// it), so version diffs skip it when aligning data marks.
+fn is_countries_backdrop(mark: &Mark) -> bool {
+    let literal_fill = match mark.options.get("fill") {
+        None => true,
+        Some(ValueOrParamRef::Value(SpecValue::String(fill))) => {
+            brightfield_spec::vocab::is_colour_literal(fill)
+        }
+        Some(_) => false,
+    };
+    mark.kind == brightfield_spec::MarkKind::Geo
+        && literal_fill
+        && matches!(
+            &mark.data,
+            Some(brightfield_spec::ast::MarkData::From { source, .. }) if source == "countries"
+        )
+}
+
+/// The data marks among a plot's items, in order, excluding any automatic
+/// countries backdrop layer. A legend or an interactor is not a mark.
 fn marks(plot: &PlotNode) -> impl Iterator<Item = &Mark> {
     plot.items.iter().filter_map(|item| match item {
-        Component::Mark(mark) => Some(mark),
+        Component::Mark(mark) if !is_countries_backdrop(mark) => Some(mark),
         _ => None,
     })
 }
@@ -1345,6 +1366,9 @@ fn strip(component: &mut Component) {
     match component {
         Component::Plot(plot) => {
             plot.attributes.clear();
+            plot.items.retain(
+                |item| !matches!(item, Component::Mark(mark) if is_countries_backdrop(mark)),
+            );
             for item in &mut plot.items {
                 if let Component::Mark(mark) = item {
                     mark.options.clear();

@@ -553,6 +553,9 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ///   as `Channel::R` (a constant pixel radius or a data column mapped through a
 ///   square-root scale in `brightfield_render::scale`), and drawn by
 ///   `brightfield_render::mark::DotRenderer`.
+/// - `dot`: `channels` — read by `brightfield_shell::pipeline`'s hover layer
+///   as additional `(label, column)` pairs included in the hover readout
+///   alongside the mark's encoded channels.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["strokeWidth", "tip"]),
     ("text", &["dx", "dy", "fontSize"]),
@@ -562,7 +565,7 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("rectX", &["inset"]),
     ("rectY", &["inset"]),
     ("cell", &["inset"]),
-    ("dot", &["r"]),
+    ("dot", &["r", "channels"]),
 ];
 
 /// Whether a mark option key reaches a lowerer or a renderer.
@@ -1018,7 +1021,9 @@ mod tests {
         assert!(!mark_option_is_consumed("strokeWidth"));
         assert!(mark_option_is_consumed_by("dot", "fill"));
         assert!(mark_option_is_consumed_by("dot", "r"));
+        assert!(mark_option_is_consumed_by("dot", "channels"));
         assert!(!mark_option_is_consumed_by("line", "r"));
+        assert!(!mark_option_is_consumed_by("line", "channels"));
         for key in ["dx", "dy", "fontSize"] {
             assert!(mark_option_is_consumed_by("text", key));
             assert!(!mark_option_is_consumed_by("dot", key));

@@ -424,7 +424,10 @@ impl MeridianApp {
                         .join(crate::model_inspector::GRID_DIR)
                         .join("countries.backdrop.parquet");
                     let options = crate::data_file::OpenOptions {
-                        countries: backdrop.is_file().then_some(backdrop),
+                        countries: backdrop
+                            .is_file()
+                            .then_some(backdrop)
+                            .or_else(crate::boundaries::bundled_backdrop_copy),
                         ..crate::data_file::OpenOptions::default()
                     };
                     let (mut opened, _) =

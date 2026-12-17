@@ -704,9 +704,13 @@ pub struct OpenOptions {
     /// (see `docs/column-formats.md`); an already-cast file's casts nothing, so a
     /// rate is not divided by 100 twice.
     pub already_cast: bool,
-    /// A Parquet copy of the countries table of the Protocol the file belongs to, when that
-    /// Protocol holds one ([`crate::boundaries::backdrop_copy`]): the dashboard's point map draws
-    /// the countries in it behind its points. `None` draws the map without countries.
+    /// A Parquet copy of the countries table drawn behind any generated point
+    /// map's points. [`OpenOptions::default`] populates this with the bundled
+    /// offline countries backdrop ([`crate::boundaries::bundled_backdrop_copy`])
+    /// so generated geographic point maps never render borderless; callers over
+    /// a Protocol may override it with the Protocol's own
+    /// [`crate::boundaries::backdrop_copy`], or pass `None` in tests that
+    /// specifically exercise a backdrop-free spec.
     pub countries: Option<PathBuf>,
 }
 
@@ -720,7 +724,7 @@ impl Default for OpenOptions {
             extension_directory: None,
             given_labels: BTreeMap::new(),
             already_cast: false,
-            countries: None,
+            countries: crate::boundaries::bundled_backdrop_copy(),
         }
     }
 }
@@ -1498,6 +1502,7 @@ pub fn reload_one_table(
     let model = crate::discovery::sample_pass(&crate::discovery::StandIn, &protocol, None)?;
     own::write_silver(&protocol, &model)?;
     own::drop_unmade_silver(&protocol, &model)?;
+    own::add_countries_for_a_map(&protocol, runner);
     own::run_loads(&protocol, runner)?;
     open_one_table(&protocol).map(|opened| (opened, protocol))
 }
@@ -1555,7 +1560,8 @@ fn open_grid_copy_with(
     type_source: Option<TypeSourceSpec>,
 ) -> Result<OpenedFile, String> {
     let options = OpenOptions {
-        countries: crate::boundaries::backdrop_copy(&protocol.dir),
+        countries: crate::boundaries::backdrop_copy(&protocol.dir)
+            .or_else(crate::boundaries::bundled_backdrop_copy),
         type_source,
         ..OpenOptions::default()
     };

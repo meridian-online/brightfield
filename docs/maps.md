@@ -28,14 +28,16 @@ Brightfield bundles Natural Earth's 1:110m `admin_0_countries` dataset as two Pa
 - Adding a data source file whose stem collides with an existing step name (such as `countries.csv` after a map added `countries`) assigns the new source a free name (`countries_2`) so it does not overwrite the step.
 - Opening someone else's Protocol never writes to it. Generating a dashboard for an explorer's own file (`own_files`) calls `add_countries` when a coordinate pair is detected, and `boundaries::backdrop_copy` stages a Parquet snapshot (`countries.backdrop.parquet`, atomically replaced only when bytes change) for the map's backdrop.
 
-## The point-map backdrop
+## The point-map backdrop and hover tooltips
 
 `chart_kinds::backdrop_layer` writes a `geo` layer over `countries` as the first layer of a generated point map so it draws underneath every data layer:
 
+- **Always rendered offline:** `OpenOptions::default`, Protocol step table sessions (`table_session`), four-square suggestions (`point-map` and `dashboard` previews), and saved charts referencing `countries` fall back to `boundaries::bundled_backdrop_copy` (a process-cached Parquet export of the embedded 1:110m countries with `geom::VARCHAR`) whenever a Protocol has no `countries` step of its own. The backdrop renders independently of the dense-regions cluster overlay (`regions: off`), so a geographic point map never appears borderless.
 - **Styling:** filled in the design system's quietest surface tint (`#7f7a7530`) and stroked in `var(--plot-background)` at `strokeWidth: 0.5`, so country borders read as subtle gaps in both light and dark themes without competing with data marks.
 - **Antarctica:** carries `filter: "iso_a3 <> 'ATA'"` unless the table's latitude minimum reaches below 60 degrees south (the earthquake start keeps Antarctica because earthquakes occur south of 60 degrees south).
 - **Unprojected cartesian plots:** when a plot has no `projectionType` (such as the earthquake start's map with `xDomain: Fixed`, `yDomain: Fixed`, a `dot` layer and a `hexbin` layer), `GeoRenderer` draws longitude through the plot's linear x scale and latitude through its linear y scale, leaving the plot's axes, zoom and brush intact. A literal-filled backdrop contributes no extent to the plot's axes; only a data- or parameter-filled `geo` layer widens unfixed axes (`widen_by_mapped_geometry`).
 - **Non-interactive backdrop:** a literal-filled countries backdrop carries no tip and no selection, so a brush sweeps the point layer's columns and a click near an axis belongs to the axis rather than the backdrop. Only a data-filled or parameter-filled `geo` layer frames the map or takes clicks.
+- **Inferred identity hover tooltips:** `dashboard::point_map_tooltip_columns` selects up to 3 top identity columns (preferring semantic name/label, city, country, and region/state fields before high-cardinality plain text, skipping coordinates, lineage metadata, constants, numeric/temporal columns, and opaque codes) and writes them onto the subset `dot` mark using standard Mosaic `channels: { col: col }` syntax. `HoverLayer::tooltip_channels` reads `channels:` on `dot` marks and includes those fields ahead of longitude and latitude in the hover readout without duplicating any encoded channel.
 
 ## The choropleth
 
