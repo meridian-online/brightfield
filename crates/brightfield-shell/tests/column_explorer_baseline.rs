@@ -1,0 +1,306 @@
+//! **The right rail's Columns tab, as pixels**: the list with every row
+//! closed, and the list with one card open for each body a card draws (a
+//! numeric histogram, a temporal histogram, categorical value rows, and the
+//! words a card says in place of a picture), in light and dark.
+//!
+//! Each picture is of the rail alone, cropped from the whole window at
+//! [`WINDOW`] with the grid of `tests/data/column_explorer_baseline.csv` on
+//! the canvas. The fixture is the dashboard baseline's four columns (a date,
+//! four regions, a reading and a constant sensor id) and a fifth, `notes`,
+//! that is empty on every row.
+//!
+//! The facts come first: each test settles the same window without a GPU,
+//! clicks the same row, and asserts which tab is on show, which rows were
+//! drawn and which card body opened, before the capture is taken. So a red
+//! picture over green facts is a move of ink alone.
+//!
+//! Regenerate with `UPDATE_SNAPSHOTS=1 cargo nextest run -p brightfield-shell
+//! --test gpu --test-threads 1 column_explorer_baseline::`.
+
+use std::path::PathBuf;
+
+use crate::support::harness::{capture_path, click_at};
+use brightfield_shell::column_explorer::{CardParts, Picture};
+use brightfield_shell::design::Mode;
+use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
+use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+
+/// The window the rail is cropped from, in logical points.
+const WINDOW: (f32, f32) = (1440.0, 900.0);
+
+/// The fixture's columns, in the file's order.
+const COLUMNS: [&str; 5] = ["day", "region", "reading", "sensor", "notes"];
+
+/// Which card body a baseline opens, by the column whose row it clicks.
+#[derive(Clone, Copy, Debug)]
+enum Open {
+    Closed,
+    Numeric,
+    Temporal,
+    Categorical,
+    Words,
+}
+
+impl Open {
+    fn column(self) -> Option<&'static str> {
+        match self {
+            Self::Closed => None,
+            Self::Numeric => Some("reading"),
+            Self::Temporal => Some("day"),
+            Self::Categorical => Some("region"),
+            Self::Words => Some("notes"),
+        }
+    }
+}
+
+/// A copy of the fixture at a path of the test's own, so two tests at once
+/// never open the same file.
+fn fixture() -> PathBuf {
+    let name = "column_explorer_baseline.csv";
+    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name);
+    let bytes =
+        std::fs::read(&committed).unwrap_or_else(|e| panic!("read {}: {e}", committed.display()));
+    let thread = std::thread::current();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("column_explorer_baseline")
+        .join(thread.name().unwrap_or("main").replace("::", "-"));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("make {}: {e}", dir.display()));
+    let copy = dir.join(name);
+    if std::fs::read(&copy).ok().as_deref() != Some(bytes.as_slice()) {
+        std::fs::write(&copy, &bytes).unwrap_or_else(|e| panic!("write {}: {e}", copy.display()));
+    }
+    copy
+}
+
+fn boot() -> Boot {
+    let path = fixture();
+    Boot::data_file(&path.to_string_lossy())
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
+}
+
+/// Puts the grid on the canvas and leaves the shelf band undrawn, as the
+/// capture does.
+fn prepare(app: &mut MeridianApp) {
+    app.set_shelf_band_drawn(false);
+    app.open_queue().ask_verb("show-grid");
+}
+
+/// Whether the Columns tab has drawn its rows over the whole table, and
+/// whatever card is open has drawn its body.
+fn settled(app: &MeridianApp) -> bool {
+    if app.grid_rows_profile_under_way() {
+        return false;
+    }
+    let Some(drawn) = app.column_explorer_drawn() else {
+        return false;
+    };
+    let open = &app.column_explorer_state().open;
+    !drawn.rows.is_empty()
+        && drawn.rebins_wanted.is_empty()
+        && open
+            .iter()
+            .all(|column| drawn.cards.iter().any(|card| &card.column == column))
+}
+
+/// One frame of the headless window at [`WINDOW`].
+fn frame(ctx: &egui::Context, app: &mut MeridianApp, events: Vec<egui::Event>) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(WINDOW.0, WINDOW.1),
+        )),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+}
+
+/// Frames with no input until [`settled`] holds.
+fn settle(ctx: &egui::Context, app: &mut MeridianApp) {
+    let started = std::time::Instant::now();
+    loop {
+        frame(ctx, app, Vec::new());
+        if settled(app) {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the Columns tab never settled: said {:?}",
+            app.column_explorer_said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..3 {
+        frame(ctx, app, Vec::new());
+    }
+}
+
+/// The script the capture runs for `open`: a click on its row, or nothing.
+/// Read off a settled headless window, then checked by driving that window
+/// through it and asserting what it drew; returns the script and the rail's
+/// rect.
+fn script_and_facts(open: Open) -> (Vec<Vec<egui::Event>>, egui::Rect) {
+    let mut app = MeridianApp::headless_with_layout(
+        boot(),
+        brightfield_shell::startup::default_layout(),
+        Mode::Light,
+    );
+    prepare(&mut app);
+    let ctx = egui::Context::default();
+    settle(&ctx, &mut app);
+
+    assert_eq!(
+        app.right_rail_tab(),
+        RightRailTab::Columns,
+        "the grid did not put the rail on Columns"
+    );
+    assert!(!app.rail_is_collapsed(INSPECTOR_RAIL), "the rail is shut");
+    let drawn = app.column_explorer_drawn().expect("the explorer drew");
+    let rows: Vec<&str> = drawn.rows.iter().map(|row| row.column.as_str()).collect();
+    assert_eq!(rows, COLUMNS, "the Columns tab drew other rows");
+    assert!(drawn.cards.is_empty(), "a card was open before any click");
+
+    let mut script = Vec::new();
+    if let Some(column) = open.column() {
+        let at = drawn
+            .rows
+            .iter()
+            .find(|row| row.column == column)
+            .expect("a row for the column")
+            .name_rect
+            .center();
+        script.push(click_at(at));
+        frame(&ctx, &mut app, click_at(at));
+        settle(&ctx, &mut app);
+        let drawn = app.column_explorer_drawn().expect("the explorer drew");
+        assert_eq!(drawn.cards.len(), 1, "one card is open");
+        let card = &drawn.cards[0];
+        assert_eq!(card.column, column);
+        match (open, &card.parts) {
+            (Open::Numeric, CardParts::Numeric(numeric)) => {
+                assert_eq!(numeric.picture, Picture::Linear, "{numeric:?}");
+                assert!(!numeric.bars.is_empty(), "the histogram drew no bars");
+            }
+            (Open::Temporal, CardParts::Temporal(_))
+            | (Open::Categorical, CardParts::Categorical(_)) => {}
+            (Open::Words, CardParts::Words(words)) => {
+                assert_eq!(words, "Every row is null");
+            }
+            (open, parts) => panic!("{column} opened {parts:?}, not a {open:?} card"),
+        }
+    }
+    let rail = app
+        .drawn_regions()
+        .iter()
+        .find(|(id, _)| *id == INSPECTOR_RAIL)
+        .map(|(_, rect)| *rect)
+        .expect("the window drew the right rail");
+    (script, rail)
+}
+
+/// The rail, with `open`'s card open, in `mode`, as pixels.
+fn capture(open: Open, mode: Mode, name: &str) -> image::RgbaImage {
+    let (mut script, rail) = script_and_facts(open);
+    script.extend([Vec::new(), Vec::new(), Vec::new()]);
+    let out = capture_path(name);
+    let (w, h) = brightfield_shell::capture::capture_png_awaiting(
+        brightfield_shell::capture::WindowCapture {
+            boot: boot(),
+            layout: brightfield_shell::startup::default_layout(),
+            mode,
+            scale: 1.0,
+            size: WINDOW,
+            out: &out,
+            script,
+        },
+        prepare,
+        settled,
+    )
+    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    let whole = image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x, y, cw, ch) = (
+        rail.min.x.round() as u32,
+        rail.min.y.round() as u32,
+        rail.width().round() as u32,
+        rail.height().round() as u32,
+    );
+    image::imageops::crop_imm(&whole, x, y, cw.min(w - x), ch.min(h - y)).to_image()
+}
+
+#[test]
+fn the_closed_list_light_baseline() {
+    let image = capture(Open::Closed, Mode::Light, "column_explorer_closed_light");
+    egui_kittest::image_snapshot(&image, "column_explorer_closed_light");
+}
+
+#[test]
+fn the_closed_list_dark_baseline() {
+    let image = capture(Open::Closed, Mode::Dark, "column_explorer_closed_dark");
+    egui_kittest::image_snapshot(&image, "column_explorer_closed_dark");
+}
+
+#[test]
+fn a_numeric_card_light_baseline() {
+    let image = capture(Open::Numeric, Mode::Light, "column_explorer_numeric_light");
+    egui_kittest::image_snapshot(&image, "column_explorer_numeric_light");
+}
+
+#[test]
+fn a_numeric_card_dark_baseline() {
+    let image = capture(Open::Numeric, Mode::Dark, "column_explorer_numeric_dark");
+    egui_kittest::image_snapshot(&image, "column_explorer_numeric_dark");
+}
+
+#[test]
+fn a_temporal_card_light_baseline() {
+    let image = capture(
+        Open::Temporal,
+        Mode::Light,
+        "column_explorer_temporal_light",
+    );
+    egui_kittest::image_snapshot(&image, "column_explorer_temporal_light");
+}
+
+#[test]
+fn a_temporal_card_dark_baseline() {
+    let image = capture(Open::Temporal, Mode::Dark, "column_explorer_temporal_dark");
+    egui_kittest::image_snapshot(&image, "column_explorer_temporal_dark");
+}
+
+#[test]
+fn a_categorical_card_light_baseline() {
+    let image = capture(
+        Open::Categorical,
+        Mode::Light,
+        "column_explorer_categorical_light",
+    );
+    egui_kittest::image_snapshot(&image, "column_explorer_categorical_light");
+}
+
+#[test]
+fn a_categorical_card_dark_baseline() {
+    let image = capture(
+        Open::Categorical,
+        Mode::Dark,
+        "column_explorer_categorical_dark",
+    );
+    egui_kittest::image_snapshot(&image, "column_explorer_categorical_dark");
+}
+
+#[test]
+fn a_card_in_words_light_baseline() {
+    let image = capture(Open::Words, Mode::Light, "column_explorer_words_light");
+    egui_kittest::image_snapshot(&image, "column_explorer_words_light");
+}
+
+#[test]
+fn a_card_in_words_dark_baseline() {
+    let image = capture(Open::Words, Mode::Dark, "column_explorer_words_dark");
+    egui_kittest::image_snapshot(&image, "column_explorer_words_dark");
+}

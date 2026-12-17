@@ -108,6 +108,16 @@ Things the audit saw and left alone:
 | `rows_past_four_ends_light` | `axis_vocabulary_rows_past.rs::the_count_at_each_of_the_four_ends_light_and_dark_baselines` | keep | One plot with a warning-ink triangle and count at each of the four axis ends, outside the data area. |
 | `close_question_dark` | `close_question_baseline.rs::the_close_question_dark_baseline` | keep | The same in dark. |
 | `close_question_light` | `close_question_baseline.rs::the_close_question_light_baseline` | keep | The close question's card over the dimmed window with the edited chart behind it: file, edit list, three answers with key chips. |
+| `column_explorer_categorical_dark` | `column_explorer_baseline.rs::a_categorical_card_dark_baseline` | keep | The same in dark. |
+| `column_explorer_categorical_light` | `column_explorer_baseline.rs::a_categorical_card_light_baseline` | keep | The right rail's Columns tab with `region`'s card open: the tinted header strip and four value rows, each a proportional bar, count and share. |
+| `column_explorer_closed_dark` | `column_explorer_baseline.rs::the_closed_list_dark_baseline` | keep | The same in dark. |
+| `column_explorer_closed_light` | `column_explorer_baseline.rs::the_closed_list_light_baseline` | keep | The right rail's Columns tab over five columns with every row closed: tab strip, filter box, `Examples`, sort words, and each row's glyph, name, picture, summary and share. |
+| `column_explorer_numeric_dark` | `column_explorer_baseline.rs::a_numeric_card_dark_baseline` | keep | The same in dark. |
+| `column_explorer_numeric_light` | `column_explorer_baseline.rs::a_numeric_card_light_baseline` | keep | `reading`'s card open: the scale switch, step histogram with gridlines, rug, quartile ladder and nine statistics. |
+| `column_explorer_temporal_dark` | `column_explorer_baseline.rs::a_temporal_card_dark_baseline` | keep | The same in dark. |
+| `column_explorer_temporal_light` | `column_explorer_baseline.rs::a_temporal_card_light_baseline` | keep | `day`'s card open: the date histogram, its span in words and seven quantiles. |
+| `column_explorer_words_dark` | `column_explorer_baseline.rs::a_card_in_words_dark_baseline` | keep | The same in dark. |
+| `column_explorer_words_light` | `column_explorer_baseline.rs::a_card_in_words_light_baseline` | keep | An all-null column's card: the header strip and `Every row is null` in place of a picture. |
 | `column_header_type_dark` | `column_header_type.rs::compact_band_dark_baseline` | keep | The same in dark, with the dark tints. |
 | `column_header_type_light` | `column_header_type.rs::compact_band_light_baseline` | keep | Two compact header cells: mail icon, name, `Email Address` title, validity bar and count on the type-tinted ground; and an unlabelled one with the text icon. |
 | `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same Chart view in dark, the theme's ink over map, grid and chrome. |
@@ -294,7 +304,7 @@ Things the audit saw and left alone:
 | `typed_sql_palette_dark` | `typed_sql_baseline.rs::typed_sql_palette_dark_surface` | keep | The same in dark. |
 | `typed_sql_palette_light` | `typed_sql_baseline.rs::typed_sql_palette_light_surface` | keep | Whole window with the statement card open over the canvas with no scrim, and the grid previewing the statement's first page. |
 | `typed_sql_spine_dark` | `typed_sql_baseline.rs::typed_sql_spine_dark_surface` | keep | The same in dark. |
-| `typed_sql_spine_light` | `typed_sql_baseline.rs::typed_sql_spine_light_surface` | keep | Whole window after Cmd+Enter: the `sql` step with its not-recorded dot and the new table in the spine, its grid, and the inspector describing it. |
+| `typed_sql_spine_light` | `typed_sql_baseline.rs::typed_sql_spine_light_surface` | keep | Whole window after Cmd+Enter: the `sql` step with its not-recorded dot and the new table in the spine, its grid, and the Columns tab listing its two columns. |
 | `versions_panel_dark` | `versions_panel.rs::the_versions_panel_dark_baseline` | keep | The same in dark. |
 | `versions_panel_light` | `versions_panel.rs::the_versions_panel_light_baseline` | keep | The Versions panel at 236 high over four versions: caption line, four-column table, zebra rows, under the map. |
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
