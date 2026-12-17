@@ -1582,7 +1582,7 @@ fn operator_slot_availability_tracks_editable_protocol_and_trust() {
         );
 
         // Untrusting the Protocol revokes EditableProtocol and refuses operator slots
-        // with the trust sentence.
+        // with the trust-specific sentence rather than the generic EditableProtocol default.
         assert_eq!(choose_on_chart_palette(&mut win, "untrust-protocol"), None);
         win.settle();
         assert!(!win.app.has_editable_protocol());
@@ -1590,9 +1590,19 @@ fn operator_slot_availability_tracks_editable_protocol_and_trust() {
             .app
             .availability_of("op-http-fetch")
             .expect("op-http-fetch registered");
-        assert!(
-            matches!(untrusted_fetch, Availability::Missing(ref s) if s.contains("trust")),
-            "untrusted Protocol should refuse op-http-fetch naming trust: {untrusted_fetch:?}"
+        let expected_trust_sentence =
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted)
+                .default_sentence()
+                .replace("{command}", "Fetch a file over HTTP");
+        let generic_editable_sentence =
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::EditableProtocol)
+                .default_sentence()
+                .replace("{command}", "Fetch a file over HTTP");
+        assert_ne!(expected_trust_sentence, generic_editable_sentence);
+        assert_eq!(
+            untrusted_fetch,
+            Availability::Missing(expected_trust_sentence),
+            "untrusted Protocol must refuse op-http-fetch with the trust sentence, not the generic EditableProtocol default"
         );
     });
 }

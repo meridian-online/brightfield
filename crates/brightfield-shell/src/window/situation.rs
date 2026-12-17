@@ -36,20 +36,23 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
-/// Whether `dir` is an existing writable Protocol folder on disk (not read-only,
-/// and with a writable `arcform.yaml` when one is present).
+/// Whether `dir` is an existing writable Protocol folder on disk for the
+/// current user: when `arcform.yaml` exists, checks real OS write access by
+/// opening it with `.write(true)` (without truncating or creating, so bytes
+/// and `mtime` stay untouched); otherwise falls back to directory permission
+/// metadata.
 fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
     if dir.as_os_str().is_empty() || !dir.is_dir() {
         return false;
     }
-    if std::fs::metadata(dir).is_ok_and(|m| m.permissions().readonly()) {
-        return false;
-    }
     let manifest = dir.join("arcform.yaml");
-    if manifest.exists() && std::fs::metadata(&manifest).is_ok_and(|m| m.permissions().readonly()) {
-        return false;
+    if manifest.is_file() {
+        return std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .is_ok();
     }
-    true
+    std::fs::metadata(dir).is_ok_and(|m| !m.permissions().readonly())
 }
 
 impl MeridianApp {
@@ -745,5 +748,47 @@ impl MeridianApp {
             .iter()
             .find(|v| v.longname == longname)
             .map(|verb| crate::operation_ui::verb_availability(verb, &situation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_writable_protocol_dir;
+
+    #[test]
+    fn writable_protocol_dir_checks_real_manifest_write_access_without_touching_mtime() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("bf-writable-dir-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let manifest = dir.join("arcform.yaml");
+        std::fs::write(&manifest, "name: probe\nsteps: []\n").expect("manifest");
+        let before_mtime = std::fs::metadata(&manifest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+
+        assert!(is_writable_protocol_dir(&dir));
+        let after_mtime = std::fs::metadata(&manifest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+        assert_eq!(before_mtime, after_mtime);
+
+        let mut perms = std::fs::metadata(&manifest).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&manifest, perms).expect("set readonly");
+        assert!(!is_writable_protocol_dir(&dir));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644));
+        }
+        assert!(!is_writable_protocol_dir(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
