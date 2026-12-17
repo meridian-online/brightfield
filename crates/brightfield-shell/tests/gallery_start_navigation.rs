@@ -405,4 +405,29 @@ fn activating_table_from_spine_graph_view_menu_and_quick_open_opens_standalone_g
     };
     double_click_at(&mut harness, raw_node_pos);
     assert_standalone_grid_with_inspector(&mut harness, "raw_models");
+
+    // 8. On the All Panels gallery with no table selected in the Spine, row
+    //    commands (such as Save rows as CSV and View -> Grid) stay greyed
+    //    rather than acting on a hidden table.
+    press_key(&mut harness, egui::Key::Escape);
+    assert_eq!(
+        harness.state().panel_tiles().and_then(|t| t.selected()),
+        Some(0)
+    );
+    press_key(&mut harness, egui::Key::Escape);
+    assert_eq!(
+        harness.state().panel_tiles().and_then(|t| t.selected()),
+        None,
+        "second Esc should return to All Panels gallery"
+    );
+    for verb in ["save-rows-csv", "show-grid"] {
+        assert!(
+            matches!(
+                harness.state().availability_of(verb),
+                Some(Availability::Missing(_))
+            ),
+            "{verb} must stay greyed on All Panels gallery with no table selected, got {:?}",
+            harness.state().availability_of(verb)
+        );
+    }
 }

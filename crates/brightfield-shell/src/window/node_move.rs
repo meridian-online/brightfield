@@ -516,16 +516,21 @@ impl MeridianApp {
     /// window still holds it, and otherwise the held table's opening canvas or
     /// the graph.
     pub(super) fn restore_settled_canvas(&mut self) {
-        self.canvas_holds = if self.canvas_is_held(&self.settled_canvas) {
-            self.settled_canvas.clone()
-        } else {
-            let table = self.protocol.doc.model.table().cloned();
-            match table {
-                Some(table) => self.default_table_canvas(table),
-                None if self.tiles.is_some() => CanvasHolds::Chart,
-                None => CanvasHolds::Graph,
+        if self.canvas_is_held(&self.settled_canvas) {
+            self.canvas_holds = self.settled_canvas.clone();
+            return;
+        }
+        let table = self.protocol.doc.model.table().cloned();
+        match table {
+            Some(table) => self.canvas_holds = self.default_table_canvas(table),
+            None if self.tiles.is_some() => {
+                self.canvas_holds = CanvasHolds::Chart;
+                if let Some(index) = self.panel_before_grid.take() {
+                    self.open_panel_with_grid(index);
+                }
             }
-        };
+            None => self.canvas_holds = CanvasHolds::Graph,
+        }
     }
 
     /// Whether the window holds what `holds` names, so no move is asked for:

@@ -1702,27 +1702,27 @@ impl MeridianApp {
 
     /// The primary viewable table of a panel-tile Protocol while its panel or
     /// tile gallery holds the canvas: the first table the open panel's marks
-    /// read, else the selected viewable table in the Spine, else the final
-    /// viewable table in the Protocol's graph.
+    /// read when a panel tile is open, else the viewable table currently
+    /// selected in the Spine. Returns `None` on the All Panels gallery when no
+    /// viewable table is selected so row commands never act on a hidden table.
     fn panel_focus_table(&self) -> Option<AssetId> {
         let model = &self.protocol.doc.model;
-        let tables = model.tables();
-        for name in &self.charts.doc.protocol_tables {
-            if let Some((id, _, _)) = tables
-                .iter()
-                .find(|(id, label, _)| label.eq_ignore_ascii_case(name) && model.is_viewable(id))
-            {
-                return Some(id.clone());
+        if self
+            .tiles
+            .as_ref()
+            .and_then(crate::panel_tiles::PanelTiles::selected)
+            .is_some()
+        {
+            let tables = model.tables();
+            for name in &self.charts.doc.protocol_tables {
+                if let Some((id, _, _)) = tables.iter().find(|(id, label, _)| {
+                    label.eq_ignore_ascii_case(name) && model.is_viewable(id)
+                }) {
+                    return Some(id.clone());
+                }
             }
         }
-        if let Some(selected) = model.selected().filter(|id| model.is_viewable(id)) {
-            return Some(selected.clone());
-        }
-        tables
-            .into_iter()
-            .rev()
-            .find(|(id, _, _)| model.is_viewable(id))
-            .map(|(id, _, _)| id)
+        model.selected().filter(|id| model.is_viewable(id)).cloned()
     }
 
     /// **The chart the window can draw for `table`**: of the charts that read
