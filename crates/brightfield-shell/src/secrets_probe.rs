@@ -8,7 +8,8 @@
 //!
 //! - App Sandbox enforcement against an ungranted file outside the container;
 //! - `MacKeychainStore` set, get, and delete against an isolated probe Keychain service
-//!   ([`PROBE_KEYCHAIN_SERVICE`], never touching [`crate::secrets::KEYCHAIN_SERVICE`]);
+//!   ([`PROBE_KEYCHAIN_SERVICE`], distinct from [`crate::secrets::KEYCHAIN_SERVICE`] as asserted
+//!   by `probe_keychain_service_is_distinct_from_production_service`);
 //! - explicit-wins refusal before per-Protocol binding;
 //! - `Run::begin_with_secrets` piping the bound secret over `--secrets-stdin` to
 //!   `Contents/Helpers/brightfield-helper`;
@@ -29,14 +30,15 @@ use crate::secrets::{CredentialKind, CredentialsVault, MacKeychainStore, SecretS
 /// Environment variable that enters the isolated App Sandbox secrets probe when set.
 ///
 /// Checked in `main` after `serve_as_dovetail_if_asked` and `serve_as_runner_if_asked`, and
-/// removed from the probe process environment immediately on entry so child processes never
+/// removed from the probe process environment immediately on entry so spawned children do not
 /// inherit it.
 pub const PROBE_ENV: &str = "BRIGHTFIELD_SECRETS_SANDBOX_PROBE";
 
 /// Hardcoded throwaway Keychain service name used exclusively by the sandbox probe.
 ///
-/// Distinct from [`crate::secrets::KEYCHAIN_SERVICE`] so the probe can never read, overwrite, or
-/// delete any real Brightfield user credential.
+/// Distinct from [`crate::secrets::KEYCHAIN_SERVICE`]
+/// (`probe_keychain_service_is_distinct_from_production_service`), keeping the probe isolated
+/// from Brightfield's user credentials.
 pub const PROBE_KEYCHAIN_SERVICE: &str = "online.meridian.sandlab.secrets.probe";
 
 /// Environment variable declared by the probe Protocols' `http_fetch@1` steps.
@@ -45,7 +47,7 @@ const PROBE_ENV_VAR: &str = "PROBE_API_TOKEN";
 /// Redaction marker emitted by `arc`'s `SecretScrubber`.
 const ARC_REDACTED_MARKER: &str = "***REDACTED***";
 
-/// Minimum length of the ephemeral probe token so `SecretScrubber` always engages.
+/// Minimum length of the ephemeral probe token (above `arc`'s 8-byte scrubbing threshold).
 const MIN_PROBE_TOKEN_LEN: usize = 16;
 
 /// RAII cleanup guard ensuring every Keychain item written during a probe is deleted on exit,
@@ -138,7 +140,7 @@ impl ProbeRow {
 /// If [`PROBE_ENV`] is set, run the isolated sandbox secrets probe and exit the process.
 ///
 /// Called in `main` immediately after `serve_as_dovetail_if_asked` and `serve_as_runner_if_asked`
-/// so helper children spawned with `BRIGHTFIELD_RUN_AS_ARC=1` never enter this path.
+/// so helper children spawned with `BRIGHTFIELD_RUN_AS_ARC=1` take the runner path instead.
 pub fn serve_if_asked() {
     if std::env::var_os(PROBE_ENV).is_none() {
         return;
@@ -219,10 +221,9 @@ fn collect_all_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Core probe sequence, parameterised by [`SecretStore`] and `require_helper_path` so unit tests
-/// can verify every row and failure mode against `MemorySecretStore` without touching macOS
-/// Keychain, while `scripts/sandbox-measure.sh secrets` runs the exact same sequence against
-/// `MacKeychainStore` inside a Store-entitled sandbox bundle.
+/// Core probe sequence, parameterised by [`SecretStore`] and `require_sandbox_and_helper` so
+/// unit tests can run against `MemorySecretStore`, while `scripts/sandbox-measure.sh secrets`
+/// runs the same sequence against `MacKeychainStore` inside a Store-entitled sandbox bundle.
 fn run_probe(
     args: &ProbeArgs,
     token: &Zeroizing<String>,
