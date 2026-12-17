@@ -854,3 +854,206 @@ fn copy_failure_surfaces_profile_error_instead_of_reading_forever() {
         win.last_text
     );
 }
+
+/// What `column`'s open numeric card in the Columns tab drew on the last
+/// frame, if it is open.
+fn explorer_numeric_card(
+    win: &Window,
+    column: &str,
+) -> Option<brightfield_shell::column_explorer::NumericCardDrawn> {
+    use brightfield_shell::column_explorer::CardParts;
+    let drawn = win.app.column_explorer_drawn()?;
+    drawn
+        .cards
+        .iter()
+        .find(|card| card.column == column)
+        .and_then(|card| match &card.parts {
+            CardParts::Numeric(numeric) => Some(numeric.clone()),
+            _ => None,
+        })
+}
+
+/// **The Columns tab describes a joined grid after a run** as it does any
+/// grid: the run moves the canvas to the joined table's grid and the tab to
+/// Columns, the tab lists the columns the grid's header band describes, and
+/// a card put on `log` says why it cannot read the joined table's rows
+/// again: the window holds no session of its own for a model's grid.
+#[test]
+fn the_columns_tab_describes_the_joined_grid_a_run_moves_to() {
+    let data_dir = write_two_csv_folder("geo_columns_tab");
+    let mut win = Window::open_folder(&data_dir);
+    let cities_row = win.drawn_row("world_cities");
+    win.click(cities_row.rect.center());
+    assert!(win
+        .app
+        .focus_pane(PaneKey::new(brightfield_shell::data_grid::DATA)));
+    win.frame(Vec::new());
+
+    let join_spec = brightfield_shell::operation_ui::by_verb("join-tables")
+        .expect("join-tables operation is registered");
+    let from = brightfield_shell::operation_ui::Start::Spine { role: "other" };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let ctx = win.ctx.clone();
+    while !win
+        .app
+        .start_operation_spec(&ctx, join_spec, from, Some("country_code"))
+    {
+        assert!(Instant::now() < deadline, "arc never described join-tables");
+        std::thread::sleep(Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    while win
+        .app
+        .spine_pick()
+        .is_some_and(|p| p.candidates().iter().any(|c| c.columns.is_none()))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "spine pick columns never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+    win.frame(vec![key_event(egui::Key::Enter)]);
+    win.frame(Vec::new());
+    assert!(
+        win.app.finish_operation_reads(Duration::from_secs(120)),
+        "join-tables draft reads did not finish"
+    );
+    win.frame(Vec::new());
+    win.frame(vec![key_event(egui::Key::Enter)]);
+    win.frame(Vec::new());
+
+    assert!(win.app.run_protocol(&ctx), "Run did not start");
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "Protocol Run never landed");
+        std::thread::sleep(Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    for _ in 0..4 {
+        win.frame(Vec::new());
+    }
+    while win.app.column_profile_under_way()
+        || win
+            .app
+            .column_explorer_said()
+            .is_some_and(|said| said.starts_with("Reading"))
+    {
+        assert!(Instant::now() < deadline, "the Columns tab never settled");
+        std::thread::sleep(Duration::from_millis(10));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+
+    let held_label = win
+        .app
+        .protocol_doc()
+        .model
+        .table()
+        .and_then(|id| win.app.protocol_doc().model.label_of(id));
+    assert_eq!(
+        held_label,
+        Some("world_cities_joined_countries"),
+        "fixture check: the run moved to the joined table"
+    );
+    assert!(
+        win.app.is_model_behind_grid(),
+        "fixture check: a grid holds the canvas"
+    );
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Columns,
+        "the tab follow rule treats the joined grid as a grid"
+    );
+
+    // The tab lists the columns the header band describes, in its order.
+    let header: Vec<String> = win
+        .app
+        .chart_doc()
+        .header_drawn()
+        .cells
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let drawn = win
+        .app
+        .column_explorer_drawn()
+        .unwrap_or_else(|| panic!("the explorer drew: {:?}", win.app.column_explorer_said()));
+    let listed: Vec<String> = drawn.rows.iter().map(|row| row.column.clone()).collect();
+    assert_eq!(
+        drawn.matched,
+        win.app.chart_doc().column_facts().len(),
+        "the tab lists every column the band describes: {listed:?}"
+    );
+    let grid_columns = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the joined grid drew")
+        .columns;
+    assert_eq!(
+        drawn.matched, grid_columns,
+        "the tab lists every column of the grid: {listed:?}"
+    );
+    assert!(!header.is_empty(), "fixture check: the header drew");
+    let shared = header.len().min(listed.len());
+    assert_eq!(listed[..shared], header[..shared]);
+
+    // A card on `log` reads the joined table's rows, or says why it cannot.
+    let at = drawn
+        .rows
+        .iter()
+        .find(|row| row.column == "population")
+        .expect("a population row")
+        .name_rect
+        .center();
+    win.click(at);
+    let card = explorer_numeric_card(&win, "population").expect("the population card opened");
+    let log = card
+        .switch
+        .iter()
+        .find(|(scale, _)| *scale == brightfield_shell::grid_scale::GridScale::Log)
+        .expect("the switch offers log")
+        .1
+        .center();
+    win.click(log);
+    let card = loop {
+        win.frame(Vec::new());
+        let card = explorer_numeric_card(&win, "population").expect("the card stays open");
+        if matches!(
+            card.picture,
+            brightfield_shell::column_explorer::Picture::Rebinned(_)
+        ) || card
+            .note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Could not"))
+        {
+            break card;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the log picture never landed: {:?}",
+            card.note
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // A model's grid is read through the model's own views, which hold no
+    // session for these rows: the card says so and keeps its linear picture.
+    assert_eq!(
+        card.picture,
+        brightfield_shell::column_explorer::Picture::Linear
+    );
+    assert!(
+        card.note
+            .as_deref()
+            .is_some_and(|n| n.contains(brightfield_shell::explorer_rebin::NO_CONNECTION_HELD)),
+        "{:?}",
+        card.note
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        0,
+        "no read was started"
+    );
+}
