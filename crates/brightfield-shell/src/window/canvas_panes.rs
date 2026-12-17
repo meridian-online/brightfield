@@ -1703,8 +1703,8 @@ impl MeridianApp {
     /// The primary viewable table of a panel-tile Protocol while its panel or
     /// tile gallery holds the canvas: the first table the open panel's marks
     /// read when a panel tile is open, else the viewable table currently
-    /// selected in the Spine. Returns `None` on the All Panels gallery when no
-    /// viewable table is selected so row commands never act on a hidden table.
+    /// selected in the Spine. Returns `None` on the panel gallery when no
+    /// viewable table is selected so row commands do not act on a hidden table.
     fn panel_focus_table(&self) -> Option<AssetId> {
         let model = &self.protocol.doc.model;
         if self
