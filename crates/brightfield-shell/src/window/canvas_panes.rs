@@ -1317,6 +1317,19 @@ pub(super) fn with_canvas_banner(
 }
 
 impl MeridianApp {
+    /// What the grid opened over the model pane is showing: the moved-to derived step table when
+    /// viewing a ran step over a model table, otherwise the model's `in_grid` label.
+    fn model_grid_showing_label(&self) -> Option<String> {
+        let showing = self.model.as_ref().and_then(|m| m.in_grid.clone())?;
+        if self.holds_a_moved_node() {
+            if let Some(node) = self.protocol.doc.model.table() {
+                let label = self.protocol.doc.model.label_of(node).unwrap_or(node);
+                return Some(format!("Table {label}"));
+            }
+        }
+        Some(showing)
+    }
+
     /// Where the subject sits, most general first: what the window's title
     /// and the graph canvas's head name it by.
     ///
@@ -1330,8 +1343,9 @@ impl MeridianApp {
     /// which is also the fallback for a view whose node the graph no longer
     /// knows.
     pub(super) fn crumb_line(&self) -> Vec<String> {
-        // The model's rows open in the grid: the model, then what the grid holds.
-        if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.clone()) {
+        // The model's rows open in the grid: the model, then what the grid holds (preferring the
+        // moved-to derived step table's label when viewing a ran step over a model table).
+        if let Some(showing) = self.model_grid_showing_label() {
             return vec!["Model".to_string(), showing];
         }
         if let CanvasHolds::Report { node } = self.canvas_holds() {
@@ -1396,7 +1410,7 @@ impl MeridianApp {
 
     /// [`Self::header_crumb_line`] for a pane holding `holds`.
     fn header_crumb_line_for(&self, holds: &CanvasHolds) -> Vec<Crumb> {
-        if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.clone()) {
+        if let Some(showing) = self.model_grid_showing_label() {
             return vec![
                 Crumb::new("Model").linked("Back to the model"),
                 Crumb::new(showing),

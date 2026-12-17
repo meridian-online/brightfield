@@ -64,18 +64,30 @@ pub(super) struct ModelSpine {
     >,
     pub(super) marks:
         std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
-    /// The pane's model generation, the id of the last run the pane started when it has, and the
-    /// manifest's modification time. A save from a table's grid writes a step into the manifest
-    /// without moving either of the first two.
-    key: (u64, Option<String>, Option<std::time::SystemTime>),
+    /// The pane's model generation, the id of the last run the pane started when it has, the
+    /// manifest's modification time, and the runs folder's modification time. A save or run from a
+    /// table's grid updates the manifest or runs folder without moving either of the first two.
+    key: (
+        u64,
+        Option<String>,
+        Option<std::time::SystemTime>,
+        Option<std::time::SystemTime>,
+    ),
 }
 
 impl ModelDoc {
+    /// Drop the cached spine so the next frame rebuilds it from disk (for example right after a
+    /// save or run lands within filesystem timestamp granularity).
+    pub(super) fn invalidate_spine(&mut self) {
+        self.spine = None;
+    }
+
     /// The spine of the Protocol the pane opened, built again whenever the model's generation,
-    /// the last run's id or the manifest's modification time differs from the one it was built
-    /// for. The manifest is read afresh for each build, and one that cannot be read leaves the
-    /// spine empty rather than the pane unusable. The model's own joins stand in for the ones the
-    /// manifest's models declare, so the spine's order follows the pane.
+    /// the last run's id, the manifest's modification time, or the runs folder's modification time
+    /// differs from the one it was built for. The manifest is read afresh for each build, and one
+    /// that cannot be read leaves the spine empty rather than the pane unusable. The model's own
+    /// joins stand in for the ones the manifest's models declare, so the spine's order follows the
+    /// pane.
     ///
     /// The spine lists every step of its own, with no family folded to one row. The silver and
     /// failed-value steps of tables with one-word names, such as `silver_stores` and
@@ -83,10 +95,12 @@ impl ModelDoc {
     /// those tables with no row a click could open them from.
     pub(super) fn spine(&mut self) -> &ModelSpine {
         let manifest = self.doc.protocol.dir.join(arc::spec::MANIFEST_FILENAME);
+        let runs = crate::run::runs_dir(&self.doc.protocol.dir);
         let key = (
             self.doc.generation(),
             self.last_run.as_ref().map(|r| r.run_id.clone()),
             std::fs::metadata(manifest).and_then(|m| m.modified()).ok(),
+            std::fs::metadata(runs).and_then(|m| m.modified()).ok(),
         );
         if self.spine.as_ref().is_none_or(|s| s.key != key) {
             let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
@@ -99,7 +113,12 @@ impl ModelDoc {
             if !spine.rows.iter().any(|r| r.role == SpineRole::Model) {
                 spine.rows.push(crate::protocol::model_step_row(0));
             }
-            let tables: Vec<String> = self
+            let marks = model.step_marks();
+            let graph = model.displayed_graph().clone();
+            let statuses = model.statuses().clone();
+            let made_with = crate::own_files::folder_made_with_steps(&self.doc.protocol.dir)
+                .unwrap_or_default();
+            let mut tables: Vec<String> = self
                 .doc
                 .model
                 .datasets
@@ -107,9 +126,27 @@ impl ModelDoc {
                 .map(|d| d.name.clone())
                 .filter(|name| crate::model_inspector::materialised(&self.doc.model, name))
                 .collect();
-            let marks = model.step_marks();
-            let graph = model.displayed_graph().clone();
-            let statuses = model.statuses().clone();
+            // Any derived tabular step recorded after the model's own load/silver/failed steps
+            // (for example a `join-tables` step) also opens its grid view when clicked on the
+            // spine.
+            for row in &spine.rows {
+                if row.role != SpineRole::Asset {
+                    continue;
+                }
+                let Some(node) = row.id.as_ref().and_then(|id| graph.nodes.get(id)) else {
+                    continue;
+                };
+                if !node.kind.is_tabular() {
+                    continue;
+                }
+                let is_made_with = node
+                    .step
+                    .as_deref()
+                    .is_some_and(|step| made_with.contains(step));
+                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&row.label)) {
+                    tables.push(row.label.clone());
+                }
+            }
             self.spine = Some(ModelSpine {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
                 spine,
@@ -139,13 +176,21 @@ impl ModelDoc {
         }
     }
 
-    /// Whether the model still has what `place` shows: its table, or its join.
+    /// Whether the model still has what `place` shows: its table (including a derived step table
+    /// listed on its spine), or its join.
     pub(super) fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
         use crate::spine::ModelPlace;
         let model = &self.doc.model;
         match place {
             ModelPlace::Model => true,
-            ModelPlace::Table(name) => model.datasets.iter().any(|d| d.name == *name),
+            ModelPlace::Table(name) => {
+                model.datasets.iter().any(|d| d.name == *name)
+                    || self.grid_table.as_deref() == Some(name.as_str())
+                    || self
+                        .spine
+                        .as_ref()
+                        .is_some_and(|s| s.tables.contains_table(name))
+            }
             ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
         }
     }

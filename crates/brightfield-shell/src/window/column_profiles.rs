@@ -96,17 +96,48 @@ impl MeridianApp {
             .node_of_step_table(table)
             .and_then(|node| model.content_hash_of(node));
         let key = self.profile_key_for(table, hash, &source);
-        let profiles = &mut self.charts.column_profiles;
         match ask {
             // Until the inspector draws the table, nothing is read, and what
             // it will draw first is the reading line.
-            ProfileAsk::Peek => profiles.peek(&key).unwrap_or(ProfileRead::Reading),
-            ProfileAsk::Read { for_inspector } => profiles.read(
-                key,
-                &source,
-                &self.charts.doc.preview_hooks().beside_the_grid(),
-                for_inspector,
-            ),
+            ProfileAsk::Peek => self
+                .charts
+                .column_profiles
+                .peek(&key)
+                .unwrap_or(ProfileRead::Reading),
+            ProfileAsk::Read { for_inspector } => {
+                // Return a standing profile without re-running model-table copy checks on each
+                // frame, keeping stored columns visible during an in-flight run while still
+                // letting fresh asks retry a passing refusal.
+                if let Some(standing) = self.charts.column_profiles.read_cached(&key, for_inspector)
+                {
+                    return standing;
+                }
+                match self.ensure_model_copies_for_table(table) {
+                    super::operation_host::ModelCopiesStatus::Ready => {}
+                    super::operation_host::ModelCopiesStatus::Waiting => {
+                        return ProfileRead::Reading;
+                    }
+                    super::operation_host::ModelCopiesStatus::Failed(err) => {
+                        return ProfileRead::Failed(err);
+                    }
+                }
+                // Re-read `typed_source` in case `ensure_model_copies_for_table` just wrote or
+                // refreshed a model table's grid copy on disk.
+                let Some(source) = self.typed_source(None) else {
+                    return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
+                };
+                let model = &self.protocol.doc.model;
+                let hash = model
+                    .node_of_step_table(table)
+                    .and_then(|node| model.content_hash_of(node));
+                let key = self.profile_key_for(table, hash, &source);
+                self.charts.column_profiles.read(
+                    key,
+                    &source,
+                    &self.charts.doc.preview_hooks().beside_the_grid(),
+                    for_inspector,
+                )
+            }
         }
     }
 
@@ -265,5 +296,73 @@ impl MeridianApp {
         };
         let columns = self.column_profile_for(&table.table, ask);
         Some(InspectedTable { table, columns })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::{Boot, Mode};
+
+    /// A passing refusal held for a table stays shown on a repeat inspector ask,
+    /// while a fresh ask (by name via `for_inspector: false`) falls through
+    /// `read_cached` and starts a new profile read.
+    #[test]
+    fn column_profile_for_retries_passing_refusal_on_fresh_ask() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "k,v\n1,10\n2,20\n").expect("write csv");
+        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open csv");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        let source = app.typed_source(None).expect("typed source");
+        let key = app.profile_key_for("items", None, &source);
+        app.charts
+            .column_profiles
+            .seed_passing_for_test(key, "took too long", true);
+
+        // Repeat inspector ask keeps showing the passing refusal without starting a read.
+        assert_eq!(
+            app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: true,
+                },
+            ),
+            ProfileRead::Failed("took too long".to_string())
+        );
+        assert_eq!(app.column_profiles_started(), 0);
+
+        // Fresh ask by name (`for_inspector: false`) starts a new profile read.
+        assert_eq!(
+            app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: false,
+                },
+            ),
+            ProfileRead::Reading
+        );
+        assert_eq!(app.column_profiles_started(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let columns = loop {
+            match app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: false,
+                },
+            ) {
+                ProfileRead::Read(cols) => break cols,
+                ProfileRead::Reading => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "retry read never settled"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ProfileRead::Failed(err) => panic!("retry read failed: {err}"),
+            }
+        };
+        assert_eq!(columns.len(), 2);
     }
 }

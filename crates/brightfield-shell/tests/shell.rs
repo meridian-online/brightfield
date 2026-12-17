@@ -139,6 +139,7 @@ mod model_pane;
 mod model_rerun;
 mod model_reshape;
 mod move_to_node;
+mod multi_table_join_run;
 mod named_controls;
 mod navigation_facts_cache;
 mod new_protocol;

@@ -1584,18 +1584,13 @@ pub fn is_model_step(name: &str) -> bool {
     name.starts_with(SILVER_STEP) || name.starts_with(FAILED_STEP)
 }
 
-/// The names of the steps the own-files Protocol of several tables in `dir` was made with, each
-/// table's load and its silver and failed steps, when `dir` holds one and `table` is one of its
-/// tables: what a step recorded from that table's grid comes after.
+/// The names of the steps the own-files Protocol in `dir` was made with: each source table's
+/// load, silver and failed steps.
 #[must_use]
-pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
+pub fn folder_made_with_steps(dir: &Path) -> Option<HashSet<String>> {
     own_protocol_dir(dir)?;
     let sources = read_sources(dir).ok()?;
-    if !sources
-        .tables
-        .iter()
-        .any(|t| t.name.eq_ignore_ascii_case(table))
-    {
+    if sources.tables.is_empty() {
         return None;
     }
     Some(
@@ -1611,6 +1606,23 @@ pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
             })
             .collect(),
     )
+}
+
+/// The names of the steps the own-files Protocol of several tables in `dir` was made with, each
+/// table's load and its silver and failed steps, when `dir` holds one and `table` is one of its
+/// tables: what a step recorded from that table's grid comes after.
+#[must_use]
+pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
+    own_protocol_dir(dir)?;
+    let sources = read_sources(dir).ok()?;
+    if !sources
+        .tables
+        .iter()
+        .any(|t| t.name.eq_ignore_ascii_case(table))
+    {
+        return None;
+    }
+    folder_made_with_steps(dir)
 }
 
 /// Open the own-files Protocol of one source in `dir` again: the table its open recorded, the
