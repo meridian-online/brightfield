@@ -65,6 +65,16 @@ impl MeridianApp {
         }))
     }
 
+    /// **Each cell's Mosaic YAML spec in the four-square**, when the cell carries
+    /// one (`Chart` or `Dashboard`), while the four-square shows. A test hook.
+    #[must_use]
+    pub fn four_square_specs(&self) -> Option<[Option<String>; 4]> {
+        let square = self.four_square_shown()?;
+        Some(std::array::from_fn(|i| {
+            square.cells()[i].spec().map(str::to_owned)
+        }))
+    }
+
     /// The four-square, while the canvas shows the draft it is over.
     pub(super) fn four_square_shown(&self) -> Option<&crate::four_square::FourSquare> {
         matches!(self.canvas_holds, CanvasHolds::Draft { .. })

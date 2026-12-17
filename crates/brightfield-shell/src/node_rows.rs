@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::protocol_panels::{
-    parquet_name, shipped_database, snapshot_tables, with_protocol_tables,
+    parquet_name, shipped_database, snapshot_tables_excluding_lineage, with_protocol_tables,
 };
 
 /// What the last run holds for the tables a node reads.
@@ -61,8 +61,8 @@ pub fn rows_from_run(
         return Ok(not_reached(BTreeMap::new()));
     };
     let wanted: BTreeSet<String> = tables.iter().cloned().collect();
-    let failed =
-        snapshot_tables(&db, &wanted, into, confined).map_err(|problem| problem.message())?;
+    let failed = snapshot_tables_excluding_lineage(&db, &wanted, into, confined)
+        .map_err(|problem| problem.message())?;
 
     let mut missing = Vec::new();
     let mut reasons = BTreeMap::new();
@@ -240,6 +240,85 @@ mod tests {
                 tables: names(&["a"]),
                 reasons: BTreeMap::new(),
             }
+        );
+    }
+
+    fn parquet_columns(path: &Path) -> Vec<String> {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        let sql = format!(
+            "DESCRIBE SELECT * FROM read_parquet('{}')",
+            path.to_string_lossy().replace('\'', "''")
+        );
+        let mut stmt = conn.prepare(&sql).unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn derived_step_snapshots_omit_internal_lineage_while_quarantine_and_raw_keep_them() {
+        let dir = protocol(Some(
+            "CREATE TABLE orders_filtered_by_status AS \
+             SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+             2::BIGINT AS __source_row, 101 AS order_id, 'returned' AS status, 49.5 AS total; \
+             CREATE TABLE orders__failed AS \
+             SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+             3::BIGINT AS __source_row, 'total' AS \"column\", 'bad' AS \"value\"; \
+             CREATE TABLE raw_orders AS \
+             SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+             1::BIGINT AS __source_row, '101' AS order_id; \
+             CREATE TABLE partial_lineage AS \
+             SELECT 7::BIGINT AS __source_row, 42 AS amount; \
+             CREATE TABLE lineage_only AS \
+             SELECT 'orders.csv' AS __source_file, 1::BIGINT AS __source_row;",
+        ));
+        let out = tempfile::tempdir().unwrap();
+        let wanted = names(&[
+            "orders_filtered_by_status",
+            "orders__failed",
+            "raw_orders",
+            "partial_lineage",
+            "lineage_only",
+        ]);
+        let rows = rows_from_run(dir.path(), &wanted, out.path(), false).unwrap();
+        let NodeRows::Ready { tables, .. } = rows else {
+            panic!("expected Ready, got {rows:?}");
+        };
+        let cols_of = |name: &str| {
+            let path = &tables.iter().find(|(n, _)| n == name).unwrap().1;
+            parquet_columns(path)
+        };
+        assert_eq!(
+            cols_of("orders_filtered_by_status"),
+            vec!["order_id", "status", "total"],
+            "filtered step must omit __source_* staging columns"
+        );
+        assert_eq!(
+            cols_of("orders__failed"),
+            vec![
+                "__source_file",
+                "__source_part",
+                "__source_row",
+                "column",
+                "value"
+            ],
+            "quarantine table must keep lineage columns"
+        );
+        assert_eq!(
+            cols_of("raw_orders"),
+            vec!["__source_file", "__source_part", "__source_row", "order_id"],
+            "raw load table must keep lineage columns"
+        );
+        assert_eq!(
+            cols_of("partial_lineage"),
+            vec!["amount"],
+            "table with a subset of lineage columns omits only those present"
+        );
+        assert_eq!(
+            cols_of("lineage_only"),
+            vec!["__source_file", "__source_row"],
+            "table with only lineage columns falls back instead of empty projection"
         );
     }
 }

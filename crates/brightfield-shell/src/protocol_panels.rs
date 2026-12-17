@@ -546,7 +546,14 @@ pub(crate) fn load_in(
         if cancel.is_cancelled() {
             return Err(cancelled_error());
         }
-        let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), false, cancel)?;
+        let skipped = snapshot_tables_cancellable(
+            &db,
+            &wanted,
+            tables.path(),
+            false,
+            SnapshotColumns::All,
+            cancel,
+        )?;
         (checked, skipped)
     };
     if cancel.is_cancelled() {
@@ -669,7 +676,14 @@ pub(crate) fn load_shipped_in(
         })?;
     let (db, skipped) = if let Some(db) = shipped_database(dir, &manifest) {
         let _db_read = DbReadGuard::enter(dir);
-        let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), true, cancel)?;
+        let skipped = snapshot_tables_cancellable(
+            &db,
+            &wanted,
+            tables.path(),
+            true,
+            SnapshotColumns::All,
+            cancel,
+        )?;
         (db, skipped)
     } else if let Some(results_dir) = shipped_results_dir(dir) {
         let skipped = copy_shipped_results(dir, &results_dir, &wanted, tables.path(), cancel)?;
@@ -1624,11 +1638,83 @@ pub(crate) fn sql_string(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// Whether a table snapshot keeps every column or omits Brightfield's internal
+/// staging lineage columns (`__source_file`, `__source_part`, `__source_row`)
+/// on non-quarantine, non-raw tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapshotColumns {
+    /// Keep every column verbatim (agent panels and share verification).
+    All,
+    /// Exclude internal staging lineage columns from non-quarantine, non-raw
+    /// tables whenever at least one other column remains (grid, charts, export).
+    ExcludeLineage,
+}
+
+/// Whether `table` is a raw staging or failed-rows quarantine table whose
+/// internal lineage columns (`__source_file`, `__source_part`, `__source_row`)
+/// are part of the table's own contract and must stay visible.
+#[must_use]
+pub(crate) fn keeps_lineage(table: &str) -> bool {
+    let bare = table.rsplit('.').next().unwrap_or(table);
+    let lower = bare.to_ascii_lowercase();
+    lower.ends_with("__failed") || lower.starts_with("raw_")
+}
+
+/// Whether `column` is one of Brightfield's internal staging lineage columns
+/// (`__source_file`, `__source_part`, `__source_row`), matched without regard
+/// to ASCII case as DuckDB resolves column names.
+#[must_use]
+pub(crate) fn is_lineage_column(column: &str) -> bool {
+    brightfield_ossie::LINEAGE
+        .iter()
+        .any(|lineage| column.eq_ignore_ascii_case(lineage))
+}
+
+/// A `SELECT` query over `qualified` (an already-quoted table reference such as
+/// `"__protocol"."main"."orders_filtered_by_status"`) that omits Brightfield's
+/// internal lineage columns (`__source_file`, `__source_part`, `__source_row`)
+/// when `table` is neither a raw staging table nor a failed-rows quarantine
+/// table and at least one other column remains.
+///
+/// Falls back to `SELECT * FROM <qualified>` if the table cannot be described
+/// (such as a broken view), if it carries no lineage columns, or if every
+/// column is a lineage column, so DuckDB reports any real error on copy rather
+/// than failing with an empty projection or missing `EXCLUDE` target.
+pub(crate) fn select_without_lineage(
+    conn: &duckdb::Connection,
+    qualified: &str,
+    table: &str,
+) -> String {
+    let all = format!("SELECT * FROM {qualified}");
+    if keeps_lineage(table) {
+        return all;
+    }
+    let Ok(mut stmt) = conn.prepare(&format!("DESCRIBE SELECT * FROM {qualified}")) else {
+        return all;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return all;
+    };
+    let Ok(columns) = rows.collect::<Result<Vec<_>, _>>() else {
+        return all;
+    };
+    let exclude: Vec<String> = columns
+        .iter()
+        .filter(|name| is_lineage_column(name))
+        .map(|name| quote(name))
+        .collect();
+    if exclude.is_empty() || exclude.len() >= columns.len() {
+        return all;
+    }
+    format!("SELECT * EXCLUDE ({}) FROM {qualified}", exclude.join(", "))
+}
+
 /// Copy each table of `wanted` the database at `db` holds into Parquet under
-/// `out`, holding the database only between the attach and the detach. With
-/// `confined`, DuckDB may touch the database and `out` alone, with external
-/// access, autoload and autoinstall off, so a view in the database that reads
-/// another file or the network fails instead of running.
+/// `out`, holding the database only between the attach and the detach, keeping
+/// every column verbatim. With `confined`, DuckDB may touch the database and
+/// `out` alone, with external access, autoload and autoinstall off, so a view
+/// in the database that reads another file or the network fails instead of
+/// running.
 ///
 /// A table that cannot be copied, or cannot be written to Parquet, is left out of `out`, and
 /// answered with what stopped it, by its name in lower case, so only the panels reading it fail.
@@ -1638,7 +1724,33 @@ pub(crate) fn snapshot_tables(
     out: &Path,
     confined: bool,
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
-    snapshot_tables_cancellable(db, wanted, out, confined, &ReloadCancel::default())
+    snapshot_tables_cancellable(
+        db,
+        wanted,
+        out,
+        confined,
+        SnapshotColumns::All,
+        &ReloadCancel::default(),
+    )
+}
+
+/// As [`snapshot_tables`], omitting Brightfield's internal staging lineage columns
+/// (`__source_file`, `__source_part`, `__source_row`) from non-quarantine, non-raw tables when at
+/// least one business column remains.
+pub(crate) fn snapshot_tables_excluding_lineage(
+    db: &Path,
+    wanted: &BTreeSet<String>,
+    out: &Path,
+    confined: bool,
+) -> Result<BTreeMap<String, String>, OpenProblem> {
+    snapshot_tables_cancellable(
+        db,
+        wanted,
+        out,
+        confined,
+        SnapshotColumns::ExcludeLineage,
+        &ReloadCancel::default(),
+    )
 }
 
 fn snapshot_tables_cancellable(
@@ -1646,6 +1758,7 @@ fn snapshot_tables_cancellable(
     wanted: &BTreeSet<String>,
     out: &Path,
     confined: bool,
+    columns: SnapshotColumns,
     cancel: &ReloadCancel,
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
     if cancel.is_cancelled() {
@@ -1706,7 +1819,8 @@ fn snapshot_tables_cancellable(
     })?;
 
     // Copy while attached, then let go of the file before anything is written.
-    let copied = copy_attached(&conn, wanted, cancel).map_err(|e| failed("copying its tables", e));
+    let copied =
+        copy_attached(&conn, wanted, columns, cancel).map_err(|e| failed("copying its tables", e));
     if cancel.is_cancelled() {
         // Dropping `conn` closes the attached file without issuing another statement
         // against an interrupted connection.
@@ -1753,6 +1867,7 @@ fn snapshot_tables_cancellable(
 fn copy_attached(
     conn: &duckdb::Connection,
     wanted: &BTreeSet<String>,
+    columns: SnapshotColumns,
     cancel: &ReloadCancel,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), duckdb::Error> {
     let mut stmt = conn.prepare(
@@ -1784,13 +1899,12 @@ fn copy_attached(
         let Some((schema, table)) = found else {
             continue;
         };
-        match conn.execute_batch(&format!(
-            "CREATE TABLE {} AS SELECT * FROM {}.{}.{}",
-            quote(&lowered),
-            quote(ATTACHED),
-            quote(schema),
-            quote(table)
-        )) {
+        let qualified = format!("{}.{}.{}", quote(ATTACHED), quote(schema), quote(table));
+        let select = match columns {
+            SnapshotColumns::All => format!("SELECT * FROM {qualified}"),
+            SnapshotColumns::ExcludeLineage => select_without_lineage(conn, &qualified, table),
+        };
+        match conn.execute_batch(&format!("CREATE TABLE {} AS {select}", quote(&lowered))) {
             Ok(()) => copied.push(lowered),
             Err(e) => {
                 if cancel.is_cancelled() {

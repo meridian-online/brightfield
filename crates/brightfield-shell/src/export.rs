@@ -507,9 +507,10 @@ fn copy_attached_table(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("could not write {}: {e}", parent.display()))?;
     }
+    let select = crate::protocol_panels::select_without_lineage(conn, &qualified, &name);
     let existed = out.exists();
     if let Err(e) = conn.execute_batch(&format!(
-        "COPY (SELECT * FROM {qualified}) TO {} ({})",
+        "COPY ({select}) TO {} ({})",
         sql_string(&out.to_string_lossy()),
         format.copy_options(),
     )) {
@@ -1720,6 +1721,53 @@ steps:
         assert!(
             !dir.path().join("nested").exists(),
             "cancelled export must not create parent directory"
+        );
+    }
+
+    #[test]
+    fn export_table_omits_lineage_from_derived_steps_and_keeps_it_for_quarantine() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = dir.path().join("orders.duckdb");
+        {
+            let conn = duckdb::Connection::open(&db).expect("opens db");
+            conn.execute_batch(
+                "CREATE TABLE orders_filtered_by_status AS \
+                 SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+                 2::BIGINT AS __source_row, 101 AS order_id, 'returned' AS status; \
+                 CREATE TABLE orders__failed AS \
+                 SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+                 3::BIGINT AS __source_row, 'status' AS \"column\", 'bad' AS \"value\";",
+            )
+            .expect("creates tables");
+        }
+        let filtered_csv = dir.path().join("filtered.csv");
+        export_table(
+            &db,
+            "orders_filtered_by_status",
+            DataFormat::Csv,
+            &filtered_csv,
+        )
+        .expect("filtered export succeeds");
+        let filtered_header = std::fs::read_to_string(&filtered_csv)
+            .expect("reads filtered csv")
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        assert_eq!(filtered_header, "order_id,status");
+
+        let failed_csv = dir.path().join("failed.csv");
+        export_table(&db, "orders__failed", DataFormat::Csv, &failed_csv)
+            .expect("quarantine export succeeds");
+        let failed_header = std::fs::read_to_string(&failed_csv)
+            .expect("reads failed csv")
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        assert_eq!(
+            failed_header,
+            "__source_file,__source_part,__source_row,column,value"
         );
     }
 }
