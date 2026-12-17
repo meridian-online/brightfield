@@ -226,6 +226,11 @@ fn bundled_backdrop_cache_dir() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Projection exported by [`export_bundled_backdrop`], hashed alongside
+/// [`COUNTRIES_BYTES`] into the cache filename so schema or cast changes
+/// invalidate older cached files automatically.
+const BACKDROP_EXPORT_SELECT: &str = "SELECT iso_a3, name, geom::VARCHAR AS geom";
+
 /// Export [`COUNTRIES_BYTES`] with `geom::VARCHAR` via DuckDB inside a private
 /// `0700` staging directory under `parent`, and move the finished Parquet to
 /// `target`.
@@ -241,8 +246,7 @@ fn export_bundled_backdrop(parent: &Path, target: &Path) -> Option<std::path::Pa
     let raw_sql = raw.to_string_lossy().replace('\'', "''");
     let fresh_sql = fresh.to_string_lossy().replace('\'', "''");
     if let Err(e) = conn.execute_batch(&format!(
-        "COPY (SELECT iso_a3, name, geom::VARCHAR AS geom \
-         FROM read_parquet('{raw_sql}')) \
+        "COPY ({BACKDROP_EXPORT_SELECT} FROM read_parquet('{raw_sql}')) \
          TO '{fresh_sql}' (FORMAT PARQUET)"
     )) {
         eprintln!("warning: could not prepare bundled countries backdrop: {e}");
@@ -268,44 +272,58 @@ fn export_bundled_backdrop(parent: &Path, target: &Path) -> Option<std::path::Pa
 /// built from the embedded `countries_110m.parquet` bytes without requiring a
 /// Protocol folder or `arc` subprocess.
 ///
-/// Stored once at a content-addressed path in the user's cache directory (and
-/// staged via an unpredictable `tempfile` directory before atomic rename) so
-/// every process reuses the same immutable file without leaving per-process
-/// directories in `/tmp`. Falls back to a private `tempfile` directory only
-/// when no user cache directory is writable.
+/// Stored at a content-addressed path (hashed over `COUNTRIES_BYTES` and
+/// `BACKDROP_EXPORT_SELECT`) in the user's cache directory and staged via an
+/// unpredictable `tempfile` directory before atomic rename, so every process
+/// reuses the same immutable file without leaving per-process directories in
+/// `/tmp`. Each call verifies the cached file is still present on disk and
+/// re-exports it if a cache cleaner evicted it mid-session. Falls back to a
+/// private `tempfile` directory when no user cache directory is writable.
 #[must_use]
 pub fn bundled_backdrop_copy() -> Option<std::path::PathBuf> {
     use sha2::Digest;
 
-    static BUNDLED: std::sync::OnceLock<Option<(Option<tempfile::TempDir>, std::path::PathBuf)>> =
-        std::sync::OnceLock::new();
-    BUNDLED
-        .get_or_init(|| {
-            let digest = format!("{:x}", sha2::Sha256::digest(COUNTRIES_BYTES));
-            let filename = format!("{BACKDROP_COPY}-{}.parquet", &digest[..16]);
+    type CacheSlot = Option<(Option<tempfile::TempDir>, std::path::PathBuf)>;
+    static BUNDLED: std::sync::OnceLock<std::sync::Mutex<CacheSlot>> = std::sync::OnceLock::new();
+    let lock = BUNDLED.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, path)) = guard.as_ref() {
+        if path.is_file() {
+            return Some(path.clone());
+        }
+    }
 
-            if let Some(cache_dir) = bundled_backdrop_cache_dir() {
-                if std::fs::create_dir_all(&cache_dir).is_ok() {
-                    let target = cache_dir.join(&filename);
-                    if target.is_file() {
-                        return Some((None, target));
-                    }
-                    if let Some(path) = export_bundled_backdrop(&cache_dir, &target) {
-                        return Some((None, path));
-                    }
-                }
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(COUNTRIES_BYTES);
+    hasher.update(b"\0");
+    hasher.update(BACKDROP_EXPORT_SELECT.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    let filename = format!("{BACKDROP_COPY}-{}.parquet", &digest[..16]);
+
+    if let Some(cache_dir) = bundled_backdrop_cache_dir() {
+        if std::fs::create_dir_all(&cache_dir).is_ok() {
+            let target = cache_dir.join(&filename);
+            if target.is_file() {
+                *guard = Some((None, target.clone()));
+                return Some(target);
             }
+            if let Some(path) = export_bundled_backdrop(&cache_dir, &target) {
+                *guard = Some((None, path.clone()));
+                return Some(path);
+            }
+        }
+    }
 
-            let dir = tempfile::Builder::new()
-                .prefix("brightfield-boundaries-")
-                .tempdir()
-                .ok()?;
-            let target = dir.path().join(&filename);
-            let path = export_bundled_backdrop(dir.path(), &target)?;
-            Some((Some(dir), path))
-        })
-        .as_ref()
-        .map(|(_, path)| path.clone())
+    let dir = tempfile::Builder::new()
+        .prefix("brightfield-boundaries-")
+        .tempdir()
+        .ok()?;
+    let target = dir.path().join(&filename);
+    let path = export_bundled_backdrop(dir.path(), &target)?;
+    *guard = Some((Some(dir), path.clone()));
+    Some(path)
 }
 
 /// Whether the step `name`, whose model file is `model`, is the one
@@ -929,6 +947,16 @@ mod tests {
             .expect("backdrop parquet reads");
         assert_eq!(geom_type, "VARCHAR");
         assert_eq!(rows, 177);
+
+        // Removing the cached file mid-session causes the next call to
+        // re-export it rather than returning a stale missing path.
+        std::fs::remove_file(&path).expect("simulate mid-session cache eviction");
+        let recreated = bundled_backdrop_copy().expect("bundled backdrop re-exports");
+        assert!(
+            recreated.is_file(),
+            "re-exported backdrop parquet exists at {}",
+            recreated.display()
+        );
     }
 
     #[test]
