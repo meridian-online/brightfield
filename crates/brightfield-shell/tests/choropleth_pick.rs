@@ -1098,13 +1098,31 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         harness.state().draft().is_some(),
         "starting a grid operation over a picked choropleth draft must keep the draft"
     );
-    // Cancelling the operation form leaves the canvas on Grid over the unsaved
-    // choropleth draft, which asks the close question; choosing Save saves the
-    // choropleth and lands on `Grid · root_orders` with all 6 rows and 3 columns.
+    // Cancelling the operation form puts the canvas back on the choropleth
+    // draft without popping the close question; then pressing ⌘⌥G asks the
+    // close question, and choosing Save lands on `Grid · root_orders` with all
+    // 6 rows and 3 columns.
     harness_press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::Escape);
     assert!(
         harness.state().chart_doc().making().is_none(),
         "Esc must cancel the operation form"
+    );
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "cancelling the operation form must return to the choropleth draft without a modal"
+    );
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::Draft {
+            table: root_node.clone(),
+        },
+        "cancelling the operation form must restore the choropleth draft canvas"
+    );
+    harness_press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::G,
     );
     assert_eq!(harness.state().open_overlay(), Some("close-question"));
     let ctx = harness.ctx.clone();

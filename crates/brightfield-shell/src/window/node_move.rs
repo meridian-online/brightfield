@@ -335,15 +335,15 @@ impl MeridianApp {
         }
     }
 
-    /// Whether the grid is currently owned by an operation form, preview, or
-    /// the Statement overlay, so `CanvasHolds::View { Grid }` must not trigger
-    /// a node move or leave an open draft.
+    /// Whether the grid is currently owned by an active operation form
+    /// (`making`), an operation/check/by-example grid preview
+    /// (`making_grid_step`), a table preview request, or the Statement overlay,
+    /// so `CanvasHolds::View { Grid }` does not trigger a node move or leave an
+    /// open draft.
     pub(super) fn grid_draws_own_rows(&self) -> bool {
         self.preview_request().is_some()
             || self.making_grid_step().is_some()
             || self.charts.doc.making().is_some()
-            || self.charts.doc.making_check().is_some()
-            || self.charts.doc.making_by_example().is_some()
             || matches!(self.overlay, Some(Overlay::Statement(_)))
     }
 
@@ -614,6 +614,10 @@ impl MeridianApp {
         let banner = NotificationId::new(MOVE_BANNER);
         let moved = if self.moved.is_some() && self.opened_as() == Some(node) {
             self.move_back().map(|()| true)
+        } else if self.protocol.doc.model.table() == Some(node)
+            && !self.grid_needs_table_session(node)
+        {
+            Ok(true)
         } else if self.moved.is_none() && self.protocol.doc.model.table() == Some(node) {
             self.restore_opened_table_page().map(|()| true)
         } else {
