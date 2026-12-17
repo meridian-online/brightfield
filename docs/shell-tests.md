@@ -109,11 +109,11 @@ Things the audit saw and left alone:
 | `close_question_dark` | `close_question_baseline.rs::the_close_question_dark_baseline` | keep | The same in dark. |
 | `close_question_light` | `close_question_baseline.rs::the_close_question_light_baseline` | keep | The close question's card over the dimmed window with the edited chart behind it: file, edit list, three answers with key chips. |
 | `column_explorer_categorical_dark` | `column_explorer_baseline.rs::a_categorical_card_dark_baseline` | keep | The same in dark. |
-| `column_explorer_categorical_light` | `column_explorer_baseline.rs::a_categorical_card_light_baseline` | keep | The right rail's Columns tab with `region`'s card open: the tinted header strip and four value rows, each a proportional bar, count and share. |
+| `column_explorer_categorical_light` | `column_explorer_baseline.rs::a_categorical_card_light_baseline` | keep | The right rail's Columns tab with `region`'s card open: the tinted header strip, ten value rows, each a proportional bar, count and share, then a hatched `Other (2 values)` row and a `NULL` row. |
 | `column_explorer_closed_dark` | `column_explorer_baseline.rs::the_closed_list_dark_baseline` | keep | The same in dark. |
-| `column_explorer_closed_light` | `column_explorer_baseline.rs::the_closed_list_light_baseline` | keep | The right rail's Columns tab over five columns with every row closed: tab strip, filter box, `Examples`, sort words, and each row's glyph, name, picture, summary and share. |
+| `column_explorer_closed_light` | `column_explorer_baseline.rs::the_closed_list_light_baseline` | keep | The right rail's Columns tab over five columns with every row closed: tab strip, filter box, `Examples`, sort words, and each row's glyph, name, picture (the histograms in their family's stroke ink), summary and share. |
 | `column_explorer_numeric_dark` | `column_explorer_baseline.rs::a_numeric_card_dark_baseline` | keep | The same in dark. |
-| `column_explorer_numeric_light` | `column_explorer_baseline.rs::a_numeric_card_light_baseline` | keep | `reading`'s card open: the scale switch, step histogram with gridlines, rug, quartile ladder and nine statistics. |
+| `column_explorer_numeric_light` | `column_explorer_baseline.rs::a_numeric_card_light_baseline` | keep | `reading`'s card open: the scale switch, step histogram with gridlines and a dashed zero line (the range spans zero), rug, quartile ladder and nine statistics. |
 | `column_explorer_temporal_dark` | `column_explorer_baseline.rs::a_temporal_card_dark_baseline` | keep | The same in dark. |
 | `column_explorer_temporal_light` | `column_explorer_baseline.rs::a_temporal_card_light_baseline` | keep | `day`'s card open: the date histogram, its span in words and seven quantiles. |
 | `column_explorer_words_dark` | `column_explorer_baseline.rs::a_card_in_words_dark_baseline` | keep | The same in dark. |
