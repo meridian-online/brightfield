@@ -800,6 +800,7 @@ impl MeridianApp {
                 None => at += 1,
             }
         }
+        self.cleanup_abandoned_staged_dirs();
         if !self.running.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

@@ -956,6 +956,9 @@ pub struct MeridianApp {
     /// The panel up for the Protocols-folder ask, while it is: its answer arrives on a later
     /// frame.
     protocols_panel: Option<ProtocolsPanel>,
+    /// Container-staged Protocol folders abandoned while a background run was still writing into
+    /// them, removed once their runs finish.
+    abandoned_staged_dirs: Vec<PathBuf>,
     /// Whether the open under way is a launch's restore: a grant it needs is reported in the
     /// banner, not asked for.
     grant_report_only: bool,
@@ -1769,6 +1772,7 @@ impl MeridianApp {
             protocols_folder_asked: false,
             protocols_folder_ask: None,
             protocols_panel: None,
+            abandoned_staged_dirs: Vec::new(),
             grant_report_only: false,
             grant_round: None,
             refused: Vec::new(),

@@ -96,6 +96,11 @@ impl MeridianApp {
             self.open_doc_id = Some(id.clone());
             self.split_open = true;
         }
+        // Container-staged Protocols stay out of Recents and launch-restore until first Save
+        // promotes them into the explorer's Protocols folder.
+        if crate::protocols_dir::is_staged(dir) {
+            return;
+        }
         let run = crate::door_tree::run_state(dir);
         // And what the next launch reopens, as it was last saved.
         self.layout.live_mut().reopen_protocol_at(dir);

@@ -73,7 +73,7 @@ impl MeridianApp {
     /// gone.
     #[must_use]
     pub fn has_protocol_to_save(&self) -> bool {
-        self.protocol.doc.model.source().is_some()
+        self.protocol.doc.model.source().is_some() || self.staged_protocol_dir().is_some()
     }
 
     /// Whether the window holds a trusted, writable Protocol (either a

@@ -188,12 +188,16 @@ fn export_report_confirm_body(ui: &mut egui::Ui, sheet: &ExportReportConfirmShee
     decision
 }
 
-/// Where the first launch's default-app question stands in this launch.
+/// Where the default-app question stands in this launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DefaultAppQuestion {
     /// Not this launch's to ask: it is not from the app, or the question has been answered.
     Settled,
-    /// To ask once the window's modal slot is free and no open is waiting.
+    /// Eligible this launch, waiting until the explorer opens their first file so cold launch
+    /// stays modal-free.
+    AfterFirstFile,
+    /// First file has opened; ready to ask once the window's modal slot is free, no folder-grant
+    /// sheet is pending or active, and no open is waiting.
     Due,
     /// Up in the modal slot.
     Shown,

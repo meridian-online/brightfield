@@ -15,7 +15,7 @@ use crate::protocol::{mono_font, ui_font};
 use super::protocol_folder::{Move, DOOR_RENAME_UNDER_A_RUN, MOVE_PROTOCOL_BANNER, OPEN_WRITING};
 use super::{
     display_name, now_secs, plural, remembered_id, MeridianApp, ModelDoc, Overlay, PlaceEdit,
-    PlaceField, ProtocolsFolderThen,
+    PlaceField,
 };
 
 // ---------------------------------------------------------------------------
@@ -824,25 +824,18 @@ impl MeridianApp {
     ///
     /// [`SavedLayout::recents`]: brightfield_workbench::SavedLayout::recents
     pub(super) fn front_door_ui(&mut self, ui: &mut egui::Ui, requests: &mut Vec<Request>) {
-        // The managed edition's first launch asks one thing, once: where the Protocols folder is.
-        // A launch with the folder granted, and the full edition, which always has one, ask
-        // nothing. A folder chosen before but out of reach is reported, not replaced; New
-        // Protocol asks for it again.
+        // Cold launch stays modal-free in both editions: the managed edition defers asking where
+        // the Protocols folder is until first Save or New Protocol, staging opened raw data files
+        // inside the app container until then. A folder chosen on an earlier launch that is now
+        // out of reach is reported with a non-modal banner so the explorer knows why it is
+        // unavailable.
         if !self.protocols_folder_asked {
             self.protocols_folder_asked = true;
             if crate::protocols_dir::granted_root().is_none() {
-                match crate::protocols_dir::out_of_reach() {
-                    Some(dir) => self.raise_protocols_out_of_reach(&dir, None),
-                    // An open taken off the queue earlier this frame, such as the file the app
-                    // was launched to open, may already wait on the ask: it is kept, and asks
-                    // the one time (`an_open_at_first_launch_asks_once_and_goes_ahead`).
-                    None if self.can_ask_protocols_folder() => {
-                        self.protocols_folder_ask
-                            .get_or_insert(ProtocolsFolderThen::Door);
-                    }
-                    None => {}
+                if let Some(dir) = crate::protocols_dir::out_of_reach() {
+                    self.raise_protocols_out_of_reach(&dir, None);
+                    ui.ctx().request_repaint();
                 }
-                ui.ctx().request_repaint();
             }
         }
         self.door_cards.clear();
@@ -1026,7 +1019,11 @@ impl MeridianApp {
                         }
 
                         self.door_telemetry_rects = None;
+                        let opening_protocols_sheet = new_protocol
+                            && crate::protocols_dir::granted_root().is_none()
+                            && self.can_ask_protocols_folder();
                         if self.telemetry.shows_front_door_card()
+                            && !opening_protocols_sheet
                             && !self.onboarding_prompt_blocks_telemetry_card()
                         {
                             ui.add_space(spacing::SECTION_GAP);

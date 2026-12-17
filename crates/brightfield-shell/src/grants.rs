@@ -289,27 +289,36 @@ impl Grants {
 
     /// The folders still to grant before `paths` can be read: for each path no grant covers, the
     /// path itself when it is a folder and the folder it is in otherwise, each named once. Always
-    /// empty in an edition that reads ungranted paths. Nothing in the Downloads folder is named,
-    /// since the managed edition's entitlements let it read and write there without a grant
-    /// (`downloads_needs_no_grant`).
+    /// empty in an edition that reads ungranted paths. Nothing in the Downloads folder or the
+    /// app's own container staging folder is named, since the managed edition's entitlements and
+    /// sandbox container let it read and write there without a grant (`downloads_needs_no_grant`).
     #[must_use]
     pub fn needs(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
         if edition::current().allows(Capability::UngrantedPaths) {
             return Vec::new();
         }
         let downloads = std::env::home_dir().map(|h| canonical(&h.join("Downloads")));
-        self.needs_beside(paths, downloads.as_deref())
+        let staging = canonical(&crate::protocols_dir::staging_root());
+        self.needs_beside(paths, downloads.as_deref(), Some(staging.as_path()))
     }
 
-    /// [`Grants::needs`] with `downloads` the folder read without a grant, whatever the edition.
-    fn needs_beside(&self, paths: &[PathBuf], downloads: Option<&Path>) -> Vec<PathBuf> {
+    /// [`Grants::needs`] with `downloads` and `staging` the folders read without a grant, whatever
+    /// the edition.
+    fn needs_beside(
+        &self,
+        paths: &[PathBuf],
+        downloads: Option<&Path>,
+        staging: Option<&Path>,
+    ) -> Vec<PathBuf> {
         let mut asked: Vec<PathBuf> = Vec::new();
         for path in paths {
             if self.covering(path).is_some() {
                 continue;
             }
             let path = canonical(path);
-            if downloads.is_some_and(|d| path.starts_with(d)) {
+            if downloads.is_some_and(|d| path.starts_with(d))
+                || staging.is_some_and(|s| path.starts_with(s))
+            {
                 continue;
             }
             let folder = if path.is_dir() {
@@ -636,15 +645,23 @@ mod tests {
     fn downloads_needs_no_grant() {
         let root = std::env::temp_dir().join(format!("bf-grants-downloads-{}", std::process::id()));
         let downloads = root.join("Downloads");
+        let staging = root.join("staged-protocols");
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&downloads).expect("a Downloads folder");
+        std::fs::create_dir_all(&staging).expect("a staging folder");
         std::fs::create_dir_all(&elsewhere).expect("another folder");
         let downloads = canonical(&downloads);
+        let staging = canonical(&staging);
         let elsewhere = canonical(&elsewhere);
         let grants = Grants::in_memory();
         let asked = grants.needs_beside(
-            &[downloads.join("a.csv"), elsewhere.join("b.csv")],
+            &[
+                downloads.join("a.csv"),
+                staging.join("airports").join("arcform.yaml"),
+                elsewhere.join("b.csv"),
+            ],
             Some(&downloads),
+            Some(&staging),
         );
         assert_eq!(asked, vec![elsewhere]);
         let _ = std::fs::remove_dir_all(&root);
