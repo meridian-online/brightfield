@@ -294,6 +294,16 @@ impl ByExampleSampleRead {
     }
 }
 
+/// Outcome of ensuring the model table grid copies a step reads are current.
+pub(super) enum ModelCopiesStatus {
+    /// Needed model table copies are current and ready to read.
+    Ready,
+    /// A run this window started is writing the database, so refresh waits for it.
+    WaitingForRun,
+    /// Refreshing a model table's grid copy failed with this error.
+    Failed(String),
+}
+
 /// What the window holds of an operation being made, beside the draft on the
 /// document: its reads, and what of them the grid has been handed.
 pub(super) struct OperationHost {
@@ -315,9 +325,11 @@ pub(super) struct OperationHost {
     /// The spine's ask for the operation's table, while one is open.
     picking: Option<Picking>,
     /// When each grid copy of a model's table was last written, or tried, for
-    /// a step's preview: a preview is asked for on each frame, and a copy that
-    /// cannot be written waits [`COPY_AGAIN_AFTER`] before it is tried again.
-    copies_tried: std::cell::RefCell<BTreeMap<std::path::PathBuf, std::time::Instant>>,
+    /// a step's preview, alongside any error from that try: a preview is asked
+    /// for on each frame, and a copy that cannot be written waits
+    /// [`COPY_AGAIN_AFTER`] before it is tried again.
+    copies_tried:
+        std::cell::RefCell<BTreeMap<std::path::PathBuf, (std::time::Instant, Option<String>)>>,
     /// When a copy that is not current may next be tried: the frame after asks
     /// to be drawn again then, since a window nobody touches draws no frame.
     copy_due: std::cell::Cell<Option<std::time::Instant>>,
@@ -2139,14 +2151,21 @@ impl MeridianApp {
     /// [`Self::model_file_roots`], without each table whose grid copy the
     /// folder lacks or holds from before the Protocol's database last changed:
     /// what a read made off the frame, which cannot write a copy, may load.
+    /// While a run this window started is writing the database, an existing
+    /// copy on disk is kept so stored profiles and previews stay intact until
+    /// the run lands.
     pub(super) fn current_model_file_roots(&self) -> Vec<(String, std::path::PathBuf)> {
         let Some(protocol) = self.model_protocol_beside_the_grid() else {
             return Vec::new();
         };
+        let running = self.model_database_is_being_run();
         let database = crate::own_files::database_changed(protocol);
         self.model_file_roots()
             .into_iter()
-            .filter(|(table, _)| crate::own_files::grid_copy_is_current(protocol, table, database))
+            .filter(|(table, path)| {
+                crate::own_files::grid_copy_is_current(protocol, table, database)
+                    || (running && path.is_file())
+            })
             .collect()
     }
 
@@ -2201,18 +2220,22 @@ impl MeridianApp {
             let mut tried = self.operation.copies_tried.borrow_mut();
             let waiting = tried
                 .get(path)
-                .map(|at| *at + COPY_AGAIN_AFTER)
+                .map(|(at, _)| *at + COPY_AGAIN_AFTER)
                 .filter(|due| *due > std::time::Instant::now());
             if let Some(due) = waiting {
                 self.operation.copy_due.set(Some(due));
                 continue;
             }
             let now = std::time::Instant::now();
-            tried.insert(path.clone(), now);
+            tried.insert(path.clone(), (now, None));
             drop(tried);
             // A refusal leaves the copy as it was, and the preview says what it finds
             // until the copy is tried again.
-            if crate::own_files::grid_copy(protocol, table).is_err() {
+            if let Err(err) = crate::own_files::grid_copy(protocol, table) {
+                self.operation
+                    .copies_tried
+                    .borrow_mut()
+                    .insert(path.clone(), (now, Some(err)));
                 self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
             }
         }
@@ -2228,25 +2251,24 @@ impl MeridianApp {
 
     /// Ensure the model tables read by `table`'s preview chain have current grid copies before a
     /// preview-backed read (such as the inspector's column profile) runs against
-    /// [`Self::typed_source`]. Returns `true` when the needed copies are current and ready (or
-    /// when `table` reads no model table).
-    pub(super) fn ensure_model_copies_for_table(&self, table: &str) -> bool {
+    /// [`Self::typed_source`].
+    pub(super) fn ensure_model_copies_for_table(&self, table: &str) -> ModelCopiesStatus {
         let model = &self.protocol.doc.model;
         let Some(generated) = model.generated() else {
-            return true;
+            return ModelCopiesStatus::Ready;
         };
         let label = table.to_lowercase();
         let Some(step) = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
             model.is_typed(&s.name)
         }) else {
-            return true;
+            return ModelCopiesStatus::Ready;
         };
         let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
-            return true;
+            return ModelCopiesStatus::Ready;
         };
         let roots = self.model_file_roots();
         if roots.is_empty() {
-            return true;
+            return ModelCopiesStatus::Ready;
         }
         let with_roots = crate::generated::with_file_roots(
             &generated.root_table,
@@ -2268,9 +2290,9 @@ impl MeridianApp {
             })
             .collect();
         if needed.is_empty() {
-            return true;
+            return ModelCopiesStatus::Ready;
         }
-        self.ensure_model_grid_copies(&needed)
+        self.ensure_model_grid_copies_status(&needed)
     }
 
     /// Ensure model tables in `tables` beside the grid have current grid
@@ -2278,16 +2300,27 @@ impl MeridianApp {
     /// [`COPY_AGAIN_AFTER`] retry cooldown as [`Self::chain_over_model_tables`].
     /// Returns `true` when the needed model table copies are current and ready.
     fn ensure_model_grid_copies(&self, tables: &[String]) -> bool {
+        matches!(
+            self.ensure_model_grid_copies_status(tables),
+            ModelCopiesStatus::Ready
+        )
+    }
+
+    /// [`Self::ensure_model_grid_copies`], distinguishing a deferral for an
+    /// in-flight run from a copy failure so callers can surface errors rather
+    /// than staying on a reading state indefinitely.
+    fn ensure_model_grid_copies_status(&self, tables: &[String]) -> ModelCopiesStatus {
         let Some(protocol) = self.model_protocol_beside_the_grid() else {
-            return true;
+            return ModelCopiesStatus::Ready;
         };
         let roots = self.model_file_roots();
         if roots.is_empty() {
-            return true;
+            return ModelCopiesStatus::Ready;
         }
         let running = self.model_database_is_being_run();
         let mut database: Option<Option<std::time::SystemTime>> = None;
-        let mut all_ready = true;
+        let mut waiting_for_run = false;
+        let mut first_error: Option<String> = None;
         for table in tables {
             let Some((model_name, path)) = roots
                 .iter()
@@ -2304,28 +2337,44 @@ impl MeridianApp {
                 self.operation
                     .copy_due
                     .set(Some(std::time::Instant::now() + COPY_AGAIN_AFTER));
-                all_ready = false;
+                waiting_for_run = true;
                 continue;
             }
             let mut tried = self.operation.copies_tried.borrow_mut();
             let waiting = tried
                 .get(path)
-                .map(|at| *at + COPY_AGAIN_AFTER)
-                .filter(|due| *due > std::time::Instant::now());
-            if let Some(due) = waiting {
+                .map(|(at, err)| (*at + COPY_AGAIN_AFTER, err.clone()))
+                .filter(|(due, _)| *due > std::time::Instant::now());
+            if let Some((due, last_err)) = waiting {
                 self.operation.copy_due.set(Some(due));
-                all_ready = false;
+                if first_error.is_none() {
+                    first_error = Some(last_err.unwrap_or_else(|| {
+                        format!("Could not refresh the grid copy for {model_name}")
+                    }));
+                }
                 continue;
             }
             let now = std::time::Instant::now();
-            tried.insert(path.clone(), now);
+            tried.insert(path.clone(), (now, None));
             drop(tried);
-            if crate::own_files::grid_copy(protocol, model_name).is_err() {
+            if let Err(err) = crate::own_files::grid_copy(protocol, model_name) {
+                self.operation
+                    .copies_tried
+                    .borrow_mut()
+                    .insert(path.clone(), (now, Some(err.clone())));
                 self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
-                all_ready = false;
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
             }
         }
-        all_ready
+        if let Some(err) = first_error {
+            ModelCopiesStatus::Failed(err)
+        } else if waiting_for_run {
+            ModelCopiesStatus::WaitingForRun
+        } else {
+            ModelCopiesStatus::Ready
+        }
     }
 
     /// **Open the spine's pick for `spec`**: the rail takes the keys, with its

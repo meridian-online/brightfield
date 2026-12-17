@@ -309,9 +309,27 @@ fn running_a_multi_table_protocol_after_adding_a_join_materialises_and_displays_
     }
     win.frame(Vec::new());
     win.assert_no_catalog_error("before Run");
+    assert!(
+        win.app
+            .column_facts_for("world_cities_joined_countries")
+            .is_some(),
+        "joined step column profile should be stored before Run"
+    );
 
-    // Trigger `Run` and wait for it to finish and land.
+    // Trigger `Run` and verify the stored column profile remains available while the run is in
+    // flight (not blanked to Reading), then wait for it to finish and land.
     assert!(win.app.run_protocol(&ctx), "Run did not start");
+    if win.app.run_outstanding() {
+        win.frame(Vec::new());
+        if win.app.run_outstanding() {
+            assert!(
+                win.app
+                    .column_facts_for("world_cities_joined_countries")
+                    .is_some(),
+                "stored column profile should stay available while Run is in flight"
+            );
+        }
+    }
     while win.app.run_outstanding() {
         assert!(Instant::now() < deadline, "Protocol Run never landed");
         std::thread::sleep(Duration::from_millis(20));
@@ -432,6 +450,31 @@ fn running_a_multi_table_protocol_after_adding_a_join_materialises_and_displays_
         6
     );
     win.assert_no_catalog_error("after clicking joined table from countries grid");
+
+    // Switching back to `countries` and running must retain `world_cities_joined_countries` in
+    // Open Places even though `land_run` invalidates the cached model spine before `sync_places`.
+    let countries_row = win.drawn_row("countries");
+    win.click(countries_row.rect.center());
+    assert_eq!(win.app.model_grid_table(), Some("countries"));
+    assert!(win.app.run_protocol(&ctx), "re-run from countries grid");
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "re-run never landed");
+        std::thread::sleep(Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    let places = win
+        .app
+        .open_model_places()
+        .map(|p| p.places().to_vec())
+        .unwrap_or_default();
+    assert!(
+        places.contains(&brightfield_shell::spine::ModelPlace::Table(
+            "world_cities_joined_countries".to_string()
+        )),
+        "joined table place must survive Run after spine invalidation: {places:?}"
+    );
 
     // 3. Reopening the Protocol from Home lands on the Model pane with
     //    `world_cities_joined_countries` clickable in the Spine; clicking it opens its grid.
@@ -719,5 +762,91 @@ fn kittest_clicking_joined_table_in_spine_after_run_and_reopen_opens_its_grid() 
     assert!(
         harness.query_by_label_contains("Catalog Error").is_none(),
         "zero Catalog Error after clicking joined table in Spine"
+    );
+}
+
+/// When refreshing a model table's grid copy fails (for example because the
+/// Protocol database is missing), the inspector column profile reports a
+/// failure rather than remaining on Reading indefinitely.
+#[test]
+fn copy_failure_surfaces_profile_error_instead_of_reading_forever() {
+    let data_dir = write_two_csv_folder("geo_copy_fail");
+    let mut win = Window::open_folder(&data_dir);
+    let protocol_dir = win
+        .app
+        .model_pane()
+        .expect("model pane open")
+        .protocol
+        .dir
+        .clone();
+
+    // Open `world_cities` in the grid, start `join-tables`, take `countries`,
+    // wait for the draft preview, then delete the Protocol DB and `countries`
+    // grid copy before keeping the step so the kept step's inspector profile
+    // misses the cache and hits the copy-failure path.
+    let cities_row = win.drawn_row("world_cities");
+    win.click(cities_row.rect.center());
+    assert_eq!(win.app.model_grid_table(), Some("world_cities"));
+    assert!(win
+        .app
+        .focus_pane(PaneKey::new(brightfield_shell::data_grid::DATA)));
+    win.frame(Vec::new());
+
+    let join_spec = brightfield_shell::operation_ui::by_verb("join-tables")
+        .expect("join-tables operation is registered");
+    let from = brightfield_shell::operation_ui::Start::Spine { role: "other" };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let ctx = win.ctx.clone();
+    while !win
+        .app
+        .start_operation_spec(&ctx, join_spec, from, Some("country_code"))
+    {
+        assert!(Instant::now() < deadline, "arc never described join-tables");
+        std::thread::sleep(Duration::from_millis(20));
+        win.frame(Vec::new());
+    }
+    while win
+        .app
+        .spine_pick()
+        .is_some_and(|p| p.candidates().iter().any(|c| c.columns.is_none()))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "spine pick columns never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        win.frame(Vec::new());
+    }
+    win.frame(Vec::new());
+
+    win.frame(vec![key_event(egui::Key::Enter)]);
+    win.frame(Vec::new());
+    assert!(
+        win.app.finish_operation_reads(Duration::from_secs(120)),
+        "join-tables draft reads did not finish"
+    );
+    win.frame(Vec::new());
+
+    // Remove the Protocol DB and `countries` grid copy before committing the
+    // kept step so refreshing `countries` fails when the inspector asks for
+    // `world_cities_joined_countries`'s column profile.
+    let db = arc::spec::protocol_db_path(&protocol_dir).expect("protocol db path");
+    std::fs::remove_file(&db).expect("remove working db");
+    let _ = std::fs::remove_file(protocol_dir.join(".grid").join("countries.parquet"));
+
+    win.frame(vec![key_event(egui::Key::Enter)]);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+
+    assert!(
+        !win.app.inspector_awaits_columns(),
+        "copy failure must report Failed rather than staying on Reading"
+    );
+    assert!(
+        win.last_text
+            .iter()
+            .any(|t| t.contains("the Protocol has not been run")),
+        "inspector must surface the copy error; drew: {:?}",
+        win.last_text
     );
 }

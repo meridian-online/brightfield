@@ -88,9 +88,6 @@ impl MeridianApp {
     /// Where the profile of `table` stands, starting its read under `ask`
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
-        if matches!(ask, ProfileAsk::Read { .. }) && !self.ensure_model_copies_for_table(table) {
-            return ProfileRead::Reading;
-        }
         let Some(source) = self.typed_source(None) else {
             return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
         };
@@ -99,17 +96,47 @@ impl MeridianApp {
             .node_of_step_table(table)
             .and_then(|node| model.content_hash_of(node));
         let key = self.profile_key_for(table, hash, &source);
-        let profiles = &mut self.charts.column_profiles;
         match ask {
             // Until the inspector draws the table, nothing is read, and what
             // it will draw first is the reading line.
-            ProfileAsk::Peek => profiles.peek(&key).unwrap_or(ProfileRead::Reading),
-            ProfileAsk::Read { for_inspector } => profiles.read(
-                key,
-                &source,
-                &self.charts.doc.preview_hooks().beside_the_grid(),
-                for_inspector,
-            ),
+            ProfileAsk::Peek => self
+                .charts
+                .column_profiles
+                .peek(&key)
+                .unwrap_or(ProfileRead::Reading),
+            ProfileAsk::Read { for_inspector } => {
+                // Return a stored profile immediately without re-running model-table copy checks
+                // on each frame, and keep stored columns visible while an in-flight run writes
+                // the database.
+                if let Some(stored) = self.charts.column_profiles.peek(&key) {
+                    return stored;
+                }
+                match self.ensure_model_copies_for_table(table) {
+                    super::operation_host::ModelCopiesStatus::Ready => {}
+                    super::operation_host::ModelCopiesStatus::WaitingForRun => {
+                        return ProfileRead::Reading;
+                    }
+                    super::operation_host::ModelCopiesStatus::Failed(err) => {
+                        return ProfileRead::Failed(err);
+                    }
+                }
+                // Re-read `typed_source` in case `ensure_model_copies_for_table` just wrote or
+                // refreshed a model table's grid copy on disk.
+                let Some(source) = self.typed_source(None) else {
+                    return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
+                };
+                let model = &self.protocol.doc.model;
+                let hash = model
+                    .node_of_step_table(table)
+                    .and_then(|node| model.content_hash_of(node));
+                let key = self.profile_key_for(table, hash, &source);
+                self.charts.column_profiles.read(
+                    key,
+                    &source,
+                    &self.charts.doc.preview_hooks().beside_the_grid(),
+                    for_inspector,
+                )
+            }
         }
     }
 
