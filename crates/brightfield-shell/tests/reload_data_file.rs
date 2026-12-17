@@ -1127,7 +1127,7 @@ mod multi_table {
 
         // Change `population` on disk from integers to formatted text values.
         // Without refreshing Dovetail labels on reload, the stale integer cast
-        // would turn every value into NULL and put all 3 rows into `world_cities__failed`.
+        // would turn the text values into NULL and put all 3 rows into `world_cities__failed`.
         fs::write(
             &fixture.cities_csv,
             "city,country_code,population\n\
