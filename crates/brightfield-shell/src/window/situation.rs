@@ -36,6 +36,22 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
+/// Whether `dir` is an existing writable Protocol folder on disk (not read-only,
+/// and with a writable `arcform.yaml` when one is present).
+fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
+    if dir.as_os_str().is_empty() || !dir.is_dir() {
+        return false;
+    }
+    if std::fs::metadata(dir).is_ok_and(|m| m.permissions().readonly()) {
+        return false;
+    }
+    let manifest = dir.join("arcform.yaml");
+    if manifest.exists() && std::fs::metadata(&manifest).is_ok_and(|m| m.permissions().readonly()) {
+        return false;
+    }
+    true
+}
+
 impl MeridianApp {
     /// **Whether this window has a Protocol for Save to write** — one of the
     /// facts [`Self::situation`] reads what Save and Run can act on from, and
@@ -52,6 +68,19 @@ impl MeridianApp {
     #[must_use]
     pub fn has_protocol_to_save(&self) -> bool {
         self.protocol.doc.model.source().is_some()
+    }
+
+    /// Whether the window holds a trusted, writable Protocol (either a
+    /// data-file / folder Protocol Brightfield made, or a trusted
+    /// manifest-opened Protocol folder).
+    #[must_use]
+    pub fn has_editable_protocol(&self) -> bool {
+        if self.front_door_is_live() || self.restricted.is_some() || self.held_untrusted().is_some()
+        {
+            return false;
+        }
+        let model = &self.protocol.doc.model;
+        model.source().is_some() || model.manifest_dir().is_some_and(is_writable_protocol_dir)
     }
 
     /// The folder and manifest name of a trusted Protocol opened through arc's
@@ -125,6 +154,7 @@ impl MeridianApp {
             };
             for need in [
                 Need::Condition(Condition::ProtocolSource),
+                Need::Condition(Condition::EditableProtocol),
                 Need::Condition(Condition::LoadedTable),
                 Need::Selected(Selected::GridCell),
                 Need::Selected(Selected::GridRows),
@@ -232,6 +262,7 @@ impl MeridianApp {
             !door && self.restricted.is_none() && self.held_untrusted().is_none(),
             Condition::Trusted,
         );
+        when(self.has_editable_protocol(), Condition::EditableProtocol);
         when(
             self.protocol_taking_sources().is_some(),
             Condition::TakesSources,

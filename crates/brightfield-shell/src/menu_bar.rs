@@ -74,38 +74,41 @@ impl Sheet {
     }
 }
 
+/// Build the command rows from the current menu bar and registry.
+fn build_fixed_rows() -> Vec<(MenuRow, Option<VerbEntry>)> {
+    let reg = registry();
+    let mut rows = Vec::new();
+    for menu in menu_bar() {
+        for item in &menu.items {
+            let MenuItem::Command { longname, asks } = *item else {
+                continue;
+            };
+            let verb = reg.iter().find(|v| v.longname == longname).cloned();
+            let title = match operation_ui::verb_title(longname) {
+                Some(title) if asks => format!("{title}…"),
+                Some(title) => title,
+                None => item_title(longname, asks),
+            };
+            rows.push((
+                MenuRow {
+                    menu: menu.title,
+                    longname,
+                    title,
+                    keys: verb.as_ref().and_then(menu_key),
+                    missing: None,
+                },
+                verb,
+            ));
+        }
+    }
+    rows
+}
+
 /// The part of a row that is the command list's and does not move with what
 /// the window holds, with the command's registry entry. Built once.
 fn fixed_rows() -> &'static [(MenuRow, Option<VerbEntry>)] {
     static ROWS: OnceLock<Vec<(MenuRow, Option<VerbEntry>)>> = OnceLock::new();
-    ROWS.get_or_init(|| {
-        let reg = registry();
-        let mut rows = Vec::new();
-        for menu in menu_bar() {
-            for item in &menu.items {
-                let MenuItem::Command { longname, asks } = *item else {
-                    continue;
-                };
-                let verb = reg.iter().find(|v| v.longname == longname).cloned();
-                let title = match operation_ui::verb_title(longname) {
-                    Some(title) if asks => format!("{title}…"),
-                    Some(title) => title,
-                    None => item_title(longname, asks),
-                };
-                rows.push((
-                    MenuRow {
-                        menu: menu.title,
-                        longname,
-                        title,
-                        keys: verb.as_ref().and_then(menu_key),
-                        missing: None,
-                    },
-                    verb,
-                ));
-            }
-        }
-        rows
-    })
+    ROWS.get_or_init(build_fixed_rows)
 }
 
 /// Every command of the menu bar, in the bar's order, read against
@@ -115,8 +118,17 @@ fn fixed_rows() -> &'static [(MenuRow, Option<VerbEntry>)] {
 /// list's order is the bar's and does not depend on `situation`.
 #[must_use]
 pub fn menu_rows(situation: &Situation, sheet: Sheet) -> Vec<MenuRow> {
-    fixed_rows()
-        .iter()
+    let dynamic;
+    let base: &[(MenuRow, Option<VerbEntry>)] =
+        if brightfield_keys::operations::has_test_operator_verbs()
+            || crate::operator_ui::has_test_slots()
+        {
+            dynamic = build_fixed_rows();
+            &dynamic
+        } else {
+            fixed_rows()
+        };
+    base.iter()
         .map(|(row, verb)| MenuRow {
             missing: if sheet.stops(row.longname) {
                 Some(SHEET_UP.to_owned())

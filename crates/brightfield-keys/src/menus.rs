@@ -8,7 +8,9 @@
 //! its longname. A motion (a cursor step, a pan) is not a menu item: it is in
 //! the help sheet and the palette.
 
-use crate::operations::{operation_asks, operation_stage, operation_verbs};
+use crate::operations::{
+    operation_asks, operation_stage, operation_verbs, operator_stage, operator_verbs,
+};
 use crate::registry::registry;
 use crate::ribbon::Stage;
 
@@ -75,6 +77,15 @@ fn operations(stage: Stage) -> Vec<MenuItem> {
             longname: v.longname,
             asks: operation_asks(v.longname),
         })
+        .chain(
+            operator_verbs()
+                .into_iter()
+                .filter(|v| operator_stage(v.longname) == Some(stage))
+                .map(|v| MenuItem::Command {
+                    longname: v.longname,
+                    asks: true,
+                }),
+        )
         .collect()
 }
 
@@ -162,36 +173,47 @@ pub fn menu_bar() -> Vec<Menu> {
         },
         Menu {
             title: "Data",
-            items: [
-                vec![asks("filter-rows-at-cursor"), asks("sort-rows-at-cursor")],
-                operations(Stage::Shape),
-                vec![asks("derive-by-example"), asks("add-check"), Separator],
-                operations(Stage::Model),
-                vec![Separator],
-            ]
-            .concat()
-            .into_iter()
-            .chain([
-                acts("set-channel"),
-                acts("put-column-on-x"),
-                acts("put-column-on-y"),
-                acts("put-column-on-colour"),
-                Separator,
-                acts("keep-join"),
-                acts("drop-join"),
-                asks("add-join"),
-                asks("change-join-keys"),
-                Separator,
-                asks("set-role"),
-                asks("fold-table"),
-                acts("unfold-table"),
-                acts("leave-out-table"),
-                acts("include-table"),
-                asks("retype-column"),
-                Separator,
-                acts("rediscover-model"),
-            ])
-            .collect(),
+            items: {
+                let publish_ops = operations(Stage::Publish);
+                let publish_section = if publish_ops.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut section = vec![Separator];
+                    section.extend(publish_ops);
+                    section
+                };
+                [
+                    vec![asks("filter-rows-at-cursor"), asks("sort-rows-at-cursor")],
+                    operations(Stage::Shape),
+                    vec![asks("derive-by-example"), asks("add-check"), Separator],
+                    operations(Stage::Model),
+                    publish_section,
+                    vec![Separator],
+                ]
+                .concat()
+                .into_iter()
+                .chain([
+                    acts("set-channel"),
+                    acts("put-column-on-x"),
+                    acts("put-column-on-y"),
+                    acts("put-column-on-colour"),
+                    Separator,
+                    acts("keep-join"),
+                    acts("drop-join"),
+                    asks("add-join"),
+                    asks("change-join-keys"),
+                    Separator,
+                    asks("set-role"),
+                    asks("fold-table"),
+                    acts("unfold-table"),
+                    acts("leave-out-table"),
+                    acts("include-table"),
+                    asks("retype-column"),
+                    Separator,
+                    acts("rediscover-model"),
+                ])
+                .collect()
+            },
         },
         Menu {
             title: "Window",
@@ -306,7 +328,9 @@ mod tests {
                     .find(|v| v.longname == longname)
                     .unwrap_or_else(|| panic!("{}: {longname} is not in the registry", menu.title));
                 assert!(!verb.is_reserved(), "{longname} is reserved");
-                assert!(!verb.binding_specs.is_empty(), "{longname} binds no key");
+                if !crate::operations::is_operator_verb(longname) {
+                    assert!(!verb.binding_specs.is_empty(), "{longname} binds no key");
+                }
             }
         }
         assert!(seen > 0, "the menu bar holds no command");

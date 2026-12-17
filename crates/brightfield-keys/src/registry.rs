@@ -2608,6 +2608,7 @@ pub fn registry() -> Vec<VerbEntry> {
     // operation joins when the window can perform it
     // (`only_built_operations_join_the_registry`).
     verbs.extend(crate::operations::operation_verbs());
+    verbs.extend(crate::operations::operator_verbs());
     verbs
 }
 
@@ -2957,7 +2958,10 @@ mod tests {
         let got: Vec<&str> = registry()
             .iter()
             .map(|v| v.longname)
-            .filter(|name| !crate::operations::is_operation_verb(name))
+            .filter(|name| {
+                !crate::operations::is_operation_verb(name)
+                    && !crate::operations::is_operator_verb(name)
+            })
             .collect();
         let expected = [
             "dive-in",

@@ -21,6 +21,8 @@
 //! (`an_operations_verb_is_its_long_name_and_writes_nothing`): starting an
 //! operation previews it and keeps a draft, and a Save does the writing.
 
+use std::cell::RefCell;
+
 use crate::altitude::Altitude;
 use crate::availability::{Condition, Need, Requirement, Selected};
 use crate::registry::{
@@ -50,6 +52,76 @@ const NEEDS_PROTOCOL: &[Requirement] = &[SOURCE];
 const NEEDS_TABLE: &[Requirement] = &[SOURCE, ROWS, RECORDED];
 /// An operation on one of its columns.
 const NEEDS_COLUMN: &[Requirement] = &[SOURCE, ROWS, COLUMN, RECORDED];
+
+/// A trusted, writable Protocol (either a data-file/folder Protocol Brightfield
+/// made or a trusted manifest-opened Protocol folder).
+pub const EDITABLE_PROTOCOL: Requirement =
+    Requirement::of(Need::Condition(Condition::EditableProtocol));
+/// Availability requirements for a `Protocol`-scoped operator (e.g. fetchers).
+pub const OPERATOR_NEEDS_PROTOCOL: &[Requirement] = &[EDITABLE_PROTOCOL];
+/// Availability requirements for a `Table`-scoped operator.
+pub const OPERATOR_NEEDS_TABLE: &[Requirement] = &[EDITABLE_PROTOCOL, ROWS, RECORDED];
+/// Availability requirements for a `Spine`-scoped operator (table in front plus a second table).
+pub const OPERATOR_NEEDS_SPINE: &[Requirement] = &[
+    EDITABLE_PROTOCOL,
+    ROWS,
+    RECORDED,
+    Requirement::of(Need::Condition(Condition::AnotherTable)),
+];
+
+/// Build a [`VerbEntry`] for a packaged operator slot.
+///
+/// Operator slots are palette-, ribbon-, and menu-first (`binding_specs` is
+/// empty by default, with `scores: None`); a slot that earns a keyboard chord
+/// supplies its `binding_specs` and matching `scores`.
+#[must_use]
+pub fn operator_entry(
+    longname: &'static str,
+    label: &'static str,
+    needs: &'static [Requirement],
+    binding_specs: Vec<BindingSpec>,
+    scope_applicability: Vec<Altitude>,
+    help: &'static str,
+    scores: Option<Scores>,
+) -> VerbEntry {
+    VerbEntry {
+        longname,
+        label,
+        needs,
+        tier: CommandTier::View,
+        binding_specs,
+        scope_applicability,
+        drives: Drives::Navigation,
+        status: VerbStatus::Built,
+        reserved_reason: None,
+        help,
+        scores,
+    }
+}
+
+fn protocol_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_PROTOCOL,
+        Vec::new(),
+        vec![Altitude::Protocol, Altitude::Dashboard, Altitude::View],
+        help,
+        None,
+    )
+}
+
+fn table_operator(longname: &'static str, label: &'static str, help: &'static str) -> VerbEntry {
+    operator_entry(
+        longname,
+        label,
+        OPERATOR_NEEDS_TABLE,
+        Vec::new(),
+        vec![Altitude::View],
+        help,
+        None,
+    )
+}
 
 /// An operation's entry: its long name as the verb, what it needs to start,
 /// one key in the grid's context, its help line, and the scores that defend the key.
@@ -952,6 +1024,258 @@ pub fn is_operation_verb(longname: &str) -> bool {
         .any(|(_, entry)| entry.longname == longname)
 }
 
+// ---------------------------------------------------------------------------
+// Packaged operators (`op:` steps)
+// ---------------------------------------------------------------------------
+// Each explorer-facing operator carries a `OP_*_BUILT` flag of its own.
+// Production slots flip on only when their reviewed window slot lands in
+// `brightfield_shell::operator_ui`.
+
+const OP_HTTP_FETCH_BUILT: bool = false;
+const OP_OPENDAL_FETCH_BUILT: bool = false;
+const OP_DLT_BUILT: bool = false;
+const OP_ARCHIVE_EXTRACT_BUILT: bool = false;
+const OP_UV_BUILT: bool = false;
+const OP_FINETYPE_VALIDATE_BUILT: bool = false;
+const OP_FRICTIONLESS_VALIDATE_BUILT: bool = false;
+const OP_RUN_PROTOCOL_BUILT: bool = false;
+const OP_CONVERT_CHARSET_BUILT: bool = false;
+const OP_ENCRYPT_COLUMN_BUILT: bool = false;
+const OP_SPLINK_BUILT: bool = false;
+const OP_UMAP_PROJECT_BUILT: bool = false;
+const OP_TEXT_EMBED_BUILT: bool = false;
+const OP_PARQUET_EXPORT_BUILT: bool = false;
+const OP_DUCKLAKE_PUBLISH_BUILT: bool = false;
+const OP_DATAPACKAGE_DESCRIBE_BUILT: bool = false;
+
+/// Every explorer-facing operator entry, each paired with its built flag and stage.
+#[must_use]
+pub fn all_operator_entries() -> Vec<(bool, Stage, VerbEntry)> {
+    vec![
+        (
+            OP_HTTP_FETCH_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-http-fetch",
+                "Fetch a file over HTTP",
+                "Download a file from an HTTP or HTTPS address and write it into the protocol directory",
+            ),
+        ),
+        (
+            OP_OPENDAL_FETCH_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-opendal-fetch",
+                "Fetch from cloud storage",
+                "Copy an object from S3, Cloudflare R2, Google Cloud Storage, Azure Blob or HTTPS into the protocol directory",
+            ),
+        ),
+        (
+            OP_DLT_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-dlt",
+                "Fetch from a REST API",
+                "Page a REST API resource with dlt and write its records to a sorted JSON Lines file",
+            ),
+        ),
+        (
+            OP_ARCHIVE_EXTRACT_BUILT,
+            Stage::Connect,
+            protocol_operator(
+                "op-archive-extract",
+                "Unpack a zip archive",
+                "Extract selected or matching files from a zip archive into a directory",
+            ),
+        ),
+        (
+            OP_UV_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-uv",
+                "Run a Python script",
+                "Execute a digest-pinned Python script in an isolated uv environment with declared dependencies and assets",
+            ),
+        ),
+        (
+            OP_FINETYPE_VALIDATE_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-finetype-validate",
+                "Validate a Parquet file with FineType",
+                "Check every column of a Parquet file against a FineType JSON Schema contract and fail on any rejected row",
+            ),
+        ),
+        (
+            OP_FRICTIONLESS_VALIDATE_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-frictionless-validate",
+                "Validate a Data Package",
+                "Validate a Data Package descriptor against the Frictionless specification",
+            ),
+        ),
+        (
+            OP_RUN_PROTOCOL_BUILT,
+            Stage::Shape,
+            protocol_operator(
+                "op-run-protocol",
+                "Run a reusable Protocol",
+                "Execute another Protocol in an isolated workspace and return its declared outputs and check outcomes",
+            ),
+        ),
+        (
+            OP_CONVERT_CHARSET_BUILT,
+            Stage::Shape,
+            table_operator(
+                "op-convert-charset",
+                "Convert a column's character set",
+                "Transcode one column of a table between named WHATWG character encodings",
+            ),
+        ),
+        (
+            OP_ENCRYPT_COLUMN_BUILT,
+            Stage::Shape,
+            table_operator(
+                "op-encrypt-column",
+                "Encrypt or decrypt a column",
+                "Deterministically encrypt or decrypt one column of a table with AES-256-SIV",
+            ),
+        ),
+        (
+            OP_SPLINK_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-splink",
+                "Score record pairs with Splink",
+                "Score record pairs across one or more Parquet files with a pre-trained Splink Fellegi-Sunter model",
+            ),
+        ),
+        (
+            OP_UMAP_PROJECT_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-umap-project",
+                "Project rows with UMAP",
+                "Reduce numeric columns of a Parquet file onto a two-dimensional map with UMAP",
+            ),
+        ),
+        (
+            OP_TEXT_EMBED_BUILT,
+            Stage::Model,
+            protocol_operator(
+                "op-text-embed",
+                "Embed text as vectors",
+                "Compute vector embeddings for a text column of a Parquet file with a DuckDB embedding extension",
+            ),
+        ),
+        (
+            OP_PARQUET_EXPORT_BUILT,
+            Stage::Publish,
+            table_operator(
+                "op-parquet-export",
+                "Export to Parquet",
+                "Write a table or view of the pipeline database to a Parquet file",
+            ),
+        ),
+        (
+            OP_DUCKLAKE_PUBLISH_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-ducklake-publish",
+                "Publish to a DuckLake table",
+                "Register a Parquet file into a DuckLake catalogue table as one atomic snapshot",
+            ),
+        ),
+        (
+            OP_DATAPACKAGE_DESCRIBE_BUILT,
+            Stage::Publish,
+            protocol_operator(
+                "op-datapackage-describe",
+                "Describe a Data Package",
+                "Generate a Frictionless Data Package descriptor for a Parquet file using FineType profiling",
+            ),
+        ),
+    ]
+}
+
+thread_local! {
+    static TEST_OPERATOR_VERBS: RefCell<Vec<(Stage, VerbEntry)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f` with `verbs` temporarily registered as built operator verbs on the
+/// current thread, restoring the previous list when `f` returns or unwinds.
+#[doc(hidden)]
+pub fn with_test_operator_verbs<R>(verbs: Vec<(Stage, VerbEntry)>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Vec<(Stage, VerbEntry)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_OPERATOR_VERBS.with(|cell| {
+                *cell.borrow_mut() = std::mem::take(&mut self.0);
+            });
+        }
+    }
+    let previous = TEST_OPERATOR_VERBS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let prev = guard.clone();
+        guard.extend(verbs);
+        prev
+    });
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Whether temporary test operator verbs are active on the current thread.
+#[doc(hidden)]
+#[must_use]
+pub fn has_test_operator_verbs() -> bool {
+    TEST_OPERATOR_VERBS.with(|cell| !cell.borrow().is_empty())
+}
+
+/// The entries of the packaged operators that are built, in stage order:
+/// empty in production until an operator's slot flips on.
+#[must_use]
+pub fn operator_verbs() -> Vec<VerbEntry> {
+    let mut verbs: Vec<VerbEntry> = all_operator_entries()
+        .into_iter()
+        .filter_map(|(built, _, entry)| built.then_some(entry))
+        .collect();
+    TEST_OPERATOR_VERBS.with(|cell| {
+        for (_, entry) in cell.borrow().iter() {
+            if !verbs
+                .iter()
+                .any(|existing| existing.longname == entry.longname)
+            {
+                verbs.push(entry.clone());
+            }
+        }
+    });
+    verbs
+}
+
+/// The stage of the work the operator verb `longname` belongs to.
+#[must_use]
+pub fn operator_stage(longname: &str) -> Option<Stage> {
+    let from_test = TEST_OPERATOR_VERBS.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(_, entry)| entry.longname == longname)
+            .map(|(stage, _)| *stage)
+    });
+    from_test.or_else(|| {
+        all_operator_entries()
+            .into_iter()
+            .find(|(_, _, entry)| entry.longname == longname)
+            .map(|(_, stage, _)| stage)
+    })
+}
+
+/// Whether `longname` is one of the operator verbs here, built or not.
+#[must_use]
+pub fn is_operator_verb(longname: &str) -> bool {
+    operator_stage(longname).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1084,5 +1408,79 @@ mod tests {
             }
         }
         assert!(!is_operation_verb("filter-rows-at-cursor"));
+    }
+
+    #[test]
+    fn default_production_operator_verbs_are_empty_and_entries_are_well_formed() {
+        assert!(
+            operator_verbs().is_empty(),
+            "no unreviewed production operator verbs should be enabled by default"
+        );
+        let reg = registry();
+        let mut seen_names = std::collections::BTreeSet::new();
+        let mut seen_labels = std::collections::BTreeSet::new();
+        for (built, stage, entry) in all_operator_entries() {
+            assert!(
+                !built,
+                "{} should stay unbuilt until its slot lands",
+                entry.longname
+            );
+            assert!(
+                entry.longname.starts_with("op-"),
+                "{} should carry op- prefix",
+                entry.longname
+            );
+            assert!(
+                seen_names.insert(entry.longname),
+                "duplicate operator verb {}",
+                entry.longname
+            );
+            assert!(
+                seen_labels.insert(entry.label),
+                "duplicate operator label {}",
+                entry.label
+            );
+            assert!(
+                !reg.iter().any(|v| v.longname == entry.longname),
+                "unbuilt {} should not be in registry()",
+                entry.longname
+            );
+            assert_eq!(entry.tier, CommandTier::View, "{}", entry.longname);
+            assert_eq!(entry.status, VerbStatus::Built, "{}", entry.longname);
+            assert_eq!(
+                entry.is_bound(),
+                entry.scores.is_some(),
+                "{} must be scored iff bound",
+                entry.longname
+            );
+            assert_eq!(operator_stage(entry.longname), Some(stage));
+            assert!(is_operator_verb(entry.longname));
+        }
+    }
+
+    #[test]
+    fn with_test_operator_verbs_registers_and_restores_cleanly() {
+        let (_, stage, entry) = all_operator_entries()
+            .into_iter()
+            .find(|(_, _, v)| v.longname == "op-parquet-export")
+            .expect("op-parquet-export entry");
+        assert!(!registry().iter().any(|v| v.longname == "op-parquet-export"));
+        with_test_operator_verbs(vec![(stage, entry)], || {
+            assert!(has_test_operator_verbs());
+            assert!(registry().iter().any(|v| v.longname == "op-parquet-export"));
+            let data_menu = crate::menus::menu_bar()
+                .into_iter()
+                .find(|m| m.title == "Data")
+                .expect("Data menu");
+            assert!(data_menu.items.iter().any(|i| matches!(
+                i,
+                crate::menus::MenuItem::Command {
+                    longname: "op-parquet-export",
+                    asks: true
+                }
+            )));
+        });
+        assert!(!has_test_operator_verbs());
+        assert!(!registry().iter().any(|v| v.longname == "op-parquet-export"));
     }
 }

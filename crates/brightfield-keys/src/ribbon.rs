@@ -290,6 +290,7 @@ mod tests {
         for entry in every_entry() {
             assert!(
                 !operations::is_operation_verb(entry.longname)
+                    && !operations::is_operator_verb(entry.longname)
                     && !matches!(
                         entry.longname,
                         "filter-rows-at-cursor" | "sort-rows-at-cursor"

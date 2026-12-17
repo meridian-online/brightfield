@@ -157,6 +157,10 @@ pub enum Condition {
     /// The grid's `where` field is not held read-only by an already-recorded
     /// condition alongside a pending `order by`.
     WhereEditable,
+    /// The window holds a trusted, writable Protocol (a data-file or folder
+    /// Protocol Brightfield made, or a trusted manifest-opened Protocol folder)
+    /// that a step can be recorded into or edited in.
+    EditableProtocol,
 }
 
 impl Need {
@@ -273,6 +277,9 @@ impl Need {
             Need::Condition(Condition::ReportToExport) => "This Protocol has no report file.",
             Need::Condition(Condition::WhereEditable) => {
                 "The where condition is already recorded; record or empty order by to change it."
+            }
+            Need::Condition(Condition::EditableProtocol) => {
+                "{command} needs an editable Protocol: open a data file or a trusted Protocol folder."
             }
         }
     }
