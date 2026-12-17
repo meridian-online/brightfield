@@ -842,8 +842,10 @@ mod tests {
 
     #[test]
     fn a_new_document_lets_the_last_statement_answer_go() {
-        let mut rail = ExplorerRail::default();
-        rail.typed_answer = Some((Arc::from(Vec::new()), 3));
+        let mut rail = ExplorerRail {
+            typed_answer: Some((Arc::from(Vec::new()), 3)),
+            ..ExplorerRail::default()
+        };
         rail.document_changed(true);
         assert!(rail.typed_answer.is_none());
     }
