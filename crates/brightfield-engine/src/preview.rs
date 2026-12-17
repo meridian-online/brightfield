@@ -169,13 +169,12 @@ pub enum PreviewOp {
         /// arc's SQL model with any relative path/glob resolved against the Protocol folder.
         model: String,
     },
-    /// A `read-columnar` step over a local file, table directory, or glob: its
-    /// path or matched files are held to `file_limit_bytes` and its arc-generated
-    /// model (`read_parquet`, `read_avro`, `read_orc`, `read_arrow`, `delta_scan`,
-    /// or `iceberg_scan`) runs after pre-lock extension loading and before
-    /// external access is shut.
+    /// A `read-columnar` step over a local file or glob: its path or matched
+    /// files are held to `file_limit_bytes` and its arc-generated model
+    /// (`read_parquet`, `read_avro`, `read_orc`, or `read_arrow`) runs after
+    /// pre-lock extension loading and before external access is shut.
     ReadColumnar {
-        /// The resolved local file, directory, or glob checked before execution.
+        /// The resolved local file or glob checked before execution.
         path: PathBuf,
         /// arc's SQL model with any relative path resolved against the Protocol folder.
         model: String,
@@ -766,15 +765,10 @@ fn size_within(file: &Path, limit: u64) -> Result<u64, PreviewRefusal> {
 }
 
 /// DuckDB reader table functions accepted inside a pre-shut `read-columnar`
-/// local preview model.
-const READ_COLUMNAR_FUNCS: &[&str] = &[
-    "read_parquet",
-    "read_avro",
-    "read_orc",
-    "read_arrow",
-    "delta_scan",
-    "iceberg_scan",
-];
+/// local preview model. Multi-file table formats whose metadata can reference
+/// arbitrary external paths or URLs (`delta_scan`, `iceberg_scan`) stay out of
+/// pre-shut previews and run on `Run`.
+const READ_COLUMNAR_FUNCS: &[&str] = &["read_parquet", "read_avro", "read_orc", "read_arrow"];
 
 /// Sets the connection's limits, verifies and loads declared extensions, loads
 /// `input.data` as `input.root_table`, each [`PreviewOp::ReadFile`] of
@@ -2436,8 +2430,8 @@ fn check_list_files_size(
     Ok(())
 }
 
-/// Check that a local `read-columnar` target (single file, table directory, or
-/// glob) fits within `file_limit_bytes` before executing the reader query.
+/// Check that a local `read-columnar` target (single file or glob) fits within
+/// `file_limit_bytes` before executing the reader query.
 fn check_columnar_path_size(
     conn: &Connection,
     path: &Path,
@@ -2451,46 +2445,17 @@ fn check_columnar_path_size(
     }
     let meta = std::fs::metadata(path)
         .map_err(|e| PreviewRefusal::Engine(format!("{}: {e}", path.display())))?;
-    if !meta.is_dir() {
-        let bytes = meta.len();
-        if bytes > file_limit_bytes {
-            return Err(PreviewRefusal::TooLarge { bytes });
-        }
-        return Ok(bytes);
+    if meta.is_dir() {
+        return Err(PreviewRefusal::Engine(format!(
+            "{}: read-columnar preview expects a local file or glob, not a directory; Run reads it.",
+            path.display()
+        )));
     }
-    const MAX_DIR_ENTRIES: usize = 10_000;
-    let mut stack = vec![path.to_path_buf()];
-    let mut seen: usize = 0;
-    let mut total: u64 = 0;
-    while let Some(dir) = stack.pop() {
-        let rd = std::fs::read_dir(&dir)
-            .map_err(|e| PreviewRefusal::Engine(format!("{}: {e}", dir.display())))?;
-        for entry in rd.flatten() {
-            seen += 1;
-            if seen > MAX_DIR_ENTRIES {
-                return Err(PreviewRefusal::Engine(format!(
-                    "{}: directory holds more than {MAX_DIR_ENTRIES} entries; Run reads it.",
-                    path.display()
-                )));
-            }
-            let entry_path = entry.path();
-            let Ok(sym) = std::fs::symlink_metadata(&entry_path) else {
-                continue;
-            };
-            if sym.file_type().is_symlink() {
-                continue;
-            }
-            if sym.is_dir() {
-                stack.push(entry_path);
-            } else if sym.is_file() {
-                total = total.saturating_add(sym.len());
-                if total > file_limit_bytes {
-                    return Err(PreviewRefusal::TooLarge { bytes: total });
-                }
-            }
-        }
+    let bytes = meta.len();
+    if bytes > file_limit_bytes {
+        return Err(PreviewRefusal::TooLarge { bytes });
     }
-    Ok(total)
+    Ok(bytes)
 }
 
 /// Verify that a pre-shut local acquisition model (`read-delimited`,

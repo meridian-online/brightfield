@@ -355,6 +355,17 @@ fn draw_fields_editor(
     changed
 }
 
+fn next_namespace_prefix(entries: &[NamespaceEntry]) -> String {
+    let taken = |candidate: &str| entries.iter().any(|e| e.prefix == candidate);
+    if !taken("ns") {
+        return "ns".to_string();
+    }
+    (2..)
+        .map(|n| format!("ns{n}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| "ns2".to_string())
+}
+
 fn draw_namespaces_editor(ui: &mut egui::Ui, cx: &FormCx<'_>, draft: &mut Draft) -> bool {
     let sem = semantic(cx.mode.is_dark());
     let primary = chrome::colour(sem.text.primary);
@@ -416,11 +427,7 @@ fn draw_namespaces_editor(ui: &mut egui::Ui, cx: &FormCx<'_>, draft: &mut Draft)
     }
 
     if ui.small_button("+ Add namespace").clicked() {
-        let prefix = if entries.is_empty() {
-            "ns".to_string()
-        } else {
-            format!("ns{}", entries.len() + 1)
-        };
+        let prefix = next_namespace_prefix(&entries);
         entries.push(NamespaceEntry {
             prefix,
             uri: "http://example.com/ns".to_string(),
@@ -653,5 +660,17 @@ mod tests {
         assert_eq!(draft.value("mode"), Some("extract_all"));
         assert_eq!(draft.value("xpath"), Some("/*"));
         assert_eq!(draft.value("into"), Some("payload_matches"));
+    }
+
+    #[test]
+    fn next_namespace_prefix_avoids_duplicates_after_removal() {
+        let ns = |p: &str| NamespaceEntry {
+            prefix: p.to_string(),
+            uri: "http://example.com/ns".to_string(),
+        };
+        assert_eq!(next_namespace_prefix(&[]), "ns");
+        assert_eq!(next_namespace_prefix(&[ns("ns")]), "ns2");
+        assert_eq!(next_namespace_prefix(&[ns("ns2")]), "ns");
+        assert_eq!(next_namespace_prefix(&[ns("ns"), ns("ns2")]), "ns3");
     }
 }

@@ -560,7 +560,8 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
 #[test]
 fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggled_sql() {
     use brightfield_engine::{
-        preview_local_model_stoppable, PreviewBounds, PreviewExtensions, PreviewStop,
+        preview_local_model_stoppable, Extensions, PreviewBounds, PreviewExtensionRequest,
+        PreviewExtensions, PreviewStop, VettedPolicy,
     };
 
     let dir = TempDir::new("read-columnar");
@@ -577,6 +578,16 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
 
     let stop = PreviewStop::default();
     let bounds = PreviewBounds::new(&stop);
+    let vetted = VettedPolicy::default();
+    let parquet_req = [PreviewExtensionRequest {
+        name: "parquet".to_string(),
+        pin_sha256: None,
+    }];
+    let with_parquet = PreviewExtensions {
+        requests: &parquet_req,
+        mode: Extensions::Installable,
+        vetted: &vetted,
+    };
 
     // 1. Single local Parquet file previews cleanly with filename option.
     let single = PreviewOp::ReadColumnar {
@@ -604,7 +615,7 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
             .expect("parquet glob previews");
     assert_eq!(glob_page.rows, 2);
 
-    // 3. Oversized file or directory is refused with TooLarge.
+    // 3. Oversized single file and oversized glob are refused with TooLarge.
     let tiny = PreviewBounds {
         file_limit_bytes: 4,
         deadline: bounds.deadline,
@@ -614,8 +625,25 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
         preview_local_model_stoppable("c", &single, 10, tiny, PreviewExtensions::none()),
         Err(PreviewRefusal::TooLarge { .. })
     ));
+    assert!(matches!(
+        preview_local_model_stoppable("cg", &glob_op, 10, tiny, PreviewExtensions::none()),
+        Err(PreviewRefusal::TooLarge { .. })
+    ));
 
-    // 4. Unloaded LOAD prelude is refused before executing.
+    // 4. Genuine preloaded single-statement `LOAD` prelude is accepted.
+    let preloaded_ok = PreviewOp::ReadColumnar {
+        path: pq1.clone(),
+        model: format!(
+            "LOAD parquet;\nCREATE OR REPLACE TABLE \"c\" AS\nSELECT *\nFROM read_parquet('{}');\n",
+            pq1.display()
+        ),
+    };
+    let preloaded_page =
+        preview_local_model_stoppable("c", &preloaded_ok, 10, bounds, with_parquet)
+            .expect("preloaded LOAD parquet prelude succeeds");
+    assert_eq!(preloaded_page.rows, 1);
+
+    // 5. Unloaded LOAD prelude is refused before executing.
     let unloaded = PreviewOp::ReadColumnar {
         path: pq1.clone(),
         model: format!(
@@ -628,7 +656,7 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
         Err(PreviewRefusal::Engine(_))
     ));
 
-    // 5. Smuggled extra statement on a LOAD line is refused and writes no file.
+    // 6. Smuggled extra statement on a preloaded `LOAD` line is refused and writes no file.
     let smuggled_out = dir.0.join("smuggled.csv");
     let smuggled = PreviewOp::ReadColumnar {
         path: pq1.clone(),
@@ -639,21 +667,52 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
         ),
     };
     assert!(matches!(
-        preview_local_model_stoppable("c", &smuggled, 10, bounds, PreviewExtensions::none()),
+        preview_local_model_stoppable("c", &smuggled, 10, bounds, with_parquet),
         Err(PreviewRefusal::Engine(_))
     ));
     assert!(!smuggled_out.exists(), "smuggled COPY must never run");
 
-    // 6. `delta_scan` is refused inside `ReadDelimited`.
-    let disallowed = PreviewOp::ReadDelimited {
-        path: dir.csv(),
-        model: format!(
-            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT *\nFROM delta_scan('{}');\n",
-            dir.csv().display()
+    // 7. `delta_scan` and `iceberg_scan` are refused in both `ReadColumnar` and `ReadDelimited`.
+    let delta_dir = dir.0.join("delta_tbl");
+    std::fs::create_dir_all(&delta_dir).expect("create delta dir");
+    for (func, op) in [
+        (
+            "delta_scan in ReadColumnar",
+            PreviewOp::ReadColumnar {
+                path: delta_dir.clone(),
+                model: format!(
+                    "CREATE OR REPLACE TABLE \"d\" AS\nSELECT *\nFROM delta_scan('{}');\n",
+                    delta_dir.display()
+                ),
+            },
         ),
-    };
-    assert!(matches!(
-        preview_local_model_stoppable("m", &disallowed, 10, bounds, PreviewExtensions::none()),
-        Err(PreviewRefusal::Engine(_))
-    ));
+        (
+            "iceberg_scan in ReadColumnar",
+            PreviewOp::ReadColumnar {
+                path: delta_dir.clone(),
+                model: format!(
+                    "CREATE OR REPLACE TABLE \"i\" AS\nSELECT *\nFROM iceberg_scan('{}');\n",
+                    delta_dir.display()
+                ),
+            },
+        ),
+        (
+            "delta_scan in ReadDelimited",
+            PreviewOp::ReadDelimited {
+                path: dir.csv(),
+                model: format!(
+                    "CREATE OR REPLACE TABLE \"m\" AS\nSELECT *\nFROM delta_scan('{}');\n",
+                    dir.csv().display()
+                ),
+            },
+        ),
+    ] {
+        assert!(
+            matches!(
+                preview_local_model_stoppable("d", &op, 10, bounds, PreviewExtensions::none()),
+                Err(PreviewRefusal::Engine(_))
+            ),
+            "{func} must be refused"
+        );
+    }
 }

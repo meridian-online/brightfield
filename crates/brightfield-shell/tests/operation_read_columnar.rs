@@ -107,19 +107,29 @@ fn read_columnar_format_switches_and_remote_path_leaves_preview_to_run() {
     assert_eq!(draft.value("filename"), Some(""));
 
     // Switch to Delta and Iceberg, checking format transitions and remote path handling.
-    win.click_text("Delta");
+    let click_exact = |win: &mut OpWindow, label: &str| {
+        let at = win
+            .text_rects
+            .iter()
+            .find(|(drawn, _)| drawn == label)
+            .unwrap_or_else(|| panic!("no exact text {label:?}: {:?}", win.texts))
+            .1
+            .center();
+        win.click(at);
+    };
+    click_exact(&mut win, "Delta");
     assert_eq!(
         win.making()
             .and_then(|d| d.value("format").map(str::to_owned)),
         Some("delta".to_string())
     );
-    win.click_text("Iceberg");
+    click_exact(&mut win, "Iceberg");
     assert_eq!(
         win.making()
             .and_then(|d| d.value("format").map(str::to_owned)),
         Some("iceberg".to_string())
     );
-    win.click_text("Parquet");
+    click_exact(&mut win, "Parquet");
     win.ctx
         .memory_mut(|m| m.request_focus(egui::Id::new(PATH_FIELD)));
     win.settle();

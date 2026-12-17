@@ -3,10 +3,11 @@
 //! form in the inspector's Operation section.
 //!
 //! It starts from `ctrl-k` in the grid, from the Connect ribbon tab, from the
-//! Protocol menu, or from the palette. Local files, folders, and globs preview
-//! live on a fresh bounded connection with any format extension (`avro`, `orc`,
-//! `nanoarrow`, `delta`, or `iceberg`) verified and loaded before locking;
-//! URLs and `~` paths are validated through arc and run on `Run`.
+//! Protocol menu, or from the palette. Local files and globs for Parquet, Avro,
+//! ORC, and Arrow IPC preview live on a fresh bounded connection with any
+//! format extension (`avro`, `orc`, or `nanoarrow`) verified and loaded before
+//! locking; Delta Lake and Apache Iceberg table scans, URLs, and `~` paths are
+//! validated through arc and run on `Run`.
 
 use meridian_design::spacing;
 
@@ -149,7 +150,11 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         note(
             ui,
             cx,
-            "Local files, folders, and globs preview live; URLs and ~ paths run on Run.",
+            if matches!(format, "delta" | "iceberg") {
+                "Delta Lake and Apache Iceberg table scans validate here and run on Run."
+            } else {
+                "Local files and globs preview live; URLs and ~ paths run on Run."
+            },
         );
 
         if format != "orc" {

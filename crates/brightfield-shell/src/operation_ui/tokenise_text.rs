@@ -321,6 +321,38 @@ fn draw_stemmer_combo(ui: &mut egui::Ui, draft: &mut Draft, allow_none: bool) ->
     changed
 }
 
+fn set_source_column(draft: &mut Draft, new_col: String, existing: &[String]) {
+    let prev_col = draft
+        .value("column")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("text")
+        .to_string();
+    draft.set("column", new_col.clone());
+    match active_mode(draft) {
+        "stem" => {
+            let cur_into = draft.value("into").unwrap_or_default().trim().to_string();
+            let prev_default = free_column_name(&format!("{prev_col}_stem"), existing);
+            if cur_into.is_empty() || cur_into.eq_ignore_ascii_case(&prev_default) {
+                draft.set(
+                    "into",
+                    free_column_name(&format!("{new_col}_stem"), existing),
+                );
+            }
+        }
+        "tfidf" => {
+            let cur_id = draft.value("id_column").unwrap_or_default().trim();
+            if cur_id.is_empty() || cur_id.eq_ignore_ascii_case(&new_col) {
+                if let Some(id_col) = default_id_column(&new_col, existing) {
+                    draft.set("id_column", id_col);
+                }
+            }
+            ensure_free_token_and_position_columns(draft, existing);
+        }
+        _ => {}
+    }
+}
+
 fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
     let mut changed = false;
     scroll_form(ui, "tokenise-text-form", |ui| {
@@ -335,7 +367,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
             col_now.as_deref(),
             None,
         ) {
-            draft.set("column", col);
+            set_source_column(draft, col, cx.begin.columns);
             changed = true;
         }
 
@@ -699,5 +731,45 @@ mod tests {
         .expect("begins");
         assert_eq!(draft.value("token_column"), Some("token_2"));
         assert_eq!(draft.value("position_column"), Some("position_2"));
+    }
+
+    #[test]
+    fn changing_source_column_updates_auto_stem_into_and_tfidf_id_column() {
+        let cols = vec![
+            "doc_id".to_string(),
+            "title".to_string(),
+            "body".to_string(),
+        ];
+        let d = desc();
+        let q = |s: &str| s.to_string();
+        let mut draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("docs"),
+            column: Some("body"),
+            columns: &cols,
+            facts: &[],
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins");
+
+        set_mode(&mut draft, "stem", &cols);
+        assert_eq!(draft.value("into"), Some("body_stem"));
+        set_source_column(&mut draft, "title".to_string(), &cols);
+        assert_eq!(draft.value("into"), Some("title_stem"));
+
+        // Custom user-typed `into` stays untouched when changing column.
+        draft.set("into", "custom_out".to_string());
+        set_source_column(&mut draft, "body".to_string(), &cols);
+        assert_eq!(draft.value("into"), Some("custom_out"));
+
+        // Switching to tfidf and picking the current `id_column` as text column re-picks `id_column`.
+        set_mode(&mut draft, "tfidf", &cols);
+        assert_eq!(draft.value("id_column"), Some("doc_id"));
+        set_source_column(&mut draft, "doc_id".to_string(), &cols);
+        assert_eq!(draft.value("id_column"), Some("title"));
     }
 }

@@ -121,8 +121,9 @@ pub(crate) fn op_file_stamp(
         PreviewOp::ReadFile { path, .. } | PreviewOp::ReadDelimited { path, .. } => {
             Some(stamp_of(path))
         }
-        PreviewOp::ListFiles { path, .. } => Some(list_files_stamp(path, false)),
-        PreviewOp::ReadColumnar { path, .. } => Some(list_files_stamp(path, true)),
+        PreviewOp::ListFiles { path, .. } | PreviewOp::ReadColumnar { path, .. } => {
+            Some(list_files_stamp(path))
+        }
         _ => None,
     }
 }
@@ -133,7 +134,7 @@ const LIST_FILES_STAMP_TTL: std::time::Duration = std::time::Duration::from_mill
 const LIST_FILES_STAMP_CACHE_CAP: usize = 64;
 
 type ListFilesStampCache =
-    std::collections::HashMap<(std::path::PathBuf, bool), (std::time::Instant, FileStamp)>;
+    std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>;
 
 fn list_files_stamp_cache() -> &'static std::sync::Mutex<ListFilesStampCache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<ListFilesStampCache>> =
@@ -151,17 +152,16 @@ fn clear_list_files_stamp_cache() {
 /// Metadata stamp for a `list-files` local path or glob, memoised with a short
 /// TTL ([`LIST_FILES_STAMP_TTL`]) so per-frame UI checks avoid repeated
 /// directory walks while external edits still invalidate preview caches promptly.
-fn list_files_stamp(pattern: &std::path::Path, recursive_dirs: bool) -> FileStamp {
+fn list_files_stamp(pattern: &std::path::Path) -> FileStamp {
     let now = std::time::Instant::now();
-    let cache_key = (pattern.to_path_buf(), recursive_dirs);
     if let Ok(guard) = list_files_stamp_cache().lock() {
-        if let Some((at, stamp)) = guard.get(&cache_key) {
+        if let Some((at, stamp)) = guard.get(pattern) {
             if now.saturating_duration_since(*at) < LIST_FILES_STAMP_TTL {
                 return *stamp;
             }
         }
     }
-    let stamp = list_files_stamp_uncached(pattern, recursive_dirs);
+    let stamp = list_files_stamp_uncached(pattern);
     let finished = std::time::Instant::now();
     if let Ok(mut guard) = list_files_stamp_cache().lock() {
         if guard.len() >= LIST_FILES_STAMP_CACHE_CAP {
@@ -172,7 +172,7 @@ fn list_files_stamp(pattern: &std::path::Path, recursive_dirs: bool) -> FileStam
                 guard.clear();
             }
         }
-        guard.insert(cache_key, (finished, stamp));
+        guard.insert(pattern.to_path_buf(), (finished, stamp));
     }
     stamp
 }
@@ -180,7 +180,7 @@ fn list_files_stamp(pattern: &std::path::Path, recursive_dirs: bool) -> FileStam
 /// Uncached directory walk backing [`list_files_stamp`], sorting each
 /// directory's entries before truncation so the digest is independent of
 /// filesystem iteration order.
-fn list_files_stamp_uncached(pattern: &std::path::Path, recursive_dirs: bool) -> FileStamp {
+fn list_files_stamp_uncached(pattern: &std::path::Path) -> FileStamp {
     let raw = pattern.to_string_lossy();
     let has_glob = raw.contains(['*', '?', '[']);
     if !has_glob {
@@ -209,8 +209,6 @@ fn list_files_stamp_uncached(pattern: &std::path::Path, recursive_dirs: bool) ->
         usize::MAX
     } else if hit_glob {
         remaining.max(1)
-    } else if recursive_dirs {
-        8
     } else {
         1
     };
@@ -932,25 +930,22 @@ mod tests {
             "editing a file matched by a multi-level glob invalidates stamp"
         );
 
-        // `ReadColumnar` over a table directory (such as Delta `_delta_log/` or
-        // Iceberg `metadata/`) walks subdirectories so nested metadata updates
-        // invalidate the preview stamp.
-        let delta_dir = dir.join("delta_tbl");
-        let delta_log = delta_dir.join("_delta_log");
-        std::fs::create_dir_all(&delta_log).expect("create _delta_log");
-        std::fs::write(delta_log.join("000000.json"), "{}").expect("write log v0");
+        // `ReadColumnar` over a local file or glob invalidates when a matched
+        // file changes or is added.
+        let pq_stub = dir.join("part1.parquet");
+        std::fs::write(&pq_stub, "v1").expect("write parquet stub");
         let columnar = PreviewOp::ReadColumnar {
-            path: delta_dir,
+            path: dir.join("*.parquet"),
             model: String::new(),
         };
         clear_list_files_stamp_cache();
         let c1 = op_file_stamp(&columnar);
-        std::fs::write(delta_log.join("000001.json"), "{\"commit\":1}").expect("write log v1");
+        std::fs::write(dir.join("part2.parquet"), "v2-extra").expect("write second parquet stub");
         clear_list_files_stamp_cache();
         let c2 = op_file_stamp(&columnar);
         assert_ne!(
             c1, c2,
-            "adding a nested _delta_log file invalidates ReadColumnar directory stamp"
+            "adding a file matched by a ReadColumnar glob invalidates stamp"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
