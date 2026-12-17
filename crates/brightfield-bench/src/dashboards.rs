@@ -37,8 +37,9 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
-use brightfield_engine::{Engine, RowsAudience, SqlPredicate};
+use brightfield_engine::{Engine, RowsAudience, Session, SqlPredicate};
 use brightfield_protocol::layout::Flow;
+use brightfield_shell::boundaries;
 use brightfield_shell::capture::{
     bench_frames, bench_frames_until_settled, bench_frames_until_settled_prepared,
 };
@@ -310,10 +311,24 @@ pub fn ensure_crossfilter_reduced(
     Ok(())
 }
 
+/// Apply any geometry-key relationships declared in `base_dir`'s
+/// `model.ossie.yaml` to `session`, matching [`LiveDashboard`] and
+/// `brightfield_shell::pipeline::compose_with`.
+fn apply_geometry_keys(session: &mut Session, base_dir: Option<&Path>) {
+    if let Some(dir) = base_dir {
+        session.set_geometry_keys(boundaries::geometry_keys_in(dir));
+    }
+}
+
 /// Measure bare DuckDB serial and parallel SQL floor for a dashboard spec by
 /// executing the exact `brightfield-sql`-emitted query for each mark on raw
 /// `duckdb::Connection` instances
 /// (`duckdb_floor_executes_exact_emitted_sql_serial_and_parallel`).
+///
+/// When `base_dir` holds a `model.ossie.yaml` with geometry-key relationships,
+/// those keys are registered on the session before emitting mark SQL so keyed
+/// choropleth `mark: geo` layers lower to their boundary join
+/// (`duckdb_floor_applies_model_geometry_keys_for_choropleth_geo_marks`).
 ///
 /// # Errors
 ///
@@ -342,7 +357,8 @@ pub fn measure_duckdb_floor(
     let load = engine
         .load_spec(spec.clone(), analysis, base_dir)
         .map_err(|e| format!("engine load: {e}"))?;
-    let session = load.session;
+    let mut session = load.session;
+    apply_geometry_keys(&mut session, base_dir);
 
     let mark_count = collect_marks(&spec).len();
     if mark_count == 0 {
@@ -794,7 +810,8 @@ fn count_primary_table_rows(spec_text: &str, base_dir: Option<&Path>) -> Result<
     let load = engine
         .load_spec(parsed.spec.clone(), analysis, base_dir)
         .map_err(|e| format!("load for row count: {e}"))?;
-    let session = load.session;
+    let mut session = load.session;
+    apply_geometry_keys(&mut session, base_dir);
     let mark_count = collect_marks(&parsed.spec).len();
     let mut max_rows = 0u64;
     for mi in 0..mark_count {
@@ -917,9 +934,11 @@ fn measure_arrow_bytes(spec_text: &str, base_dir: Option<&Path>) -> Result<u64, 
         .load_spec(parsed.spec, analysis, base_dir)
         .map_err(|e| format!("engine load: {e}"))?
         .session;
+    apply_geometry_keys(&mut session, base_dir);
     let results = session.execute_all();
     let mut bytes = 0u64;
-    for batches in results.into_iter().flatten() {
+    for (mi, res) in results.into_iter().enumerate() {
+        let batches = res.map_err(|e| format!("arrow_bytes mark {mi} execute: {e}"))?;
         for batch in batches {
             bytes = bytes.saturating_add(batch.get_array_memory_size() as u64);
         }
@@ -1181,8 +1200,11 @@ fn measure_crossfilter(
     let analysis = analyse_spec(&parsed.spec).map_err(|e| format!("analyse: {e}"))?;
     let mut coord =
         Coordinator::load(parsed.spec, analysis, base_dir).map_err(|e| format!("coord: {e}"))?;
+    apply_geometry_keys(coord.session_mut(), base_dir);
     coord.session_mut().set_preagg_enabled(true);
-    let _ = coord.session_mut().execute_all();
+    for (mi, res) in coord.session_mut().execute_all().into_iter().enumerate() {
+        res.map_err(|e| format!("coordinator initial execute({name}) mark {mi} failed: {e}"))?;
+    }
 
     let unfiltered_rows = coord
         .session()
@@ -1845,6 +1867,217 @@ mod tests {
         assert!(
             floor.parallel_ms > 0.0,
             "duckdb_floor_parallel_ms must be positive"
+        );
+    }
+
+    #[test]
+    fn duckdb_floor_applies_model_geometry_keys_for_choropleth_geo_marks() {
+        let staging = TempStaging::new("choropleth-floor").expect("temp dir");
+        let dir = staging.path();
+
+        let countries_parquet = dir.join("countries.parquet");
+        let orders_parquet = dir.join("retail_orders_countries.parquet");
+
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        let countries_path = countries_parquet
+            .to_str()
+            .expect("utf8 path")
+            .replace('\'', "''");
+        let orders_path = orders_parquet
+            .to_str()
+            .expect("utf8 path")
+            .replace('\'', "''");
+
+        conn.execute_batch(&format!(
+            r#"
+            COPY (
+                SELECT * FROM (VALUES
+                    ('GBR', 'United Kingdom', '{{"type":"Polygon","coordinates":[[[-5,50],[2,50],[2,58],[-5,58],[-5,50]]]}}'),
+                    ('FRA', 'France',         '{{"type":"Polygon","coordinates":[[[-4,43],[7,43],[7,51],[-4,51],[-4,43]]]}}'),
+                    ('DEU', 'Germany',        '{{"type":"Polygon","coordinates":[[[6,47],[15,47],[15,55],[6,55],[6,47]]]}}'),
+                    ('USA', 'United States',  '{{"type":"Polygon","coordinates":[[[-124,25],[-67,25],[-67,49],[-124,49],[-124,25]]]}}'),
+                    ('ATA', 'Antarctica',     '{{"type":"Polygon","coordinates":[[[-180,-85],[180,-85],[180,-70],[-180,-70],[-180,-85]]]}}')
+                ) AS t(iso_a3, name, geom)
+            ) TO '{countries_path}' (FORMAT PARQUET);
+
+            COPY (
+                SELECT
+                    CAST(i % 24 AS INTEGER) AS month_number,
+                    CASE (i % 5)
+                        WHEN 0 THEN 'United Kingdom'
+                        WHEN 1 THEN 'France'
+                        WHEN 2 THEN 'Germany'
+                        WHEN 3 THEN 'United States'
+                        ELSE 'Unspecified'
+                    END AS country,
+                    CASE (i % 5)
+                        WHEN 0 THEN 'GBR'
+                        WHEN 1 THEN 'FRA'
+                        WHEN 2 THEN 'DEU'
+                        WHEN 3 THEN 'USA'
+                        ELSE NULL
+                    END AS iso_a3
+                FROM range(120) AS r(i)
+            ) TO '{orders_path}' (FORMAT PARQUET);
+            "#
+        ))
+        .expect("write choropleth fixture parquet files");
+
+        // Mirror `examples/starts/online-retail-ii/model.ossie.yaml`: the joined
+        // fact table carries `iso_a3` without a `geom` column and looks up
+        // polygons from `countries`.
+        let model_yaml = r#"version: 0.2.0.dev0
+name: choropleth-floor-fixture
+datasets: []
+relationships:
+- name: retail_orders_countries_countries
+  from: retail_orders_countries
+  to: countries
+  from_columns:
+  - iso_a3
+  to_columns:
+  - iso_a3
+  custom_extensions:
+  - vendor_name: MERIDIAN
+    data: '{"grade":"likely","evidence":{"value_overlap":0.0,"orphans":0,"child_rows":0,"types_agree":false,"name_similarity":0.0},"cardinality":"N:1","verified":"unmeasured","decided_by":"analyst","geometry":"geom","source_column":"country"}'
+custom_extensions:
+- vendor_name: MERIDIAN
+  data: '{"generator":"brightfield"}'
+"#;
+        std::fs::write(dir.join("model.ossie.yaml"), model_yaml).expect("write model.ossie.yaml");
+
+        let spec_text = format!(
+            r##"data:
+  countries: {{ file: "{}" }}
+  retail_orders_countries: {{ file: "{}" }}
+params:
+  sel: {{ select: crossfilter }}
+hconcat:
+  - plot:
+    - mark: rectY
+      data: {{ from: retail_orders_countries }}
+      x: {{ bin: month_number, steps: 12 }}
+      y: {{ count: }}
+    - select: intervalX
+      as: $sel
+    width: 320
+    height: 200
+  - plot:
+    - mark: geo
+      data: {{ from: countries, filter: "iso_a3 <> 'ATA'" }}
+      fill: "#7f7a7530"
+      stroke: "var(--plot-background)"
+      strokeWidth: 0.5
+    - mark: geo
+      data: {{ from: retail_orders_countries, filter: "iso_a3 <> 'ATA'", filterBy: $sel }}
+      fill: {{ count: }}
+      stroke: "var(--plot-background)"
+      strokeWidth: 0.5
+      tip: true
+    - select: toggle
+      as: $sel
+    colorScheme: blues
+    colorScale: log
+    projectionType: equirectangular
+    width: 320
+    height: 200
+"##,
+            countries_parquet.display(),
+            orders_parquet.display(),
+        );
+        let spec_path = dir.join("dashboard.yaml");
+        std::fs::write(&spec_path, &spec_text).expect("write dashboard.yaml");
+
+        // Negative control: without `base_dir`, `model.ossie.yaml` is not read
+        // and the unkeyed `geo` SQL fails because `retail_orders_countries` has
+        // no `geom` column.
+        let unkeyed_err = measure_duckdb_floor(&spec_text, None)
+            .expect_err("unkeyed floor over a code-only table must fail with missing geom column");
+        assert!(
+            unkeyed_err.contains("geom"),
+            "expected missing `geom` binder error without model geometry keys, got: {unkeyed_err}"
+        );
+
+        // Positive path: with `base_dir`, `measure_duckdb_floor` registers the
+        // model's geometry keys and runs the keyed boundary-join SQL serially
+        // and in parallel on bare DuckDB.
+        let floor = measure_duckdb_floor(&spec_text, Some(dir))
+            .expect("keyed choropleth duckdb floor must succeed");
+        let parsed = parse_spec(&spec_text, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let mut session = Engine::new()
+            .load_spec(parsed.spec.clone(), analysis, Some(dir))
+            .expect("load")
+            .session;
+        apply_geometry_keys(&mut session, Some(dir));
+        let expected_sql: Vec<String> = (0..collect_marks(&parsed.spec).len())
+            .map(|mi| session.emitted_sql_for_mark(mi).expect("emit sql"))
+            .collect();
+        assert_eq!(floor.executed_sql.len(), 3);
+        assert_eq!(
+            floor.executed_sql, expected_sql,
+            "DuckDB floor must execute the exact keyed SQL emitted for every mark"
+        );
+        let choropleth_sql = &floor.executed_sql[2];
+        assert!(
+            choropleth_sql.contains("LEFT JOIN") && choropleth_sql.contains("\"countries\""),
+            "choropleth mark SQL must join onto `countries`, got: {choropleth_sql}"
+        );
+        assert!(
+            floor.serial_ms > 0.0,
+            "duckdb_floor_serial_ms must be positive"
+        );
+        assert!(
+            floor.parallel_ms > 0.0,
+            "duckdb_floor_parallel_ms must be positive"
+        );
+
+        // Sibling measurements (`measure_arrow_bytes` and `measure_crossfilter`)
+        // must also apply model geometry keys so choropleth marks execute cleanly.
+        let arrow_bytes = measure_arrow_bytes(&spec_text, Some(dir))
+            .expect("measure_arrow_bytes must execute keyed choropleth marks");
+        assert!(arrow_bytes > 0, "arrow_held_bytes must be positive");
+
+        let opts = DashboardsOpts {
+            repo_root: dir,
+            out_dir: dir,
+            data_dir: dir,
+            protocol_dirs: &[],
+            quick: true,
+            skip_frames: true,
+            warmup_frames: 0,
+            measured_frames: 0,
+            frame_scale: 1.0,
+            machine: MachineProfile {
+                cpu: "test".to_string(),
+                logical_cpus: "1".to_string(),
+                memory_gib: "1".to_string(),
+                os: "test".to_string(),
+                gpu_adapter: "test".to_string(),
+                rustc: "test".to_string(),
+                build_profile: "test".to_string(),
+                commit: "test".to_string(),
+                load_average: "0.00".to_string(),
+                captured_at: "2026-01-01T00:00:00Z".to_string(),
+                duckdb: "test".to_string(),
+            },
+            label: None,
+        };
+        let cf = measure_crossfilter(
+            "choropleth-fixture",
+            &spec_text,
+            &spec_path,
+            Some(dir),
+            5,
+            &opts,
+        )
+        .expect("measure_crossfilter must succeed across keyed choropleth sibling mark");
+        assert_eq!(cf.steps, 5);
+        assert!(
+            cf.filtered_rows < cf.unfiltered_rows,
+            "crossfilter must reduce choropleth sibling rows ({} < {})",
+            cf.filtered_rows,
+            cf.unfiltered_rows
         );
     }
 
