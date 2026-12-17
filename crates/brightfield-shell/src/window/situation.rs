@@ -237,7 +237,7 @@ impl MeridianApp {
             Condition::TakesSources,
         );
         when(
-            self.fetching.is_none() && self.data_file_to_reload().is_some(),
+            self.fetching.is_none() && self.has_data_to_reload(),
             Condition::FileToReload,
         );
         // The band is drawn where `carve_shelf_band` draws it: in the hero's
