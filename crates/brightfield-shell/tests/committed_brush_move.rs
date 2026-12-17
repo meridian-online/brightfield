@@ -414,3 +414,117 @@ fn a_committed_one_axis_brush_on_a_histogram_hero_moves() {
         "a press inside with no movement changed the selection",
     );
 }
+
+/// A point in the hero's left margin, between its allocation's edge and its
+/// data area's, at `fy` of the data area's height.
+fn left_margin_point(app: &MeridianApp, fy: f64) -> egui::Pos2 {
+    let drawn = app.composed_plot_rects()[0];
+    let l = &app.chart_doc().composed.plots[0].layout;
+    assert!(
+        l.plot_x_start() > 8.0,
+        "fixture check: the hero has no left margin to sweep in: {}",
+        l.plot_x_start()
+    );
+    egui::pos2(
+        drawn.left() + (l.plot_x_start() * 0.5) as f32,
+        drawn.top() + (l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * fy) as f32,
+    )
+}
+
+/// The window over `path`, its hero holding a brush swept from `a` to `b`
+/// (fractions of its data area), and that brush's clause.
+fn brushed(
+    path: &std::path::Path,
+    screen: egui::Rect,
+    a: (f64, f64),
+    b: (f64, f64),
+) -> (MeridianApp, egui::Context, egui::RawInput, SqlPredicate) {
+    let (mut app, ctx, raw) = window_over(path, screen);
+    let (from, to) = (hero_point(&app, a.0, a.1), hero_point(&app, b.0, b.1));
+    sweep(&mut app, &ctx, &raw, from, to);
+    let standing = held(&app).expect("fixture check: the sweep committed a selection");
+    (app, ctx, raw, standing)
+}
+
+/// **A sweep made wholly in the hero's margin, and a committed brush moved
+/// wholly past its data edge, leave the brush as it stood**, on a one-axis
+/// histogram hero and a two-axis map hero alike. Either gesture's ink is
+/// clamped to the data edge and has no width there, so it covers no row; a
+/// commit of `[edge, edge]` would keep almost none and leave a rectangle one
+/// pixel wide that cannot be grabbed.
+#[test]
+fn a_gesture_wholly_past_the_heros_data_edge_leaves_the_brush_as_it_stood() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let histogram = no_coordinates();
+    for (name, path, a, b) in [
+        ("histogram", histogram.as_path(), (0.30, 0.5), (0.50, 0.5)),
+        ("map", fixture().as_path(), (0.30, 0.30), (0.50, 0.50)),
+    ] {
+        // A sweep in the left margin, from top to bottom of the data area.
+        let (mut app, ctx, raw, standing) = brushed(path, screen, a, b);
+        let (top, foot) = (left_margin_point(&app, 0.2), left_margin_point(&app, 0.8));
+        sweep(&mut app, &ctx, &raw, top, foot);
+        let after = held(&app).unwrap_or_else(|| {
+            panic!("{name}: the sweep in the margin cleared the standing brush")
+        });
+        assert_same_interval(
+            &after,
+            &standing,
+            &format!("{name}: a sweep wholly in the margin"),
+        );
+
+        // The committed brush moved by more than the data area's width.
+        let (mut app, ctx, raw, standing) = brushed(path, screen, a, b);
+        let rect = committed_window_rect(&app, 0);
+        let width = app.composed_plot_rects()[0].width();
+        drag_move(&mut app, &ctx, &raw, rect, egui::vec2(width, 0.0));
+        let after = held(&app)
+            .unwrap_or_else(|| panic!("{name}: the move past the edge cleared the brush"));
+        assert_same_interval(
+            &after,
+            &standing,
+            &format!("{name}: a move wholly past the data edge"),
+        );
+        let rect_after = committed_window_rect(&app, 0);
+        assert!(
+            (rect_after.width() - rect.width()).abs() < 1.0,
+            "{name}: the brush is {} wide after the move, {} before",
+            rect_after.width(),
+            rect.width()
+        );
+    }
+}
+
+/// **A one-axis sweep past the hero's data edge commits what its ink
+/// covers**: released well past the edge it commits the interval a sweep
+/// released at the edge commits, so no row past the edge is taken.
+#[test]
+fn a_one_axis_sweep_past_the_heros_edge_commits_what_its_ink_covers() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let path = no_coordinates();
+
+    let (mut at_edge, ctx, raw) = window_over(&path, screen);
+    let from = hero_point(&at_edge, 0.4, 0.5);
+    let edge = hero_point(&at_edge, 1.0, 0.5);
+    sweep(&mut at_edge, &ctx, &raw, from, edge);
+    let at_edge_held = held(&at_edge).expect("the sweep to the edge committed");
+
+    let (mut past, pctx, praw) = window_over(&path, screen);
+    let far = edge + egui::vec2(80.0, 0.0);
+    assert!(
+        !past.composed_plot_rects()[0].contains(far),
+        "fixture check: the sweep's far end {far:?} is still on the hero"
+    );
+    sweep(&mut past, &pctx, &praw, from, far);
+    let past_held = held(&past).expect("the sweep past the edge committed nothing");
+    assert_eq!(
+        intervals(&past_held).len(),
+        1,
+        "the histogram's brush is one axis: {past_held:?}"
+    );
+    assert_same_interval(
+        &past_held,
+        &at_edge_held,
+        "a one-axis sweep past the edge against one released at it",
+    );
+}

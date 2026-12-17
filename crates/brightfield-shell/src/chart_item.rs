@@ -3195,6 +3195,16 @@ fn resolve_gesture(
             // area, into the grid pane or off a zoomed plot's edge, stops at
             // that edge in the clause as it does on the screen.
             let inked = drag_rect(plot, drag);
+            // Ink with no width on an axis the brush sweeps lies wholly past
+            // the data area's edge, in its margin: it covers no row, so a
+            // sweep commits nothing and leaves any standing brush as it was,
+            // and a move leaves the brush where the press found it
+            // (`a_gesture_with_no_width_on_a_swept_axis_commits_nothing`).
+            let sweeps_x = !matches!(binding.kind, BrushKind::IntervalY);
+            let sweeps_y = !matches!(binding.kind, BrushKind::IntervalX);
+            if (sweeps_x && inked.width <= 0.0) || (sweeps_y && inked.height <= 0.0) {
+                return None;
+            }
             let a = kurbo::Point::new(inked.x, inked.y);
             let b = kurbo::Point::new(inked.x + inked.width, inked.y + inked.height);
             let predicate = interval_predicate(binding, plot, a, b)?;
@@ -3736,6 +3746,115 @@ mod tests {
         };
         let binding = point.gesture.clone().expect("bound");
         assert_eq!(resolve_gesture(&binding, &point, sweep, None, None), None);
+    }
+
+    /// **A sweep or a move whose ink has no width on a swept axis commits
+    /// nothing**: a sweep made wholly past the data area's edge, in its
+    /// margin, and a committed rectangle moved wholly past that edge, would
+    /// otherwise commit the edge alone, a clause that keeps almost no row and
+    /// a rectangle one pixel wide that cannot be grabbed. `None` is what the
+    /// window keeps the standing brush on, and a move's brush where it was.
+    /// The control in each case is the same gesture kept inside the area,
+    /// which still selects.
+    #[test]
+    fn a_gesture_with_no_width_on_a_swept_axis_commits_nothing() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
+        for kind in [BrushKind::IntervalX, BrushKind::IntervalXY] {
+            let p = plot(scales.clone(), kind);
+            let binding = p.gesture.clone().expect("bound");
+            let area = p.data_area();
+            let (left, right) = (area.x, area.x + area.width);
+            let (top, bottom) = (area.y, area.y + area.height);
+            let mid_y = top + area.height * 0.5;
+            let drag = |start: (f64, f64), current: (f64, f64)| Drag {
+                plot: 0,
+                start: kurbo::Point::new(start.0, start.1),
+                current: kurbo::Point::new(current.0, current.1),
+                by: egui::Vec2::ZERO,
+                move_from: None,
+            };
+
+            // A sweep wholly past the right edge, and one wholly past the left.
+            for sweep in [
+                drag((right + 4.0, mid_y - 10.0), (right + 30.0, mid_y + 10.0)),
+                drag((left - 30.0, mid_y - 10.0), (left - 4.0, mid_y + 10.0)),
+            ] {
+                assert_eq!(
+                    resolve_gesture(&binding, &p, sweep, None, None),
+                    None,
+                    "{kind:?}: a sweep wholly past the x edge committed"
+                );
+            }
+            let inside = drag((left + 10.0, mid_y - 10.0), (left + 40.0, mid_y + 10.0));
+            assert!(
+                matches!(
+                    resolve_gesture(&binding, &p, inside, None, None),
+                    Some(Interaction::Select { .. })
+                ),
+                "{kind:?}: control: the same sweep inside the area selects"
+            );
+
+            // A committed rectangle moved wholly past the right edge.
+            let committed = kurbo::Rect::new(left + 20.0, top + 20.0, left + 40.0, bottom - 20.0);
+            let press = committed.center();
+            let away = Drag {
+                plot: 0,
+                start: press,
+                current: kurbo::Point::new(press.x + area.width, press.y),
+                by: egui::Vec2::ZERO,
+                move_from: Some(committed),
+            };
+            assert_eq!(
+                resolve_gesture(&binding, &p, away, None, None),
+                None,
+                "{kind:?}: a move wholly past the x edge committed"
+            );
+            let nudged = Drag {
+                current: kurbo::Point::new(press.x + 10.0, press.y),
+                ..away
+            };
+            assert!(
+                matches!(
+                    resolve_gesture(&binding, &p, nudged, None, None),
+                    Some(Interaction::Select { .. })
+                ),
+                "{kind:?}: control: a move that stays inside commits"
+            );
+        }
+
+        // A two-axis brush swept, or moved, wholly below the area: its y has
+        // no height.
+        let xy = plot(scales, BrushKind::IntervalXY);
+        let binding = xy.gesture.clone().expect("bound");
+        let area = xy.data_area();
+        let bottom = area.y + area.height;
+        let below = Drag {
+            plot: 0,
+            start: kurbo::Point::new(area.x + 10.0, bottom + 4.0),
+            current: kurbo::Point::new(area.x + 40.0, bottom + 30.0),
+            by: egui::Vec2::ZERO,
+            move_from: None,
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, below, None, None),
+            None,
+            "a two-axis sweep wholly below the y edge committed"
+        );
+        let committed =
+            kurbo::Rect::new(area.x + 10.0, area.y + 10.0, area.x + 40.0, area.y + 30.0);
+        let down = Drag {
+            start: committed.center(),
+            current: kurbo::Point::new(committed.center().x, committed.center().y + area.height),
+            move_from: Some(committed),
+            ..below
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, down, None, None),
+            None,
+            "a two-axis move wholly below the y edge committed"
+        );
     }
 
     /// A click on a region selects its cells, a click on the region already
