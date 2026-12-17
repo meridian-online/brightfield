@@ -2135,15 +2135,16 @@ impl Item<ChartDoc> for ChartItem {
                     cx.request_repaint();
                 }
             }
-            // The normalise pick, on the same footing and through the same
-            // rebuild — see [`ChartDoc::set_plot_stack_offset`].
+            // The normalise pick is a view-only interaction toggle that
+            // re-presents in memory while preserving active selections — see
+            // [`ChartDoc::set_plot_stack_offset`].
             if let Some((plot, state)) = normalise_picked {
                 if doc.set_plot_stack_offset(plot, state) {
                     cx.request_repaint();
                 }
             }
-            // The regions pick, on the same footing — see
-            // [`ChartDoc::set_plot_regions`].
+            // The regions pick follows the scale switch's saved-edit path —
+            // see [`ChartDoc::set_plot_regions`].
             if let Some((plot, on)) = regions_picked {
                 if doc.set_plot_regions(plot, on) {
                     cx.request_repaint();

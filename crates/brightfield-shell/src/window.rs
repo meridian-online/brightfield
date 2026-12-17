@@ -2400,11 +2400,12 @@ impl MeridianApp {
     /// would go on matching itself after either drifted.
     ///
     /// **It carries [`UNSAVED_MARK`] after the subject when the chart document
-    /// holds an edit its file does not** — a tile's scale or normalise switch
-    /// thrown since the file was opened. The mark follows the document, not
-    /// the canvas: the graph on the canvas is another view of a window whose
-    /// chart is still unsaved. The front door has no document to hold an
-    /// edit, and going Home replaces the chart document, which clears it.
+    /// holds an edit its file does not** — a tile's scale switch, shelf edit,
+    /// or other recorded edit made since the file was opened. The mark follows
+    /// the document, not the canvas: the graph on the canvas is another view of
+    /// a window whose chart is still unsaved. The front door has no document to
+    /// hold an edit, and going Home replaces the chart document, which clears
+    /// it.
     #[must_use]
     pub fn title(&self) -> String {
         let subject = self.subject_title();

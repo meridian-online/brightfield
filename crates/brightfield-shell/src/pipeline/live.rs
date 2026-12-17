@@ -19,7 +19,9 @@ use brightfield_render::PlotAppearance;
 use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, SpecAnalysis};
 use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
 use brightfield_spec::edit::{plot_at_path, plot_at_path_mut};
-use brightfield_spec::layout::{collect_plot_nodes, Rect, ScaleType};
+use brightfield_spec::layout::{
+    collect_plot_nodes, resolve_plot_stack_offset, Rect, ScaleType, StackOffset, STACK_OFFSET_KEY,
+};
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
 use brightfield_sql::emit::as_bound_selection_default;
@@ -914,6 +916,120 @@ impl LiveDashboard {
         self.grid_scale_saved = next_saved;
         self.reload_preserving_state(new_spec, analysis, None);
         true
+    }
+
+    /// Apply a view-only `stackOffset` toggle on the plot at `path` in memory
+    /// without recording a persistent document edit or dropping active
+    /// crossfilter selections. Returns `Ok(None)` when the plot already shows
+    /// `offset`, leaving domain pins and zoom extents untouched.
+    pub(crate) fn set_plot_stack_offset(
+        &mut self,
+        path: &str,
+        offset: StackOffset,
+    ) -> Result<Option<Composed>, String> {
+        if plot_at_path(&self.spec, path).map(resolve_plot_stack_offset) == Some(offset) {
+            return Ok(None);
+        }
+        let mut new_spec = self.spec.clone();
+        let edit = brightfield_spec::edit::ChartEdit::SetPlotAttribute {
+            plot: ComponentPath(path.to_string()),
+            key: STACK_OFFSET_KEY.to_string(),
+            value: SpecValue::String(offset.wire_name().to_string()),
+        };
+        brightfield_spec::edit::apply(&mut new_spec, &edit)
+            .map_err(|reason| reason.reason().to_string())?;
+        let analysis = analyse_spec(&new_spec).map_err(|e| e.to_string())?;
+
+        let prev_spec = self.spec.clone();
+        let prev_pins = self.pins.get(path).cloned();
+        let prev_extent = self.view_extents.get(path).cloned();
+        let prev_nav = self
+            .coordinator
+            .session()
+            .navigation_extents()
+            .get(path)
+            .cloned();
+        let prev_right_legends = self.right_legends.clone();
+
+        let bins_y = plot_at_path(&new_spec, path).is_some_and(|plot| {
+            plot.items.iter().any(|item| {
+                matches!(
+                    item,
+                    Component::Mark(mark)
+                        if matches!(
+                            mark.options.get("y"),
+                            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin { .. }))
+                        )
+                )
+            })
+        });
+        // Clear any non-written value-axis pin or zoom extent on this plot so
+        // switching between raw counts and `[0, 1]` shares rescales the value
+        // axis cleanly while keeping fixed bin axes (such as `xDomain: Fixed`)
+        // and active crossfilter selections intact.
+        if let Some(pin) = self.pins.get_mut(path) {
+            if bins_y {
+                if !pin.x_written {
+                    pin.x = None;
+                }
+            } else if !pin.y_written {
+                pin.y = None;
+            }
+        }
+        if let Some(extent) = self.view_extents.get_mut(path) {
+            if bins_y {
+                extent.x = None;
+            } else {
+                extent.y = None;
+            }
+            if extent.x.is_none() && extent.y.is_none() {
+                self.view_extents.remove(path);
+            }
+        }
+        self.right_legends = None;
+        self.reload_preserving_state(new_spec, analysis, None);
+        if let Some(mut nav) = prev_nav.clone() {
+            if bins_y {
+                nav.x = None;
+            } else {
+                nav.y = None;
+            }
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(path, nav);
+        }
+
+        match self.present() {
+            Ok(composed) => Ok(Some(composed)),
+            Err(e) => {
+                if let Ok(prev_analysis) = analyse_spec(&prev_spec) {
+                    self.reload_preserving_state(prev_spec, prev_analysis, None);
+                }
+                match prev_pins {
+                    Some(pin) => {
+                        self.pins.insert(path.to_string(), pin);
+                    }
+                    None => {
+                        self.pins.remove(path);
+                    }
+                }
+                match prev_extent {
+                    Some(extent) => {
+                        self.view_extents.insert(path.to_string(), extent);
+                    }
+                    None => {
+                        self.view_extents.remove(path);
+                    }
+                }
+                if let Some(nav) = prev_nav {
+                    self.coordinator
+                        .session_mut()
+                        .set_navigation_extent(path, nav);
+                }
+                self.right_legends = prev_right_legends;
+                Err(e)
+            }
+        }
     }
 
     fn reload_preserving_state(

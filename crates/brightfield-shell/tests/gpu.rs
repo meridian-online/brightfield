@@ -50,6 +50,7 @@ mod log_binned_histogram;
 mod navigation_extent;
 mod navigator_spine;
 mod normalised_stack_highlight;
+mod online_retail_count_share;
 mod outline_list;
 mod pane_reflow;
 mod part_of_whole_histogram;
