@@ -38,7 +38,7 @@ pub(super) struct ModelDoc {
     pub(super) grid_table: Option<String>,
     /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
     /// pane is on the canvas, and for a table's rows.
-    pub(super) grid_join: Option<String>,
+    grid_join: Option<String>,
     /// The places the reader has been while the window holds the model, listed above its spine:
     /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
     /// they go when it does.

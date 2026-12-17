@@ -186,12 +186,10 @@ impl MeridianApp {
         }
         // The rows the grid reads: the file's own table under the window's
         // casts, or after a move the copy of the moved-to node's rows under
-        // the casts its session read them through. A model's join is held by
-        // no file, and keeps its own figures.
-        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let source = if in_join {
-            None
-        } else if self.has_moved() {
+        // the casts its session read them through. A model table's or a
+        // join's grid is opened from the snapshot of its rows, so it is that
+        // file's own table.
+        let source = if self.has_moved() {
             self.moved_source()
         } else {
             self.typed_source(None)

@@ -1295,35 +1295,21 @@ fn log_card_of(
     }
 }
 
-/// **A card on `log` reads a model table's rows again, and says why it cannot for a join's.**
-/// A table's grid holds its rows in a session of the window's own, read from the table's
-/// snapshot, so the card is binned again there. A join's rows are no table a step makes, and
-/// the card keeps its linear picture and says the window holds no connection to them.
+/// **A card on `log` reads a model table's rows again, and a join's.** Each opens in the
+/// grid from a snapshot of its rows in the Protocol's `.grid` folder, which the window's
+/// session loads, so the card is binned again over those rows and reads them from that file.
 #[test]
-fn a_log_card_reads_a_model_tables_rows_and_refuses_a_joins() {
+fn a_log_card_reads_a_model_tables_rows_and_a_joins() {
     use brightfield_shell::column_explorer::Picture;
-    use brightfield_shell::window::RightRailTab;
     let _held = folder_lock();
     let mut win = Window::over_retail();
     let ctx = win.ctx.clone();
+    let dir = win.app.model_pane().unwrap().protocol.dir.clone();
     assert!(win
         .app
         .open_model_in_grid(&ctx, &Selection::Dataset("transactions".into())));
     win.frame(Vec::new());
-    win.open_inspector();
-    if win.app.right_rail_tab() != RightRailTab::Columns {
-        win.app.set_right_rail_tab(RightRailTab::Columns);
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while win.app.column_explorer_drawn().is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the Columns tab never listed the table: {:?}",
-            win.app.column_explorer_said()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        win.frame(Vec::new());
-    }
+    win.await_columns_tab("amount");
     let table = log_card_of(&mut win, "amount");
     assert_eq!(
         table.picture,
@@ -1331,27 +1317,123 @@ fn a_log_card_reads_a_model_tables_rows_and_refuses_a_joins() {
         "{:?}",
         table.note
     );
-    let (rows, included) = win
-        .app
-        .explorer_rebins()
-        .kept()
-        .find(|(key, _)| key.column == "amount")
-        .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
-        .expect("an answer is kept for the table's card");
-    assert!(
-        rows.data.is_file(),
-        "the rows are read from {:?}",
-        rows.data
+    let (rows, included) = kept_rebin(&win, "amount");
+    assert_eq!(rows.data, snapshot_of(&dir, "transactions"));
+    assert_eq!(
+        win.app.protocol_model().source().map(|s| s.data.clone()),
+        Some(rows.data.clone()),
+        "the grid's rows and the card's are one file"
     );
     assert!(included.is_some_and(|n| n > 0), "{included:?}");
 
-    // A join names each column by the table it comes from.
-    const JOINED: &str = "transactions.amount";
     assert!(win.app.back_to_model());
     win.frame(Vec::new());
-    let pane = win.app.model_pane().expect("the pane is back");
-    let join = pane
-        .model
+    let join = join_over_transactions(&win);
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Relationship(join.clone())));
+    win.frame(Vec::new());
+    win.await_columns_tab(JOINED_AMOUNT);
+    let started = win.app.explorer_rebins().started();
+    let joined = log_card_of(&mut win, JOINED_AMOUNT);
+    assert_eq!(
+        joined.picture,
+        Picture::Rebinned(brightfield_engine::RebinScale::Log),
+        "{:?}",
+        joined.note
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        started + 1,
+        "one read over the join's rows"
+    );
+    let (rows, included) = kept_rebin(&win, JOINED_AMOUNT);
+    assert_eq!(rows.data, snapshot_of(&dir, &join));
+    assert_eq!(
+        win.app.protocol_model().source().map(|s| s.data.clone()),
+        Some(rows.data.clone()),
+        "the grid's rows and the card's are one file"
+    );
+    let positive = parquet_count(&rows.data, "\"transactions.amount\" > 0");
+    assert_eq!(
+        included,
+        Some(positive),
+        "the bins cover the join's positive amounts"
+    );
+}
+
+/// **A `where` over a model table's grid is measured over the rows it keeps**: the header
+/// band and the Columns tab count the snapshot's rows the condition keeps, not the table's.
+#[test]
+fn a_where_over_a_model_tables_grid_measures_the_rows_it_keeps() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    let dir = win.app.model_pane().unwrap().protocol.dir.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("transactions".into())));
+    win.frame(Vec::new());
+    win.await_columns_tab("amount");
+    let file = snapshot_of(&dir, "transactions");
+    win.assert_where_measures(&file, "quantity > 1", "amount");
+}
+
+/// **A `where` over a join's grid is measured over the rows it keeps**, as a table's is.
+#[test]
+fn a_where_over_a_joins_grid_measures_the_rows_it_keeps() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    let dir = win.app.model_pane().unwrap().protocol.dir.clone();
+    let join = join_over_transactions(&win);
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Relationship(join.clone())));
+    win.frame(Vec::new());
+    win.await_columns_tab(JOINED_AMOUNT);
+    let file = snapshot_of(&dir, &join);
+    win.assert_where_measures(&file, "\"transactions.quantity\" > 1", JOINED_AMOUNT);
+}
+
+/// A join names each column by the table it comes from.
+const JOINED_AMOUNT: &str = "transactions.amount";
+
+/// The file the grid's rows of the model table or join `name` are snapshotted to.
+fn snapshot_of(dir: &Path, name: &str) -> PathBuf {
+    dir.join(".grid").join(format!("{name}.parquet"))
+}
+
+/// How many of the rows in the Parquet file at `file` meet `condition`.
+fn parquet_count(file: &Path, condition: &str) -> u64 {
+    let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+    let n: i64 = conn
+        .query_row(
+            &format!("SELECT count(*) FROM read_parquet(?) WHERE {condition}"),
+            [file.display().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count the rows");
+    u64::try_from(n).expect("a count")
+}
+
+/// The rows a kept `log` answer for `column` read, and how many values it binned.
+fn kept_rebin(
+    win: &Window,
+    column: &str,
+) -> (brightfield_shell::explorer_rebin::SessionRows, Option<u64>) {
+    win.app
+        .explorer_rebins()
+        .kept()
+        .find(|(key, _)| key.column == column)
+        .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
+        .unwrap_or_else(|| panic!("no answer is kept for {column}"))
+}
+
+/// The model's join over `transactions` and another table with rows of its own.
+fn join_over_transactions(win: &Window) -> String {
+    let pane = win.app.model_pane().expect("the pane is kept");
+    pane.model
         .relationships
         .iter()
         .find(|r| {
@@ -1361,47 +1443,77 @@ fn a_log_card_reads_a_model_tables_rows_and_refuses_a_joins() {
         })
         .expect("a join over transactions")
         .name
-        .clone();
-    assert!(win
-        .app
-        .open_model_in_grid(&ctx, &Selection::Relationship(join)));
-    win.frame(Vec::new());
-    if win.app.right_rail_tab() != RightRailTab::Columns {
-        win.app.set_right_rail_tab(RightRailTab::Columns);
+        .clone()
+}
+
+impl Window {
+    /// Open the right rail on its Columns tab and frame until it lists `column`.
+    fn await_columns_tab(&mut self, column: &str) {
+        use brightfield_shell::window::RightRailTab;
+        self.open_inspector();
+        if self.app.right_rail_tab() != RightRailTab::Columns {
+            self.app.set_right_rail_tab(RightRailTab::Columns);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while self
+            .app
+            .column_explorer_drawn()
+            .is_none_or(|drawn| !drawn.rows.iter().any(|row| row.column == column))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the Columns tab never listed {column}: {:?}",
+                self.app.column_explorer_said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.frame(Vec::new());
+        }
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while win
-        .app
-        .column_explorer_drawn()
-        .is_none_or(|drawn| !drawn.rows.iter().any(|row| row.column == JOINED))
-    {
+
+    /// Keep `condition` as the grid's `where`, frame until the band has read the rows it
+    /// keeps, and check the band and the Columns tab count those rows of `file` in `column`.
+    fn assert_where_measures(&mut self, file: &Path, condition: &str, column: &str) {
+        let all = parquet_count(file, "true");
+        let kept = parquet_count(file, condition);
         assert!(
-            std::time::Instant::now() < deadline,
-            "the Columns tab never listed {JOINED}: {:?} {:?}",
-            win.app.column_explorer_said(),
-            win.app.column_explorer_drawn().map(|drawn| drawn
-                .rows
-                .iter()
-                .map(|row| row.column.clone())
-                .collect::<Vec<_>>())
+            kept > 0 && kept < all,
+            "fixture check: {kept} of {all} rows kept"
         );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        win.frame(Vec::new());
+        self.app
+            .chart_doc_mut()
+            .apply_grid_view(brightfield_engine::RowsView {
+                condition: Some(condition.to_owned()),
+                order: None,
+            });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            self.frame(Vec::new());
+            if self.app.chart_doc().grid_band_condition() == Some(condition) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the band never measured the kept rows; the tab says {:?}",
+                self.app.column_explorer_said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.frame(Vec::new());
+        let band = self.app.chart_doc().grid_band_facts();
+        assert_eq!(
+            band.get(column).map(|c| c.rows),
+            Some(kept),
+            "the band counts the rows the condition keeps"
+        );
+        let profiles = self
+            .app
+            .chart_doc()
+            .grid_rows_profiles()
+            .expect("the Columns tab's profiles describe the kept rows");
+        let profile = profiles
+            .iter()
+            .find(|p| p.name == column)
+            .expect("the kept rows' profile names the column");
+        assert_eq!(profile.non_null + profile.nulls, kept);
     }
-    let started = win.app.explorer_rebins().started();
-    let joined = log_card_of(&mut win, JOINED);
-    assert_eq!(joined.picture, Picture::Linear);
-    assert!(
-        joined
-            .note
-            .as_deref()
-            .is_some_and(|n| n.contains(brightfield_shell::explorer_rebin::NO_CONNECTION_HELD)),
-        "{:?}",
-        joined.note
-    );
-    assert_eq!(
-        win.app.explorer_rebins().started(),
-        started,
-        "a read was started over the join's rows"
-    );
 }

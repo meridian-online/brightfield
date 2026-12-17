@@ -83,8 +83,8 @@ pub const NO_CONNECTION_STATEMENT: &str =
 pub const NO_CONNECTION_PREVIEW: &str =
     "an unrun step's rows are read as a preview, and no connection keeps them";
 
-/// What a card says over rows the window's session does not hold, such as a
-/// model's join or a document with no session behind it.
+/// What a card says over rows the window's session does not hold: a document
+/// with no session or data file behind it.
 pub const NO_CONNECTION_HELD: &str = "the window holds no connection to these rows";
 
 /// What a card says while the session's rows cannot be read as its read is
