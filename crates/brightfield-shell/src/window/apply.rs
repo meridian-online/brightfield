@@ -514,11 +514,20 @@ impl MeridianApp {
                         false
                     }
                 }
+                CanvasHolds::View { .. } if self.tiles.is_some() => {
+                    if self.prepare_leave_panel_for_grid() {
+                        self.graph_reached_from = None;
+                        true
+                    } else {
+                        false
+                    }
+                }
                 CanvasHolds::Dashboard { node, table } => {
-                    self.can_move()
-                        || self.takes_run_tables()
-                        || (self.protocol.doc.model.held_chart() == Some(node)
-                            && self.protocol.doc.model.table() == Some(table))
+                    self.tiles.is_none()
+                        && (self.can_move()
+                            || self.takes_run_tables()
+                            || (self.protocol.doc.model.held_chart() == Some(node)
+                                && self.protocol.doc.model.table() == Some(table)))
                 }
                 _ => true,
             };
@@ -572,9 +581,15 @@ impl MeridianApp {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }
+                CanvasHolds::Chart if self.tiles.is_some() => {
+                    self.graph_reached_from = Some(CanvasHolds::Chart);
+                    self.canvas_holds = CanvasHolds::Graph;
+                }
                 CanvasHolds::Graph => {
                     if let Some(left) = self.graph_reached_from.take() {
                         self.canvas_holds = left;
+                    } else if self.tiles.is_some() {
+                        self.canvas_holds = CanvasHolds::Chart;
                     }
                 }
                 CanvasHolds::Chart => {}

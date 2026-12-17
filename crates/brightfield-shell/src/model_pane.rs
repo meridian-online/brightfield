@@ -1112,12 +1112,21 @@ impl ModelPane {
     pub fn grid_snapshot(&self, target: &Selection) -> Result<PathBuf, String> {
         let (name, sql) = match target {
             Selection::Dataset(name) => {
-                if !model_inspector::materialised(&self.model, name) {
-                    return Err(format!(
-                        "{name} has no table of its own: it is left out, folded into another or a part of a combination"
-                    ));
+                if self.model.datasets.iter().any(|d| d.name == *name) {
+                    if !model_inspector::materialised(&self.model, name) {
+                        return Err(format!(
+                            "{name} has no table of its own: it is left out, folded into another or a part of a combination"
+                        ));
+                    }
+                    (name.clone(), model_inspector::silver_rows_sql(name))
+                } else {
+                    if !model_inspector::table_exists(&self.protocol.dir, name)? {
+                        return Err(format!(
+                            "No run has made {name} yet. Run the Protocol first."
+                        ));
+                    }
+                    (name.clone(), model_inspector::table_rows_sql(name))
                 }
-                (name.clone(), model_inspector::silver_rows_sql(name))
             }
             Selection::Relationship(name) => {
                 let sql = brightfield_protocol::preview::join_rows_sql(&self.model, name);

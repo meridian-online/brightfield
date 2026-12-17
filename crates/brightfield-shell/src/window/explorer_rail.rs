@@ -327,7 +327,10 @@ impl MeridianApp {
         ctx: &egui::Context,
         inputs: &FeedInputs<'_>,
     ) -> (ExplorerTable, ExplorerFeed) {
-        let tiles_gallery = self.tiles.as_ref().is_some_and(|t| t.selected().is_none());
+        // A panel Protocol's gallery holds the canvas as a chart with no
+        // tile open; its table's own grid is a grid like any other.
+        let tiles_gallery = matches!(self.canvas_holds, CanvasHolds::Chart)
+            && self.tiles.as_ref().is_some_and(|t| t.selected().is_none());
         if inputs.graph_on_canvas
             || tiles_gallery
             || matches!(self.canvas_holds, CanvasHolds::Report { .. })
@@ -430,6 +433,23 @@ impl MeridianApp {
                     _ => ExplorerFeed::Reading(crate::inspector::reading_line(step)),
                 };
                 return (table, count);
+            }
+            // A model's table is read from copies of the tables it is made
+            // from: until they are current the read waits, and a copy that
+            // cannot be made says why rather than reading for ever.
+            if self.charts.column_profiles.peek_profiles(key).is_none() {
+                match self.ensure_model_copies_for_table(step) {
+                    super::operation_host::ModelCopiesStatus::Ready => {}
+                    super::operation_host::ModelCopiesStatus::Waiting => {
+                        return (
+                            table,
+                            ExplorerFeed::Reading(crate::inspector::reading_line(step)),
+                        );
+                    }
+                    super::operation_host::ModelCopiesStatus::Failed(why) => {
+                        return (table, ExplorerFeed::empty(NOT_PROFILED_TITLE, why));
+                    }
+                }
             }
             let read = self.charts.column_profiles.read_profiles(
                 key.clone(),

@@ -1174,6 +1174,19 @@ pub(super) fn with_canvas_banner(
 }
 
 impl MeridianApp {
+    /// What the grid opened over the model pane is showing: the moved-to derived step table when
+    /// viewing a ran step over a model table, otherwise the model's `in_grid` label.
+    fn model_grid_showing_label(&self) -> Option<String> {
+        let showing = self.model.as_ref().and_then(|m| m.in_grid.clone())?;
+        if self.holds_a_moved_node() {
+            if let Some(node) = self.protocol.doc.model.table() {
+                let label = self.protocol.doc.model.label_of(node).unwrap_or(node);
+                return Some(format!("Table {label}"));
+            }
+        }
+        Some(showing)
+    }
+
     /// Where the subject sits, most general first: what the window's title
     /// and the graph canvas's head name it by.
     ///
@@ -1187,24 +1200,27 @@ impl MeridianApp {
     /// which is also the fallback for a view whose node the graph no longer
     /// knows.
     pub(super) fn crumb_line(&self) -> Vec<String> {
-        // The model's rows open in the grid: the model, then what the grid holds.
-        if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.clone()) {
+        // The model's rows open in the grid: the model, then what the grid holds (preferring the
+        // moved-to derived step table's label when viewing a ran step over a model table).
+        if let Some(showing) = self.model_grid_showing_label() {
             return vec!["Model".to_string(), showing];
         }
         if let CanvasHolds::Report { node } = self.canvas_holds() {
             return self.report_crumbs(node);
         }
         // A Protocol's panel open from its tile: the Protocol, then the panel.
-        if let Some(tiles) = &self.tiles {
-            let protocol = format!("Protocol \u{b7} {}", tiles.name());
-            let open = tiles.panels().and_then(|panels| {
-                let tile = panels.tiles.get(tiles.selected()?)?;
-                Some(crate::panel_tiles::panel_name(&tile.file))
-            });
-            return match open {
-                Some(panel) => vec![protocol, panel],
-                None => vec![protocol],
-            };
+        if matches!(self.canvas_holds(), CanvasHolds::Chart) {
+            if let Some(tiles) = &self.tiles {
+                let protocol = format!("Protocol \u{b7} {}", tiles.name());
+                let open = tiles.panels().and_then(|panels| {
+                    let tile = panels.tiles.get(tiles.selected()?)?;
+                    Some(crate::panel_tiles::panel_name(&tile.file))
+                });
+                return match open {
+                    Some(panel) => vec![protocol, panel],
+                    None => vec![protocol],
+                };
+            }
         }
         match self.canvas_holds() {
             CanvasHolds::Graph => vec!["Protocol".to_string()],
@@ -1253,7 +1269,7 @@ impl MeridianApp {
 
     /// [`Self::header_crumb_line`] for a pane holding `holds`.
     fn header_crumb_line_for(&self, holds: &CanvasHolds) -> Vec<Crumb> {
-        if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.clone()) {
+        if let Some(showing) = self.model_grid_showing_label() {
             return vec![
                 Crumb::new("Model").linked("Back to the model"),
                 Crumb::new(showing),
@@ -1266,19 +1282,21 @@ impl MeridianApp {
                 .map(Crumb::new)
                 .collect();
         }
-        if let Some(tiles) = &self.tiles {
-            let open = tiles.panels().and_then(|panels| {
-                let tile = panels.tiles.get(tiles.selected()?)?;
-                Some(crate::panel_tiles::panel_name(&tile.file))
-            });
-            return match open {
-                Some(panel) => vec![
-                    Crumb::new(format!("Protocol \u{b7} {}", tiles.name()))
-                        .linked("Back to every panel"),
-                    Crumb::new(panel),
-                ],
-                None => Vec::new(),
-            };
+        if matches!(holds, CanvasHolds::Chart) {
+            if let Some(tiles) = &self.tiles {
+                let open = tiles.panels().and_then(|panels| {
+                    let tile = panels.tiles.get(tiles.selected()?)?;
+                    Some(crate::panel_tiles::panel_name(&tile.file))
+                });
+                return match open {
+                    Some(panel) => vec![
+                        Crumb::new(format!("Protocol \u{b7} {}", tiles.name()))
+                            .linked("Back to every panel"),
+                        Crumb::new(panel),
+                    ],
+                    None => Vec::new(),
+                };
+            }
         }
         let model = &self.protocol.doc.model;
         let labels = match holds {
@@ -1362,7 +1380,7 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let size_note = match holds {
             CanvasHolds::View { node, .. } | CanvasHolds::Dashboard { node, .. }
-                if self.tiles.is_none() && !self.model_behind_grid() =>
+                if !self.model_behind_grid() =>
             {
                 model.size_note(node, held_rows)
             }
@@ -1373,8 +1391,7 @@ impl MeridianApp {
             CanvasHolds::View {
                 node,
                 view: NodeView::Grid,
-            } if self.tiles.is_none()
-                && !self.model_behind_grid()
+            } if !self.model_behind_grid()
                 && self.charts.doc.grid_preview().is_none()
                 && (self.holds_ran_node(node)
                     || (model.source().is_some_and(|s| s.through_arc)
@@ -1384,7 +1401,7 @@ impl MeridianApp {
             CanvasHolds::View { node, .. }
             | CanvasHolds::Dashboard { table: node, .. }
             | CanvasHolds::Draft { table: node }
-                if self.tiles.is_none() && !self.model_behind_grid() =>
+                if !self.model_behind_grid() =>
             {
                 let stale = model.node_stale_state(node);
                 let ran_time = is_ran_step_grid.then(|| self.recorded_run_time()).flatten();
@@ -1521,8 +1538,36 @@ impl MeridianApp {
                     table: table.clone(),
                 })
             }
+            CanvasHolds::Chart if self.tiles.is_some() => {
+                self.panel_focus_table().map(FocusedNode::Table)
+            }
             CanvasHolds::Chart | CanvasHolds::Report { .. } => None,
         }
+    }
+
+    /// The primary viewable table of a panel-tile Protocol while its panel or
+    /// tile gallery holds the canvas: the first table the open panel's marks
+    /// read when a panel tile is open, else the viewable table currently
+    /// selected in the Spine. Returns `None` on the panel gallery when no
+    /// viewable table is selected so row commands do not act on a hidden table.
+    fn panel_focus_table(&self) -> Option<AssetId> {
+        let model = &self.protocol.doc.model;
+        if self
+            .tiles
+            .as_ref()
+            .and_then(crate::panel_tiles::PanelTiles::selected)
+            .is_some()
+        {
+            let tables = model.tables();
+            for name in &self.charts.doc.protocol_tables {
+                if let Some((id, _, _)) = tables.iter().find(|(id, label, _)| {
+                    label.eq_ignore_ascii_case(name) && model.is_viewable(id)
+                }) {
+                    return Some(id.clone());
+                }
+            }
+        }
+        model.selected().filter(|id| model.is_viewable(id)).cloned()
     }
 
     /// **The chart the window can draw for `table`**: of the charts that read
@@ -1609,6 +1654,9 @@ impl MeridianApp {
         let taken = match verb {
             SHOW_GRID => match table {
                 Some(node) => {
+                    if self.tiles.is_some() && !self.prepare_leave_panel_for_grid() {
+                        return false;
+                    }
                     self.graph_reached_from = None;
                     self.canvas_holds = CanvasHolds::View {
                         node,

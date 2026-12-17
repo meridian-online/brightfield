@@ -2038,8 +2038,12 @@ impl MeridianApp {
             self.overlay = None;
         }
         self.tiles = panel_tiles_of(boot.panels, boot.panels_problem);
+        self.panel_before_grid = None;
         self.opening_surface = boot.opening;
-        if !preserve_chrome && self.opening_surface == OpeningSurface::AuthoredDashboard {
+        if !preserve_chrome
+            && (self.opening_surface == OpeningSurface::AuthoredDashboard || self.tiles.is_some())
+        {
+            self.graph_reached_from = None;
             self.canvas_holds = CanvasHolds::Chart;
         }
         // The model pane belongs to the own-files Protocol it was opened for, and a different

@@ -144,6 +144,7 @@ impl MeridianApp {
     pub(super) fn empty_documents(&mut self) {
         self.restricted = None;
         self.tiles = None;
+        self.panel_before_grid = None;
         self.opening_surface = super::OpeningSurface::Default;
         self.landing_reload = None;
         self.model = None;
@@ -389,6 +390,7 @@ impl MeridianApp {
         // outgoing one's, as is any start still waiting on its run, and the
         // model pane.
         self.tiles = None;
+        self.panel_before_grid = None;
         self.model = None;
         self.landing = None;
         self.landing_reload = None;
@@ -557,6 +559,7 @@ impl MeridianApp {
     /// shipped Protocol start that could not run leaves the window.
     pub(super) fn back_to_the_door(&mut self) {
         self.tiles = None;
+        self.panel_before_grid = None;
         self.model = None;
         self.landing = None;
         self.landing_reload = None;

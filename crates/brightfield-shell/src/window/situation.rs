@@ -232,7 +232,7 @@ impl MeridianApp {
             Condition::TakesSources,
         );
         when(
-            self.fetching.is_none() && self.data_file_to_reload().is_some(),
+            self.fetching.is_none() && self.has_data_to_reload(),
             Condition::FileToReload,
         );
         // The band is drawn where `carve_shelf_band` draws it: in the hero's
@@ -260,6 +260,12 @@ impl MeridianApp {
         when(own_table, Condition::DraftOpens);
         when(
             own_table
+                || (!matches!(self.canvas_holds, CanvasHolds::Chart)
+                    && self
+                        .tiles
+                        .as_ref()
+                        .and_then(crate::panel_tiles::PanelTiles::panels)
+                        .is_some())
                 || focus
                     .as_ref()
                     .is_some_and(|f| self.chart_held_over(f).is_some()),
@@ -381,6 +387,10 @@ impl MeridianApp {
             .to_string();
         let unavailable = match &model.grid_table {
             None => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(_) if self.holds_a_moved_node() => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(dataset) if !model.doc.model.datasets.iter().any(|d| d.name == *dataset) => {
+                Some(RETYPE_NEEDS_A_TABLE.to_string())
+            }
             Some(dataset)
                 if !crate::model_inspector::is_field(&model.doc.model, dataset, &column) =>
             {

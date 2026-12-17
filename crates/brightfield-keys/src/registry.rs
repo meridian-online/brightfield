@@ -397,8 +397,10 @@ const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
         Need::Condition(Condition::RowsReachable),
         "Save the Protocol to chart this node.",
     ),
-    // The model and the panel tiles hold rows of their own, and show the one
-    // chart the window holds over them.
+    // The model holds rows of its own and shows the one chart held over them;
+    // panel tiles grey Chart on the gallery or an open panel, and return to
+    // the panel when the canvas holds a standalone Grid or a Graph with a
+    // table selected.
     Requirement::new(
         Need::Condition(Condition::ChartOpens),
         "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",

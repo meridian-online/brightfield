@@ -662,7 +662,8 @@ impl MeridianApp {
                         | CanvasHolds::Dashboard { .. }
                         | CanvasHolds::Draft { .. }
                         | CanvasHolds::Report { .. }
-                ) {
+                ) || (self.tiles.is_some() && matches!(self.canvas_holds, CanvasHolds::Chart))
+                {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
             }
@@ -683,6 +684,12 @@ impl MeridianApp {
         if matches!(holds, CanvasHolds::Report { .. }) && !self.deselect_panel_tile_cleanly() {
             return;
         }
+        if matches!(holds, CanvasHolds::View { .. })
+            && self.tiles.is_some()
+            && !self.prepare_leave_panel_for_grid()
+        {
+            return;
+        }
         self.canvas_holds = holds;
     }
 
@@ -699,8 +706,11 @@ impl MeridianApp {
             self.teaching = None;
             return;
         }
-        // The model's places are its own, and stand while the model does.
+        // The model's places are its own, and stand while the model does. Rebuild the spine
+        // first when a save or run invalidated it so derived step tables stay retained in
+        // Open Places while still dropping tables genuinely removed from the Protocol.
         if let Some(model) = self.model.as_mut() {
+            let _ = model.spine();
             let mut kept = std::mem::take(&mut model.places);
             kept.retain(|place| model.has_place(place));
             kept.open(model.place_shown());
@@ -729,13 +739,14 @@ impl MeridianApp {
 
     /// **Whether the open places are drawn above the spine**, and so whether
     /// their keys are offered. Not on the front door, and not while the panel
-    /// tiles hold the canvas, since a tile is no place. While the window holds
-    /// a Report preview over a panel-tile Protocol, the Report tab shows above
-    /// the spine; while the window holds the model the list drawn is the
-    /// model's own (`ModelDoc::places`).
+    /// gallery or an open panel tile holds the canvas, since a tile is no
+    /// place. When a panel-tile Protocol leaves the panel view for its
+    /// workflow graph, a standalone table Grid, or a Report preview, open
+    /// places show above the spine; while the window holds the model the list
+    /// drawn is the model's own (`ModelDoc::places`).
     pub(super) fn places_shown(&self) -> bool {
         !self.front_door_is_live()
-            && (self.tiles.is_none() || matches!(self.canvas_holds, CanvasHolds::Report { .. }))
+            && (self.tiles.is_none() || !matches!(self.canvas_holds, CanvasHolds::Chart))
     }
 
     /// **Whether the window holds a table of the Protocol's own**: not on the

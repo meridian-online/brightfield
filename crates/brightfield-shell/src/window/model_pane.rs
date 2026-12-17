@@ -64,18 +64,30 @@ pub(super) struct ModelSpine {
     >,
     pub(super) marks:
         std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
-    /// The pane's model generation, the id of the last run the pane started when it has, and the
-    /// manifest's modification time. A save from a table's grid writes a step into the manifest
-    /// without moving either of the first two.
-    key: (u64, Option<String>, Option<std::time::SystemTime>),
+    /// The pane's model generation, the id of the last run the pane started when it has, the
+    /// manifest's modification time, and the runs folder's modification time. A save or run from a
+    /// table's grid updates the manifest or runs folder without moving either of the first two.
+    key: (
+        u64,
+        Option<String>,
+        Option<std::time::SystemTime>,
+        Option<std::time::SystemTime>,
+    ),
 }
 
 impl ModelDoc {
+    /// Drop the cached spine so the next frame rebuilds it from disk (for example right after a
+    /// save or run lands within filesystem timestamp granularity).
+    pub(super) fn invalidate_spine(&mut self) {
+        self.spine = None;
+    }
+
     /// The spine of the Protocol the pane opened, built again whenever the model's generation,
-    /// the last run's id or the manifest's modification time differs from the one it was built
-    /// for. The manifest is read afresh for each build, and one that cannot be read leaves the
-    /// spine empty rather than the pane unusable. The model's own joins stand in for the ones the
-    /// manifest's models declare, so the spine's order follows the pane.
+    /// the last run's id, the manifest's modification time, or the runs folder's modification time
+    /// differs from the one it was built for. The manifest is read afresh for each build, and one
+    /// that cannot be read leaves the spine empty rather than the pane unusable. The model's own
+    /// joins stand in for the ones the manifest's models declare, so the spine's order follows the
+    /// pane.
     ///
     /// The spine lists every step of its own, with no family folded to one row. The silver and
     /// failed-value steps of tables with one-word names, such as `silver_stores` and
@@ -83,10 +95,12 @@ impl ModelDoc {
     /// those tables with no row a click could open them from.
     pub(super) fn spine(&mut self) -> &ModelSpine {
         let manifest = self.doc.protocol.dir.join(arc::spec::MANIFEST_FILENAME);
+        let runs = crate::run::runs_dir(&self.doc.protocol.dir);
         let key = (
             self.doc.generation(),
             self.last_run.as_ref().map(|r| r.run_id.clone()),
             std::fs::metadata(manifest).and_then(|m| m.modified()).ok(),
+            std::fs::metadata(runs).and_then(|m| m.modified()).ok(),
         );
         if self.spine.as_ref().is_none_or(|s| s.key != key) {
             let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
@@ -99,7 +113,12 @@ impl ModelDoc {
             if !spine.rows.iter().any(|r| r.role == SpineRole::Model) {
                 spine.rows.push(crate::protocol::model_step_row(0));
             }
-            let tables: Vec<String> = self
+            let marks = model.step_marks();
+            let graph = model.displayed_graph().clone();
+            let statuses = model.statuses().clone();
+            let made_with = crate::own_files::folder_made_with_steps(&self.doc.protocol.dir)
+                .unwrap_or_default();
+            let mut tables: Vec<String> = self
                 .doc
                 .model
                 .datasets
@@ -107,9 +126,27 @@ impl ModelDoc {
                 .map(|d| d.name.clone())
                 .filter(|name| crate::model_inspector::materialised(&self.doc.model, name))
                 .collect();
-            let marks = model.step_marks();
-            let graph = model.displayed_graph().clone();
-            let statuses = model.statuses().clone();
+            // Any derived tabular step recorded after the model's own load/silver/failed steps
+            // (for example a `join-tables` step) also opens its grid view when clicked on the
+            // spine.
+            for row in &spine.rows {
+                if row.role != SpineRole::Asset {
+                    continue;
+                }
+                let Some(node) = row.id.as_ref().and_then(|id| graph.nodes.get(id)) else {
+                    continue;
+                };
+                if !node.kind.is_tabular() {
+                    continue;
+                }
+                let is_made_with = node
+                    .step
+                    .as_deref()
+                    .is_some_and(|step| made_with.contains(step));
+                if !is_made_with && !tables.iter().any(|t| t.eq_ignore_ascii_case(&row.label)) {
+                    tables.push(row.label.clone());
+                }
+            }
             self.spine = Some(ModelSpine {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
                 spine,
@@ -139,13 +176,21 @@ impl ModelDoc {
         }
     }
 
-    /// Whether the model still has what `place` shows: its table, or its join.
+    /// Whether the model still has what `place` shows: its table (including a derived step table
+    /// listed on its spine), or its join.
     pub(super) fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
         use crate::spine::ModelPlace;
         let model = &self.doc.model;
         match place {
             ModelPlace::Model => true,
-            ModelPlace::Table(name) => model.datasets.iter().any(|d| d.name == *name),
+            ModelPlace::Table(name) => {
+                model.datasets.iter().any(|d| d.name == *name)
+                    || self.grid_table.as_deref() == Some(name.as_str())
+                    || self
+                        .spine
+                        .as_ref()
+                        .is_some_and(|s| s.tables.contains_table(name))
+            }
             ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
         }
     }
@@ -511,12 +556,8 @@ impl MeridianApp {
                     }
                     ProtocolOpenTelemetry::Internal => false,
                 };
-                self.open_model_pane_with(ctx, protocol, runner, false, record_open);
+                let opened = self.open_model_pane_with(ctx, protocol, runner, false, record_open);
                 // The pane holds the Protocol only when it opened; a failed open says why itself.
-                let opened = self
-                    .model
-                    .as_ref()
-                    .is_some_and(|m| m.doc.protocol.dir == dir);
                 if let (Some(path), true) = (refused, opened) {
                     self.note_refused_step_file(path);
                 }
@@ -546,7 +587,7 @@ impl MeridianApp {
         runner: crate::run::Runner,
         full_pass: bool,
         record_open: bool,
-    ) {
+    ) -> bool {
         self.restricted = None;
         let dir = protocol.dir.clone();
         let discoverer = crate::discovery::Dovetail::new(&runner);
@@ -560,7 +601,7 @@ impl MeridianApp {
             }
             Err(e) => {
                 self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
-                return;
+                return false;
             }
         };
         self.notifications
@@ -594,6 +635,159 @@ impl MeridianApp {
                 dir.display()
             ),
         ));
+        ctx.request_repaint();
+        true
+    }
+
+    /// Reload the open multi-table own-files Protocol's source files from disk,
+    /// re-run its silver and downstream steps, and return to the same view
+    /// (Model pane, table grid, or join grid) with all source tables, model
+    /// diagram, and downstream steps preserved.
+    pub(super) fn reload_model_protocol(&mut self, ctx: &egui::Context) {
+        use brightfield_render::model_scene::Selection;
+        let Some((dir, prev_view, prev_selected, prev_places, prev_grid_target, was_discovering)) =
+            self.model.as_ref().map(|m| {
+                let target = match (&m.grid_table, &m.grid_join) {
+                    (Some(table), _) => Some(Selection::Dataset(table.clone())),
+                    (_, Some(join)) => Some(Selection::Relationship(join.clone())),
+                    (None, None) => None,
+                };
+                (
+                    m.doc.protocol.dir.clone(),
+                    m.doc.view,
+                    m.doc.focus.selected.clone(),
+                    m.places.clone(),
+                    target,
+                    m.doc.discovering(),
+                )
+            })
+        else {
+            return;
+        };
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return;
+        }
+        if self.runs_folder(&dir) {
+            self.say_protocol_open_failed(
+                ctx,
+                &dir.to_string_lossy(),
+                "A run is writing into this Protocol's folder. Reload once it finishes."
+                    .to_string(),
+            );
+            return;
+        }
+        if crate::own_files::reopen_running(&dir) {
+            self.say_protocol_open_failed(
+                ctx,
+                &dir.to_string_lossy(),
+                "This Protocol is still opening from an earlier ask. Reload once that finishes."
+                    .to_string(),
+            );
+            return;
+        }
+        let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
+            self.say_protocol_open_failed(
+                ctx,
+                &dir.to_string_lossy(),
+                "no runner to run its Protocol with".to_string(),
+            );
+            return;
+        };
+        let preserved_chrome = (
+            self.collapsed.clone(),
+            self.spine_width,
+            self.inspector_open.clone(),
+            self.grid_sort,
+            self.open_doc_id.clone(),
+            self.canvas_holds.clone(),
+        );
+        let reloaded = match crate::own_files::reload_multi_table(&dir, &runner) {
+            Ok(reloaded) => reloaded,
+            Err(e) => {
+                self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
+                return;
+            }
+        };
+        if !self.open_model_pane_with(ctx, reloaded.protocol, runner, was_discovering, false) {
+            return;
+        }
+        if let Some(path) = reloaded.refused {
+            self.note_refused_step_file(path);
+        }
+        let restore_grid = if let Some(model) = self.model.as_mut() {
+            model.doc.view = prev_view;
+            if let Some(sel) = prev_selected {
+                let exists = match &sel {
+                    Selection::Dataset(name) => {
+                        model.doc.model.datasets.iter().any(|d| d.name == *name)
+                    }
+                    Selection::Relationship(name) => model
+                        .doc
+                        .model
+                        .relationships
+                        .iter()
+                        .any(|r| r.name == *name),
+                };
+                if exists {
+                    model.doc.focus.selected = Some(sel);
+                }
+            }
+            for place in prev_places.places() {
+                if model.has_place(place) {
+                    model.places.open(place.clone());
+                }
+            }
+            if let Some(cur) = prev_places
+                .current_place()
+                .filter(|place| model.has_place(place))
+            {
+                model.places.open(cur.clone());
+            }
+            prev_grid_target.filter(|target| match target {
+                Selection::Dataset(name) => {
+                    crate::model_inspector::materialised(&model.doc.model, name)
+                }
+                Selection::Relationship(name) => model
+                    .doc
+                    .model
+                    .relationships
+                    .iter()
+                    .any(|r| r.name == *name),
+            })
+        } else {
+            None
+        };
+        if let Some(target) = restore_grid {
+            if self.open_model_in_grid(ctx, &target) {
+                self.grid_sort = preserved_chrome.3;
+                self.open_doc_id = preserved_chrome.4;
+                match preserved_chrome.5 {
+                    super::CanvasHolds::View { view, .. } => {
+                        if let Some(node) = self.protocol.doc.model.table().cloned() {
+                            self.canvas_holds = super::CanvasHolds::View { node, view };
+                        }
+                    }
+                    super::CanvasHolds::Chart => {
+                        self.canvas_holds = super::CanvasHolds::Chart;
+                    }
+                    super::CanvasHolds::Dashboard { node, .. } => {
+                        if let Some(table) = self.protocol.doc.model.table().cloned() {
+                            self.canvas_holds = super::CanvasHolds::Dashboard { node, table };
+                        }
+                    }
+                    _ => {}
+                }
+                self.settled_canvas = self.canvas_holds.clone();
+            }
+        }
+        self.collapsed = preserved_chrome.0;
+        self.spine_width = preserved_chrome.1;
+        self.inspector_open = preserved_chrome.2;
+        self.sync_places();
+        if let Some(err) = reloaded.run_error {
+            self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), err);
+        }
+        self.retitle(ctx);
         ctx.request_repaint();
     }
 

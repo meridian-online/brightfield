@@ -1245,6 +1245,9 @@ pub struct MeridianApp {
     /// these and both documents stay empty; a tile opened is the chart
     /// document, under [`crate::panel_tiles::back_band`].
     tiles: Option<PanelTiles>,
+    /// The panel tile index that was open before leaving a panel-tile Protocol
+    /// for a standalone table Grid, so returning to panels restores it.
+    panel_before_grid: Option<usize>,
     /// Whether [`Self::apply_rail_defaults`] shut the navigator for panel
     /// tiles or a raw single-file drop, so the next document restores the
     /// expanded spine width.
@@ -1936,6 +1939,7 @@ impl MeridianApp {
             // In place before the reconcile and the rail defaults below, so
             // the one pass of each sees them.
             tiles,
+            panel_before_grid: None,
             rails_shut_for_tiles: false,
             opening_surface,
             crumb_link_rect: None,
@@ -2087,9 +2091,21 @@ impl MeridianApp {
             }
         }
         // A Protocol's panel tiles, or the panel opened from one, hold the
-        // canvas: the graph lists in the rail and is nobody's canvas here.
+        // canvas by default, while allowing the workflow graph, table grids,
+        // and bound reports of the same Protocol to take the canvas on demand.
         if self.tiles.is_some() {
-            self.canvas_holds = CanvasHolds::Chart;
+            let model = &self.protocol.doc.model;
+            let keep = match &self.canvas_holds {
+                CanvasHolds::Graph => model.has_assets() && self.graph_reached_from.is_some(),
+                CanvasHolds::View { node, .. } => model.is_viewable(node),
+                CanvasHolds::Report { node } => model.is_report_node(node),
+                CanvasHolds::Chart => true,
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => false,
+            };
+            if !keep {
+                self.graph_reached_from = None;
+                self.canvas_holds = CanvasHolds::Chart;
+            }
             return;
         }
         // The grid of a table of a Protocol that holds none yet stays where a
@@ -2563,7 +2579,7 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return "Brightfield".to_string();
         }
-        if self.tiles.is_some() {
+        if matches!(self.canvas_holds, CanvasHolds::Chart) && self.tiles.is_some() {
             // The Protocol, and the panel open from its tile when one is: the
             // crumbs of the open panel's pane header, joined.
             return self.crumb_line().join(" \u{203a} ");

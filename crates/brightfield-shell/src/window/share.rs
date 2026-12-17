@@ -129,7 +129,9 @@ impl MeridianApp {
         // On the panel grid no tile is open and there is no chart to draw, but
         // the picture is what the grid is there to hand over: its rows stay,
         // greyed with the sentence that says how to reach one.
-        if self.tiles.as_ref().is_some_and(|t| t.selected().is_none()) {
+        if matches!(self.canvas_holds, super::CanvasHolds::Chart)
+            && self.tiles.as_ref().is_some_and(|t| t.selected().is_none())
+        {
             situation.instead.push((
                 brightfield_keys::Need::Selected(brightfield_keys::Selected::Chart),
                 crate::share_menu::OPEN_A_TILE.to_owned(),

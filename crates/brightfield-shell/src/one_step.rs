@@ -627,6 +627,16 @@ impl OneStepProtocol {
                 text, &self.dir, self, &made_with,
             ));
         }
+        // A derived step table opened directly from a multi-table Protocol's model spine (such as
+        // a saved `join-tables` step) still belongs to the folder's manifest, with any later steps
+        // chained after it.
+        if self.model_grid == Some(ModelGrid::Table) {
+            if let Some(made_with) = crate::own_files::folder_made_with_steps(&self.dir) {
+                return Ok(crate::generated::generated_protocol_of_folder_table(
+                    text, &self.dir, self, &made_with,
+                ));
+            }
+        }
         let Some((table, made_with)) = crate::own_files::one_source_steps(&self.dir) else {
             return Ok(None);
         };

@@ -1649,8 +1649,7 @@ impl ChartDoc {
     }
 
     /// The name of the column selected, whether the dashboard draws a tile for
-    /// it or not — what the Outline's cursor follows. [`Self::selected_column`]
-    /// is the tile's facts and is `None` for a column with no tile.
+    /// it or not — what the Outline's cursor follows.
     #[must_use]
     pub fn selected_column_name(&self) -> Option<&str> {
         self.selected_column()
@@ -1658,10 +1657,18 @@ impl ChartDoc {
             .or(self.selected_untiled.as_deref())
     }
 
-    /// The column the inspector is showing, if one is selected.
+    /// The column the inspector is showing, if one is selected — from
+    /// [`Self::tile_columns`] when the column has a dashboard tile, or from
+    /// [`Self::column_facts`] for an untiled column such as a key or text field.
     #[must_use]
     pub fn selected_column(&self) -> Option<&ColumnFacts> {
-        self.selected_tile.and_then(|i| self.tile_columns.get(i))
+        self.selected_tile
+            .and_then(|i| self.tile_columns.get(i))
+            .or_else(|| {
+                self.selected_untiled
+                    .as_deref()
+                    .and_then(|name| self.column_facts.get(name))
+            })
     }
 
     /// Reserve the raster's rect in `ui` and paint the composited dashboard

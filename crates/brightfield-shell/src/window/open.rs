@@ -1778,37 +1778,47 @@ impl MeridianApp {
             .and_then(|path| path.to_str())
     }
 
-    /// Reload the data file behind the open chart document: re-run
-    /// [`Self::open_data_file`] on the same path.
+    /// Reload the data behind the open Protocol or data-file document.
     ///
-    /// This is deliberately the same route a fresh open takes rather than a
-    /// second one that patches the live session in place. A materialised
-    /// source cannot be safely re-copied on top of itself — the view it
-    /// backs no longer reads the file once it has been copied once — so the
-    /// way to read a change on disk is a session that starts over
-    /// against the file, which is exactly what [`crate::data_file::open`]
-    /// already does. It also means the budget fallback needs no second
-    /// implementation: a file that has grown past the copy threshold, or
-    /// whose table no longer fits the memory budget, takes the same view
-    /// branch an ordinary open of that file would.
+    /// For a flat data file, this re-runs [`Self::open_data_file`] on the same
+    /// path rather than patching the live session in place: a materialised
+    /// source cannot be safely re-copied on top of itself, and taking the fresh
+    /// open path means the copy-threshold fallback needs no second
+    /// implementation. For a single-source own-files Protocol, it re-runs the
+    /// load steps, refreshes packages and silver steps, and reopens the grid
+    /// copy. For a multi-table own-files Protocol, it re-runs all source loads,
+    /// refreshes packages, model fields, silver steps, and downstream steps,
+    /// and returns to the active Model pane, table grid, or join grid without
+    /// discarding the Protocol.
     ///
     /// Refuses rather than racing when a remote start is still fetching
     /// its own sources into this window (the private `fetching` field) —
     /// that fetch ends by adopting its own boot, and running this at the same time
     /// would leave whichever finished last as the only one that happened.
-    /// It is also a no-op when the canvas holds no data-file document to
-    /// reload: the click that raised this verb named a file the window no
-    /// longer has open, and there is nothing left to race.
+    /// It is also a no-op when `has_data_to_reload` returns `false`.
     ///
     /// A reload opens the Protocol afresh, which replaces the chart, the grid
     /// view, the statements and the removals the window holds, so it goes
     /// through [`Self::leave`] as `Leaving::Reload`: over a draft the close
     /// question asks first, and the reload waits for its answer.
     pub fn reload_data_file(&mut self, ctx: &egui::Context) {
-        if self.fetching.is_some() || self.data_file_to_reload().is_none() {
+        if self.fetching.is_some() || !self.has_data_to_reload() {
             return;
         }
         self.leave(ctx, Leaving::Reload);
+    }
+
+    /// Whether the window holds a data source that `reload-data` can reload:
+    /// an own-files Protocol (single-table or multi-table) or a standalone
+    /// data-file dashboard, never a temporary run-table copy or panel snapshot.
+    pub(super) fn has_data_to_reload(&self) -> bool {
+        if self.model.is_some() || self.own_protocol.is_some() {
+            return true;
+        }
+        if self.run_table_copy.is_some() || self.tiles.is_some() {
+            return false;
+        }
+        self.data_file_to_reload().is_some()
     }
 
     /// The data file the open chart document reads, the one a reload reads again.
@@ -1819,15 +1829,16 @@ impl MeridianApp {
             .and_then(|live| live.data_files(live.base_dir()).into_iter().next())
     }
 
-    /// Reload the data file once the close question is answered or not needed, as
+    /// Reload the data once the close question is answered or not needed, as
     /// [`Self::reload_data_file`] describes.
     pub(super) fn reload_now(&mut self, ctx: &egui::Context) {
         if self.fetching.is_some() {
             return;
         }
-        let Some(path) = self.data_file_to_reload() else {
+        if self.model.is_some() {
+            self.reload_model_protocol(ctx);
             return;
-        };
+        }
         // The grid of a Protocol's one table reads the Protocol's copy of it, which was written
         // once, so the Protocol is read again from the analyst's file, its columns as they are
         // now, and the copy is written afresh from it.
@@ -1847,6 +1858,12 @@ impl MeridianApp {
             }
             return;
         }
+        if self.run_table_copy.is_some() || self.tiles.is_some() {
+            return;
+        }
+        let Some(path) = self.data_file_to_reload() else {
+            return;
+        };
         self.open_keeping_grid(ctx, &path);
     }
 

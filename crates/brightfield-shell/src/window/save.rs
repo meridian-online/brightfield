@@ -728,6 +728,13 @@ impl MeridianApp {
                         )
                     });
                 self.protocol.doc.open(inputs);
+                if let Some(model) = self
+                    .model
+                    .as_mut()
+                    .filter(|m| m.doc.protocol.dir == source.dir)
+                {
+                    model.invalidate_spine();
+                }
                 self.bump_step_values_revision();
                 self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 self.hold_moved_node(false);

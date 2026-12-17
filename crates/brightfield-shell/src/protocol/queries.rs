@@ -224,10 +224,14 @@ impl ProtocolModel {
     /// dashboard nodes that read a table or view (directly or through a chart
     /// they arrange), paired with the held table when they read it and
     /// otherwise the first table they read ([`Self::tables_read_by`]). Without
-    /// a source folder or openable run tables, unheld chart rows select their
-    /// node instead.
+    /// a source folder or openable run tables, or while the window shows panel
+    /// tiles ([`Self::set_panel_tiles`]), unheld chart rows select their node
+    /// instead.
     #[must_use]
     pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
+        if self.panel_tiles {
+            return Vec::new();
+        }
         let mut pages: Vec<(AssetId, AssetId)> = self
             .held_chart
             .clone()
@@ -395,6 +399,13 @@ impl ProtocolModel {
     /// hand-written Protocol with a manifest folder on disk.
     pub fn set_offers_charts(&mut self, offers: bool) {
         self.offers_charts = offers;
+    }
+
+    /// Say whether the window shows panel tiles over this Protocol, so spine
+    /// rows for saved chart or dashboard nodes select their asset rather than
+    /// asking for a standalone chart page.
+    pub fn set_panel_tiles(&mut self, panel_tiles: bool) {
+        self.panel_tiles = panel_tiles;
     }
 
     /// Every step name present in the Protocol's full graph.

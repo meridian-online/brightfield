@@ -813,11 +813,23 @@ impl MeridianApp {
         self.empty_canvas_said = None;
         self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
-        // still lists the Protocol's spine, held by the model pane, with that table's row marked.
+        // still lists the Protocol's spine, held by the model pane, with the table currently shown
+        // on the canvas marked (including a derived step table moved to after Run).
         self.protocol.doc.spine_override = if self.model_behind_grid() {
+            let canvas_table = match self.canvas_holds() {
+                CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
+                } => self.protocol.doc.model.label_of(node).map(str::to_string),
+                _ => None,
+            };
             self.model.as_mut().and_then(|model| {
-                let selected_table = model.grid_table.clone()?;
+                let grid_table = model.grid_table.clone()?;
                 let held = model.spine();
+                let selected_table = canvas_table
+                    .as_deref()
+                    .and_then(|label| held.tables.find_table(label))
+                    .map_or(grid_table, str::to_string);
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
                     caption: held.caption.clone(),
@@ -1853,9 +1865,9 @@ impl MeridianApp {
                                         mode,
                                     },
                                 );
-                            } else if let Some(tiles) =
-                                tiles.as_mut().filter(|t| t.selected().is_none())
-                            {
+                            } else if let Some(tiles) = tiles.as_mut().filter(|t| {
+                                matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
+                            }) {
                                 // **An arc Protocol's own panels, as tiles**, across
                                 // the whole canvas. Both documents are empty, so no
                                 // grid and no page stands here.
@@ -2328,11 +2340,8 @@ impl MeridianApp {
                     self.run_protocol(&ctx);
                 }
                 crate::report_view::ReportViewAction::BackToPanels => {
-                    if self.tiles.is_some() {
-                        self.graph_reached_from = None;
-                        self.canvas_holds = CanvasHolds::Chart;
+                    if self.return_to_panel_from_grid(Some(&ctx)) {
                         self.report_view.reset(&self.report_worker);
-                        ctx.request_repaint();
                     }
                 }
             }
