@@ -372,6 +372,14 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Whether Run in this window routes through [`crate::model_pane::ModelPane::run_whole`]
+    /// rather than [`Self::gate_run`]: the model pane is on the canvas and no table's Protocol
+    /// source is held in the grid.
+    pub(super) fn runs_through_model_pane(&self) -> bool {
+        self.protocol.doc.model.source().is_none()
+            && self.model.as_ref().is_some_and(ModelDoc::shown)
+    }
+
     /// **Run the Protocol this window holds** — the `run-protocol` verb, and
     /// what the ledger strip's Run control takes.
     ///
@@ -400,10 +408,10 @@ impl MeridianApp {
         if self.run_is_refused(ctx) {
             return false;
         }
+        if self.runs_through_model_pane() {
+            return self.run_model_protocol(ctx);
+        }
         let Some(source) = self.protocol.doc.model.source().cloned() else {
-            if self.model.as_ref().is_some_and(ModelDoc::shown) {
-                return self.run_model_protocol(ctx);
-            }
             if let Some((dir, name)) = self.reading_protocol() {
                 return self.run_reading_protocol(ctx, dir, name);
             }

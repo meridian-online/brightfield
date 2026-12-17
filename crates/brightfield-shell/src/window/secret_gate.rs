@@ -29,7 +29,7 @@ use crate::secrets::SecretBinding;
 use crate::secrets_run_sheet::{Mode, SecretsRunAction, SecretsRunSheet};
 
 use super::asset_gate::RunKind;
-use super::{MeridianApp, Overlay};
+use super::{MeridianApp, Overlay, RUN_PROTOCOL};
 
 /// Values given for one run only, by name: wiped when dropped.
 pub(super) type OnceSecrets = BTreeMap<String, Zeroizing<String>>;
@@ -431,6 +431,22 @@ impl MeridianApp {
     pub fn missing_secrets_banner(&self) -> Option<String> {
         self.missing_secrets_shown()
             .map(crate::asset_confirm::secrets_headline)
+    }
+
+    /// Why the canvas banner's Run button (`Configure & run` or `Download & run`) cannot act on
+    /// the open Protocol: the `run-protocol` verb's own refusal, or
+    /// [`crate::model_pane::MODEL_RUN_NEEDS_SECRETS`] when secrets are missing and Run routes
+    /// through [`crate::model_pane::ModelPane::run_whole`] ([`Self::runs_through_model_pane`]).
+    pub(super) fn banner_run_refused(&self, has_missing_secrets: bool) -> Option<String> {
+        if let Some(brightfield_keys::Availability::Missing(reason)) =
+            self.availability_of(RUN_PROTOCOL)
+        {
+            return Some(reason);
+        }
+        if has_missing_secrets && self.runs_through_model_pane() {
+            return Some(crate::model_pane::MODEL_RUN_NEEDS_SECRETS.to_string());
+        }
+        None
     }
 }
 

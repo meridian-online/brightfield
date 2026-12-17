@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brightfield_shell::credentials_sheet::MANAGE_LABEL;
+use brightfield_shell::data_file::{self, Opened};
 use brightfield_shell::design::Mode;
+use brightfield_shell::model_pane::MODEL_RUN_NEEDS_SECRETS;
 use brightfield_shell::secret_check::NEEDS_SECRETS_PREVIEW;
 use brightfield_shell::secrets::{CredentialsVault, GroupTemplate, MemorySecretStore};
 use brightfield_shell::secrets_picker::{
@@ -98,6 +100,7 @@ struct Window {
     ctx: egui::Context,
     app: MeridianApp,
     text: Vec<String>,
+    accesskit: Vec<egui::accesskit::Node>,
 }
 
 impl Window {
@@ -112,9 +115,22 @@ impl Window {
             ctx: egui::Context::default(),
             app,
             text: Vec::new(),
+            accesskit: Vec::new(),
         };
         win.frame();
         win
+    }
+
+    /// Publish the accesskit tree from the next frame on.
+    fn read_accesskit(&mut self) {
+        self.ctx.enable_accesskit();
+    }
+
+    /// Find the accesskit button node labelled `label` from the last drawn frame.
+    fn accesskit_button(&self, label: &str) -> Option<&egui::accesskit::Node> {
+        self.accesskit.iter().find(|node| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+        })
     }
 
     /// Open the Protocol in `dir`, trusting it first when `trusted`.
@@ -155,6 +171,9 @@ impl Window {
         self.text.clear();
         for clipped in &out.shapes {
             collect_text(&clipped.shape, &mut self.text);
+        }
+        if let Some(update) = out.platform_output.accesskit_update {
+            self.accesskit = update.nodes.into_iter().map(|(_, node)| node).collect();
         }
     }
 
@@ -736,4 +755,118 @@ fn an_own_files_protocol_reading_a_secret_still_reopens() {
         "the open goes on over the tables the last run made"
     );
     assert!(records(&dir).is_empty(), "nothing ran");
+}
+
+#[test]
+fn model_pane_banner_greys_configure_and_run_with_reason_and_keeps_manage_credentials() {
+    let token = "BF_FLOW_MODEL_BANNER_TOKEN";
+    let input = scenes::scratch()
+        .join("input")
+        .join(format!("secrets-model-banner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&input);
+    std::fs::create_dir_all(&input).expect("an input folder");
+    std::fs::write(input.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n")
+        .expect("customers fixture");
+    std::fs::write(input.join("orders.csv"), "id,customer_id\n10,1\n11,2\n")
+        .expect("orders fixture");
+
+    let Opened::Model(own) = data_file::open_any(&input, &runner()).expect("the folder opens")
+    else {
+        panic!("two CSV files open as an own-files model Protocol");
+    };
+    let dir = std::fs::canonicalize(&own.dir).expect("the Protocol folder resolves");
+    // Add a secret and a step that reads it to the own-files Protocol's manifest.
+    std::fs::write(
+        dir.join("models/enrich.sql"),
+        "CREATE OR REPLACE TABLE enriched AS SELECT 1 AS id;\n",
+    )
+    .expect("write secret-bearing step SQL");
+    let manifest_path = dir.join("arcform.yaml");
+    let mut manifest: serde_yaml::Value = serde_yaml::from_str(
+        &std::fs::read_to_string(&manifest_path).expect("read own-files manifest"),
+    )
+    .expect("parse own-files manifest");
+    manifest["secrets"] = serde_yaml::from_str(&format!(
+        "api:\n  type: http\n  scope: \"http://127.0.0.1:9/\"\n  env:\n    bearer_token: {token}\n"
+    ))
+    .expect("parse secrets block");
+    manifest["steps"]
+        .as_sequence_mut()
+        .expect("manifest holds steps")
+        .push(
+            serde_yaml::from_str("name: enrich\nsql: models/enrich.sql\nsecrets: [api]\n")
+                .expect("parse enrich step"),
+        );
+    std::fs::write(
+        &manifest_path,
+        serde_yaml::to_string(&manifest).expect("serialise updated manifest"),
+    )
+    .expect("write updated manifest");
+
+    let store = Arc::new(MemorySecretStore::new());
+    let mut win = Window::new(vault(&store));
+    win.read_accesskit();
+    win.open(&dir, true);
+    win.until("the own-files Protocol to open in the model pane", |app| {
+        app.model_pane().is_some()
+    });
+    win.frame();
+
+    assert_eq!(
+        win.app.missing_secrets_banner().as_deref(),
+        Some(format!("Needs a secret ({token})").as_str()),
+        "the banner names the missing secret in the model pane"
+    );
+    let configure = win
+        .accesskit_button(CONFIGURE_AND_RUN)
+        .expect("the banner draws Configure & run");
+    assert!(
+        configure.is_disabled(),
+        "Configure & run is greyed while the model pane is shown"
+    );
+    assert_eq!(
+        configure.description(),
+        Some(MODEL_RUN_NEEDS_SECRETS),
+        "Configure & run carries MODEL_RUN_NEEDS_SECRETS as its refusal reason"
+    );
+    let manage = win
+        .accesskit_button(MANAGE_LABEL)
+        .expect("the banner draws Manage credentials");
+    assert!(
+        !manage.is_disabled(),
+        "Manage credentials remains available in the model pane"
+    );
+
+    // Opening a table from the model in the grid hands Run back to the secret run gate, so
+    // Configure & run becomes available again, and going back to the model pane greys it again.
+    assert!(
+        win.app.open_model_in_grid(
+            &win.ctx,
+            &brightfield_render::model_scene::Selection::Dataset("customers".to_string()),
+        ),
+        "open customers in the grid"
+    );
+    win.frame();
+    let configure_in_grid = win
+        .accesskit_button(CONFIGURE_AND_RUN)
+        .expect("the banner still draws Configure & run in the grid view");
+    assert!(
+        !configure_in_grid.is_disabled(),
+        "Configure & run is enabled once the grid holds a table and Run uses the secret gate"
+    );
+
+    assert!(win.app.back_to_model(), "return to the model pane");
+    win.frame();
+    let configure_back = win
+        .accesskit_button(CONFIGURE_AND_RUN)
+        .expect("the banner draws Configure & run back in the model pane");
+    assert!(
+        configure_back.is_disabled(),
+        "Configure & run is greyed again after returning to the model pane"
+    );
+    assert_eq!(
+        configure_back.description(),
+        Some(MODEL_RUN_NEEDS_SECRETS),
+        "the refusal reason returns with the model pane"
+    );
 }
