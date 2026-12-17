@@ -433,6 +433,41 @@ impl ColumnProfiles {
             .then_some(ProfileRead::Reading)
     }
 
+    /// Return the standing profile under `key` when [`Self::read`] would not
+    /// start a worker (a kept entry, an in-flight read of `key`, or a passing
+    /// refusal on a non-fresh inspector ask), updating `viewing` to match
+    /// [`Self::read`]. Returns `None` when a new read is needed, leaving
+    /// `viewing` unchanged until [`Self::read`] starts it.
+    pub(crate) fn read_cached(
+        &mut self,
+        key: &ProfileKey,
+        for_inspector: bool,
+    ) -> Option<ProfileRead> {
+        let known = self.peek_entry(key);
+        let in_flight = self.reading.as_ref().is_some_and(|r| r.key == *key);
+        let passing_here = self.passing.as_ref().is_some_and(|(k, _)| k == key);
+        let fresh = is_fresh_ask(self.viewing.as_ref(), key, for_inspector);
+        if in_flight {
+            if for_inspector {
+                self.viewing = Some(key.clone());
+            }
+            return Some(ProfileRead::Reading);
+        }
+        if let Some(entry) = known.filter(|_| !(passing_here && fresh)) {
+            if for_inspector {
+                self.viewing = Some(key.clone());
+            }
+            return Some(entry.as_profile_read());
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_passing_for_test(&mut self, key: ProfileKey, sentence: &str, viewed: bool) {
+        self.passing = Some((key.clone(), sentence.to_string()));
+        self.viewing = viewed.then_some(key);
+    }
+
     /// Shared read driver for both inspector facts and preview table profiles.
     fn read_entry(
         &mut self,
@@ -777,6 +812,49 @@ mod tests {
         assert!(
             is_fresh_ask(profiles.viewing.as_ref(), &old, true),
             "leaving the table makes the next ask a fresh one"
+        );
+    }
+
+    #[test]
+    fn read_cached_retries_passing_refusal_on_fresh_ask_and_updates_viewing() {
+        let old = key("old");
+        let other = key("other");
+        let mut profiles = ColumnProfiles::default();
+        profiles.kept.push((
+            other.clone(),
+            KeptEntry::Read {
+                facts: Vec::new().into(),
+                preview: PreviewTableProfile {
+                    profiles: Vec::new().into(),
+                    meta: Vec::new().into(),
+                },
+            },
+        ));
+        profiles.passing = Some((old.clone(), "took too long".to_string()));
+        profiles.viewing = Some(old.clone());
+
+        // Same inspector visit keeps showing the passing refusal.
+        assert_eq!(
+            profiles.read_cached(&old, true),
+            Some(ProfileRead::Failed("took too long".to_string()))
+        );
+        // Caller asking by name (`for_inspector: false`) is a fresh ask and
+        // must fall through to start a new read without clobbering `viewing`.
+        assert_eq!(profiles.read_cached(&old, false), None);
+        assert_eq!(profiles.viewing.as_ref(), Some(&old));
+
+        // Visiting another kept table via `read_cached` updates `viewing`, so
+        // returning to `old` is then a fresh inspector ask that retries it.
+        assert!(matches!(
+            profiles.read_cached(&other, true),
+            Some(ProfileRead::Read(_))
+        ));
+        assert_eq!(profiles.viewing.as_ref(), Some(&other));
+        assert_eq!(profiles.read_cached(&old, true), None);
+        assert_eq!(
+            profiles.viewing.as_ref(),
+            Some(&other),
+            "falling through must leave viewing unchanged until read starts"
         );
     }
 

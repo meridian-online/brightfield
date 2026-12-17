@@ -887,8 +887,14 @@ impl MeridianApp {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
                 // What the folder holds has changed, so a node whose preview
-                // failed or made no rows is asked for again.
+                // failed or made no rows is asked for again, any stale model
+                // grid copy can refresh immediately, and the model spine
+                // rebuilds with the new run record.
                 self.node_preview.run_landed();
+                self.clear_model_copy_cooldown();
+                if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
+                    model.invalidate_spine();
+                }
                 let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
@@ -928,9 +934,14 @@ impl MeridianApp {
             } else {
                 Severity::Error
             };
+            let toast_name = if self.protocol.doc.model.protocol.is_empty() {
+                protocol.as_str()
+            } else {
+                self.protocol.doc.model.protocol.as_str()
+            };
             self.toasts.push(Toast::new(
                 severity,
-                format!("Ran {protocol} \u{b7} {word}"),
+                format!("Ran {toast_name} \u{b7} {word}"),
             ));
         }
         // The Protocol was laid out again above, which read its refused models afresh, so the

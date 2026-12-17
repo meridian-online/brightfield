@@ -777,6 +777,37 @@ pub fn silver_rows_sql(dataset: &str) -> String {
     )
 }
 
+/// What the grid shows for a derived step table in the Protocol's database: the columns as
+/// materialised by the step, matching [`crate::node_rows::rows_from_run`].
+#[must_use]
+pub fn table_rows_sql(table: &str) -> String {
+    format!("SELECT * FROM {}", quoted(table))
+}
+
+/// Whether the Protocol in `dir`'s database currently holds a table or view named `table`
+/// (compared case-insensitively as DuckDB resolves identifiers).
+///
+/// # Errors
+///
+/// The reason when the database cannot be opened or queried.
+pub fn table_exists(dir: &Path, table: &str) -> Result<bool, String> {
+    let conn = attach(dir)?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM ( \
+                SELECT table_name AS name FROM duckdb_tables() \
+                WHERE database_name = '__run' AND lower(table_name) = lower(?) \
+                UNION ALL \
+                SELECT view_name AS name FROM duckdb_views() \
+                WHERE database_name = '__run' AND lower(view_name) = lower(?) \
+             )",
+            [table, table],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
 /// Write what `sql` selects from the Protocol in `dir`'s database to a Parquet file named `name`
 /// in the Protocol's `.grid` folder, and answer its path. The grid opens that file as it opens any
 /// Parquet file, so the database is free again for the next run.

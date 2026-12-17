@@ -391,6 +391,10 @@ impl MeridianApp {
             .to_string();
         let unavailable = match &model.grid_table {
             None => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(_) if self.holds_a_moved_node() => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(dataset) if !model.doc.model.datasets.iter().any(|d| d.name == *dataset) => {
+                Some(RETYPE_NEEDS_A_TABLE.to_string())
+            }
             Some(dataset)
                 if !crate::model_inspector::is_field(&model.doc.model, dataset, &column) =>
             {

@@ -706,8 +706,11 @@ impl MeridianApp {
             self.teaching = None;
             return;
         }
-        // The model's places are its own, and stand while the model does.
+        // The model's places are its own, and stand while the model does. Rebuild the spine
+        // first when a save or run invalidated it so derived step tables stay retained in
+        // Open Places while still dropping tables genuinely removed from the Protocol.
         if let Some(model) = self.model.as_mut() {
+            let _ = model.spine();
             let mut kept = std::mem::take(&mut model.places);
             kept.retain(|place| model.has_place(place));
             kept.open(model.place_shown());

@@ -816,11 +816,23 @@ impl MeridianApp {
         self.empty_canvas_said = None;
         self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
-        // still lists the Protocol's spine, held by the model pane, with that table's row marked.
+        // still lists the Protocol's spine, held by the model pane, with the table currently shown
+        // on the canvas marked (including a derived step table moved to after Run).
         self.protocol.doc.spine_override = if self.model_behind_grid() {
+            let canvas_table = match self.canvas_holds() {
+                CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
+                } => self.protocol.doc.model.label_of(node).map(str::to_string),
+                _ => None,
+            };
             self.model.as_mut().and_then(|model| {
-                let selected_table = model.grid_table.clone()?;
+                let grid_table = model.grid_table.clone()?;
                 let held = model.spine();
+                let selected_table = canvas_table
+                    .as_deref()
+                    .and_then(|label| held.tables.find_table(label))
+                    .map_or(grid_table, str::to_string);
                 Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
                     caption: held.caption.clone(),

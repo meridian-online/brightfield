@@ -154,11 +154,12 @@ impl MeridianApp {
     }
 
     /// Whether the window can move between the nodes of its Protocol: it holds
-    /// a data file's or run-table's Protocol, and not the model pane whose
-    /// grids are another document's.
+    /// a data file's or run-table's Protocol (including a table opened from the
+    /// model pane, so a ran step derived from it moves onto the ran table's
+    /// session), and neither the model pane itself nor a model join preview.
     pub(super) fn can_move(&self) -> bool {
         !self.front_door_is_live()
-            && self.model.is_none()
+            && self.model.as_ref().is_none_or(|m| m.grid_table.is_some())
             && self.protocol.doc.model.source().is_some()
     }
 
@@ -911,6 +912,7 @@ impl MeridianApp {
         };
         let mut opened = crate::data_file::open_traced(&source.data.to_string_lossy(), &options)?.0;
         opened.protocol.dir.clone_from(&source.dir);
+        opened.protocol.model_grid = source.model_grid;
         opened.protocol.through_arc = source.through_arc;
         let chart = opened.protocol.chart_file();
         let unread = if source.through_arc {
