@@ -1132,3 +1132,282 @@ fn the_shipped_surfaces_behave_the_same_with_and_without_a_hover() {
         "a hover changed what the shipped surfaces do"
     );
 }
+
+/// **An auto-generated geographic point map over a multi-column CSV displays
+/// inferred identity columns (`name`, `city`, `country`) alongside coordinates
+/// in hover tooltips, keeps bundled country backdrop borders visible when dense
+/// regions are turned off, and carries both backdrop and tooltip channels into
+/// the four-square suggestions.**
+#[test]
+fn a_hover_on_an_auto_generated_geo_point_map_shows_inferred_identity_columns_and_keeps_backdrop_with_regions_off(
+) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hover_geo_identity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let csv = dir.join("airports_sample.csv");
+    let rows_data = [
+        (
+            1,
+            "Keflavik International",
+            "Reykjavik",
+            "Iceland",
+            "KEF",
+            63.99,
+            -22.61,
+            171,
+            "N",
+            "airport",
+        ),
+        (
+            2,
+            "Jomo Kenyatta International",
+            "Nairobi",
+            "Kenya",
+            "NBO",
+            -1.32,
+            36.93,
+            5330,
+            "U",
+            "airport",
+        ),
+        (
+            3,
+            "Haneda Airport",
+            "Tokyo",
+            "Japan",
+            "HND",
+            35.55,
+            139.78,
+            35,
+            "U",
+            "airport",
+        ),
+        (
+            4,
+            "Sydney Kingsford Smith",
+            "Sydney",
+            "Australia",
+            "SYD",
+            -33.95,
+            151.18,
+            21,
+            "O",
+            "airport",
+        ),
+        (
+            5,
+            "John F Kennedy International",
+            "New York",
+            "United States",
+            "JFK",
+            40.64,
+            -73.78,
+            13,
+            "A",
+            "airport",
+        ),
+        (
+            6,
+            "Guarulhos International",
+            "Sao Paulo",
+            "Brazil",
+            "GRU",
+            -23.43,
+            -46.47,
+            2459,
+            "S",
+            "airport",
+        ),
+    ];
+    let mut text = String::from("id,name,city,country,iata,latitude,longitude,altitude,dst,type\n");
+    for (id, name, city, country, iata, lat, lon, alt, dst, kind) in rows_data {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            text,
+            "{id},{name},{city},{country},{iata},{lat},{lon},{alt},{dst},{kind}"
+        );
+    }
+    std::fs::write(&csv, text).expect("write multi-column geo CSV");
+
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("open geo CSV");
+    let app = MeridianApp::headless(boot, Mode::Light);
+    if app.canvas_holds().view() == Some(brightfield_shell::protocol::NodeView::Grid) {
+        app.open_queue().ask_verb("show-chart");
+    }
+    let mut h = harness(app);
+
+    // Hero plot carries the bundled countries backdrop AND inferred identity tooltip channels.
+    assert!(
+        h.state().chart_doc().composed.plots[0]
+            .marks
+            .contains(&brightfield_spec::MarkKind::Geo),
+        "auto-generated geographic point map must include bundled countries geo backdrop: {:?}",
+        h.state().chart_doc().composed.plots[0].marks
+    );
+    let tooltip_cols: Vec<String> = h.state().chart_doc().composed.plots[0]
+        .hover
+        .as_ref()
+        .expect("hero map offers a hover layer")
+        .tooltip_channels
+        .iter()
+        .map(|(_, col)| col.clone())
+        .collect();
+    assert_eq!(
+        tooltip_cols,
+        vec![
+            "name".to_string(),
+            "city".to_string(),
+            "country".to_string()
+        ],
+        "hero map should infer name, city, country for hover tooltips"
+    );
+
+    // Hovering the Tokyo point shows name, city, country alongside longitude and latitude
+    // in the accessibility tree.
+    let tokyo = at_data(h.state(), 0, 139.78, 35.55);
+    h.hover_at(tokyo);
+    h.step();
+    h.step();
+    let lines = lines_on_screen(&h);
+    assert_eq!(
+        lines,
+        vec![
+            "name: Haneda Airport".to_string(),
+            "city: Tokyo".to_string(),
+            "country: Japan".to_string(),
+            "longitude: 139.78".to_string(),
+            "latitude: 35.55".to_string(),
+        ],
+        "hover tooltip on auto-generated geo map must show inferred identity columns alongside coordinates"
+    );
+
+    // Turning dense regions off must keep the bundled countries backdrop layer intact
+    // and preserve the enriched hover tooltip.
+    assert!(
+        h.state_mut().chart_doc_mut().set_plot_regions(0, false),
+        "turning regions off succeeds"
+    );
+    h.step();
+    h.step();
+    assert!(
+        h.state().chart_doc().composed.plots[0]
+            .marks
+            .contains(&brightfield_spec::MarkKind::Geo),
+        "turning dense regions off must keep the bundled countries backdrop layer: {:?}",
+        h.state().chart_doc().composed.plots[0].marks
+    );
+    let sydney = at_data(h.state(), 0, 151.18, -33.95);
+    h.hover_at(sydney);
+    h.step();
+    h.step();
+    let lines_off = lines_on_screen(&h);
+    assert_eq!(
+        lines_off,
+        vec![
+            "name: Sydney Kingsford Smith".to_string(),
+            "city: Sydney".to_string(),
+            "country: Australia".to_string(),
+            "longitude: 151.18".to_string(),
+            "latitude: -33.95".to_string(),
+        ],
+        "hover tooltip must remain enriched with regions turned off"
+    );
+
+    // Four-square suggestions over the same table carry the bundled countries backdrop
+    // and inferred identity tooltip channels on both the point-map and dashboard cards.
+    let draft_boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("reopen geo CSV");
+    let mut draft_h = harness(MeridianApp::headless(draft_boot, Mode::Light));
+    let table = draft_h
+        .state()
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("table id");
+    let ctx = draft_h.ctx.clone();
+    assert!(
+        draft_h.state_mut().open_draft(&ctx, &table),
+        "open draft four-square"
+    );
+    draft_h.step();
+    let specs = draft_h
+        .state()
+        .four_square_specs()
+        .expect("four-square specs available");
+    let map_spec = specs
+        .iter()
+        .flatten()
+        .find(|s| s.contains("projectionType: equirectangular") && !s.contains("vconcat:"))
+        .expect("four-square offers point-map cell");
+    assert!(
+        map_spec.contains("mark: geo") && map_spec.contains("from: countries"),
+        "four-square point-map card must keep bundled countries backdrop:\n{map_spec}"
+    );
+    assert!(
+        map_spec.contains("channels:")
+            && map_spec.contains("name: name")
+            && map_spec.contains("city: city")
+            && map_spec.contains("country: country"),
+        "four-square point-map card must carry inferred identity channels:\n{map_spec}"
+    );
+    let dash_spec = specs[3].as_deref().expect("four-square dashboard spec");
+    assert!(
+        dash_spec.contains("mark: geo") && dash_spec.contains("from: countries"),
+        "four-square dashboard card must keep bundled countries backdrop:\n{dash_spec}"
+    );
+    assert!(
+        dash_spec.contains("channels:")
+            && dash_spec.contains("name: name")
+            && dash_spec.contains("city: city")
+            && dash_spec.contains("country: country"),
+        "four-square dashboard card must carry inferred identity channels:\n{dash_spec}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A hand-written `channels:` typo degrades cleanly to the encoded channels.**
+///
+/// If a hand-written spec writes `channels: { name: missing_col }` on a `dot`
+/// mark, the hover probe falls back to the encoded `x`/`y` channels so the
+/// coordinates still read out instead of disappearing entirely.
+#[test]
+fn a_dot_with_an_unknown_tooltip_channel_still_reads_its_coordinates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("points.csv");
+    std::fs::write(
+        &csv,
+        "name,longitude,latitude\n\
+         Sydney,151.18,-33.95\n\
+         London,-0.45,51.47\n",
+    )
+    .expect("write csv");
+    let spec_path = dir.path().join("typo.yaml");
+    std::fs::write(
+        &spec_path,
+        format!(
+            "data:\n  pts:\n    file: '{}'\nplot:\n  - mark: dot\n    data: {{ from: pts }}\n    x: longitude\n    y: latitude\n    channels:\n      name: nmae\nwidth: 600\nheight: 400\n",
+            csv.display()
+        ),
+    )
+    .expect("write spec");
+
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8 spec path"),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .expect("open spec");
+    let mut h = harness(MeridianApp::headless(boot, Mode::Light));
+    let pt = at_data(h.state(), 0, 151.18, -33.95);
+    h.hover_at(pt);
+    h.step();
+    h.step();
+
+    let lines = lines_on_screen(&h);
+    assert_eq!(
+        lines,
+        vec!["longitude: 151.18".to_string(), "latitude: -33.95".to_string()],
+        "an unknown column in channels: must degrade to encoded coordinates instead of clearing the readout"
+    );
+}

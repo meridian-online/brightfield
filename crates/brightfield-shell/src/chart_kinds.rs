@@ -561,18 +561,7 @@ fn point_map() -> ChartKind<String> {
         build: |bound, options| {
             let lon = bound.name("lon").unwrap_or_default();
             let lat = bound.name("lat").unwrap_or_default();
-            let mut out = String::from("params:\n");
-            let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
-            out.push_str("hconcat:\n");
-            out.push_str(&point_map_tile_sized(
-                lon,
-                lat,
-                2,
-                crate::dashboard::TILE_WIDTH,
-                crate::dashboard::TILE_HEIGHT,
-                backdrop_of(options),
-            ));
-            out
+            point_map_block(lon, lat, backdrop_of(options), &[])
         },
     }
 }
@@ -596,17 +585,20 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
     )
 }
 
-/// The option a point map is built with when the Protocol it reads holds the
-/// countries table ([`crate::boundaries::COUNTRIES`]): the map then draws them
-/// behind its points (`backdrop_layer`).
+/// The option the [`POINT_MAP`] kind's [`ChartKind::build`] closure reads to
+/// draw the countries table ([`crate::boundaries::COUNTRIES`]) behind its
+/// points (`backdrop_layer`).
 ///
-/// An option no control declares, so the chart pane never shows it: the
-/// generator sets it from what the Protocol holds, and a map built without it
-/// names no table that may not be there.
+/// An option no control declares, so the chart pane never shows it. Direct
+/// callers (`crate::dashboard::Dashboard` and `crate::four_square::suggestions`)
+/// pass the resolved backdrop flag straight to `point_map_tile_with` and
+/// `point_map_block` instead, deciding backdrop availability from
+/// [`crate::boundaries::backdrop_allowed`] and the bundled offline fallback
+/// ([`crate::boundaries::bundled_backdrop_copy`]).
 pub const COUNTRIES_BACKDROP: &str = "countries-backdrop";
 
-/// The option that says some of the map's points lie south of 60°S, so the
-/// countries behind them keep Antarctica. Read beside
+/// The option the [`POINT_MAP`] kind's [`ChartKind::build`] closure reads to
+/// keep Antarctica when some points lie south of 60°S. Read beside
 /// [`COUNTRIES_BACKDROP`].
 pub const POINTS_BELOW_60S: &str = "points-below-60s";
 
@@ -690,6 +682,22 @@ pub fn point_map_tile_sized(
     height: u32,
     backdrop: Option<bool>,
 ) -> String {
+    point_map_tile_with(lon, lat, indent, width, height, backdrop, &[])
+}
+
+/// [`point_map_tile_sized`] with optional inferred identity columns attached to
+/// the subset `dot` layer via Mosaic's `channels:` option so hovering a point
+/// surfaces those fields alongside `lon` and `lat`.
+#[must_use]
+pub(crate) fn point_map_tile_with(
+    lon: &str,
+    lat: &str,
+    indent: usize,
+    width: u32,
+    height: u32,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
     let pad = " ".repeat(indent);
     let (xq, yq) = (yaml_quoted(lon), yaml_quoted(lat));
     let mut out = String::new();
@@ -714,6 +722,13 @@ pub fn point_map_tile_sized(
     );
     let _ = writeln!(out, "{pad}    x: {xq}");
     let _ = writeln!(out, "{pad}    y: {yq}");
+    if !tooltip_columns.is_empty() {
+        let _ = writeln!(out, "{pad}    channels:");
+        for col in tooltip_columns {
+            let cq = yaml_quoted(col);
+            let _ = writeln!(out, "{pad}      {cq}: {cq}");
+        }
+    }
     // The producer: a rectangle swept over the cloud publishes an interval on
     // each axis into the shared selection — the same two-dimensional device
     // the scatter's own tile writes.
@@ -736,6 +751,31 @@ pub fn point_map_tile_sized(
     // chart file's text writer adds a line after a mapping's last entry, so a
     // projection written last returns to the line it was taken from.
     let _ = writeln!(out, "{pad}  projectionType: {POINT_MAP_PROJECTION}");
+    out
+}
+
+/// A standalone point-map block (with its own `params:` and `hconcat:`),
+/// carrying an optional countries backdrop and inferred tooltip identity
+/// columns.
+#[must_use]
+pub(crate) fn point_map_block(
+    lon: &str,
+    lat: &str,
+    backdrop: Option<bool>,
+    tooltip_columns: &[String],
+) -> String {
+    let mut out = String::from("params:\n");
+    let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
+    out.push_str("hconcat:\n");
+    out.push_str(&point_map_tile_with(
+        lon,
+        lat,
+        2,
+        crate::dashboard::TILE_WIDTH,
+        crate::dashboard::TILE_HEIGHT,
+        backdrop,
+        tooltip_columns,
+    ));
     out
 }
 

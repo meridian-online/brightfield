@@ -84,7 +84,7 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 /// The open every test here makes, its map drawing the countries.
 fn options() -> OpenOptions {
     OpenOptions {
-        countries: Some(countries().to_path_buf()),
+        countries: data_file::CountriesBackdrop::File(countries().to_path_buf()),
         ..OpenOptions::default()
     }
 }
@@ -396,4 +396,155 @@ fn brightfield_shot_point_map_regions_omit_unrelated_codes_and_numeric_ranges() 
         noisy_px, clean_px,
         "adding dst='U' and disjoint utc_offset values must not paint any leaked region labels onto the point map"
     );
+}
+
+/// Render check on a multi-column geographic CSV opened with default options:
+/// turning dense regions off (`regions: off`) must still render visible
+/// bundled land and country backdrop pixels behind the points in both light and
+/// dark themes (verified against a borderless control with
+/// `CountriesBackdrop::None`), while preserving the top inferred identity
+/// tooltip channels.
+#[test]
+fn bundled_land_and_country_backdrop_borders_stay_visible_with_regions_off() {
+    let _serial = one_at_a_time();
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "point_map_backdrop_regions_off_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let csv = dir.join("global_airports.csv");
+    let mut text = String::from("id,name,city,country,iata,latitude,longitude,altitude\n");
+    let hubs = [
+        (
+            "New York Hub",
+            "New York",
+            "United States",
+            "JFK",
+            40.64,
+            -73.78,
+            13,
+        ),
+        (
+            "London Hub",
+            "London",
+            "United Kingdom",
+            "LHR",
+            51.47,
+            -0.45,
+            83,
+        ),
+        ("Nairobi Hub", "Nairobi", "Kenya", "NBO", -1.32, 36.93, 5330),
+        ("Tokyo Hub", "Tokyo", "Japan", "HND", 35.55, 139.78, 35),
+        (
+            "Sydney Hub",
+            "Sydney",
+            "Australia",
+            "SYD",
+            -33.95,
+            151.18,
+            21,
+        ),
+        (
+            "Sao Paulo Hub",
+            "Sao Paulo",
+            "Brazil",
+            "GRU",
+            -23.43,
+            -46.47,
+            2459,
+        ),
+    ];
+    for (i, (name, city, country, iata, lat, lon, alt)) in hubs.iter().enumerate() {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            text,
+            "{},{name},{city},{country},{iata},{lat},{lon},{alt}",
+            i + 1
+        );
+    }
+    std::fs::write(&csv, text).expect("write global airports CSV");
+    let chosen = csv.to_str().expect("utf-8 csv path");
+
+    // Verify default open wires both the bundled countries backdrop and
+    // inferred identity tooltip channels even without a Protocol folder.
+    let opened = data_file::open(chosen).expect("open global CSV with defaults");
+    let hero = &opened.composed.plots[0];
+    assert!(
+        hero.marks.contains(&brightfield_spec::MarkKind::Geo),
+        "default geo point map must include bundled countries backdrop: {:?}",
+        hero.marks
+    );
+    let hover = hero.hover.as_ref().expect("hero map offers hover layer");
+    assert_eq!(
+        hover.tooltip_channels,
+        vec![
+            ("name".to_string(), "name".to_string()),
+            ("city".to_string(), "city".to_string()),
+            ("country".to_string(), "country".to_string()),
+        ]
+    );
+    drop(opened);
+
+    let render_with = |mode: Mode, with_backdrop: bool, tag: &str| -> Vec<u8> {
+        let opts = if with_backdrop {
+            OpenOptions::default()
+        } else {
+            OpenOptions {
+                countries: data_file::CountriesBackdrop::None,
+                ..OpenOptions::default()
+            }
+        };
+        let boot = Boot::data_file_with(chosen, &opts).expect("boot geo CSV");
+        let out = dir.join(format!("{tag}.png"));
+        let (w, h) = brightfield_shell::capture::capture_png_staged(
+            brightfield_shell::capture::WindowCapture {
+                boot,
+                layout: brightfield_shell::startup::default_layout(),
+                mode,
+                scale: SCALE,
+                size: (1280.0, 800.0),
+                out: &out,
+                script: show_chart_script(),
+            },
+            |_| {},
+            |app| {
+                assert!(
+                    app.chart_doc_mut().set_plot_regions(0, false),
+                    "regions turn off cleanly"
+                );
+                let marks = &app.chart_doc().composed.plots[0].marks;
+                assert_eq!(
+                    marks.contains(&brightfield_spec::MarkKind::Geo),
+                    with_backdrop,
+                    "backdrop mark presence mismatch for with_backdrop={with_backdrop}: {marks:?}"
+                );
+            },
+        )
+        .expect("capture png");
+        assert!(w > 0 && h > 0, "non-empty render");
+        image::open(&out)
+            .expect("read rendered PNG")
+            .to_rgba8()
+            .into_raw()
+    };
+
+    for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        let with_borders = render_with(mode, true, &format!("with_backdrop_{name}"));
+        let without_borders = render_with(mode, false, &format!("without_backdrop_{name}"));
+        let diff_pixels = with_borders
+            .chunks_exact(4)
+            .zip(without_borders.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            diff_pixels > 5_000,
+            "{name}: bundled land/country backdrop borders must visibly paint behind the \
+             point map with regions turned off (only {diff_pixels} differing pixels against \
+             borderless control)"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

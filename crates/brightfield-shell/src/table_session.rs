@@ -695,7 +695,12 @@ fn build_entry(
         ..OpenOptions::default()
     };
     let profiles = columns_of(snapshot, &options)?;
-    let dashboard = dashboard_for(snapshot, &profiles)?;
+    let mut dashboard = dashboard_for(snapshot, &profiles)?;
+    if dashboard.has_point_map() {
+        if let Some(countries) = options.countries.resolve() {
+            dashboard = dashboard.with_countries(countries);
+        }
+    }
     let spec = dashboard.to_spec();
     let mut columns = facts(&profiles, &dashboard);
     let mut tiles = tiles_in_plot_order(&profiles, &dashboard);

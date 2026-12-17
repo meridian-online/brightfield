@@ -390,9 +390,15 @@ pub struct Tile {
     paired: Option<(String, Field)>,
     /// Whether a point map draws the countries behind its points, and if so
     /// whether those points reach below 60°S — see
-    /// [`chart_kinds::backdrop_layer`]. `None` for the other kinds' tiles, and for a
-    /// map whose Protocol holds no countries table.
+    /// [`chart_kinds::backdrop_layer`]. Set when a countries backdrop (the
+    /// Protocol's copy or [`crate::boundaries::bundled_backdrop_copy`]) is
+    /// attached; `None` for non-map tiles, for `CountriesBackdrop::None`, or
+    /// when no backdrop copy is available.
     backdrop: Option<bool>,
+    /// Inferred identity columns (at most [`POINT_MAP_TOOLTIP_MAX`]) emitted
+    /// under `channels:` on a generated point map so hover tooltips identify
+    /// each point alongside its coordinates. Empty for other tile kinds.
+    tooltip_columns: Vec<String>,
 }
 
 impl Tile {
@@ -535,9 +541,12 @@ pub struct Dashboard {
     /// The file's columns were cast from their labels before it was opened, as a Protocol's grid
     /// copy is: a column whose label FineType's projection casts holds the cast values.
     cast_before_open: bool,
-    /// The Parquet copy of the Protocol's countries table the point map draws behind its points,
-    /// declared beside the file under [`crate::boundaries::COUNTRIES`]. `None` when the Protocol
-    /// holds no such table, or this dashboard has no point map.
+    /// The Parquet copy of the countries table the point map draws behind its
+    /// points, declared beside the file under [`crate::boundaries::COUNTRIES`]
+    /// (from the Protocol's [`crate::boundaries::backdrop_copy`] or the offline
+    /// [`crate::boundaries::bundled_backdrop_copy`]). `None` when this
+    /// dashboard has no point map, for `CountriesBackdrop::None`, or when no
+    /// copy is available.
     countries: Option<std::path::PathBuf>,
 }
 
@@ -577,11 +586,17 @@ impl Dashboard {
             // reads back by column and by kind.
             if let Some((lon_i, lat_i, rule)) = pair {
                 if i == lon_i.min(lat_i) {
+                    let tooltip = point_map_tooltip_columns(
+                        columns,
+                        &columns[lon_i].name,
+                        &columns[lat_i].name,
+                    );
                     tiles.push(point_map_tile_for(
                         &columns[lon_i],
                         &columns[lat_i],
                         rule,
                         None,
+                        tooltip,
                     ));
                 }
             }
@@ -605,14 +620,41 @@ impl Dashboard {
         }
     }
 
-    /// This dashboard with the countries at `file` drawn behind its point map: `file` is a copy of
-    /// the Protocol's [`crate::boundaries::COUNTRIES`] table, declared as a source of that name.
-    /// A dashboard with no point map is handed back as it was, declaring nothing.
+    /// Whether this dashboard contains a geographic point-map tile.
+    #[must_use]
+    pub fn has_point_map(&self) -> bool {
+        self.tiles.iter().any(|t| t.kind == chart_kinds::POINT_MAP)
+    }
+
+    /// This dashboard with the countries at `file` drawn behind its point map:
+    /// `file` is a Parquet copy of the [`crate::boundaries::COUNTRIES`] table
+    /// (from the Protocol's [`crate::boundaries::backdrop_copy`] or the
+    /// offline [`crate::boundaries::bundled_backdrop_copy`]), declared as a
+    /// source of that name. A dashboard with no point map is handed back as it
+    /// was, declaring nothing.
     ///
     /// Whether the map keeps Antarctica is read off the latitude's profile: it does when the
     /// column's minimum is south of [`chart_kinds::ANTARCTIC_LATITUDE`].
     #[must_use]
     pub(crate) fn with_countries(mut self, file: std::path::PathBuf) -> Self {
+        let drawn = self.enable_countries_backdrop();
+        if drawn {
+            self.countries = Some(file);
+        }
+        self
+    }
+
+    /// Enable the countries `geo` backdrop layer behind any point-map tile
+    /// without embedding a local `file:` path under `data:` (used for portable
+    /// specs whose caller binds `countries` separately, such as four-square
+    /// suggestions).
+    #[must_use]
+    pub(crate) fn with_countries_backdrop(mut self) -> Self {
+        let _ = self.enable_countries_backdrop();
+        self
+    }
+
+    fn enable_countries_backdrop(&mut self) -> bool {
         let mut drawn = false;
         for tile in &mut self.tiles {
             let (Some((lat, _)), ChosenBy::CoordinatePair { rule, .. }) =
@@ -625,13 +667,11 @@ impl Dashboard {
                 continue;
             };
             let rule = *rule;
-            *tile = point_map_tile_for(lon, lat, rule, Some(reaches_below_60s(lat)));
+            let tooltip = tile.tooltip_columns.clone();
+            *tile = point_map_tile_for(lon, lat, rule, Some(reaches_below_60s(lat)), tooltip);
             drawn = true;
         }
-        if drawn {
-            self.countries = Some(file);
-        }
-        self
+        drawn
     }
 
     /// This dashboard with the column record's `fields`, and whether the file's columns were
@@ -1136,6 +1176,7 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
         resampled: bucket.map(|(_, step)| step),
         paired: None,
         backdrop: None,
+        tooltip_columns: Vec::new(),
     })
 }
 
@@ -1196,6 +1237,7 @@ fn year_tile_for(column: &ColumnProfile, role: ColumnRole) -> Result<Tile, Omiss
         resampled: None,
         paired: None,
         backdrop: None,
+        tooltip_columns: Vec::new(),
     })
 }
 
@@ -1387,44 +1429,227 @@ pub(crate) fn country_column(
     })
 }
 
+/// Maximum number of inferred identity columns attached to an auto-generated
+/// geographic point map's hover tooltip alongside longitude and latitude.
+pub const POINT_MAP_TOOLTIP_MAX: usize = 3;
+
+/// Column names (case-insensitive) treated as primary human-readable names or
+/// labels for a mapped point.
+const TOOLTIP_NAME_COLUMNS: &[&str] = &[
+    "name",
+    "label",
+    "title",
+    "place",
+    "place_name",
+    "location",
+    "site",
+    "site_name",
+    "station",
+    "station_name",
+    "airport",
+    "airport_name",
+    "venue",
+    "landmark",
+    "facility",
+    "display_name",
+    "full_name",
+    "entity",
+    "entity_name",
+    "common_name",
+];
+
+/// Column names (case-insensitive) treated as city or locality names.
+const TOOLTIP_CITY_COLUMNS: &[&str] = &[
+    "city",
+    "city_name",
+    "town",
+    "locality",
+    "municipality",
+    "suburb",
+];
+
+/// Column names (case-insensitive) treated as country names.
+const TOOLTIP_COUNTRY_COLUMNS: &[&str] = &["country", "country_name", "nation"];
+
+/// Column names (case-insensitive) treated as sub-national region, state or
+/// continent names.
+const TOOLTIP_REGION_COLUMNS: &[&str] = &[
+    "state",
+    "state_name",
+    "province",
+    "region",
+    "subregion",
+    "county",
+    "district",
+    "continent",
+];
+
+/// Short code, sentinel or technical column names excluded from the
+/// high-cardinality plain-text tooltip fallback when unlabelled.
+const TOOLTIP_EXCLUDED_FALLBACK_NAMES: &[&str] = &[
+    "id",
+    "uuid",
+    "code",
+    "iata",
+    "icao",
+    "country_code",
+    "iso2",
+    "iso3",
+    "iso_a2",
+    "iso_a3",
+    "state_code",
+    "postal_code",
+    "zip",
+    "zipcode",
+    "dst",
+    "timezone",
+    "tz",
+    "type",
+    "source",
+    "status",
+    "param",
+    "selection",
+];
+
+/// Whether `type_name` is a DuckDB text or enum storage type suitable for
+/// human-readable identity tooltip fields.
+fn is_tooltip_text_type(type_name: &str) -> bool {
+    let base = type_name
+        .split('(')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "CHARACTER" | "BPCHAR" | "ENUM"
+    )
+}
+
+/// Whether a trusted FineType label is a known technical, code, temporal,
+/// numeric, container, or sensitive non-identity type excluded from point-map
+/// hover tooltips.
+///
+/// Human-readable text labels (such as `representation.text.word`,
+/// `representation.text.entity_name`, and `representation.text.plain_text`),
+/// geographic place labels (`geography.location.city`, `country`, `region`,
+/// `continent`, `geography.address.*`), and person/organisation names are
+/// allowed through so name-based tiers and plain-text fallbacks still match.
+fn is_excluded_tooltip_label(label: &str) -> bool {
+    let mut parts = label.split('.');
+    let Some(domain) = parts.next() else {
+        return false;
+    };
+    let family = parts.next().unwrap_or_default();
+    let leaf = parts.next().unwrap_or_default();
+    match (domain, family, leaf) {
+        ("datetime" | "finance" | "technology" | "container", _, _) => true,
+        ("geography", "coordinate" | "format" | "index", _) => true,
+        ("geography", _, l) if l.ends_with("_code") || matches!(l, "postal_code" | "zip_code") => {
+            true
+        }
+        (
+            "representation",
+            "numeric" | "boolean" | "discrete" | "identifier" | "code" | "file" | "scientific",
+            _,
+        ) => true,
+        ("representation", "text", _) => false,
+        ("representation", _, l) if l.ends_with("_code") || l.ends_with("_id") => true,
+        ("identity", "person", "full_name" | "first_name" | "last_name" | "username") => false,
+        ("identity", "organization", _) => false,
+        ("identity", _, l) if l == "name" || l.ends_with("_name") => false,
+        ("identity", _, _) => true,
+        _ => false,
+    }
+}
+
+/// Select up to [`POINT_MAP_TOOLTIP_MAX`] inferred identity columns for an
+/// auto-generated geographic point map's hover tooltip.
+///
+/// Prefers semantic name/label columns first, then city, country, and
+/// region/state/continent columns, before falling back to high-cardinality
+/// plain text. Excludes coordinate columns, internal lineage columns,
+/// empty/constant columns, numeric/temporal/boolean columns, opaque codes, and
+/// reserved Mosaic lift keys (`param`, `selection`).
+#[must_use]
+pub(crate) fn point_map_tooltip_columns(
+    columns: &[ColumnProfile],
+    lon: &str,
+    lat: &str,
+) -> Vec<String> {
+    let mut ranked: Vec<(u8, std::cmp::Reverse<u64>, usize, &str)> = Vec::new();
+    for (idx, col) in columns.iter().enumerate() {
+        if col.name == lon
+            || col.name == lat
+            || crate::protocol_panels::is_lineage_column(&col.name)
+            || !chart_kinds::nameable(&col.name)
+            || col.non_null == 0
+            || col.distinct <= 1
+            || !is_tooltip_text_type(&col.type_name)
+        {
+            continue;
+        }
+        let lower = col.name.to_ascii_lowercase();
+        if matches!(lower.as_str(), "param" | "selection") {
+            continue;
+        }
+        let label = trusted_label(&col.semantic);
+        if let Some(l) = label {
+            if is_excluded_tooltip_label(l) {
+                continue;
+            }
+        }
+        let tier = match label {
+            Some("representation.text.entity_name" | "identity.person.full_name") => Some(0),
+            Some("geography.location.city") => Some(1),
+            Some("geography.location.country") => Some(2),
+            Some("geography.location.region" | "geography.location.continent") => Some(3),
+            _ if TOOLTIP_NAME_COLUMNS.contains(&lower.as_str()) => Some(0),
+            _ if TOOLTIP_CITY_COLUMNS.contains(&lower.as_str()) => Some(1),
+            _ if TOOLTIP_COUNTRY_COLUMNS.contains(&lower.as_str()) => Some(2),
+            _ if TOOLTIP_REGION_COLUMNS.contains(&lower.as_str()) => Some(3),
+            _ if !TOOLTIP_EXCLUDED_FALLBACK_NAMES.contains(&lower.as_str())
+                && col.distinct >= 3
+                && (col.distinct > brightfield_engine::profile::VALUE_BAR_LIMIT
+                    || col.distinct.saturating_mul(2) >= col.non_null) =>
+            {
+                Some(4)
+            }
+            _ => None,
+        };
+        if let Some(tier) = tier {
+            let distinct_key = if tier == 4 { col.distinct } else { 0 };
+            ranked.push((tier, std::cmp::Reverse(distinct_key), idx, &col.name));
+        }
+    }
+    ranked.sort_by_key(|(tier, distinct_key, idx, _)| (*tier, *distinct_key, *idx));
+    ranked
+        .into_iter()
+        .take(POINT_MAP_TOOLTIP_MAX)
+        .map(|(_, _, _, name)| name.to_string())
+        .collect()
+}
+
 /// The joint [`chart_kinds::POINT_MAP`] tile over `lon` and `lat`, found by
 /// `rule` — [`coordinate_pair`]'s own account of why these two columns and not
 /// two histograms.
 ///
-/// # Panics
-///
-/// Never, in practice: the point map kind's two required quantitative slots
-/// are exactly what [`coordinate_pair`]'s own eligibility test already proved
-/// of both columns, so the `expect`s below hold for any pair this function is
-/// actually called with. They are `expect`s rather than a `Result` because a
-/// caller that reaches here has nothing left to hand back — the two columns
-/// were already promised a tile the moment [`coordinate_pair`] found them.
-///
 /// `backdrop` is [`Tile`]'s field of that name: whether the countries are drawn
 /// behind the points, and if so whether the points reach below 60°S.
+/// `tooltip_columns` holds up to [`POINT_MAP_TOOLTIP_MAX`] inferred identity
+/// columns emitted under `channels:` on the subset `dot` mark.
 fn point_map_tile_for(
     lon: &ColumnProfile,
     lat: &ColumnProfile,
     rule: &'static str,
     backdrop: Option<bool>,
+    tooltip_columns: Vec<String>,
 ) -> Tile {
     let x = Field::new(&lon.name, FieldType::Quantitative);
     let y = Field::new(&lat.name, FieldType::Quantitative);
-    let kind =
-        chart_kinds::find(chart_kinds::POINT_MAP).expect("this build ships a point map kind");
-    let binding = kind
-        .bind(&[x.clone(), y.clone()])
-        .expect("two measures fill the point map's two required slots");
-    let mut options = kind.options();
-    if let Some(below_60s) = backdrop {
-        options.set(chart_kinds::COUNTRIES_BACKDROP, true);
-        options.set(chart_kinds::POINTS_BELOW_60S, below_60s);
-    }
-    let block = kind
-        .spec(&binding, &options)
-        .expect("the point map kind builds its spec");
+    let block = chart_kinds::point_map_block(&lon.name, &lat.name, backdrop, &tooltip_columns);
     Tile {
-        kind: kind.id,
+        kind: chart_kinds::POINT_MAP,
         column: lon.name.clone(),
         field: x,
         block,
@@ -1435,6 +1660,7 @@ fn point_map_tile_for(
         resampled: None,
         paired: Some((lat.name.clone(), y)),
         backdrop,
+        tooltip_columns,
     }
 }
 
@@ -1640,13 +1866,14 @@ fn tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height: u32) -
             out.push_str(&look.axis_lines(&" ".repeat(indent + 2), "y"));
             out
         }
-        Some(TileForm::PointMap) => chart_kinds::point_map_tile_sized(
+        Some(TileForm::PointMap) => chart_kinds::point_map_tile_with(
             tile.drawn_column(),
             tile.paired_column().unwrap_or_default(),
             indent,
             width,
             height,
             tile.backdrop,
+            &tile.tooltip_columns,
         ),
         // Unreachable: a tile's kind came from `single_column_kinds` or from
         // `point_map_tile_for`, and a kind reaching here from either one
@@ -3511,5 +3738,112 @@ mod tests {
         img.pixels()
             .filter(|p| (0..3).all(|c| (i32::from(p.0[c]) - want[c]).abs() <= 20))
             .count() as u64
+    }
+
+    /// Auto-generated geographic point maps pick up to three inferred identity
+    /// columns, preferring semantic name/label, city, and country fields before
+    /// high-cardinality plain text, and emit them under `channels:` with zero
+    /// parse warnings.
+    #[test]
+    fn point_map_tooltip_columns_prefers_semantic_identity_fields_before_plain_text() {
+        let airports = vec![
+            labelled(
+                "id",
+                "BIGINT",
+                100,
+                "representation.identifier.numeric_code",
+            ),
+            labelled("name", "VARCHAR", 100, "representation.text.plain_text"),
+            labelled("city", "VARCHAR", 80, "geography.location.city"),
+            labelled("country", "VARCHAR", 35, "geography.location.country"),
+            column("iata", "VARCHAR", 90),
+            labelled("icao", "VARCHAR", 98, "geography.transportation.icao_code"),
+            labelled("latitude", "DOUBLE", 100, "geography.coordinate.latitude"),
+            labelled("longitude", "DOUBLE", 100, "geography.coordinate.longitude"),
+            column("altitude", "BIGINT", 90),
+            column("dst", "VARCHAR", 7),
+            column("type", "VARCHAR", 1),
+            column("source", "VARCHAR", 1),
+            column("__source_file", "VARCHAR", 2),
+        ];
+        assert_eq!(
+            point_map_tooltip_columns(&airports, "longitude", "latitude"),
+            vec!["name", "city", "country"]
+        );
+
+        let dash = of(&airports);
+        let spec = dash.to_spec();
+        let parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
+            .expect("emitted point-map spec parses");
+        assert!(
+            parsed.warnings.is_empty(),
+            "generated point map with tooltip channels must emit zero warnings: {:?}\n{spec}",
+            parsed.warnings
+        );
+        assert!(
+            spec.contains("channels:") && spec.contains("'name': 'name'"),
+            "emitted spec carries inferred tooltip channels:\n{spec}"
+        );
+
+        // Semantic FineType labels outrank column order and high-cardinality
+        // plain text even when the column names themselves are opaque.
+        let semantic_only = vec![
+            labelled("c_notes", "VARCHAR", 100, "representation.text.plain_text"),
+            labelled("c_country", "VARCHAR", 30, "geography.location.country"),
+            labelled("c_city", "VARCHAR", 70, "geography.location.city"),
+            labelled("c_entity", "VARCHAR", 95, "representation.text.entity_name"),
+            labelled("lon", "DOUBLE", 100, "geography.coordinate.longitude"),
+            labelled("lat", "DOUBLE", 100, "geography.coordinate.latitude"),
+        ];
+        assert_eq!(
+            point_map_tooltip_columns(&semantic_only, "lon", "lat"),
+            vec!["c_entity", "c_city", "c_country"]
+        );
+
+        // High-cardinality plain text fills remaining slots (up to 3) after
+        // semantic identity fields, while low-cardinality non-identity columns
+        // and reserved lift keys (`param`, `selection`) are skipped.
+        let with_fallback = vec![
+            column("lon", "DOUBLE", 100),
+            column("lat", "DOUBLE", 100),
+            column("kind", "VARCHAR", 3),
+            column("param", "VARCHAR", 99),
+            column("selection", "VARCHAR", 99),
+            column("notes", "VARCHAR", 90),
+            column("country", "VARCHAR", 15),
+            column("label", "VARCHAR", 100),
+        ];
+        assert_eq!(
+            point_map_tooltip_columns(&with_fallback, "lon", "lat"),
+            vec!["label", "country", "notes"]
+        );
+
+        // Short-text columns labelled `representation.text.word` still match
+        // name-based tiers, while technical/code labels remain excluded.
+        let with_word_label = vec![
+            labelled("uuid", "VARCHAR", 100, "representation.identifier.uuid"),
+            labelled(
+                "country_code",
+                "VARCHAR",
+                35,
+                "geography.location.country_code",
+            ),
+            labelled("name", "VARCHAR", 100, "representation.text.word"),
+            labelled("city", "VARCHAR", 80, "representation.text.word"),
+            labelled("lon", "DOUBLE", 100, "geography.coordinate.longitude"),
+            labelled("lat", "DOUBLE", 100, "geography.coordinate.latitude"),
+        ];
+        assert_eq!(
+            point_map_tooltip_columns(&with_word_label, "lon", "lat"),
+            vec!["name", "city"]
+        );
+
+        // Numeric-only geographic tables emit no extra tooltip channels.
+        let numeric_only = vec![
+            column("longitude", "DOUBLE", 100),
+            column("latitude", "DOUBLE", 100),
+            column("reading", "DOUBLE", 80),
+        ];
+        assert!(point_map_tooltip_columns(&numeric_only, "longitude", "latitude").is_empty());
     }
 }

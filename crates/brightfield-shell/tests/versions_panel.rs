@@ -820,7 +820,8 @@ fn a_version_edited_outside_reads_its_lines_and_line_endings_alone_read_none() {
 /// **AC4, both kinds.** A version carrying a named change and a change the
 /// chart does not name reads both, the second as a count of lines. The count is
 /// of the lines that differ, the lines of the named changes included: here the
-/// two `x` lines, the line that drops the projection type, and the title.
+/// two `x` lines, the five-line countries backdrop removed with the projection,
+/// the line that drops the projection type, and the title.
 #[test]
 fn a_version_carrying_a_named_change_and_one_elsewhere_reads_both() {
     let t = recorded_texts();
@@ -842,7 +843,7 @@ fn a_version_carrying_a_named_change_and_one_elsewhere_reads_both() {
         [
             "Map \u{b7} projection type: equirectangular removed \u{b7} \
              x axis: longitude \u{2192} median_income \u{b7} \
-             edited outside brightfield \u{b7} 4 lines",
+             edited outside brightfield \u{b7} 9 lines",
             "the first version kept",
         ],
         "a version carrying both kinds does not read both"

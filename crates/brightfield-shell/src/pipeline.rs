@@ -39,7 +39,7 @@ use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::{Engine, RowsAudience, Session};
 use brightfield_spec::analysis::{analyse_spec, BrushKind, ChannelField, ComponentPath};
-use brightfield_spec::ast::{Mark, MarkData, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{Mark, MarkData};
 use brightfield_spec::layout::Rect;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, Spec};
@@ -869,19 +869,7 @@ pub(crate) fn ghost_subset_marks(spec: &Spec) -> Option<(usize, usize)> {
 /// own and is not a backdrop.
 #[must_use]
 pub(crate) fn is_countries_backdrop(mark: &Mark) -> bool {
-    let literal_fill = match mark.options.get("fill") {
-        None => true,
-        Some(ValueOrParamRef::Value(SpecValue::String(fill))) => {
-            brightfield_spec::vocab::is_colour_literal(fill)
-        }
-        Some(_) => false,
-    };
-    mark.kind == MarkKind::Geo
-        && literal_fill
-        && matches!(
-            &mark.data,
-            Some(MarkData::From { source, .. }) if source == crate::boundaries::COUNTRIES
-        )
+    brightfield_spec::vocab::is_countries_backdrop(mark)
 }
 
 /// **The mark index a surface that is not a plot reads the presenting step's

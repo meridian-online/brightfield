@@ -986,7 +986,18 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
     };
     match target {
         HoverTarget::Rows(probe) => {
-            let read = doc.nearest_row(layer.mark, &probe)?;
+            let read = match doc.try_nearest_row(layer.mark, &probe)? {
+                Ok(read) => read,
+                Err(e) if !layer.tooltip_channels.is_empty() => {
+                    eprintln!("warning: hover read on mark {}: {e}", layer.mark);
+                    let fallback = hover_probe_channels_only(&probe, &layer);
+                    doc.nearest_row(layer.mark, &fallback)?
+                }
+                Err(e) => {
+                    eprintln!("warning: hover read on mark {}: {e}", layer.mark);
+                    return None;
+                }
+            };
             if read.cells.is_empty() {
                 return None;
             }
@@ -996,7 +1007,14 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                 lines: read
                     .cells
                     .iter()
-                    .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
+                    .map(|cell| {
+                        let label = layer
+                            .tooltip_channels
+                            .iter()
+                            .find(|(_, col)| col == &cell.column)
+                            .map(|(label, _)| label.as_str());
+                        hover_line(facts.shown(), &layer, label, &cell.column, &cell.value)
+                    })
                     .collect(),
             })
         }
@@ -1163,10 +1181,14 @@ fn tip_number(value: f64) -> String {
 fn hover_line(
     shown: &crate::data_grid::Shown,
     layer: &HoverLayer,
+    label_override: Option<&str>,
     column: &str,
     value: &str,
 ) -> String {
     let Some(rep) = shown.get(column) else {
+        if let Some(label) = label_override {
+            return format!("{label}: {value}");
+        }
         let mut quoted = shown
             .keys()
             .filter(|name| column.contains(&format!("\"{name}\"")));
@@ -1189,7 +1211,8 @@ fn hover_line(
             .unwrap_or_else(|| value.to_string()),
         Err(_) => value.to_string(),
     };
-    format!("{column}: {text}")
+    let display = label_override.unwrap_or(column);
+    format!("{display}: {text}")
 }
 
 /// The probe a rest at `p` (page-local logical pixels) on `plot` means.
@@ -1215,11 +1238,17 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
             per_pixel: crate::pipeline::units_per_pixel(scale)?,
         })
     };
-    // The columns to read back: the layer's own channels in readout order,
-    // with a column bound to two channels asked for once. The probe's
-    // projection is exactly this list, so the shell cannot come to hold a
-    // column no channel of this plot encodes.
+    // The columns to read back: declared tooltip channels first (so identity
+    // columns such as name, city and country lead the readout), followed by the
+    // layer's own encoded channels in readout order, with each column asked for
+    // once. The probe's projection is exactly this list, so the shell cannot
+    // come to hold a column no channel of this plot declares.
     let mut read: Vec<String> = Vec::new();
+    for (_, column) in &layer.tooltip_channels {
+        if !read.iter().any(|c| c == column) {
+            read.push(column.clone());
+        }
+    }
     for (_, column) in &layer.channels {
         if !read.iter().any(|c| c == column) {
             read.push(column.clone());
@@ -1231,6 +1260,23 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
         read,
         radius: HOVER_RADIUS,
     })
+}
+
+/// Narrow `probe` to only the layer's own encoded channels, used as a fallback
+/// when a hand-written `channels:` entry names a missing column or expression.
+fn hover_probe_channels_only(probe: &NearestProbe, layer: &HoverLayer) -> NearestProbe {
+    let mut read: Vec<String> = Vec::new();
+    for (_, column) in &layer.channels {
+        if !read.iter().any(|c| c == column) {
+            read.push(column.clone());
+        }
+    }
+    NearestProbe {
+        x: probe.x.clone(),
+        y: probe.y.clone(),
+        read,
+        radius: probe.radius,
+    }
 }
 
 /// The shared Meridian overlay card frame used by the chart's hover readout and
@@ -3429,16 +3475,17 @@ mod tests {
         let layer = HoverLayer {
             mark: 0,
             channels: Vec::new(),
+            tooltip_channels: Vec::new(),
             tick_formats: brightfield_spec::layout::TickFormats::default(),
             kind: HoverKind::Rows,
         };
         assert_eq!(
-            hover_line(&shown, &layer, "\"revenue\" / 1e9", "2.4"),
+            hover_line(&shown, &layer, None, "\"revenue\" / 1e9", "2.4"),
             "revenue: 2.4"
         );
-        assert_eq!(hover_line(&shown, &layer, "other", "x"), "other: x");
+        assert_eq!(hover_line(&shown, &layer, None, "other", "x"), "other: x");
         assert_eq!(
-            hover_line(&shown, &layer, "\"revenue\" / \"price\"", "2"),
+            hover_line(&shown, &layer, None, "\"revenue\" / \"price\"", "2"),
             "\"revenue\" / \"price\": 2"
         );
     }
@@ -3481,6 +3528,7 @@ mod tests {
             hover: Some(HoverLayer {
                 mark: 0,
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
+                tooltip_channels: Vec::new(),
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
                 kind: HoverKind::Rows,
             }),

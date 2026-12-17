@@ -547,12 +547,15 @@ impl MeridianApp {
         self.charts.draft = draft;
         self.charts.four_square = square;
         self.charts.draft_stash = stash;
+        let has_countries_backdrop = brightfield_sql::emit::collect_marks(live.spec())
+            .into_iter()
+            .any(crate::pipeline::is_countries_backdrop);
         self.charts.doc.attach_live(live);
         // A Save writes the text the draft was loaded from, without the entry
         // that gave it the node's rows: the file reads the table by name.
         self.charts.doc.draft_text = Some(text.to_string());
         let model = &self.protocol.doc.model;
-        self.charts.doc.protocol_tables = model
+        let mut protocol_tables: Vec<String> = model
             .table()
             .map(|table| model.label_of(table).unwrap_or(table).to_string())
             .into_iter()
@@ -562,6 +565,14 @@ impl MeridianApp {
                     .flat_map(|(_, reads)| reads.iter().cloned()),
             )
             .collect();
+        if has_countries_backdrop
+            && !protocol_tables
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
+        {
+            protocol_tables.push(crate::boundaries::COUNTRIES.to_string());
+        }
+        self.charts.doc.protocol_tables = protocol_tables;
         // A draft draws as its saved file does when opened: in the chart pane
         // with the node's rows beside it, a dashboard's whole page in it.
         self.charts.doc.set_stacked_tiles(Some(0));

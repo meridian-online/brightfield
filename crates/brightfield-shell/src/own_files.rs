@@ -1339,9 +1339,10 @@ fn text_columns(p: &OwnProtocol, table: &str) -> HashSet<String> {
 /// Run the Protocol afterwards to make the table.
 ///
 /// The open goes on whatever happens here: a refusal, such as a step of the analyst's own already
-/// named `countries`, is said on stderr, and the map then draws with nothing behind it. A table of
-/// the analyst's own named as one of the countries tables is left alone, since the countries step
-/// would replace it.
+/// named `countries`, is said on stderr and leaves the Protocol without a bundled `countries` step
+/// (generated dashboard opens still fall back to [`crate::boundaries::bundled_backdrop_copy`]). A
+/// table of the analyst's own named as one of the countries tables is left alone, since the
+/// countries step would replace it.
 pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
     let [table] = p.sources.tables.as_slice() else {
         return;
@@ -1366,7 +1367,7 @@ pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
     }
     if let Err(e) = crate::boundaries::add_countries(runner, &p.dir) {
         eprintln!(
-            "warning: {}: the map draws no countries behind its points: {e}",
+            "warning: {}: could not add bundled countries step (maps fall back to the bundled backdrop): {e}",
             p.dir.display()
         );
     }

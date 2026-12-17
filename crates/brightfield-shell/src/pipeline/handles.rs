@@ -310,6 +310,10 @@ pub struct HoverLayer {
     /// y, colour, size. Empty for [`HoverKind::Bin`], whose source column and
     /// group come back from the engine's bin read.
     pub channels: Vec<(Channel, String)>,
+    /// Additional tooltip channels declared via Mosaic `channels: { label: col }`
+    /// on a `dot` mark (such as auto-inferred identity columns on geographic
+    /// point maps), in declared order.
+    pub tooltip_channels: Vec<(String, String)>,
     /// The tick formats the plot wrote for its positional axes, which a readout prints a value
     /// on that axis with.
     pub tick_formats: brightfield_spec::layout::TickFormats,
@@ -584,6 +588,27 @@ fn hover_channels(mark: &brightfield_spec::ast::Mark, map: &ChannelMap) -> Vec<(
         .collect()
 }
 
+/// Additional `(label, column)` pairs declared under `channels:` on a `dot`
+/// mark, preserving YAML key order.
+fn hover_tooltip_channels(mark: &brightfield_spec::ast::Mark) -> Vec<(String, String)> {
+    if mark.kind != MarkKind::Dot {
+        return Vec::new();
+    }
+    let Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Object(map))) =
+        mark.options.get("channels")
+    else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(label, value)| match value {
+            SpecValue::String(col) if !label.is_empty() && !col.is_empty() => {
+                Some((label.clone(), col.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether this mark narrows under a live selection — the `filterBy:` that
 /// separates a generated tile's subset layer from the ghost behind it.
 fn narrows(mark: &brightfield_spec::ast::Mark) -> bool {
@@ -722,6 +747,7 @@ pub(super) fn hover_layer(
         return Some(HoverLayer {
             mark,
             channels: Vec::new(),
+            tooltip_channels: Vec::new(),
             tick_formats: tick_formats.clone(),
             kind,
         });
@@ -730,6 +756,7 @@ pub(super) fn hover_layer(
         scales.get(channel).and_then(units_per_pixel)?;
     }
     let channels = hover_channels(marks[mark], &maps[mark]);
+    let tooltip_channels = hover_tooltip_channels(marks[mark]);
     let positional = channels
         .iter()
         .filter(|(c, _)| matches!(c, Channel::X | Channel::Y))
@@ -737,6 +764,7 @@ pub(super) fn hover_layer(
     (positional == 2).then(|| HoverLayer {
         mark,
         channels,
+        tooltip_channels,
         tick_formats: tick_formats.clone(),
         kind: HoverKind::Rows,
     })
