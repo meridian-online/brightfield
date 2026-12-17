@@ -24,8 +24,8 @@ pub(super) enum PromoteReopen {
     /// Do not reopen: the caller is leaving or replacing this document (`Close`, `Home`, `Quit`,
     /// `Make`, `Landed`, or opening a different document).
     None,
-    /// Reopen through [`MeridianApp::reopen_moved`] (on a worker when the window opens there):
-    /// ordinary `Cmd+S` / Save where nothing runs immediately after.
+    /// Reopen through [`MeridianApp::reopen_moved`] (on a worker when the window opens there),
+    /// used by ordinary `Cmd+S` / Save without a follow-up in-document action.
     Async,
     /// Reopen synchronously on the window's thread so an in-document follow-up (`AddSource`,
     /// `Focus`, `OpenChart`, `OpenReport`, `Move`, `Reload`, `CloseDraft`, `ClosePlace`) acts on
