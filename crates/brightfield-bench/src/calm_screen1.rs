@@ -1,8 +1,16 @@
 //! Baseline benchmark suite for the opening Data Grid and column list
 //! (`brightfield-bench/calm-screen1/1`). The column list is the right rail's
-//! Columns tab, the one list of a table's columns the window draws; the
-//! record keeps the field names it had when the list was a grid layout, so
-//! runs from either side of that change compare.
+//! Columns tab, the one list of a table's columns the window draws.
+//!
+//! The record keeps the field names it had when the list was a grid layout
+//! drawn in place of the grid's rows, but a record from before that change
+//! timed a different frame: the column-list pass then drew the list alone,
+//! and now draws the grid's rows and the rail's Columns tab beside them. The
+//! right rail beside the rows also changed for the other passes, from the
+//! inspector to the Columns tab, which the window shows over the grid. So
+//! the first record after the change is a new baseline for
+//! `frames_column_list_scroll`, `frames_steady` and both grid scrolls, not a
+//! point to compare an earlier record with.
 //!
 //! Measures 14,133-row and 100,000-row 22-column deterministic CSVs through the
 //! real headless `MeridianApp` via [`bench_frames_with_events`]:
@@ -217,7 +225,9 @@ pub struct CalmScreen1Workload {
     /// Extension point for Column Explorer rail profile + initial render timing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_explorer_profile_ms: Option<f64>,
-    /// Extension point for Column Explorer rail scroll frame timings.
+    /// Left empty: the Columns tab's scroll is what
+    /// [`Self::frames_column_list_scroll`] times, so this field has nothing of
+    /// its own to hold. Kept so the record's schema does not change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames_column_explorer_scroll: Option<Stats>,
     /// Extension point for Column Explorer histogram brush / categorical bar crossfilter timing.
@@ -309,8 +319,8 @@ fn visible_column_list_center(app: &MeridianApp) -> Option<egui::Pos2> {
     (!drawn.rows.is_empty() && list.width() > 1.0 && list.height() > 1.0).then(|| list.center())
 }
 
-/// The command-option-G press that puts the grid alone on the canvas, which
-/// is where the Columns tab is drawn.
+/// The command-option-G press that puts the table's grid on the canvas, the
+/// activity over which the rail's tab follows to Columns.
 fn grid_activity_key() -> egui::Event {
     egui::Event::Key {
         key: egui::Key::G,
@@ -537,6 +547,7 @@ fn measure_column_list_scroll(
     let mut target_point: Option<egui::Pos2> = None;
     let mut distinct_positions: BTreeSet<i32> = BTreeSet::new();
     let mut drawn_frames = 0usize;
+    let mut grid_frames = 0usize;
     let mut overflowed_frames = 0usize;
     let label = format!("calm-screen1 column-list scroll ({} rows)", shape.rows);
 
@@ -578,6 +589,9 @@ fn measure_column_list_scroll(
             if i < discard {
                 return;
             }
+            if app.canvas_holds().view() == Some(NodeView::Grid) {
+                grid_frames += 1;
+            }
             let Some(drawn) = app.column_explorer_drawn() else {
                 return;
             };
@@ -594,6 +608,12 @@ fn measure_column_list_scroll(
         },
     )?;
     ensure_non_blank(&label, &run)?;
+    if grid_frames != opts.measured_frames {
+        return Err(format!(
+            "{label}: the canvas held the grid on only {grid_frames}/{} measured frames",
+            opts.measured_frames
+        ));
+    }
     if drawn_frames != opts.measured_frames {
         return Err(format!(
             "{label}: the Columns tab drew rows on only {drawn_frames}/{} measured frames",
@@ -713,8 +733,9 @@ fn methodology() -> Vec<String> {
             CALM_WINDOW_SIZE.0, CALM_WINDOW_SIZE.1
         ),
         "Vertical grid, horizontal grid, and column-list scroll passes inject distinct per-frame PointerMoved + MouseWheel events inside the drawn viewport and assert non-vacuous scroll progression and non-blank final-frame pixel readback (read back once after timed frames finish).".to_string(),
-        "The column list is the right rail's Columns tab, drawn with the grid alone on the canvas; its pass fails when the tab draws no rows on a measured frame, when its rows do not overflow the list, or when the scroll does not move.".to_string(),
-        "Top-level open_ms and frames_* summarise the 100,000-row workload for baseline regression tracking; workloads carries both 14k and 100k results plus optional extension fields for future Column Explorer rail and crossfilter timings.".to_string(),
+        "The column list is the right rail's Columns tab, drawn beside the grid's rows; its pass fails when the canvas does not hold the grid, when the tab draws no rows, or when its rows do not overflow the list on a measured frame, or when the scroll does not move.".to_string(),
+        "A record from before the column list moved to the right rail's Columns tab timed different frames: that pass then drew the list in place of the rows, and the rail beside the rows in every pass held the inspector. The first record after the change is a new baseline for frames_column_list_scroll, frames_steady and both grid scrolls.".to_string(),
+        "Top-level open_ms and frames_* summarise the 100,000-row workload for baseline regression tracking; workloads carries both 14k and 100k results plus optional extension fields for Column Explorer profile and crossfilter timings, empty today.".to_string(),
     ]
 }
 
