@@ -5,9 +5,10 @@
 //!
 //! Each picture is of the rail alone, cropped from the whole window at
 //! [`WINDOW`] with the grid of `tests/data/column_explorer_baseline.csv` on
-//! the canvas. The fixture is the dashboard baseline's four columns (a date,
-//! four regions, a reading and a constant sensor id) and a fifth, `notes`,
-//! that is empty on every row.
+//! the canvas. The fixture holds a date, twelve regions (two rows with none,
+//! so the region card draws ten values, an `Other` row and a `NULL` row), a
+//! reading whose range spans zero, a constant sensor id, and `notes`, which
+//! is empty on every row.
 //!
 //! The facts come first: each test settles the same window without a GPU,
 //! clicks the same row, and asserts which tab is on show, which rows were
@@ -20,7 +21,7 @@
 use std::path::PathBuf;
 
 use crate::support::harness::{capture_path, click_at};
-use brightfield_shell::column_explorer::{CardParts, Picture};
+use brightfield_shell::column_explorer::{CardParts, CategoryValue, Picture};
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
 use brightfield_workbench::arrangement::INSPECTOR_RAIL;
@@ -182,9 +183,19 @@ fn script_and_facts(open: Open) -> (Vec<Vec<egui::Event>>, egui::Rect) {
             (Open::Numeric, CardParts::Numeric(numeric)) => {
                 assert_eq!(numeric.picture, Picture::Linear, "{numeric:?}");
                 assert!(!numeric.bars.is_empty(), "the histogram drew no bars");
+                assert!(numeric.zero_line.is_some(), "the range spans zero");
             }
-            (Open::Temporal, CardParts::Temporal(_))
-            | (Open::Categorical, CardParts::Categorical(_)) => {}
+            (Open::Categorical, CardParts::Categorical(rows)) => {
+                let values: Vec<&CategoryValue> = rows.iter().map(|row| &row.value).collect();
+                assert_eq!(values.len(), 12, "{values:?}");
+                assert_eq!(
+                    values[10],
+                    &CategoryValue::Other { values: 2 },
+                    "{values:?}"
+                );
+                assert_eq!(values[11], &CategoryValue::Null, "{values:?}");
+            }
+            (Open::Temporal, CardParts::Temporal(_)) => {}
             (Open::Words, CardParts::Words(words)) => {
                 assert_eq!(words, "Every row is null");
             }
