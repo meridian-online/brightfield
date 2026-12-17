@@ -493,9 +493,11 @@ impl ChartDoc {
     /// re-present the page.**
     ///
     /// This is a view-only interaction toggle: it updates the live spec and
-    /// re-presents while preserving active crossfilter selections, and never
-    /// pushes to [`Self::pending_edits`], seals [`Self::shelf_undo`], or marks
-    /// the document [`Self::has_unsaved_edit`].
+    /// re-presents while preserving active crossfilter selections, leaving
+    /// [`Self::pending_edits`], [`Self::shelf_undo`], and
+    /// [`Self::has_unsaved_edit`] untouched
+    /// (`throwing_the_normalise_control_leaves_the_title_unmarked`,
+    /// `online_retail_count_share_toggle_preserves_colours_axis_crossfilter_and_clean_state`).
     ///
     /// Returns whether the picture updated cleanly, leaving the previous page
     /// standing and recording [`Self::chart_fault`] on refusal.

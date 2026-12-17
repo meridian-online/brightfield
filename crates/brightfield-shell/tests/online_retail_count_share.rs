@@ -335,7 +335,7 @@ fn run_count_share_flow(manifest: &std::path::Path, mode: Mode) {
     // 3. Crossfilter while in `share` mode:
     //    (a) Brush a middle month interval on Plot 0 (`intervalX`) and confirm
     //        the committed brush highlight band stays visible while Plot 0
-    //        stays on `[0, 1]` with all three customer colours.
+    //        stays on `[0, 1]` with the three customer colours.
     let plot0_rect = harness.state().composed_plot_rects()[0];
     let brush_from = egui::pos2(
         plot0_rect.left() + plot0_rect.width() * 0.35,
@@ -510,7 +510,7 @@ fn brightfield_shot_online_retail_share_mode_renders_customer_colours_in_light_a
         .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), shot_app);
     settle(&mut shot_harness);
 
-    // `Boot::open` on a ran Protocol manifest lands on the All panels gallery;
+    // `Boot::open` on a ran Protocol manifest lands on the panel gallery;
     // click the centre of the single dashboard tile to open it, matching what
     // `brightfield-shot --spec arcform.yaml` renders before the script clicks.
     let tile_click = egui::pos2(shot_w * 0.5, shot_h * 0.5);
