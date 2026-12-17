@@ -1280,8 +1280,9 @@ fn an_authored_spec_keeps_its_source_through_a_second_switch() {
 /// `median_income` histogram whose `intervalX` brush publishes `$sel`.
 ///
 /// After a brush on `median_income`, the unfiltered layer's bins are what
-/// they were, the filtered layer holds fewer rows, and every bin it still
-/// holds stands on an edge of the log cut. A build that re-cut the log plot
+/// they were, the filtered layer holds fewer rows, and the bins it still
+/// holds stand on edges of the log cut
+/// (`a_brush_on_another_plot_narrows_a_log_histogram_on_its_own_bins`). A build that re-cut the log plot
 /// on the filtered rows would pass a test that only counted, and fails the
 /// edge check. The axis's ticks stay where they were too.
 #[test]

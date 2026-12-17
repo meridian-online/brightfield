@@ -10,7 +10,7 @@
 //! widths once passed while the property failed between them, which is why
 //! this sweeps.
 //!
-//! No GPU: `MeridianApp::headless` composes the same scene and paints nothing.
+//! No GPU: `MeridianApp::headless` composes the same scene without a painter.
 
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::PlotHandle;
@@ -167,7 +167,7 @@ fn drawn_x_axis_rects(
 
 /// One width of the sweep: the hero's labels inside its plot, clear of its
 /// title and of each other. Returns the hero's width, or `None` once the pane
-/// is too small to compose the hero at all, which ends the sweep.
+/// is too small to compose the hero, which ends the sweep.
 fn assert_hero_axis_at(sweep: &mut Sweep, height: f32, width: f32) -> Option<f64> {
     sweep.lay_out((width, height));
     let composed = &sweep.app.chart_doc().composed;
