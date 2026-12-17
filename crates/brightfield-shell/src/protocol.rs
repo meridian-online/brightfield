@@ -763,7 +763,8 @@ pub struct ProtocolDoc {
     /// [`crate::window::graph_takes_the_canvas`] exists to prevent one level up.
     pub canvas_holds: crate::window::CanvasHolds,
     /// The rows the Protocol pane drew in the last frame this document was
-    /// drawn in, in draw order — captions, spine rows and column rows alike.
+    /// drawn in, in draw order — captions, spine rows and, while a shelf
+    /// cell's list is open, its column rows alike.
     ///
     /// Recorded rather than re-derived, for the reason
     /// [`crate::window::MeridianApp::region_rect`] is recorded: a claim about
@@ -1053,8 +1054,8 @@ pub struct SpineRowDrawn {
     /// how wide the text was, which is how a caption too long for the rail is
     /// caught rather than cropped quietly by the clip rect.
     pub name_rect: egui::Rect,
-    /// The rect the trailing text occupied: on a column row of the Outline,
-    /// its type. `None` on a row with no trailing text, and on a spine row,
+    /// The rect the trailing text occupied: on a column row of a shelf
+    /// cell's list, its type. `None` on a row with no trailing text, and on a spine row,
     /// whose output the step row places and does not report.
     pub kind_rect: Option<egui::Rect>,
     /// The rug the row drew at its trailing end in place of its type — a

@@ -13,7 +13,7 @@ use crate::registry::{registry, VerbEntry};
 pub enum Need {
     /// At least this many sources in the Protocol.
     Sources(u8),
-    /// A column of this kind under the Outline's cursor.
+    /// A selected column of this kind.
     Column(ColumnKind),
     /// Something of this kind selected, open or on the canvas.
     Selected(Selected),
@@ -343,7 +343,7 @@ pub struct Situation {
     pub sources: usize,
     /// What is selected, open or on the canvas.
     pub selected: Vec<Selected>,
-    /// The kind of the column under the Outline's cursor, if it is on one.
+    /// The kind of the selected column, if one is selected.
     pub column: Option<ColumnKind>,
     /// The grants the running edition holds.
     pub grants: Vec<Grant>,

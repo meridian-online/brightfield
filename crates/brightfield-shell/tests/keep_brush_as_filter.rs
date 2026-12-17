@@ -921,12 +921,35 @@ fn count_and_share_then_a_shelf_undo_keep_the_hero_alone() {
         .chart_doc()
         .brush_filter_sql()
         .expect("the brush on the hero gives SQL");
+    // What the grid and its band describe: the grid's condition, a column's
+    // figures in the band, and the status band's count of the brushed rows.
+    let described = |win: &Window| {
+        let band = win.app.chart_doc().grid_band_facts();
+        let income = band
+            .get("median_income")
+            .map(|c| (c.rows, c.min.clone(), c.max.clone()));
+        (
+            win.app.chart_doc().grid_view().condition.clone(),
+            income,
+            win.app.status_count_words(),
+        )
+    };
+    let before = described(&win);
+    assert!(
+        before.1.is_some(),
+        "fixture check: the band describes median_income"
+    );
 
     assert!(win
         .app
         .chart_doc_mut()
         .set_plot_stack_offset(0, StackOffset::Normalize));
     win.settle();
+    assert_eq!(
+        described(&win),
+        before,
+        "the toggle changed what the grid and its band describe"
+    );
     assert_eq!(
         win.app.chart_doc().composed_plots(),
         plots,
@@ -959,7 +982,13 @@ fn count_and_share_then_a_shelf_undo_keep_the_hero_alone() {
     .into_iter()
     .find(|(path, _)| *path == hero)
     .and_then(|(_, node)| node.attributes.get(STACK_OFFSET_KEY).cloned());
-    assert!(offset.is_some(), "the undo put the toggle back");
+    assert_eq!(
+        offset,
+        Some(brightfield_spec::ast::SpecValue::String(
+            StackOffset::Normalize.wire_name().to_owned()
+        )),
+        "the undo put the toggle back"
+    );
     // The undo rebuilds the page on a new session, which drops a held brush
     // as every rebuild does, so the document holds none either.
     assert!(!win.app.chart_doc().selection_active());

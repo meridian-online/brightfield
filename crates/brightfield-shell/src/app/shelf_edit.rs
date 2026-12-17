@@ -858,9 +858,8 @@ impl ChartDoc {
         }
     }
 
-    /// Plot path, kept spec, and column-stack state for the page a shelf
-    /// preview edits: `preview.kept` when a preview is already up, or
-    /// `self.live` otherwise.
+    /// Plot path and kept spec for the page a shelf preview edits:
+    /// `preview.kept` when a preview is already up, or `self.live` otherwise.
     fn shelf_kept_target(
         &self,
         plot: usize,

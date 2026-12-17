@@ -39,14 +39,14 @@ impl GridScale {
     }
 }
 
-/// The resolved axis transform for one column tile and an optional short note
-/// for the chart row when the resolved transform differs from a plain linear
-/// draw or fell back from `log`.
+/// The scale one column card's histogram is drawn on, and the short note the
+/// card shows when that differs from a plain linear draw or fell back from
+/// `log`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resolved {
-    /// The scale kind applied when composing the tile.
+    /// The scale the card draws its histogram on.
     pub scale: ScaleType,
-    /// Optional row annotation (`"log x"` or `"linear: has zeros or negatives"`).
+    /// The card's note (`"log x"` or `"linear: has zeros or negatives"`).
     pub note: Option<&'static str>,
 }
 

@@ -586,9 +586,8 @@ impl MeridianApp {
 
     /// **Hand the chart document the held table's columns**, as each document
     /// swap and each fresh layout of the Protocol does, keeping a draft's plots
-    /// clear of the table's dashboard tiles: a draft has no tile column, so its
-    /// grid is never drawn as the transposed rows of one, and a dashboard
-    /// draft composes its whole page.
+    /// clear of the table's dashboard tiles: a draft has no tile column, so a
+    /// dashboard draft composes its whole page.
     pub(super) fn wire_chart_columns(&mut self) {
         wire_columns(
             &mut self.charts.doc,

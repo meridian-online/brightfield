@@ -428,9 +428,8 @@ pub struct ColumnCommand {
 }
 
 /// The commands a column offers that are not operations: putting it on a
-/// channel of the chart. Each acts on the selected column, because a column
-/// selected on the dashboard puts the Outline's cursor on its row, which is
-/// where these verbs read it.
+/// channel of the chart. Each acts on the selected column, picked in the
+/// Columns tab or on the dashboard.
 ///
 /// [`RETYPE_COLUMN`] is not here: the window lists it on its own while the
 /// grid shows rows the model pane opened, since it retypes the column in the

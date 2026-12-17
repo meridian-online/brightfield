@@ -772,10 +772,10 @@ impl LiveDashboard {
         }
     }
 
-    /// Load `new_spec` into the session in place, keeping the plots'
-    /// navigation extents and the held selections, so a view-only change
-    /// leaves a brush where it was
-    /// (`count_and_share_then_a_shelf_undo_keep_the_hero_alone`).
+    /// Load `new_spec` into the session in place, keeping the held
+    /// selections, so a view-only change leaves a brush where it was
+    /// (`count_and_share_then_a_shelf_undo_keep_the_hero_alone`). The plots'
+    /// navigation extents are put back after the reload too.
     fn reload_preserving_state(&mut self, new_spec: Spec, analysis: SpecAnalysis) {
         let saved_nav: Vec<(String, NavigationExtent)> = self
             .coordinator
