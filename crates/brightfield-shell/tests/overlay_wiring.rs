@@ -1493,3 +1493,116 @@ fn quit_closes(verb: &str) {
         "{verb} did not close a window with nothing to lose"
     );
 }
+
+fn empty_test_op_defaults(
+    _: &brightfield_shell::operator_ui::OperatorBegin<'_>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    std::collections::BTreeMap::new()
+}
+
+fn test_op_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String {
+    brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
+}
+
+static OVERLAY_TEST_PARQUET: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "parquet_export",
+        op_ref: "parquet_export@1",
+        verb: "op-parquet-export",
+        stage: brightfield_keys::ribbon::Stage::Publish,
+        icon: "download",
+        start: brightfield_shell::operator_ui::OperatorStart::Table { role: "input" },
+        binding_specs: &[],
+        defaults: empty_test_op_defaults,
+        field_widget: None,
+        name_rule: test_op_name,
+    };
+
+static OVERLAY_TEST_FETCH: brightfield_shell::operator_ui::OperatorUi =
+    brightfield_shell::operator_ui::OperatorUi {
+        op_name: "http_fetch",
+        op_ref: "http_fetch@1",
+        verb: "op-http-fetch",
+        stage: brightfield_keys::ribbon::Stage::Connect,
+        icon: "download",
+        start: brightfield_shell::operator_ui::OperatorStart::Protocol,
+        binding_specs: &[],
+        defaults: empty_test_op_defaults,
+        field_widget: None,
+        name_rule: test_op_name,
+    };
+
+#[test]
+fn operator_slot_availability_tracks_editable_protocol_and_trust() {
+    use brightfield_keys::Availability;
+    use brightfield_shell::operator_ui::{self, OperatorUi};
+
+    static SLOTS: [&OperatorUi; 2] = [&OVERLAY_TEST_PARQUET, &OVERLAY_TEST_FETCH];
+    operator_ui::with_test_slots(&SLOTS, || {
+        // Standalone chart has no editable Protocol: both operator slots are unavailable
+        // and name themselves by their catalogue titles.
+        let standalone = Window::live_chart("scatter.yaml");
+        assert!(!standalone.app.has_editable_protocol());
+        let fetch_missing = standalone
+            .app
+            .availability_of("op-http-fetch")
+            .expect("op-http-fetch registered");
+        assert!(
+            matches!(fetch_missing, Availability::Missing(ref s) if s.contains("Fetch a file over HTTP")),
+            "standalone chart should refuse op-http-fetch by catalogue title: {fetch_missing:?}"
+        );
+        let export_missing = standalone
+            .app
+            .availability_of("op-parquet-export")
+            .expect("op-parquet-export registered");
+        assert!(
+            matches!(export_missing, Availability::Missing(ref s) if s.contains("Export to Parquet")),
+            "standalone chart should refuse op-parquet-export by catalogue title: {export_missing:?}"
+        );
+
+        // Data-file Protocol opens on a trusted grid: both Protocol-scoped and Table-scoped
+        // operators are available.
+        let mut win = scenes::data_file();
+        assert!(win.app.has_editable_protocol());
+        assert_eq!(
+            win.app.availability_of("op-http-fetch"),
+            Some(Availability::Available)
+        );
+        assert_eq!(
+            win.app.availability_of("op-parquet-export"),
+            Some(Availability::Available)
+        );
+        assert!(
+            chart_palette_verbs().contains(&"op-parquet-export"),
+            "chart_palette_verbs must include built operator slots"
+        );
+        assert!(
+            chart_palette_verbs().contains(&"op-http-fetch"),
+            "chart_palette_verbs must include Protocol-scoped operator slots"
+        );
+
+        // Untrusting the Protocol revokes EditableProtocol and refuses operator slots
+        // with the trust-specific sentence rather than the generic EditableProtocol default.
+        assert_eq!(choose_on_chart_palette(&mut win, "untrust-protocol"), None);
+        win.settle();
+        assert!(!win.app.has_editable_protocol());
+        let untrusted_fetch = win
+            .app
+            .availability_of("op-http-fetch")
+            .expect("op-http-fetch registered");
+        let expected_trust_sentence =
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted)
+                .default_sentence()
+                .replace("{command}", "Fetch a file over HTTP");
+        let generic_editable_sentence =
+            brightfield_keys::Need::Condition(brightfield_keys::Condition::EditableProtocol)
+                .default_sentence()
+                .replace("{command}", "Fetch a file over HTTP");
+        assert_ne!(expected_trust_sentence, generic_editable_sentence);
+        assert_eq!(
+            untrusted_fetch,
+            Availability::Missing(expected_trust_sentence),
+            "untrusted Protocol must refuse op-http-fetch with the trust sentence, not the generic EditableProtocol default"
+        );
+    });
+}

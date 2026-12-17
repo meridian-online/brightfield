@@ -196,12 +196,25 @@ fn neutral_dir() -> std::path::PathBuf {
     std::env::temp_dir()
 }
 
-/// The long name of each operation arc holds.
+/// The long name of each SQL operation arc holds.
 ///
 /// # Errors
 ///
 /// arc's refusal, or why the runner could not be started or its answer read.
 pub fn list_operations(runner: &Runner) -> Result<Vec<String>, String> {
+    list_catalogue_by_kind(runner, "operation")
+}
+
+/// The name of each explorer-facing operator arc lists in `arc operation list`.
+///
+/// # Errors
+///
+/// arc's refusal, or why the runner could not be started or its answer read.
+pub fn list_operators(runner: &Runner) -> Result<Vec<String>, String> {
+    list_catalogue_by_kind(runner, "operator")
+}
+
+fn list_catalogue_by_kind(runner: &Runner, want_kind: &str) -> Result<Vec<String>, String> {
     let out = arc_with_args(runner, &neutral_dir(), &["operation", "list", "--json"]);
     if !out.succeeded {
         return Err(refusal(&out.stderr));
@@ -213,6 +226,12 @@ pub fn list_operations(runner: &Runner) -> Result<Vec<String>, String> {
         .ok_or("arc's list of operations was not an array")?;
     Ok(entries
         .iter()
+        .filter(|e| {
+            e.get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("operation")
+                == want_kind
+        })
         .filter_map(|e| e.get("long_name")?.as_str().map(str::to_string))
         .collect())
 }
@@ -304,28 +323,9 @@ fn strings(value: &serde_json::Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What `long_name` reads and takes, as `arc operation describe` says.
-///
-/// Run with the system temp directory as its working directory, since the call
-/// reads no Protocol.
-///
-/// # Errors
-///
-/// arc's stderr without its `error: ` prefix when it refuses (an unknown name),
-/// or why the runner could not be started or its answer read.
-pub fn describe(runner: &Runner, long_name: &str) -> Result<OperationDescription, String> {
-    let out = arc_with_args(
-        runner,
-        &neutral_dir(),
-        &["operation", "describe", long_name],
-    );
-    if !out.succeeded {
-        return Err(refusal(&out.stderr));
-    }
-    let value: serde_json::Value = serde_json::from_str(&out.stdout)
-        .map_err(|e| format!("arc's description of {long_name} did not read as JSON: {e}"))?;
-    let reads = value
-        .get("reads")
+fn parse_roles(value: &serde_json::Value, key: &str) -> Vec<Role> {
+    value
+        .get(key)
         .and_then(serde_json::Value::as_array)
         .map(|roles| {
             roles
@@ -350,7 +350,176 @@ pub fn describe(runner: &Runner, long_name: &str) -> Result<OperationDescription
                 })
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn parse_aliases(value: &serde_json::Value) -> Vec<arc::words::Alias> {
+    value
+        .get("aliases")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let word = item.get("word")?.as_str()?.to_string();
+                    let source = item
+                        .get("source")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string);
+                    Some(arc::words::Alias { word, source })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One upstream tool or library an operator wraps, as `arc operation describe`
+/// reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorWrap {
+    /// Short identifier (e.g. `"duckdb"`, `"splink"`).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Upstream project URL.
+    pub url: String,
+    /// One-line explanation of how the operator uses it.
+    pub use_text: String,
+}
+
+/// What `arc operation describe <operator>` says a packaged operator (`op:`
+/// step) is, reads, writes, and takes in its `with:` JSON Schema.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperatorDescription {
+    /// Bare operator name (e.g. `"parquet_export"`).
+    pub long_name: String,
+    /// Kind tag from arc (`"operator"`).
+    pub kind: String,
+    /// Stage tag from arc (`"connect"`, `"shape"`, `"model"`, or `"publish"`).
+    pub stage: String,
+    /// Installed major version string (e.g. `"1"`), empty if not reported.
+    pub version: String,
+    /// Catalogue title when explorer-facing; empty for internal operators.
+    pub title: String,
+    /// Catalogue one-line sentence when explorer-facing.
+    pub sentence: String,
+    /// Catalogue aliases when explorer-facing.
+    pub aliases: Vec<arc::words::Alias>,
+    /// Operator summary sentence.
+    pub summary: String,
+    /// Roles the operator reads.
+    pub reads: Vec<Role>,
+    /// Roles the operator writes.
+    pub writes: Vec<Role>,
+    /// Complete JSON Schema of the operator's `with:` block.
+    pub with_schema: serde_json::Value,
+    /// Upstream tools wrapped by the operator.
+    pub wraps: Vec<OperatorWrap>,
+    /// Example YAML snippet from arc's operator description.
+    pub example: String,
+}
+
+impl OperatorDescription {
+    /// Parse the JSON emitted by `arc operation describe <operator>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `raw` is not valid JSON, is not an object, does not
+    /// carry `"kind": "operator"`, or lacks a `"with_schema"` object.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let value: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|e| format!("arc's operator description did not read as JSON: {e}"))?;
+        if !value.is_object() {
+            return Err("arc's operator description was not a JSON object".to_string());
+        }
+        let kind = text(&value, "kind");
+        if kind != "operator" {
+            let name = text(&value, "long_name");
+            return Err(format!(
+                "expected an operator description for {name}, got kind {kind:?}"
+            ));
+        }
+        let with_schema = value
+            .get("with_schema")
+            .filter(|v| v.is_object())
+            .cloned()
+            .ok_or_else(|| {
+                let name = text(&value, "long_name");
+                format!("arc's description of operator {name} lacked a with_schema object")
+            })?;
+        let wraps = value
+            .get("wraps")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|w| OperatorWrap {
+                        id: text(w, "id"),
+                        name: text(w, "name"),
+                        url: text(w, "url"),
+                        use_text: text(w, "use"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            long_name: text(&value, "long_name"),
+            kind,
+            stage: text(&value, "stage"),
+            version: text(&value, "version"),
+            title: text(&value, "title"),
+            sentence: text(&value, "sentence"),
+            aliases: parse_aliases(&value),
+            summary: text(&value, "summary"),
+            reads: parse_roles(&value, "reads"),
+            writes: parse_roles(&value, "writes"),
+            with_schema,
+            wraps,
+            example: text(&value, "example"),
+        })
+    }
+}
+
+/// Ask `arc operation describe <op>` for an operator's description, including
+/// its complete `with_schema`. Accepts either a bare name (`parquet_export`) or
+/// a versioned reference (`parquet_export@1`, stripping `@...` for the describe
+/// lookup).
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses, or why the
+/// runner could not be started or its answer did not parse as an operator
+/// description.
+pub fn describe_operator(runner: &Runner, op_ref: &str) -> Result<OperatorDescription, String> {
+    let bare = op_ref.split('@').next().unwrap_or(op_ref);
+    let out = arc_with_args(runner, &neutral_dir(), &["operation", "describe", bare]);
+    if !out.succeeded {
+        return Err(refusal(&out.stderr));
+    }
+    OperatorDescription::parse(&out.stdout)
+}
+
+/// What `long_name` reads and takes, as `arc operation describe` says.
+///
+/// Run with the system temp directory as its working directory, since the call
+/// reads no Protocol.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses (an unknown name),
+/// or why the runner could not be started or its answer read.
+pub fn describe(runner: &Runner, long_name: &str) -> Result<OperationDescription, String> {
+    let out = arc_with_args(
+        runner,
+        &neutral_dir(),
+        &["operation", "describe", long_name],
+    );
+    if !out.succeeded {
+        return Err(refusal(&out.stderr));
+    }
+    let value: serde_json::Value = serde_json::from_str(&out.stdout)
+        .map_err(|e| format!("arc's description of {long_name} did not read as JSON: {e}"))?;
+    let reads = parse_roles(&value, "reads");
     let schema = value.get("parameters").unwrap_or(&serde_json::Value::Null);
     let required = strings(schema, "required");
     let needed_together = schema
@@ -387,23 +556,7 @@ pub fn describe(runner: &Runner, long_name: &str) -> Result<OperationDescription
                 .collect()
         })
         .unwrap_or_default();
-    let aliases = value
-        .get("aliases")
-        .and_then(serde_json::Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let word = item.get("word")?.as_str()?.to_string();
-                    let source = item
-                        .get("source")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string);
-                    Some(arc::words::Alias { word, source })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let aliases = parse_aliases(&value);
     Ok(OperationDescription {
         long_name: text(&value, "long_name"),
         title: text(&value, "title"),
@@ -623,6 +776,132 @@ pub fn record_sql(runner: &Runner, dir: &Path, sql: &str, name: &str) -> Result<
     let out = arc_with_args(runner, dir, &["sql", "record", "--name", name, "--", sql]);
     if out.succeeded {
         Ok(out.stdout.trim().to_string())
+    } else {
+        Err(refusal(&out.stderr))
+    }
+}
+
+/// Record an operator step (`op: <op_ref>`) named `name` with `with:` JSON into
+/// the Protocol in `dir` through `arc operator record`. Runs nothing.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses (with the folder
+/// untouched), or why `with` could not be serialised or the runner could not be
+/// started.
+pub fn record_operator(
+    runner: &Runner,
+    dir: &Path,
+    op_ref: &str,
+    name: &str,
+    with: &serde_json::Value,
+    description: Option<&str>,
+) -> Result<Recorded, String> {
+    record_operator_with_history(runner, dir, op_ref, name, with, description, None)
+}
+
+/// [`record_operator`], directing arc's history snapshots into `history` when
+/// given.
+///
+/// # Errors
+///
+/// As [`record_operator`].
+#[doc(hidden)]
+pub fn record_operator_with_history(
+    runner: &Runner,
+    dir: &Path,
+    op_ref: &str,
+    name: &str,
+    with: &serde_json::Value,
+    description: Option<&str>,
+    history: Option<&Path>,
+) -> Result<Recorded, String> {
+    let with_json = serde_json::to_string(with)
+        .map_err(|e| format!("could not serialise operator with: block: {e}"))?;
+    let mut argv: Vec<&str> = vec![
+        "operator", "record", op_ref, "--name", name, "--with", &with_json,
+    ];
+    if let Some(desc) = description.map(str::trim).filter(|d| !d.is_empty()) {
+        argv.push("--description");
+        argv.push(desc);
+    }
+    let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
+    let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
+    if out.succeeded {
+        Ok(Recorded {
+            said: out.stdout.trim().to_string(),
+            notes: notes_in(&out.stderr),
+        })
+    } else {
+        Err(refusal(&out.stderr))
+    }
+}
+
+/// How [`update_operator`] handles an existing operator step's `description:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DescriptionUpdate<'a> {
+    /// Preserve any existing `description:` line untouched.
+    Keep,
+    /// Set or replace `description:` with this one-line text.
+    Set(&'a str),
+    /// Clear any existing `description:` (`--clear-description`).
+    Clear,
+}
+
+/// Update an existing operator step's `with:` block (and optionally its
+/// `description:`) in place through `arc operator update`, preserving
+/// surrounding manifest comments and sibling steps. Runs nothing.
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses (with the folder
+/// untouched), or why `with` could not be serialised or the runner could not be
+/// started.
+pub fn update_operator(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    with: &serde_json::Value,
+    description: DescriptionUpdate<'_>,
+) -> Result<Recorded, String> {
+    update_operator_with_history(runner, dir, step, with, description, None)
+}
+
+/// [`update_operator`], directing arc's history snapshots into `history` when
+/// given.
+///
+/// # Errors
+///
+/// As [`update_operator`].
+#[doc(hidden)]
+pub fn update_operator_with_history(
+    runner: &Runner,
+    dir: &Path,
+    step: &str,
+    with: &serde_json::Value,
+    description: DescriptionUpdate<'_>,
+    history: Option<&Path>,
+) -> Result<Recorded, String> {
+    let with_json = serde_json::to_string(with)
+        .map_err(|e| format!("could not serialise operator with: block: {e}"))?;
+    let mut argv: Vec<&str> = vec!["operator", "update", "--step", step, "--with", &with_json];
+    match description {
+        DescriptionUpdate::Keep => {}
+        DescriptionUpdate::Set(desc) => {
+            argv.push("--description");
+            argv.push(desc);
+        }
+        DescriptionUpdate::Clear => {
+            argv.push("--clear-description");
+        }
+    }
+    let env: Vec<(&str, &Path)> = history.map(|h| (HISTORY_DIR_ENV, h)).into_iter().collect();
+    let out = crate::run::arc_with_args_and_env(runner, dir, &argv, &env);
+    if out.succeeded {
+        Ok(Recorded {
+            said: out.stdout.trim().to_string(),
+            notes: notes_in(&out.stderr),
+        })
     } else {
         Err(refusal(&out.stderr))
     }
@@ -1838,5 +2117,71 @@ mod step_values_tests {
             yaml_scalar("don't drop rows: check"),
             "'don''t drop rows: check'"
         );
+    }
+
+    #[test]
+    fn operator_description_parses_with_schema_roles_wraps_and_example() {
+        let raw = r#"{
+            "long_name": "parquet_export",
+            "kind": "operator",
+            "stage": "publish",
+            "version": "1",
+            "title": "Export to Parquet",
+            "sentence": "Write a table or view to a Parquet file.",
+            "aliases": [
+                { "word": "write_parquet", "source": "Polars" },
+                { "word": "Write Parquet" }
+            ],
+            "summary": "Write a table or view of the pipeline database to a Parquet file.",
+            "reads": [
+                { "name": "input", "kind": "table", "required": true, "description": "Table to export.", "list": false, "min_items": 0 }
+            ],
+            "writes": [
+                { "name": "dest", "kind": "file", "required": true, "description": "Destination Parquet file.", "list": false, "min_items": 0 }
+            ],
+            "with_schema": {
+                "type": "object",
+                "required": ["input", "dest"],
+                "properties": {
+                    "input": { "type": "string", "description": "Table to export." },
+                    "dest": { "type": "string", "description": "Destination Parquet file." },
+                    "compression": { "type": "string", "enum": ["zstd", "snappy", "uncompressed"], "default": "zstd" }
+                }
+            },
+            "wraps": [
+                { "id": "duckdb", "name": "DuckDB", "url": "https://duckdb.org", "use": "COPY TO PARQUET" }
+            ],
+            "example": "op: parquet_export@1\nwith:\n  input: orders\n  dest: build/orders.parquet\n"
+        }"#;
+        let desc = OperatorDescription::parse(raw).expect("operator description parses");
+        assert_eq!(desc.long_name, "parquet_export");
+        assert_eq!(desc.kind, "operator");
+        assert_eq!(desc.stage, "publish");
+        assert_eq!(desc.version, "1");
+        assert_eq!(desc.title, "Export to Parquet");
+        assert_eq!(desc.sentence, "Write a table or view to a Parquet file.");
+        assert_eq!(desc.aliases.len(), 2);
+        assert_eq!(desc.reads.len(), 1);
+        assert_eq!(desc.reads[0].name, "input");
+        assert_eq!(desc.reads[0].kind, "table");
+        assert!(desc.reads[0].required);
+        assert_eq!(desc.writes.len(), 1);
+        assert_eq!(desc.writes[0].name, "dest");
+        assert_eq!(desc.writes[0].kind, "file");
+        assert!(desc.with_schema.pointer("/properties/input").is_some());
+        assert!(desc.with_schema.pointer("/properties/dest").is_some());
+        assert!(desc
+            .with_schema
+            .pointer("/properties/compression")
+            .is_some());
+        assert_eq!(desc.wraps.len(), 1);
+        assert_eq!(desc.wraps[0].id, "duckdb");
+        assert_eq!(desc.wraps[0].use_text, "COPY TO PARQUET");
+        assert!(desc.example.contains("parquet_export@1"));
+
+        let sql_raw = r#"{"long_name":"filter-rows","kind":"operation","summary":"Keep rows."}"#;
+        let err = OperatorDescription::parse(sql_raw)
+            .expect_err("SQL operation must be refused by OperatorDescription::parse");
+        assert!(err.contains("expected an operator description"), "{err}");
     }
 }

@@ -63,6 +63,15 @@ pub fn stage_commands(stage: Stage) -> Vec<Vec<RibbonEntry>> {
             longname: form.verb,
             icon: form.icon,
         })
+        .chain(
+            crate::operator_ui::built()
+                .into_iter()
+                .filter(|op| op.stage == stage)
+                .map(|op| RibbonEntry {
+                    longname: op.verb,
+                    icon: op.icon,
+                }),
+        )
         .collect();
     with_groups(forms, stage_groups(stage))
 }
@@ -190,6 +199,7 @@ pub fn key_tips_shown(ctx: &egui::Context) -> bool {
 pub fn stage_listing(longname: &str) -> Option<Stage> {
     operation_ui::by_verb(longname)
         .map(|form| form.stage)
+        .or_else(|| crate::operator_ui::by_verb(longname).map(|op| op.stage))
         .or_else(|| brightfield_keys::ribbon::stage_of(longname))
 }
 

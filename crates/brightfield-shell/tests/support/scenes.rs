@@ -513,6 +513,7 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::NotRunning
             | Condition::RowsReachable
             | Condition::ProtocolSource
+            | Condition::EditableProtocol
             | Condition::ViewRecorded
             | Condition::LoadedTable
             | Condition::PlacesShown

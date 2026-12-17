@@ -36,6 +36,29 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
 const NEEDS_NEWER_BRIGHTFIELD: &str =
     "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
+/// Whether `dir` is an existing writable Protocol folder on disk: verifies
+/// `dir` is a directory whose permissions are not read-only (since arc writes
+/// `arcform.yaml` via an atomic temporary file and rename inside `dir`) and,
+/// when `arcform.yaml` exists, verifies OS write access by opening it with
+/// `.write(true)` without creating or truncating (leaving bytes and `mtime`
+/// untouched and avoiding directory-`mtime` churn from probe files).
+fn is_writable_protocol_dir(dir: &std::path::Path) -> bool {
+    if dir.as_os_str().is_empty() || !dir.is_dir() {
+        return false;
+    }
+    if std::fs::metadata(dir).is_ok_and(|m| m.permissions().readonly()) {
+        return false;
+    }
+    let manifest = dir.join("arcform.yaml");
+    if manifest.is_file() {
+        return std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .is_ok();
+    }
+    true
+}
+
 impl MeridianApp {
     /// **Whether this window has a Protocol for Save to write** — one of the
     /// facts [`Self::situation`] reads what Save and Run can act on from, and
@@ -52,6 +75,19 @@ impl MeridianApp {
     #[must_use]
     pub fn has_protocol_to_save(&self) -> bool {
         self.protocol.doc.model.source().is_some()
+    }
+
+    /// Whether the window holds a trusted, writable Protocol (either a
+    /// data-file / folder Protocol Brightfield made, or a trusted
+    /// manifest-opened Protocol folder).
+    #[must_use]
+    pub fn has_editable_protocol(&self) -> bool {
+        if self.front_door_is_live() || self.restricted.is_some() || self.held_untrusted().is_some()
+        {
+            return false;
+        }
+        let model = &self.protocol.doc.model;
+        model.source().is_some() || model.manifest_dir().is_some_and(is_writable_protocol_dir)
     }
 
     /// The folder and manifest name of a trusted Protocol opened through arc's
@@ -125,6 +161,7 @@ impl MeridianApp {
             };
             for need in [
                 Need::Condition(Condition::ProtocolSource),
+                Need::Condition(Condition::EditableProtocol),
                 Need::Condition(Condition::LoadedTable),
                 Need::Selected(Selected::GridCell),
                 Need::Selected(Selected::GridRows),
@@ -232,6 +269,7 @@ impl MeridianApp {
             !door && self.restricted.is_none() && self.held_untrusted().is_none(),
             Condition::Trusted,
         );
+        when(self.has_editable_protocol(), Condition::EditableProtocol);
         when(
             self.protocol_taking_sources().is_some(),
             Condition::TakesSources,
@@ -714,5 +752,57 @@ impl MeridianApp {
             .iter()
             .find(|v| v.longname == longname)
             .map(|verb| crate::operation_ui::verb_availability(verb, &situation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_writable_protocol_dir;
+
+    #[test]
+    fn writable_protocol_dir_checks_real_manifest_write_access_without_touching_mtime() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("bf-writable-dir-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let manifest = dir.join("arcform.yaml");
+        std::fs::write(&manifest, "name: probe\nsteps: []\n").expect("manifest");
+        let before_mtime = std::fs::metadata(&manifest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+
+        assert!(is_writable_protocol_dir(&dir));
+        let after_mtime = std::fs::metadata(&manifest)
+            .expect("meta")
+            .modified()
+            .expect("mtime");
+        assert_eq!(before_mtime, after_mtime);
+
+        let mut perms = std::fs::metadata(&manifest).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&manifest, perms).expect("set readonly");
+        assert!(!is_writable_protocol_dir(&dir));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644))
+                .expect("restore manifest perms");
+            // Read-only folder (0555) with writable manifest (0644): arc's
+            // atomic rename cannot create a temp file in `dir`, so it must be
+            // treated as non-writable.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+                .expect("set dir readonly");
+            assert!(!is_writable_protocol_dir(&dir));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+                .expect("restore dir perms");
+            assert!(is_writable_protocol_dir(&dir));
+        }
+        assert!(!is_writable_protocol_dir(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

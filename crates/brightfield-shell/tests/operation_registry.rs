@@ -120,6 +120,171 @@ fn an_operation_is_built_exactly_when_its_command_is_in_the_key_registry() {
     assert_eq!(built, in_order);
 }
 
+fn operator_verb_of(op_name: &str) -> String {
+    format!("op-{}", op_name.replace('_', "-"))
+}
+
+fn arc_stage_to_keys(stage: arc::words::Stage) -> Stage {
+    match stage {
+        arc::words::Stage::Connect => Stage::Connect,
+        arc::words::Stage::Shape => Stage::Shape,
+        arc::words::Stage::Model => Stage::Model,
+        arc::words::Stage::Publish => Stage::Publish,
+    }
+}
+
+#[test]
+fn every_explorer_operator_arc_holds_has_a_keys_entry_and_catalogue_words() {
+    let listed: BTreeSet<String> = operation::list_operators(&runner())
+        .expect("arc lists its operators")
+        .into_iter()
+        .collect();
+    let entries = brightfield_keys::operations::all_operator_entries();
+    let declared_verbs: BTreeSet<String> = entries
+        .iter()
+        .map(|(_, _, entry)| entry.longname.to_string())
+        .collect();
+    let expected_verbs: BTreeSet<String> = listed.iter().map(|n| operator_verb_of(n)).collect();
+    assert_eq!(
+        declared_verbs, expected_verbs,
+        "brightfield-keys operator entries must match arc's explorer-facing operators"
+    );
+    for op_name in &listed {
+        let words =
+            arc::words::of(op_name).unwrap_or_else(|| panic!("{op_name} missing from arc::words"));
+        let expected_stage = arc_stage_to_keys(
+            arc::words::stage(op_name)
+                .unwrap_or_else(|| panic!("{op_name} missing stage in arc::words")),
+        );
+        let verb = operator_verb_of(op_name);
+        let (_, stage, entry) = entries
+            .iter()
+            .find(|(_, _, e)| e.longname == verb)
+            .unwrap_or_else(|| panic!("{verb} missing from all_operator_entries"));
+        assert_eq!(*stage, expected_stage, "{op_name} stage mismatch");
+        assert_eq!(entry.label, words.title, "{op_name} label mismatch");
+    }
+}
+
+fn assert_slot_matches_keys_entry(
+    ui: &'static brightfield_shell::operator_ui::OperatorUi,
+    entries: &[(bool, Stage, brightfield_keys::VerbEntry)],
+    reg: &[brightfield_keys::VerbEntry],
+) {
+    let (_, keys_stage, keys_entry) = entries
+        .iter()
+        .find(|(_, _, entry)| entry.longname == ui.verb)
+        .unwrap_or_else(|| panic!("{} missing from brightfield-keys", ui.verb));
+    let derived = brightfield_shell::operator_ui::verb_entry(ui);
+    assert_eq!(ui.stage, *keys_stage, "{} stage mismatch", ui.verb);
+    assert_eq!(
+        derived.label, keys_entry.label,
+        "{} label mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.needs, keys_entry.needs,
+        "{} needs mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.scope_applicability, keys_entry.scope_applicability,
+        "{} scope_applicability mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.binding_specs, keys_entry.binding_specs,
+        "{} binding_specs mismatch",
+        ui.verb
+    );
+    assert_eq!(
+        derived.scores.is_some(),
+        keys_entry.scores.is_some(),
+        "{} scores presence mismatch",
+        ui.verb
+    );
+    assert!(
+        reg.iter().any(|v| v.longname == ui.verb),
+        "{} is built in OPERATORS but absent from registry()",
+        ui.verb
+    );
+}
+
+fn empty_registry_test_defaults(
+    _: &brightfield_shell::operator_ui::OperatorBegin<'_>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    std::collections::BTreeMap::new()
+}
+
+fn registry_test_step_name(draft: &brightfield_shell::operator_ui::OperatorDraft) -> String {
+    brightfield_shell::operator_ui::slug_step_name(&draft.op_name)
+}
+
+#[test]
+fn an_operator_is_built_exactly_when_its_command_is_in_the_key_registry() {
+    use brightfield_shell::operator_ui::{self, OperatorStart, OperatorUi};
+
+    let entries = brightfield_keys::operations::all_operator_entries();
+    let built_in_keys: BTreeSet<&str> = entries
+        .iter()
+        .filter(|(built, _, _)| *built)
+        .map(|(_, _, entry)| entry.longname)
+        .collect();
+    let built_slots: Vec<&'static OperatorUi> = operator_ui::OPERATORS
+        .iter()
+        .filter_map(|(name, slot)| {
+            let ui = slot()?;
+            assert_eq!(ui.op_name, *name, "slot holds its own operator");
+            Some(ui)
+        })
+        .collect();
+    let built_in_shell: BTreeSet<&str> = built_slots.iter().map(|ui| ui.verb).collect();
+    assert_eq!(
+        built_in_shell, built_in_keys,
+        "operator_ui::OPERATORS and brightfield-keys OP_*_BUILT flags must stay in lockstep"
+    );
+
+    let reg = registry();
+    for ui in built_slots {
+        assert_slot_matches_keys_entry(ui, &entries, &reg);
+    }
+
+    // Exercise the per-slot derivation check immediately via scoped test slots
+    // so `verb_entry` drift against `all_operator_entries` is caught even while
+    // production `OPERATORS` is empty.
+    static TEST_PARQUET: OperatorUi = OperatorUi {
+        op_name: "parquet_export",
+        op_ref: "parquet_export@1",
+        verb: "op-parquet-export",
+        stage: Stage::Publish,
+        icon: "download",
+        start: OperatorStart::Table { role: "input" },
+        binding_specs: &[],
+        defaults: empty_registry_test_defaults,
+        field_widget: None,
+        name_rule: registry_test_step_name,
+    };
+    static TEST_FETCH: OperatorUi = OperatorUi {
+        op_name: "http_fetch",
+        op_ref: "http_fetch@1",
+        verb: "op-http-fetch",
+        stage: Stage::Connect,
+        icon: "download",
+        start: OperatorStart::Protocol,
+        binding_specs: &[],
+        defaults: empty_registry_test_defaults,
+        field_widget: None,
+        name_rule: registry_test_step_name,
+    };
+    static TEST_SLOTS: [&OperatorUi; 2] = [&TEST_PARQUET, &TEST_FETCH];
+    operator_ui::with_test_slots(&TEST_SLOTS, || {
+        let test_reg = registry();
+        for ui in &TEST_SLOTS {
+            assert_slot_matches_keys_entry(ui, &entries, &test_reg);
+        }
+    });
+}
+
 #[test]
 fn each_built_operations_draft_names_only_what_arc_describes() {
     // `read-file` begins no draft: its command opens the sources browser, which
