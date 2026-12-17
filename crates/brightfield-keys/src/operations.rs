@@ -907,6 +907,48 @@ fn manage_ddl() -> VerbEntry {
     )
 }
 
+// ---- read-columnar ----
+const READ_COLUMNAR_BUILT: bool = true;
+fn read_columnar() -> VerbEntry {
+    entry(
+        "read-columnar",
+        "Read a columnar table",
+        NEEDS_PROTOCOL,
+        "ctrl-k",
+        "Read a Parquet, Avro, ORC, Arrow IPC, Delta Lake, or Apache Iceberg table",
+        (2, 4, 2),
+        "ctrl-k = columnar table read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- parse-xml ----
+const PARSE_XML_BUILT: bool = true;
+fn parse_xml() -> VerbEntry {
+    entry(
+        "parse-xml",
+        "Parse XML values",
+        NEEDS_COLUMN,
+        "ctrl-m",
+        "Extract text, elements, or attributes from an XML column with XPath, convert XML to JSON, or validate well-formedness",
+        (2, 4, 2),
+        "ctrl-m = XML markup parse; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
+// ---- tokenise-text ----
+const TOKENISE_TEXT_BUILT: bool = true;
+fn tokenise_text() -> VerbEntry {
+    entry(
+        "tokenise-text",
+        "Tokenise text",
+        NEEDS_COLUMN,
+        "ctrl-l",
+        "Split text into word tokens or n-grams, stem words with Snowball, or compute per-document TF-IDF term weights",
+        (2, 4, 2),
+        "ctrl-l = lex / language tokenise; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings",
+    )
+}
+
 /// Every operation's entry with whether it is built, in the order arc lists
 /// its operations. The key-collision test reads the unbuilt ones too, so a key
 /// is known to be free before its operation is built.
@@ -965,6 +1007,9 @@ pub fn all_operation_entries() -> Vec<(bool, VerbEntry)> {
         (LIST_FILES_BUILT, list_files()),
         (GENERATE_ROWS_BUILT, generate_rows()),
         (MANAGE_DDL_BUILT, manage_ddl()),
+        (READ_COLUMNAR_BUILT, read_columnar()),
+        (PARSE_XML_BUILT, parse_xml()),
+        (TOKENISE_TEXT_BUILT, tokenise_text()),
     ]
 }
 
@@ -984,7 +1029,7 @@ pub fn operation_verbs() -> Vec<VerbEntry> {
 #[must_use]
 pub fn operation_stage(longname: &str) -> Option<Stage> {
     match longname {
-        "read-delimited" | "list-files" | "generate-rows" => Some(Stage::Connect),
+        "read-delimited" | "list-files" | "generate-rows" | "read-columnar" => Some(Stage::Connect),
         "join-tables"
         | "append-rows"
         | "join-positional"
@@ -1003,7 +1048,8 @@ pub fn operation_stage(longname: &str) -> Option<Stage> {
         | "walk-graph"
         | "fit-regression"
         | "classify-neighbours"
-        | "resample-series" => Some(Stage::Model),
+        | "resample-series"
+        | "tokenise-text" => Some(Stage::Model),
         other => is_operation_verb(other).then_some(Stage::Shape),
     }
 }
@@ -1394,6 +1440,9 @@ mod tests {
             "list-files",
             "generate-rows",
             "manage-ddl",
+            "read-columnar",
+            "parse-xml",
+            "tokenise-text",
         ];
         let entries = all_operation_entries();
         let verbs: Vec<&str> = entries.iter().map(|(_, e)| e.longname).collect();

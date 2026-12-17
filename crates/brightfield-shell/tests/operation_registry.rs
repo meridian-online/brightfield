@@ -328,7 +328,9 @@ fn each_built_operations_draft_names_only_what_arc_describes() {
 fn each_built_operation_is_filed_under_its_stage() {
     for ui in operation_ui::built() {
         let stage = match ui.long_name {
-            "read-file" | "read-delimited" | "list-files" | "generate-rows" => Stage::Connect,
+            "read-file" | "read-delimited" | "list-files" | "generate-rows" | "read-columnar" => {
+                Stage::Connect
+            }
             "join-tables"
             | "append-rows"
             | "join-positional"
@@ -347,7 +349,8 @@ fn each_built_operation_is_filed_under_its_stage() {
             | "walk-graph"
             | "fit-regression"
             | "classify-neighbours"
-            | "resample-series" => Stage::Model,
+            | "resample-series"
+            | "tokenise-text" => Stage::Model,
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);

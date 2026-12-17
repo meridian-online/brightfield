@@ -1120,6 +1120,42 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
     }
 }
 
+/// How a `read-columnar` step previews: a local file, table directory, or glob
+/// runs arc's columnar reader (`read_parquet`, `read_avro`, `read_orc`,
+/// `read_arrow`, `delta_scan`, or `iceberg_scan`) after pre-lock extension
+/// loading and before external access is shut. A URL or `~` path is left to a
+/// Run.
+pub(crate) fn read_columnar_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    const FUNCS: [&str; 6] = [
+        "read_parquet",
+        "read_avro",
+        "read_orc",
+        "read_arrow",
+        "delta_scan",
+        "iceberg_scan",
+    ];
+    let Some((spelled, resolved, rewritten)) = FUNCS
+        .iter()
+        .find_map(|func| resolve_sql_func_path(model, func, dir))
+    else {
+        return PreviewOp::NotPreviewed(
+            "Brightfield could not find the path this step reads in its model; Run reads it."
+                .to_string(),
+        );
+    };
+    let local = !spelled.contains("://") && !spelled.starts_with('~');
+    if !local {
+        return PreviewOp::NotPreviewed(format!(
+            "Brightfield previews a local file, folder, or glob for read-columnar; Run reads {spelled}."
+        ));
+    }
+    PreviewOp::ReadColumnar {
+        path: resolved,
+        model: rewritten,
+    }
+}
+
 /// Read a double-quoted SQL identifier at the start of `text`, unescaping `""`.
 fn parse_leading_quoted_ident(text: &str) -> Option<(String, &str)> {
     let rest = text.trim_start().strip_prefix('"')?;
@@ -1510,6 +1546,9 @@ fn chain_of(
             }
             StepEffect::Generated(long_name) if long_name == "list-files" => {
                 list_files_op(&s.argument, dir)
+            }
+            StepEffect::Generated(long_name) if long_name == "read-columnar" => {
+                read_columnar_op(&s.argument, dir)
             }
             StepEffect::Generated(long_name) if long_name == "manage-ddl" => {
                 manage_ddl_op(&s.name, &s.argument)
@@ -2697,6 +2736,27 @@ mod tests {
         let remote_list = "-- generated: list-files\nCREATE OR REPLACE TABLE \"f\" AS\nSELECT filename, size, last_modified\nFROM read_blob('https://example.com/*.csv')\nORDER BY filename;\n";
         assert!(matches!(
             list_files_op(remote_list, Some(dir)),
+            PreviewOp::NotPreviewed(_)
+        ));
+        let avro_model = "-- generated: read-columnar\nLOAD avro;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM read_avro('data/items.avro', filename = true);\n";
+        assert_eq!(
+            read_columnar_op(avro_model, Some(dir)),
+            PreviewOp::ReadColumnar {
+                path: dir.join("data/items.avro"),
+                model: "-- generated: read-columnar\nLOAD avro;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM read_avro('/protocols/p/data/items.avro', filename = true);\n".to_string(),
+            }
+        );
+        let delta_model = "-- generated: read-columnar\nLOAD delta;\nCREATE OR REPLACE TABLE \"d\" AS\nSELECT *\nFROM delta_scan('warehouse/orders');\n";
+        assert_eq!(
+            read_columnar_op(delta_model, Some(dir)),
+            PreviewOp::ReadColumnar {
+                path: dir.join("warehouse/orders"),
+                model: "-- generated: read-columnar\nLOAD delta;\nCREATE OR REPLACE TABLE \"d\" AS\nSELECT *\nFROM delta_scan('/protocols/p/warehouse/orders');\n".to_string(),
+            }
+        );
+        let remote_col = "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"r\" AS\nSELECT *\nFROM read_parquet('s3://bucket/data.parquet');\n";
+        assert!(matches!(
+            read_columnar_op(remote_col, Some(dir)),
             PreviewOp::NotPreviewed(_)
         ));
     }

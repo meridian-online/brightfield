@@ -556,3 +556,104 @@ fn ddl_preview_supports_views_renames_and_drop_validation() {
     let col_names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(col_names, ["a", "c", "extra"]);
 }
+
+#[test]
+fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggled_sql() {
+    use brightfield_engine::{
+        preview_local_model_stoppable, PreviewBounds, PreviewExtensions, PreviewStop,
+    };
+
+    let dir = TempDir::new("read-columnar");
+    let pq1 = dir.0.join("part1.parquet");
+    let pq2 = dir.0.join("part2.parquet");
+    let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+    conn.execute_batch(&format!(
+        "COPY (SELECT 1 AS id, 'alpha' AS label) TO '{}' (FORMAT PARQUET);\
+         COPY (SELECT 2 AS id, 'beta' AS label) TO '{}' (FORMAT PARQUET);",
+        pq1.display(),
+        pq2.display()
+    ))
+    .expect("write parquet fixtures");
+
+    let stop = PreviewStop::default();
+    let bounds = PreviewBounds::new(&stop);
+
+    // 1. Single local Parquet file previews cleanly with filename option.
+    let single = PreviewOp::ReadColumnar {
+        path: pq1.clone(),
+        model: format!(
+            "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"c\" AS\nSELECT *\nFROM read_parquet('{}', filename = true);\n",
+            pq1.display()
+        ),
+    };
+    let page = preview_local_model_stoppable("c", &single, 10, bounds, PreviewExtensions::none())
+        .expect("single parquet previews");
+    assert_eq!(page.rows, 1);
+
+    // 2. Local Parquet glob previews both files with union_by_name.
+    let glob_path = dir.0.join("*.parquet");
+    let glob_op = PreviewOp::ReadColumnar {
+        path: glob_path.clone(),
+        model: format!(
+            "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"cg\" AS\nSELECT *\nFROM read_parquet('{}', union_by_name = true);\n",
+            glob_path.display()
+        ),
+    };
+    let glob_page =
+        preview_local_model_stoppable("cg", &glob_op, 10, bounds, PreviewExtensions::none())
+            .expect("parquet glob previews");
+    assert_eq!(glob_page.rows, 2);
+
+    // 3. Oversized file or directory is refused with TooLarge.
+    let tiny = PreviewBounds {
+        file_limit_bytes: 4,
+        deadline: bounds.deadline,
+        stop: &stop,
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("c", &single, 10, tiny, PreviewExtensions::none()),
+        Err(PreviewRefusal::TooLarge { .. })
+    ));
+
+    // 4. Unloaded LOAD prelude is refused before executing.
+    let unloaded = PreviewOp::ReadColumnar {
+        path: pq1.clone(),
+        model: format!(
+            "LOAD avro;\nCREATE OR REPLACE TABLE \"c\" AS\nSELECT *\nFROM read_parquet('{}');\n",
+            pq1.display()
+        ),
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("c", &unloaded, 10, bounds, PreviewExtensions::none()),
+        Err(PreviewRefusal::Engine(_))
+    ));
+
+    // 5. Smuggled extra statement on a LOAD line is refused and writes no file.
+    let smuggled_out = dir.0.join("smuggled.csv");
+    let smuggled = PreviewOp::ReadColumnar {
+        path: pq1.clone(),
+        model: format!(
+            "LOAD parquet; COPY (SELECT 1) TO '{}';\nCREATE OR REPLACE TABLE \"c\" AS\nSELECT *\nFROM read_parquet('{}');\n",
+            smuggled_out.display(),
+            pq1.display()
+        ),
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("c", &smuggled, 10, bounds, PreviewExtensions::none()),
+        Err(PreviewRefusal::Engine(_))
+    ));
+    assert!(!smuggled_out.exists(), "smuggled COPY must never run");
+
+    // 6. `delta_scan` is refused inside `ReadDelimited`.
+    let disallowed = PreviewOp::ReadDelimited {
+        path: dir.csv(),
+        model: format!(
+            "CREATE OR REPLACE TABLE \"m\" AS\nSELECT *\nFROM delta_scan('{}');\n",
+            dir.csv().display()
+        ),
+    };
+    assert!(matches!(
+        preview_local_model_stoppable("m", &disallowed, 10, bounds, PreviewExtensions::none()),
+        Err(PreviewRefusal::Engine(_))
+    ));
+}

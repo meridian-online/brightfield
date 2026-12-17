@@ -72,10 +72,12 @@ pub mod merge_tables;
 pub mod normalise_table;
 pub mod number_rows;
 pub mod open;
+pub mod parse_xml;
 pub mod patch_rows;
 pub mod pick_survivor;
 pub mod pivot_table;
 pub mod promote_headers;
+pub mod read_columnar;
 pub mod read_delimited;
 pub mod read_file;
 pub mod reads;
@@ -92,6 +94,7 @@ pub mod sort_rows;
 pub mod split_column;
 pub mod split_table;
 pub mod summarise_rows;
+pub mod tokenise_text;
 pub mod transpose_table;
 pub mod unpivot_table;
 pub mod walk_graph;
@@ -543,11 +546,6 @@ impl NameRule {
 /// A slot's reader: the operation's [`OperationUi`], or `None` until built.
 pub type Slot = fn() -> Option<&'static OperationUi>;
 
-/// Placeholder slot for a SQL operation arc holds whose window form is not built yet.
-fn unbuilt() -> Option<&'static OperationUi> {
-    None
-}
-
 /// Every operation arc holds with its slot, in the order arc lists them.
 pub const OPERATIONS: [(&str, Slot); 58] = [
     ("filter-rows", filter_rows::ui),
@@ -605,9 +603,9 @@ pub const OPERATIONS: [(&str, Slot); 58] = [
     ("list-files", list_files::ui),
     ("generate-rows", generate_rows::ui),
     ("manage-ddl", manage_ddl::ui),
-    ("read-columnar", unbuilt),
-    ("parse-xml", unbuilt),
-    ("tokenise-text", unbuilt),
+    ("read-columnar", read_columnar::ui),
+    ("parse-xml", parse_xml::ui),
+    ("tokenise-text", tokenise_text::ui),
 ];
 
 /// The built operation arc calls `long_name`.
