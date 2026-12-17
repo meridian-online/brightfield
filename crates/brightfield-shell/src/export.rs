@@ -443,6 +443,11 @@ fn excel_load_sql(extensions: brightfield_engine::Extensions) -> &'static str {
 /// against [`XLSX_MAX_ROWS`] before loading the `excel` extension or touching
 /// `out` (`export_table_refuses_a_table_over_the_sheet_limit`).
 ///
+/// Omits Brightfield's internal staging lineage columns from non-quarantine
+/// tables when at least one other column remains. Use [`export_table_in`] when
+/// a Protocol directory is available so declared raw load tables retain their
+/// lineage columns.
+///
 /// # Errors
 ///
 /// Returns a plain message when `db` cannot be attached, `table` is missing,
@@ -455,6 +460,34 @@ pub fn export_table(
     format: DataFormat,
     out: &Path,
 ) -> Result<PathBuf, String> {
+    export_table_with_raw_tables(db, table, format, out, &BTreeSet::new())
+}
+
+/// As [`export_table`], reading declared raw load tables from the Protocol in
+/// `dir` (`protocol_panels::raw_load_tables`) so both declared raw load tables
+/// and `*__failed` quarantine tables retain their internal lineage columns.
+///
+/// # Errors
+///
+/// As [`export_table`].
+pub fn export_table_in(
+    dir: &Path,
+    db: &Path,
+    table: &str,
+    format: DataFormat,
+    out: &Path,
+) -> Result<PathBuf, String> {
+    let raw_tables = crate::protocol_panels::raw_load_tables(dir);
+    export_table_with_raw_tables(db, table, format, out, &raw_tables)
+}
+
+fn export_table_with_raw_tables(
+    db: &Path,
+    table: &str,
+    format: DataFormat,
+    out: &Path,
+    raw_tables: &BTreeSet<String>,
+) -> Result<PathBuf, String> {
     let conn =
         duckdb::Connection::open_in_memory().map_err(|e| format!("could not start DuckDB: {e}"))?;
     conn.execute_batch(&format!(
@@ -464,7 +497,7 @@ pub fn export_table(
     ))
     .map_err(|e| format!("could not open {}: {e}", db.display()))?;
 
-    let result = copy_attached_table(&conn, db, table, format, out);
+    let result = copy_attached_table(&conn, db, table, format, out, raw_tables);
     let detach = conn.execute_batch(&format!("DETACH {}", quote(EXPORT_ATTACHED)));
     let path = result?;
     detach.map_err(|e| format!("could not close {}: {e}", db.display()))?;
@@ -477,6 +510,7 @@ fn copy_attached_table(
     table: &str,
     format: DataFormat,
     out: &Path,
+    raw_tables: &BTreeSet<String>,
 ) -> Result<PathBuf, String> {
     let (schema, name) = resolve_attached_table(conn, db, table)?;
     let qualified = format!(
@@ -507,8 +541,8 @@ fn copy_attached_table(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("could not write {}: {e}", parent.display()))?;
     }
-    let no_raw = BTreeSet::new();
-    let select = crate::protocol_panels::select_without_lineage(conn, &qualified, &name, &no_raw);
+    let select =
+        crate::protocol_panels::select_without_lineage(conn, &qualified, &name, raw_tables);
     let existed = out.exists();
     if let Err(e) = conn.execute_batch(&format!(
         "COPY ({select}) TO {} ({})",
@@ -614,7 +648,7 @@ fn export_data(
         } else {
             folder.clone()
         };
-        export_table(&panels.db, table, format, &path)
+        export_table_in(&panels.dir, &panels.db, table, format, &path)
             .map_err(|e| vec![format!("{}: {e}", file.display())])?;
         written.push(path);
     }
@@ -1728,6 +1762,17 @@ steps:
     #[test]
     fn export_table_omits_lineage_from_derived_steps_and_keeps_it_for_quarantine() {
         let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+        std::fs::write(
+            dir.path().join("models/01_load_raw_orders.sql"),
+            "SELECT 1;\n",
+        )
+        .expect("writes model");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "name: orders\nengine: duckdb\ndb: orders.duckdb\nsteps:\n  - name: load_raw_orders\n    sql: models/01_load_raw_orders.sql\n    produces:\n      - raw_raw_orders\n",
+        )
+        .expect("writes manifest");
         let db = dir.path().join("orders.duckdb");
         {
             let conn = duckdb::Connection::open(&db).expect("opens db");
@@ -1735,39 +1780,45 @@ steps:
                 "CREATE TABLE orders_filtered_by_status AS \
                  SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
                  2::BIGINT AS __source_row, 101 AS order_id, 'returned' AS status; \
+                 CREATE TABLE raw_orders AS \
+                 SELECT 'raw_orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+                 1::BIGINT AS __source_row, 101 AS order_id, 'returned' AS status; \
+                 CREATE TABLE raw_raw_orders AS \
+                 SELECT 'raw_orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+                 1::BIGINT AS __source_row, '101' AS order_id; \
                  CREATE TABLE orders__failed AS \
                  SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
                  3::BIGINT AS __source_row, 'status' AS \"column\", 'bad' AS \"value\";",
             )
             .expect("creates tables");
         }
-        let filtered_csv = dir.path().join("filtered.csv");
-        export_table(
-            &db,
-            "orders_filtered_by_status",
-            DataFormat::Csv,
-            &filtered_csv,
-        )
-        .expect("filtered export succeeds");
-        let filtered_header = std::fs::read_to_string(&filtered_csv)
-            .expect("reads filtered csv")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_string();
-        assert_eq!(filtered_header, "order_id,status");
-
-        let failed_csv = dir.path().join("failed.csv");
-        export_table(&db, "orders__failed", DataFormat::Csv, &failed_csv)
-            .expect("quarantine export succeeds");
-        let failed_header = std::fs::read_to_string(&failed_csv)
-            .expect("reads failed csv")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_string();
+        let header_of = |table: &str, out_name: &str| {
+            let out = dir.path().join(out_name);
+            export_table_in(dir.path(), &db, table, DataFormat::Csv, &out)
+                .expect("export succeeds");
+            std::fs::read_to_string(&out)
+                .expect("reads csv")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string()
+        };
         assert_eq!(
-            failed_header,
+            header_of("orders_filtered_by_status", "filtered.csv"),
+            "order_id,status"
+        );
+        assert_eq!(
+            header_of("raw_orders", "raw_orders.csv"),
+            "order_id,status",
+            "silver table whose own name starts with raw_ omits lineage on export"
+        );
+        assert_eq!(
+            header_of("raw_raw_orders", "raw_raw_orders.csv"),
+            "__source_file,__source_part,__source_row,order_id",
+            "declared raw load table keeps lineage on export"
+        );
+        assert_eq!(
+            header_of("orders__failed", "failed.csv"),
             "__source_file,__source_part,__source_row,column,value"
         );
     }
