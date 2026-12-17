@@ -541,9 +541,12 @@ pub struct Dashboard {
     /// The file's columns were cast from their labels before it was opened, as a Protocol's grid
     /// copy is: a column whose label FineType's projection casts holds the cast values.
     cast_before_open: bool,
-    /// The Parquet copy of the Protocol's countries table the point map draws behind its points,
-    /// declared beside the file under [`crate::boundaries::COUNTRIES`]. `None` when the Protocol
-    /// holds no such table, or this dashboard has no point map.
+    /// The Parquet copy of the countries table the point map draws behind its
+    /// points, declared beside the file under [`crate::boundaries::COUNTRIES`]
+    /// (from the Protocol's [`crate::boundaries::backdrop_copy`] or the offline
+    /// [`crate::boundaries::bundled_backdrop_copy`]). `None` when this
+    /// dashboard has no point map, for `CountriesBackdrop::None`, or when no
+    /// copy is available.
     countries: Option<std::path::PathBuf>,
 }
 

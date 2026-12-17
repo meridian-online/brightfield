@@ -1367,7 +1367,7 @@ pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
     }
     if let Err(e) = crate::boundaries::add_countries(runner, &p.dir) {
         eprintln!(
-            "warning: {}: the map draws no countries behind its points: {e}",
+            "warning: {}: could not add bundled countries step (maps fall back to the bundled backdrop): {e}",
             p.dir.display()
         );
     }

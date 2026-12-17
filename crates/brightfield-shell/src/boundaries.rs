@@ -121,7 +121,7 @@ pub fn backdrop_copy(dir: &Path) -> Option<std::path::PathBuf> {
     }
     let warn = |e: String| {
         eprintln!(
-            "warning: {}: the map draws no countries behind its points: {e}",
+            "warning: {}: could not read Protocol countries snapshot (falling back to the bundled backdrop): {e}",
             dir.display()
         );
     };

@@ -752,3 +752,77 @@ fn which_chart_body(
     ui.add_space(gap);
     ui.button("Open").clicked()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::compose_chart_file;
+
+    #[test]
+    fn compose_chart_file_binds_bundled_backdrop_only_for_backdrop_layers_in_bundled_protocol() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("models")).expect("models dir");
+        std::fs::create_dir_all(dir.path().join("charts")).expect("charts dir");
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: countries\n    sql: models/countries.sql\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("manifest");
+        std::fs::write(
+            dir.path().join("models/countries.sql"),
+            "CREATE OR REPLACE TABLE \"countries\" AS\nSELECT * REPLACE (geom::VARCHAR AS geom) FROM read_parquet('data/boundaries/countries_110m.parquet')\n",
+        )
+        .expect("bundled countries model");
+        let csv = dir.path().join("airports.csv");
+        std::fs::write(
+            &csv,
+            "name,longitude,latitude\nSydney,151.18,-33.95\nLondon,-0.45,51.47\n",
+        )
+        .expect("csv");
+        let map_chart = dir.path().join("charts/map.yaml");
+        std::fs::write(
+            &map_chart,
+            "plot:\n  - mark: geo\n    data: { from: countries, filter: \"iso_a3 <> 'ATA'\" }\n    fill: \"#7f7a7530\"\n    stroke: \"var(--plot-background)\"\n    strokeWidth: 0.5\n  - mark: dot\n    data: { from: airports }\n    x: longitude\n    y: latitude\nprojectionType: equirectangular\nwidth: 480\nheight: 300\n",
+        )
+        .expect("map chart");
+
+        // Case 1: Protocol manifest holds bundled `countries`, but `countries`
+        // is not yet in `known_tables` (before the first Run). The backdrop
+        // binds the offline bundled copy and composes with MarkKind::Geo.
+        let known = vec!["airports".to_string()];
+        let composed =
+            compose_chart_file(dir.path(), map_chart, "airports", &csv, &[], &known, |_| {
+                Ok(Vec::new())
+            })
+            .expect("backdrop map composes before first Run");
+        assert!(
+            composed.composed.plots[0]
+                .marks
+                .contains(&brightfield_spec::MarkKind::Geo),
+            "expected Geo backdrop mark, got {:?}",
+            composed.composed.plots[0].marks
+        );
+
+        // Case 2: A non-backdrop mark reading `countries` (data-filled geo)
+        // must NOT silently bind the bundled copy when `countries` is absent
+        // from `known_tables`.
+        let data_geo_chart = dir.path().join("charts/data_geo.yaml");
+        std::fs::write(
+            &data_geo_chart,
+            "plot:\n  - mark: geo\n    data: { from: countries }\n    fill: name\nprojectionType: equirectangular\nwidth: 480\nheight: 300\n",
+        )
+        .expect("data geo chart");
+        let err = compose_chart_file(
+            dir.path(),
+            data_geo_chart,
+            "airports",
+            &csv,
+            &[],
+            &known,
+            |_| Ok(Vec::new()),
+        );
+        assert!(
+            err.is_err(),
+            "non-backdrop geo reading missing countries must not bind bundled fallback"
+        );
+    }
+}

@@ -1506,9 +1506,10 @@ fn is_backdrop(mark: &Mark) -> bool {
 /// map, or put them back, first, on one that becomes a map again, in the
 /// `spec` the edits before them have made.
 ///
-/// They come back only where the spec still declares the countries as a
-/// source, which a dashboard does when its Protocol holds them; and with
-/// Antarctica as the generator chose it, from the latitude column's minimum.
+/// They come back where the spec declares the countries as a source (which
+/// generated point-map dashboards do from the Protocol's copy or the bundled
+/// offline fallback), and with Antarctica as the generator chose it, from the
+/// latitude column's minimum.
 fn backdrop_edits(
     spec: &Spec,
     plot: &ComponentPath,
