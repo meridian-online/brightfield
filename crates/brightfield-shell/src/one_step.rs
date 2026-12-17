@@ -817,11 +817,12 @@ pub(crate) fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::St
 /// manifest it may write beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaveWrites {
-    /// The manifest and the load's model: the folder has no manifest, or one
-    /// of at most one step.
+    /// The manifest and the load's model: the folder has no manifest yet.
     Both,
-    /// Nothing: the manifest holds steps arc generated after this file's own
-    /// load, and the load's model on disk is the one brightfield writes.
+    /// Nothing: the manifest holds this file's own load (alone or followed by
+    /// steps arc generated), and the load's model on disk is the one
+    /// brightfield writes. Leaving an existing valid manifest untouched
+    /// preserves any comments or formatting already in it.
     Nothing,
     /// The load's model alone: as [`Self::Nothing`], with the model missing
     /// from the folder, so it is written back for the manifest to load.
@@ -831,12 +832,15 @@ enum SaveWrites {
 impl OneStepProtocol {
     /// What [`Self::save_to`] may write for the manifest at `path` in `dir`.
     ///
-    /// A manifest of several steps is this file's when its first step is
-    /// brightfield's load of this file — the file named by its one
-    /// `depends_on:` entry, its model at [`MODEL_PATH`] and that model making
-    /// this file's table — and the steps after it are ones arc generated.
+    /// A manifest is this file's when its first step is brightfield's load of
+    /// this file — the file named by its one `depends_on:` entry, its model at
+    /// [`MODEL_PATH`] and that model making this file's table — and any steps
+    /// after it are ones arc generated. An existing one-step or multi-step
+    /// manifest matching that check is left as written (keeping user comments),
+    /// returning [`SaveWrites::Nothing`] when the model is on disk or
+    /// [`SaveWrites::LoadModel`] when only the model needs writing back.
     /// **A load model missing from the folder is written back** when the
-    /// manifest names this file at [`MODEL_PATH`] and the steps read as
+    /// manifest names this file at [`MODEL_PATH`] and any later steps read as
     /// generated over the model brightfield would write: the manifest still
     /// says what the model was, and writing it is what makes the folder run
     /// again. That is decided before anything is written, so a folder refused

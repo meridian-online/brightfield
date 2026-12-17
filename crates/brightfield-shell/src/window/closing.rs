@@ -11,9 +11,10 @@ use meridian_egui::{Notification, NotificationId, Severity};
 use crate::editor::EDITOR;
 use crate::overlays::{CloseAnswer, CloseQuestion};
 
+use super::save::PromoteReopen;
 use super::{
     display_name, draft_chart, CanvasHolds, LandedOpen, MeridianApp, Move, OpenRead, Overlay,
-    NO_PROTOCOL_TO_KEEP_BESIDE,
+    ProtocolsFolderThen, NO_PROTOCOL_TO_KEEP_BESIDE,
 };
 
 /// **Where the window is going when it leaves the Protocol it holds**: what the
@@ -80,6 +81,34 @@ pub enum Leaving {
     /// document it read lands as it would have had no work been made, the open's own telemetry
     /// and extras with it.
     Landed,
+}
+
+impl Leaving {
+    /// Whether carrying out this way out replaces or leaves the currently open Protocol rather
+    /// than staying on and acting within it.
+    pub(super) fn replaces_document(&self) -> bool {
+        match self {
+            Self::Close
+            | Self::Home
+            | Self::Quit
+            | Self::Make(_)
+            | Self::MoveAll { .. }
+            | Self::Landed => true,
+            Self::Open(request) => !matches!(
+                request,
+                crate::open_queue::OpenRequest::AddSource(_)
+                    | crate::open_queue::OpenRequest::AddSources(_)
+                    | crate::open_queue::OpenRequest::AddJoined(..)
+            ),
+            Self::Move(_)
+            | Self::Reload
+            | Self::Focus { .. }
+            | Self::OpenChart { .. }
+            | Self::OpenReport { .. }
+            | Self::CloseDraft
+            | Self::ClosePlace(_) => false,
+        }
+    }
 }
 
 /// The banner that says the window closes once the runs it started land.
@@ -180,7 +209,7 @@ impl MeridianApp {
     /// photographs the question opens it here, the entry the request reaches
     /// ([`crate::capture::capture_png_staged`]).
     pub fn ask_before_closing(&mut self) -> bool {
-        if self.closing || !self.carries_unsaved_mark() {
+        if self.closing || (!self.carries_unsaved_mark() && self.staged_protocol_dir().is_none()) {
             return false;
         }
         self.ask(Leaving::Close);
@@ -274,7 +303,9 @@ impl MeridianApp {
         if matches!(to, Leaving::Home) && self.front_door_is_live() {
             return;
         }
-        if self.carries_unsaved_mark() {
+        if self.carries_unsaved_mark()
+            || (self.staged_protocol_dir().is_some() && to.replaces_document())
+        {
             self.ask(to);
             ctx.request_repaint();
         } else {
@@ -342,7 +373,7 @@ impl MeridianApp {
 
     /// Drop what an archive's open would say of the files handed over with it, when `to` is that
     /// open and it is not going ahead.
-    fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
+    pub(super) fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
         match to {
             Leaving::Open(crate::open_queue::OpenRequest::Path(asked)) => {
                 self.rest_not_opened.retain(|(dir, ..)| dir != asked);
@@ -384,12 +415,20 @@ impl MeridianApp {
         {
             self.drop_the_draft();
         }
+        let replaces = to.replaces_document();
         match to {
             // The window's close shows the door and leaves the app running, so a run the window
             // started goes on and lands as it does after Home.
             Leaving::Close | Leaving::Home => self.open_home(ctx),
             Leaving::Quit => self.close_once_runs_land(ctx),
             Leaving::Open(request) => {
+                if replaces {
+                    if let Some(staged) = self.staged_protocol_dir() {
+                        self.empty_documents();
+                        self.discard_staged_dir(&staged);
+                        self.retitle(ctx);
+                    }
+                }
                 let how = self
                     .leaving_open_how
                     .take()
@@ -397,7 +436,14 @@ impl MeridianApp {
                 self.take_open_request_how(ctx, request, how);
             }
             Leaving::Move(to) => self.move_open_protocol(ctx, &to),
-            Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
+            Leaving::Make(parent) => {
+                if let Some(staged) = self.staged_protocol_dir() {
+                    self.empty_documents();
+                    self.discard_staged_dir(&staged);
+                    self.retitle(ctx);
+                }
+                self.make_new_protocol_in(ctx, &parent);
+            }
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
             Leaving::Reload => self.reload_now(ctx),
             // A draft not saved is dropped as the window leaves it; the close
@@ -661,6 +707,9 @@ impl MeridianApp {
                 file = crate::discovery::MODEL_FILE.to_string();
             }
         }
+        if self.staged_protocol_dir().is_some() {
+            edits.push("Not saved to a Protocols folder yet".to_string());
+        }
         let protocol = self.open_protocol_dir().map_or_else(
             || match self.protocol.doc.model.protocol.as_str() {
                 "" => "The Protocol".to_string(),
@@ -753,7 +802,13 @@ impl MeridianApp {
                 let told = self.close_question().is_some_and(|q| q.not_kept.is_some());
                 // The loss is chosen for the quit it answers, and for nothing else.
                 self.unkept_accepted = told && matches!(self.leaving, Some(Leaving::Quit));
-                let kept = if told { Ok(()) } else { self.keep_unsaved() };
+                let discarding_staged = self.staged_protocol_dir().is_some()
+                    && self.leaving.as_ref().is_none_or(Leaving::replaces_document);
+                let kept = if told || discarding_staged {
+                    Ok(())
+                } else {
+                    self.keep_unsaved()
+                };
                 match kept {
                     Ok(()) => {
                         self.put_the_question_down();
@@ -777,20 +832,22 @@ impl MeridianApp {
                 }
             }
             CloseAnswer::SaveAndClose => {
+                if self.staged_protocol_dir().is_some() && self.protocols_folder_ask.is_some() {
+                    self.raise_protocols_folder_waiting();
+                    ctx.request_repaint();
+                    return;
+                }
                 self.put_the_question_down();
                 let to = self.leaving.take().unwrap_or(Leaving::Close);
-                if self.save_for_close(ctx) {
-                    self.go(ctx, to);
-                } else {
-                    // The save failed, so the way out is dropped, as Keep editing drops it.
-                    self.forget_rest_not_opened_for(&to);
-                    if let Leaving::MoveAll { from, .. } = &to {
-                        self.say_protocols_stayed(
-                            from,
-                            "The Protocol open could not be saved, so no Protocol was moved.",
-                        );
-                    }
+                if self.staged_protocol_dir().is_some()
+                    && self.hold_for_protocols_folder(
+                        ctx,
+                        ProtocolsFolderThen::SaveAndLeave(to.clone()),
+                    )
+                {
+                    return;
                 }
+                self.finish_save_and_leave(ctx, to);
             }
         }
         ctx.request_repaint();
@@ -857,9 +914,14 @@ impl MeridianApp {
                 .or_else(|| self.saved_chart_file())
                 .unwrap_or_else(|| source.chart_file())
         } else if let Some(dir) = self.editable_protocol_dir() {
+            // Never key unsaved pending steps against `arcform.yaml`: a
+            // comment-only version recorded under the manifest path would count
+            // against the manifest's retention bound and overwrite
+            // `arcform.yaml` if restored. Key them under a dedicated
+            // non-manifest companion path in the Protocol folder instead.
             self.draft_target()
                 .or_else(|| self.saved_chart_file())
-                .unwrap_or_else(|| crate::one_step::OneStepProtocol::manifest_path_in(&dir))
+                .unwrap_or_else(|| dir.join(".brightfield-unsaved-steps.yaml"))
         } else {
             return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
         };
@@ -913,8 +975,41 @@ impl MeridianApp {
             );
         }
         self.node_preview.clear_landed();
+        let staged = self.staged_protocol_dir();
+        if staged.is_some() {
+            self.empty_documents();
+        }
+        if let Some(dir) = staged {
+            self.discard_staged_dir(&dir);
+        }
+        self.cleanup_abandoned_staged_dirs();
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Complete `CloseAnswer::SaveAndClose` after any deferred Protocols-folder grant finishes:
+    /// skip reopening a promoted staged Protocol when the destination replaces or leaves the
+    /// document, and reopen it synchronously when the destination acts on the same Protocol so
+    /// worker opens cannot empty the window under `AddSource`, `Focus`, `OpenChart`, `OpenReport`,
+    /// `Move`, `Reload`, `CloseDraft`, or `ClosePlace`.
+    pub(super) fn finish_save_and_leave(&mut self, ctx: &egui::Context, to: Leaving) {
+        let reopen_promoted = if to.replaces_document() {
+            PromoteReopen::None
+        } else {
+            PromoteReopen::Sync
+        };
+        if self.save_for_close_with_reopen(ctx, reopen_promoted) {
+            self.go(ctx, to);
+        } else {
+            // The save failed, so the way out is dropped, as Keep editing drops it.
+            self.forget_rest_not_opened_for(&to);
+            if let Leaving::MoveAll { from, .. } = &to {
+                self.say_protocols_stayed(
+                    from,
+                    "The Protocol open could not be saved, so no Protocol was moved.",
+                );
+            }
+        }
     }
 
     /// Save for the close question, answering whether the chart is written.
@@ -925,17 +1020,21 @@ impl MeridianApp {
     /// where the Save verb writes no file and this cannot write one either;
     /// that window says so in the chart banner rather than closing over an
     /// edit it did not keep.
-    fn save_for_close(&mut self, ctx: &egui::Context) -> bool {
+    fn save_for_close_with_reopen(
+        &mut self,
+        ctx: &egui::Context,
+        reopen_promoted: PromoteReopen,
+    ) -> bool {
         // The YAML editor's buffer first, as Cmd+S saves it; a window whose
         // only unsaved work was the buffer has nothing left to write. The model pane's draft is
         // settled with it.
         if !self.save_editor_buffer() || !self.save_model_draft(ctx) {
             return false;
         }
-        if !self.has_unsaved_work() {
+        if !self.has_unsaved_work() && self.staged_protocol_dir().is_none() {
             return true;
         }
-        match self.save_protocol(ctx) {
+        match self.save_protocol_with_reopen(ctx, reopen_promoted) {
             Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {

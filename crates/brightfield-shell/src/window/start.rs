@@ -129,9 +129,16 @@ impl MeridianApp {
     /// `going_home_from_a_protocol_leaves_no_protocol_control_behind`.
     pub(super) fn open_home(&mut self, ctx: &egui::Context) {
         if self.front_door_is_live() {
+            // Even if `PromoteReopen::None` just emptied the window before going Home, leaving
+            // for the door still clears launch-restore so the next launch starts on the door.
+            self.layout.live_mut().reopen_nothing();
             return;
         }
+        let staged = self.staged_protocol_dir();
         self.empty_documents();
+        if let Some(dir) = staged {
+            self.discard_staged_dir(&dir);
+        }
         // On the door, the next launch starts on the door too.
         self.layout.live_mut().reopen_nothing();
         self.retitle(ctx);

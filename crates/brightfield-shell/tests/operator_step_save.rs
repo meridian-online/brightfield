@@ -269,6 +269,11 @@ fn single_file_protocol_overlays_removes_and_saves_parquet_export_operator_step(
             .keep_operator_step("export_orders".to_string(), op.clone(), &ctx),
         "keeping parquet_export operator step succeeds"
     );
+    assert!(
+        !win.app
+            .keep_operator_step("Export_Orders".to_string(), op.clone(), &ctx),
+        "a case-mismatched duplicate operator step name is refused rather than silently succeeding"
+    );
     win.settle();
 
     // Graph overlays the File/Dataset output node and edge from orders.
@@ -693,5 +698,35 @@ fn closing_manifest_opened_protocol_without_saving_keeps_unsaved_operator_step_a
     assert_eq!(
         before, after,
         "CloseWithoutSaving leaves arcform.yaml untouched"
+    );
+    let history = brightfield_protocol::HistoryStore::At(root.join("history"))
+        .open()
+        .expect("open history store");
+    let manifest_entries = history
+        .entries_for_file(&manifest_path)
+        .expect("read manifest history");
+    assert!(
+        manifest_entries.is_empty(),
+        "CloseWithoutSaving must not record an unsaved version against arcform.yaml: {manifest_entries:?}"
+    );
+    let pending_key = dir.join(".brightfield-unsaved-steps.yaml");
+    assert!(
+        !pending_key.exists(),
+        "companion history key must not create a file in the Protocol folder"
+    );
+    let pending_entries = history
+        .entries_for_file(&pending_key)
+        .expect("read pending steps history");
+    assert_eq!(
+        pending_entries.len(),
+        1,
+        "CloseWithoutSaving records the unsaved operator step under the companion key"
+    );
+    let recorded_text = history
+        .read_for_file(&pending_key, &pending_entries[0].id)
+        .expect("read recorded pending steps");
+    assert!(
+        recorded_text.contains("fetch_feed"),
+        "companion history entry carries the unsaved operator step:\n{recorded_text}"
     );
 }

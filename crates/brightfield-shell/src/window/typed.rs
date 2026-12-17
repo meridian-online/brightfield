@@ -639,7 +639,7 @@ impl MeridianApp {
             .doc
             .typed_steps()
             .iter()
-            .any(|s| s.name.to_lowercase() == lower && s.operator.is_some());
+            .any(|s| s.name == name && s.operator.is_some());
         let taken = !replacing_kept && {
             let model = &self.protocol.doc.model;
             self.charts
@@ -700,7 +700,9 @@ impl MeridianApp {
             return false;
         }
         if replacing_kept {
-            self.charts.doc.replace_operator(&name, operator);
+            if !self.charts.doc.replace_operator(&name, operator) {
+                return false;
+            }
         } else {
             let reads = operator.reads.iter().map(|a| a.name.clone()).collect();
             self.charts.doc.keep_typed(TypedStep {

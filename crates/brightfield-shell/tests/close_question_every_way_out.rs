@@ -469,6 +469,10 @@ fn keep_editing_after_untrusting_refuses_a_run() {
         win.app.restricted().is_none(),
         "kept editing, it is not reopened"
     );
+    assert!(
+        win.app.has_protocol_to_save(),
+        "a data-file window kept open after untrusting can still save"
+    );
     assert!(!win.app.run_protocol(&ctx), "it does not run untrusted");
     assert!(
         win.said().contains("not trusted"),
@@ -481,6 +485,18 @@ fn keep_editing_after_untrusting_refuses_a_run() {
         win.app.last_run().map(|last| last.state),
         Some(brightfield_workbench::RunState::Failed),
         "the run refused untrusted does not read as the last run, failed"
+    );
+    // Saving the kept filter still succeeds while held untrusted; untrusting stops runs, not saves.
+    assert!(
+        win.app.save_protocol(&ctx).is_some_and(|r| r.is_ok()),
+        "Cmd+S still writes the kept filter after untrusting and keeping editing"
+    );
+    win.settle();
+    let saved_manifest =
+        std::fs::read_to_string(win.dir().join(arc::spec::MANIFEST_FILENAME)).expect("manifest");
+    assert!(
+        saved_manifest.contains("filtered_by_house_age"),
+        "saved manifest holds the kept filter:\n{saved_manifest}"
     );
     // Any arc run of it is refused, as the model pane's own runs start one.
     let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));

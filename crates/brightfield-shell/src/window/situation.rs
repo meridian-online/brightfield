@@ -67,14 +67,17 @@ impl MeridianApp {
     /// Save entry, which is a different write under the same verb name, so it
     /// offers neither — see [`crate::inspector::dispatchable`].
     ///
-    /// True for a trusted, writable Protocol (either a data-file / folder
-    /// Protocol or a trusted manifest-opened Protocol folder), false for a
-    /// chart spec, a shipped start, an untrusted/read-only Protocol, or the
-    /// front door. Asked of the live document rather than cached, so going
-    /// Home greys the palette's row with the document gone.
+    /// True for a data-file / folder Protocol, a container-staged Protocol
+    /// awaiting its first Save into the Protocols folder, or a trusted writable
+    /// manifest-opened Protocol folder; false for a chart spec, a shipped start,
+    /// an untrusted or read-only manifest-opened Protocol, or the front door.
+    /// Asked of the live document rather than cached, so going Home greys the
+    /// palette's row with the document gone.
     #[must_use]
     pub fn has_protocol_to_save(&self) -> bool {
-        self.editable_protocol_dir().is_some()
+        self.protocol.doc.model.source().is_some()
+            || self.staged_protocol_dir().is_some()
+            || self.editable_protocol_dir().is_some()
     }
 
     /// The writable directory of the trusted Protocol this window holds, when
@@ -232,7 +235,8 @@ impl MeridianApp {
             Selected::Asset,
         );
         hold(
-            self.editable_protocol_dir().is_some() && protocol.removable_step().is_some(),
+            (self.protocol.doc.model.source().is_some() || self.editable_protocol_dir().is_some())
+                && protocol.removable_step().is_some(),
             Selected::Step,
         );
         let focus = self.node_in_focus();

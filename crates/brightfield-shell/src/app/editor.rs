@@ -503,14 +503,15 @@ impl ChartDoc {
         }
     }
 
-    /// Correct the kept operator step `name` in place.
+    /// Correct the kept operator step `name` in place. Returns `true` when the
+    /// kept step was found and replaced.
     pub(crate) fn replace_operator(
         &mut self,
         name: &str,
         operator: crate::typed_sql::OperatorStep,
-    ) {
+    ) -> bool {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
-            return;
+            return false;
         };
         let reads = operator.reads.iter().map(|a| a.name.clone()).collect();
         let step = &mut self.typed[at];
@@ -524,6 +525,7 @@ impl ChartDoc {
         for step in &mut self.typed[at..] {
             step.rows = None;
         }
+        true
     }
 
     /// Correct the kept step `name` to the operation `request`, whose model

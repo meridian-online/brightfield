@@ -707,7 +707,7 @@ impl MeridianApp {
     /// of a removal: it leaves the spine, and a step kept after it that reads its table refuses
     /// that, named in the banner (`remove_step_takes_a_kept_draft_back`).
     fn ask_remove_step(&mut self, step: &str) {
-        if self.editable_protocol_dir().is_none() {
+        if self.protocol.doc.model.source().is_none() && self.editable_protocol_dir().is_none() {
             return;
         }
         let banner = NotificationId::new("remove-step");
