@@ -1025,7 +1025,7 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
 
     // Pressing ⌘⌥G before saving leaves the choropleth draft (asking first
     // because the draft reads `root_orders_countries`, not `root_orders`), so
-    // `Grid · root_orders` never displays the joined 5-row table.
+    // `Grid · root_orders` does not display the joined 5-row table.
     harness_press_chord(
         &mut harness,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
