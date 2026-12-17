@@ -15,9 +15,10 @@ use brightfield_render::scale::{PinnedDomains, ViewExtent};
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
-use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath};
-use brightfield_spec::ast::{Component, MarkData, ParamNode};
-use brightfield_spec::layout::Rect;
+use brightfield_spec::analysis::{analyse_spec, ChannelField, ComponentPath, SpecAnalysis};
+use brightfield_spec::ast::{Component, MarkData, ParamNode, SpecValue};
+use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::layout::{resolve_plot_stack_offset, Rect, StackOffset, STACK_OFFSET_KEY};
 use brightfield_spec::{parse_spec, Format, ParseOutput, Spec};
 use brightfield_sql::collect_marks;
 use brightfield_sql::emit::as_bound_selection_default;
@@ -655,6 +656,169 @@ impl LiveDashboard {
         }
         self.plot_placements = next;
         true
+    }
+
+    /// Apply a view-only `stackOffset` toggle on the plot at `path` in memory
+    /// without recording a persistent document edit or dropping active
+    /// crossfilter selections. Returns `Ok(None)` when the plot already shows
+    /// `offset`, leaving domain pins and zoom extents untouched.
+    pub(crate) fn set_plot_stack_offset(
+        &mut self,
+        path: &str,
+        offset: StackOffset,
+    ) -> Result<Option<Composed>, String> {
+        if plot_at_path(&self.spec, path).map(resolve_plot_stack_offset) == Some(offset) {
+            return Ok(None);
+        }
+        let mut new_spec = self.spec.clone();
+        let edit = brightfield_spec::edit::ChartEdit::SetPlotAttribute {
+            plot: ComponentPath(path.to_string()),
+            key: STACK_OFFSET_KEY.to_string(),
+            value: SpecValue::String(offset.wire_name().to_string()),
+        };
+        brightfield_spec::edit::apply(&mut new_spec, &edit)
+            .map_err(|reason| reason.reason().to_string())?;
+        let analysis = analyse_spec(&new_spec).map_err(|e| e.to_string())?;
+
+        let prev_spec = self.spec.clone();
+        let prev_pins = self.pins.get(path).cloned();
+        let prev_extent = self.view_extents.get(path).cloned();
+        let prev_nav = self
+            .coordinator
+            .session()
+            .navigation_extents()
+            .get(path)
+            .cloned();
+        let prev_right_legends = self.right_legends.clone();
+
+        let bins_y = plot_at_path(&new_spec, path).is_some_and(|plot| {
+            plot.items.iter().any(|item| {
+                matches!(
+                    item,
+                    Component::Mark(mark)
+                        if matches!(
+                            mark.options.get("y"),
+                            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin { .. }))
+                        )
+                )
+            })
+        });
+        // Clear any non-written value-axis pin or zoom extent on this plot so
+        // switching between raw counts and `[0, 1]` shares rescales the value
+        // axis cleanly while keeping fixed bin axes (such as `xDomain: Fixed`)
+        // and active crossfilter selections intact.
+        if let Some(pin) = self.pins.get_mut(path) {
+            if bins_y {
+                if !pin.x_written {
+                    pin.x = None;
+                }
+            } else if !pin.y_written {
+                pin.y = None;
+            }
+        }
+        if let Some(extent) = self.view_extents.get_mut(path) {
+            if bins_y {
+                extent.x = None;
+            } else {
+                extent.y = None;
+            }
+            if extent.x.is_none() && extent.y.is_none() {
+                self.view_extents.remove(path);
+            }
+        }
+        self.right_legends = None;
+        self.reload_preserving_state(new_spec, analysis);
+        if let Some(mut nav) = prev_nav.clone() {
+            if bins_y {
+                nav.x = None;
+            } else {
+                nav.y = None;
+            }
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(path, nav);
+        }
+
+        match self.present() {
+            Ok(composed) => Ok(Some(composed)),
+            Err(e) => {
+                if let Ok(prev_analysis) = analyse_spec(&prev_spec) {
+                    self.reload_preserving_state(prev_spec, prev_analysis);
+                }
+                match prev_pins {
+                    Some(pin) => {
+                        self.pins.insert(path.to_string(), pin);
+                    }
+                    None => {
+                        self.pins.remove(path);
+                    }
+                }
+                match prev_extent {
+                    Some(extent) => {
+                        self.view_extents.insert(path.to_string(), extent);
+                    }
+                    None => {
+                        self.view_extents.remove(path);
+                    }
+                }
+                if let Some(nav) = prev_nav {
+                    self.coordinator
+                        .session_mut()
+                        .set_navigation_extent(path, nav);
+                }
+                self.right_legends = prev_right_legends;
+                Err(e)
+            }
+        }
+    }
+
+    /// Load `new_spec` into the session in place, keeping each plot's
+    /// navigation extent and every held selection, so a view-only change
+    /// leaves a brush where it was.
+    fn reload_preserving_state(&mut self, new_spec: Spec, analysis: SpecAnalysis) {
+        let saved_nav: Vec<(String, NavigationExtent)> = self
+            .coordinator
+            .session()
+            .navigation_extents()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut saved_selections: Vec<(String, ComponentPath, Predicate)> = Vec::new();
+        for (name, contribs) in self.coordinator.session().current_selections() {
+            for (contrib, pred) in contribs {
+                saved_selections.push((name.clone(), contrib.clone(), pred.clone()));
+            }
+        }
+        for (old_k, _) in &saved_nav {
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(old_k, NavigationExtent::default());
+        }
+        // Swap selection state without executing subscriber marks: the reload
+        // immediately retires derived state and the caller re-presents, so
+        // `present()` executes only the active marks on screen.
+        for (name, contrib, _) in &saved_selections {
+            self.coordinator
+                .session_mut()
+                .clear_selection_state(name, contrib.clone());
+        }
+        self.coordinator
+            .session_mut()
+            .reload_spec(new_spec.clone(), analysis);
+        for (path, extent) in saved_nav {
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(&path, extent);
+        }
+        for (name, contrib, pred) in saved_selections {
+            self.coordinator
+                .session_mut()
+                .set_selection_state(&name, contrib, pred);
+        }
+
+        self.spec = new_spec;
+        self.hide_raw_columns();
+        self.invalidate_mark_cache();
     }
 
     fn execute_for_present(&mut self) -> ExecutedMarks {
