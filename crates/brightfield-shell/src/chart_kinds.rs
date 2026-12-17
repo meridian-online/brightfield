@@ -561,18 +561,7 @@ fn point_map() -> ChartKind<String> {
         build: |bound, options| {
             let lon = bound.name("lon").unwrap_or_default();
             let lat = bound.name("lat").unwrap_or_default();
-            let mut out = String::from("params:\n");
-            let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
-            out.push_str("hconcat:\n");
-            out.push_str(&point_map_tile_sized(
-                lon,
-                lat,
-                2,
-                crate::dashboard::TILE_WIDTH,
-                crate::dashboard::TILE_HEIGHT,
-                backdrop_of(options),
-            ));
-            out
+            point_map_block(lon, lat, backdrop_of(options), &[])
         },
     }
 }
@@ -596,17 +585,20 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
     )
 }
 
-/// The option a point map is built with when the Protocol it reads holds the
-/// countries table ([`crate::boundaries::COUNTRIES`]): the map then draws them
-/// behind its points (`backdrop_layer`).
+/// The option the [`POINT_MAP`] kind's [`ChartKind::build`] closure reads to
+/// draw the countries table ([`crate::boundaries::COUNTRIES`]) behind its
+/// points (`backdrop_layer`).
 ///
-/// An option no control declares, so the chart pane never shows it: the
-/// generator sets it from what the Protocol holds, and a map built without it
-/// names no table that may not be there.
+/// An option no control declares, so the chart pane never shows it. Direct
+/// callers (`crate::dashboard::Dashboard` and `crate::four_square::suggestions`)
+/// pass the resolved backdrop flag straight to [`point_map_tile_with`] and
+/// [`point_map_block`] instead, deciding backdrop availability from
+/// [`crate::boundaries::backdrop_allowed`] and the bundled offline fallback
+/// ([`crate::boundaries::bundled_backdrop_copy`]).
 pub const COUNTRIES_BACKDROP: &str = "countries-backdrop";
 
-/// The option that says some of the map's points lie south of 60°S, so the
-/// countries behind them keep Antarctica. Read beside
+/// The option the [`POINT_MAP`] kind's [`ChartKind::build`] closure reads to
+/// keep Antarctica when some points lie south of 60°S. Read beside
 /// [`COUNTRIES_BACKDROP`].
 pub const POINTS_BELOW_60S: &str = "points-below-60s";
 

@@ -599,6 +599,35 @@ pub fn open(chosen: &str) -> Result<OpenedFile, String> {
     open_traced(chosen, &OpenOptions::default()).map(|(opened, _)| opened)
 }
 
+/// Which countries backdrop a generated point map draws behind its points.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CountriesBackdrop {
+    /// Lazily resolve and draw the bundled offline countries backdrop
+    /// ([`crate::boundaries::bundled_backdrop_copy`]) whenever the generated
+    /// dashboard contains a point map.
+    #[default]
+    Bundled,
+    /// Draw the countries table from this specific Parquet file (such as a
+    /// Protocol's [`crate::boundaries::backdrop_copy`]).
+    File(PathBuf),
+    /// Draw no countries backdrop (for tests that specifically exercise a
+    /// backdrop-free map).
+    None,
+}
+
+impl CountriesBackdrop {
+    /// Resolve the countries Parquet file to attach to a generated dashboard
+    /// that contains a point map, or `None` when disabled or unavailable.
+    #[must_use]
+    pub(crate) fn resolve(&self) -> Option<PathBuf> {
+        match self {
+            Self::Bundled => crate::boundaries::bundled_backdrop_copy(),
+            Self::File(path) => Some(path.clone()),
+            Self::None => None,
+        }
+    }
+}
+
 /// What [`open_traced`] may do differently from [`open`].
 ///
 /// [`OpenOptions::default`] **is** what [`open`] does, so a caller that wants
@@ -704,14 +733,14 @@ pub struct OpenOptions {
     /// (see `docs/column-formats.md`); an already-cast file's casts nothing, so a
     /// rate is not divided by 100 twice.
     pub already_cast: bool,
-    /// A Parquet copy of the countries table drawn behind any generated point
-    /// map's points. [`OpenOptions::default`] populates this with the bundled
-    /// offline countries backdrop ([`crate::boundaries::bundled_backdrop_copy`])
-    /// so generated geographic point maps never render borderless; callers over
-    /// a Protocol may override it with the Protocol's own
-    /// [`crate::boundaries::backdrop_copy`], or pass `None` in tests that
-    /// specifically exercise a backdrop-free spec.
-    pub countries: Option<PathBuf>,
+    /// Which countries backdrop any generated point map draws behind its
+    /// points. Defaults to [`CountriesBackdrop::Bundled`], resolving the
+    /// bundled offline countries Parquet lazily only when the opened table
+    /// actually produces a point-map tile; callers over a Protocol may pass
+    /// [`CountriesBackdrop::File`] or fall back to [`CountriesBackdrop::Bundled`],
+    /// and tests may pass [`CountriesBackdrop::None`] to exercise a
+    /// backdrop-free map without touching disk.
+    pub countries: CountriesBackdrop,
 }
 
 impl Default for OpenOptions {
@@ -724,7 +753,7 @@ impl Default for OpenOptions {
             extension_directory: None,
             given_labels: BTreeMap::new(),
             already_cast: false,
-            countries: crate::boundaries::bundled_backdrop_copy(),
+            countries: CountriesBackdrop::Bundled,
         }
     }
 }
@@ -952,8 +981,11 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
 /// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
 /// as it is without them.
 fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
-    match &options.countries {
-        Some(file) => dashboard.with_countries(file.clone()),
+    if !dashboard.has_point_map() {
+        return dashboard;
+    }
+    match options.countries.resolve() {
+        Some(file) => dashboard.with_countries(file),
         None => dashboard,
     }
 }
@@ -1561,7 +1593,7 @@ fn open_grid_copy_with(
 ) -> Result<OpenedFile, String> {
     let options = OpenOptions {
         countries: crate::boundaries::backdrop_copy(&protocol.dir)
-            .or_else(crate::boundaries::bundled_backdrop_copy),
+            .map_or(CountriesBackdrop::Bundled, CountriesBackdrop::File),
         type_source,
         ..OpenOptions::default()
     };

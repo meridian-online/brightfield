@@ -99,6 +99,24 @@ impl MeridianApp {
         let draft = self.charts.draft.clone().filter(|d| d.picked)?;
         let target = self.draft_target()?;
         let banner = NotificationId::new(DRAFT_SAVE_BANNER);
+        if let Some(dir) = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|source| source.dir.clone())
+        {
+            let has_countries_backdrop = self.charts.doc.live_spec().is_some_and(|spec| {
+                brightfield_sql::emit::collect_marks(spec)
+                    .into_iter()
+                    .any(crate::pipeline::is_countries_backdrop)
+            });
+            if has_countries_backdrop && !crate::boundaries::has_bundled_countries(&dir) {
+                if let Some(runner) = self.runner.clone() {
+                    let _ = crate::boundaries::add_countries(&runner, &dir);
+                }
+            }
+        }
         let folder = target.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = target
             .file_stem()

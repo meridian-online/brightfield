@@ -1365,3 +1365,49 @@ fn a_hover_on_an_auto_generated_geo_point_map_shows_inferred_identity_columns_an
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **A hand-written `channels:` typo degrades cleanly to the encoded channels.**
+///
+/// If a hand-written spec writes `channels: { name: missing_col }` on a `dot`
+/// mark, the hover probe falls back to the encoded `x`/`y` channels so the
+/// coordinates still read out instead of disappearing entirely.
+#[test]
+fn a_dot_with_an_unknown_tooltip_channel_still_reads_its_coordinates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("points.csv");
+    std::fs::write(
+        &csv,
+        "name,longitude,latitude\n\
+         Sydney,151.18,-33.95\n\
+         London,-0.45,51.47\n",
+    )
+    .expect("write csv");
+    let spec_path = dir.path().join("typo.yaml");
+    std::fs::write(
+        &spec_path,
+        format!(
+            "data:\n  pts:\n    file: '{}'\nplot:\n  - mark: dot\n    data: {{ from: pts }}\n    x: longitude\n    y: latitude\n    channels:\n      name: nmae\nwidth: 600\nheight: 400\n",
+            csv.display()
+        ),
+    )
+    .expect("write spec");
+
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8 spec path"),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .expect("open spec");
+    let mut h = harness(MeridianApp::headless(boot, Mode::Light));
+    let pt = at_data(h.state(), 0, 151.18, -33.95);
+    h.hover_at(pt);
+    h.step();
+    h.step();
+
+    let lines = lines_on_screen(&h);
+    assert_eq!(
+        lines,
+        vec!["longitude: 151.18".to_string(), "latitude: -33.95".to_string()],
+        "an unknown column in channels: must degrade to encoded coordinates instead of clearing the readout"
+    );
+}

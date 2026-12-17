@@ -696,8 +696,10 @@ fn build_entry(
     };
     let profiles = columns_of(snapshot, &options)?;
     let mut dashboard = dashboard_for(snapshot, &profiles)?;
-    if let Some(countries) = options.countries.clone() {
-        dashboard = dashboard.with_countries(countries);
+    if dashboard.has_point_map() {
+        if let Some(countries) = options.countries.resolve() {
+            dashboard = dashboard.with_countries(countries);
+        }
     }
     let spec = dashboard.to_spec();
     let mut columns = facts(&profiles, &dashboard);

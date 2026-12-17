@@ -84,7 +84,7 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 /// The open every test here makes, its map drawing the countries.
 fn options() -> OpenOptions {
     OpenOptions {
-        countries: Some(countries().to_path_buf()),
+        countries: data_file::CountriesBackdrop::File(countries().to_path_buf()),
         ..OpenOptions::default()
     }
 }
@@ -401,8 +401,9 @@ fn brightfield_shot_point_map_regions_omit_unrelated_codes_and_numeric_ranges() 
 /// Render check on a multi-column geographic CSV opened with default options:
 /// turning dense regions off (`regions: off`) must still render visible
 /// bundled land and country backdrop pixels behind the points in both light and
-/// dark themes (verified against a borderless control with `countries: None`),
-/// while preserving the top inferred identity tooltip channels.
+/// dark themes (verified against a borderless control with
+/// `CountriesBackdrop::None`), while preserving the top inferred identity
+/// tooltip channels.
 #[test]
 fn bundled_land_and_country_backdrop_borders_stay_visible_with_regions_off() {
     let _serial = one_at_a_time();
@@ -491,7 +492,7 @@ fn bundled_land_and_country_backdrop_borders_stay_visible_with_regions_off() {
             OpenOptions::default()
         } else {
             OpenOptions {
-                countries: None,
+                countries: data_file::CountriesBackdrop::None,
                 ..OpenOptions::default()
             }
         };

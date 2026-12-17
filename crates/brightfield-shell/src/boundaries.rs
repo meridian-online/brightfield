@@ -148,53 +148,162 @@ pub fn backdrop_copy(dir: &Path) -> Option<std::path::PathBuf> {
     Some(copy)
 }
 
-/// A process-scoped Parquet copy of the bundled countries table with `geom`
-/// cast to `VARCHAR`, built once from the embedded `countries_110m.parquet`
-/// bytes without requiring a Protocol folder or `arc` subprocess.
+/// Whether `dir`'s manifest holds a [`COUNTRIES`] step that reads the bundled
+/// countries file ([`add_countries`]).
+#[must_use]
+pub fn has_bundled_countries(dir: &Path) -> bool {
+    let Ok(steps) = existing_steps(dir) else {
+        return false;
+    };
+    steps
+        .iter()
+        .find(|(name, _)| name == COUNTRIES)
+        .is_some_and(|(_, model)| reads_bundled(dir, COUNTRIES, COUNTRIES_FILE, model.as_deref()))
+}
+
+/// Whether a generated portable chart spec (such as a four-square suggestion)
+/// over `table` in `protocol` may include a `from: countries` backdrop layer.
 ///
-/// Guarantees that every auto-generated geographic point map (whether opened as
-/// a standalone file, a Protocol step table, or a four-square suggestion)
-/// always has bundled country and land backdrop borders available offline.
+/// - Never allowed when `table` is itself named `countries`.
+/// - When `protocol` points to a saved Protocol folder (`arcform.yaml` exists),
+///   allowed only when that Protocol already holds the bundled `countries` step
+///   ([`has_bundled_countries`]), so saved charts neither name a table the
+///   Protocol lacks nor collide with an analyst's own `countries` table.
+/// - For standalone / unsaved files (no `arcform.yaml` yet, or `protocol` is
+///   `None`), allowed so first-hour previews and drafts render with borders.
+#[must_use]
+pub fn backdrop_allowed(protocol: Option<&Path>, table: &str) -> bool {
+    if table.eq_ignore_ascii_case(COUNTRIES) {
+        return false;
+    }
+    match protocol {
+        Some(dir) if dir.join(arc::spec::MANIFEST_FILENAME).is_file() => has_bundled_countries(dir),
+        _ => true,
+    }
+}
+
+/// Resolve the user-owned cache directory for the bundled countries backdrop
+/// (`~/Library/Caches/Brightfield/boundaries` on macOS,
+/// `$XDG_CACHE_HOME/brightfield/boundaries` or `~/.cache/brightfield/boundaries`
+/// on other Unix targets, `%LOCALAPPDATA%\Brightfield\boundaries` on Windows).
+fn bundled_backdrop_cache_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(std::env::home_dir)?;
+        Some(
+            home.join("Library")
+                .join("Caches")
+                .join("Brightfield")
+                .join("boundaries"),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+            return Some(
+                std::path::PathBuf::from(xdg)
+                    .join("brightfield")
+                    .join("boundaries"),
+            );
+        }
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(std::env::home_dir)?;
+        Some(home.join(".cache").join("brightfield").join("boundaries"))
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)?;
+        Some(base.join("Brightfield").join("boundaries"))
+    }
+}
+
+/// Export [`COUNTRIES_BYTES`] with `geom::VARCHAR` via DuckDB inside a private
+/// `0700` staging directory under `parent`, and move the finished Parquet to
+/// `target`.
+fn export_bundled_backdrop(parent: &Path, target: &Path) -> Option<std::path::PathBuf> {
+    let staging = tempfile::Builder::new()
+        .prefix("brightfield-boundaries-")
+        .tempdir_in(parent)
+        .ok()?;
+    let raw = staging.path().join("raw.parquet");
+    let fresh = staging.path().join("export.parquet");
+    std::fs::write(&raw, COUNTRIES_BYTES).ok()?;
+    let conn = duckdb::Connection::open_in_memory().ok()?;
+    let raw_sql = raw.to_string_lossy().replace('\'', "''");
+    let fresh_sql = fresh.to_string_lossy().replace('\'', "''");
+    if let Err(e) = conn.execute_batch(&format!(
+        "COPY (SELECT iso_a3, name, geom::VARCHAR AS geom \
+         FROM read_parquet('{raw_sql}')) \
+         TO '{fresh_sql}' (FORMAT PARQUET)"
+    )) {
+        eprintln!("warning: could not prepare bundled countries backdrop: {e}");
+        return None;
+    }
+    if target.is_file() {
+        return Some(target.to_path_buf());
+    }
+    match std::fs::rename(&fresh, target) {
+        Ok(()) => Some(target.to_path_buf()),
+        Err(_) if target.is_file() => Some(target.to_path_buf()),
+        Err(e) => {
+            eprintln!(
+                "warning: {}: could not place bundled countries backdrop: {e}",
+                target.display()
+            );
+            None
+        }
+    }
+}
+
+/// A Parquet copy of the bundled countries table with `geom` cast to `VARCHAR`,
+/// built from the embedded `countries_110m.parquet` bytes without requiring a
+/// Protocol folder or `arc` subprocess.
+///
+/// Stored once at a content-addressed path in the user's cache directory (and
+/// staged via an unpredictable `tempfile` directory before atomic rename) so
+/// every process reuses the same immutable file without leaving per-process
+/// directories in `/tmp`. Falls back to a private `tempfile` directory only
+/// when no user cache directory is writable.
 #[must_use]
 pub fn bundled_backdrop_copy() -> Option<std::path::PathBuf> {
-    static BUNDLED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    use sha2::Digest;
+
+    static BUNDLED: std::sync::OnceLock<Option<(Option<tempfile::TempDir>, std::path::PathBuf)>> =
+        std::sync::OnceLock::new();
     BUNDLED
         .get_or_init(|| {
-            let dir =
-                std::env::temp_dir().join(format!("brightfield-boundaries-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).ok()?;
-            let copy = dir.join(format!("{BACKDROP_COPY}.parquet"));
-            if copy.is_file() {
-                return Some(copy);
+            let digest = format!("{:x}", sha2::Sha256::digest(COUNTRIES_BYTES));
+            let filename = format!("{BACKDROP_COPY}-{}.parquet", &digest[..16]);
+
+            if let Some(cache_dir) = bundled_backdrop_cache_dir() {
+                if std::fs::create_dir_all(&cache_dir).is_ok() {
+                    let target = cache_dir.join(&filename);
+                    if target.is_file() {
+                        return Some((None, target));
+                    }
+                    if let Some(path) = export_bundled_backdrop(&cache_dir, &target) {
+                        return Some((None, path));
+                    }
+                }
             }
-            let raw = dir.join(format!("{BACKDROP_FRESH}.raw.parquet"));
-            let fresh = dir.join(format!("{BACKDROP_FRESH}.parquet"));
-            std::fs::write(&raw, COUNTRIES_BYTES).ok()?;
-            let conn = duckdb::Connection::open_in_memory().ok()?;
-            let raw_sql = raw.to_string_lossy().replace('\'', "''");
-            let fresh_sql = fresh.to_string_lossy().replace('\'', "''");
-            let export = conn.execute_batch(&format!(
-                "COPY (SELECT iso_a3, name, geom::VARCHAR AS geom \
-                 FROM read_parquet('{raw_sql}')) \
-                 TO '{fresh_sql}' (FORMAT PARQUET)"
-            ));
-            let _ = std::fs::remove_file(&raw);
-            if let Err(e) = export {
-                let _ = std::fs::remove_file(&fresh);
-                eprintln!("warning: could not prepare bundled countries backdrop: {e}");
-                return None;
-            }
-            if let Err(e) = std::fs::rename(&fresh, &copy) {
-                let _ = std::fs::remove_file(&fresh);
-                eprintln!(
-                    "warning: {}: could not place bundled countries backdrop: {e}",
-                    copy.display()
-                );
-                return None;
-            }
-            Some(copy)
+
+            let dir = tempfile::Builder::new()
+                .prefix("brightfield-boundaries-")
+                .tempdir()
+                .ok()?;
+            let target = dir.path().join(&filename);
+            let path = export_bundled_backdrop(dir.path(), &target)?;
+            Some((Some(dir), path))
         })
-        .clone()
+        .as_ref()
+        .map(|(_, path)| path.clone())
 }
 
 /// Whether the step `name`, whose model file is `model`, is the one
@@ -789,7 +898,10 @@ pub fn undo(runner: &Runner, dir: &Path, written: &Written) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::bundled_backdrop_copy;
+    use super::{
+        backdrop_allowed, bundled_backdrop_copy, has_bundled_countries, statement, COUNTRIES,
+        COUNTRIES_FILE,
+    };
 
     #[test]
     fn bundled_backdrop_copy_exports_varchar_geom_offline() {
@@ -798,6 +910,11 @@ mod tests {
             path.is_file(),
             "backdrop parquet exists at {}",
             path.display()
+        );
+        assert_eq!(
+            bundled_backdrop_copy().as_deref(),
+            Some(path.as_path()),
+            "repeated calls reuse the same content-addressed copy"
         );
         let conn = duckdb::Connection::open_in_memory().expect("duckdb opens");
         let escaped = path.to_string_lossy().replace('\'', "''");
@@ -810,5 +927,64 @@ mod tests {
             .expect("backdrop parquet reads");
         assert_eq!(geom_type, "VARCHAR");
         assert_eq!(rows, 177);
+    }
+
+    #[test]
+    fn backdrop_allowed_gates_saved_protocols_on_bundled_countries() {
+        // Standalone / unsaved files allow the backdrop unless the table is
+        // literally named `countries`.
+        assert!(backdrop_allowed(None, "airports"));
+        assert!(!backdrop_allowed(None, "countries"));
+        assert!(!backdrop_allowed(None, "Countries"));
+
+        // Unsaved folder (no arcform.yaml yet) allows the backdrop.
+        let unsaved = tempfile::tempdir().expect("tempdir");
+        assert!(backdrop_allowed(Some(unsaved.path()), "airports"));
+
+        // Saved Protocol with no `countries` step disallows `from: countries`.
+        let no_countries = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            no_countries.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("write manifest");
+        assert!(!has_bundled_countries(no_countries.path()));
+        assert!(!backdrop_allowed(Some(no_countries.path()), "airports"));
+
+        // Saved Protocol with an analyst's own `countries` step disallows it.
+        let custom_countries = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(custom_countries.path().join("models")).expect("models dir");
+        std::fs::write(
+            custom_countries.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: countries\n    sql: models/countries.sql\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("write manifest");
+        std::fs::write(
+            custom_countries.path().join("models/countries.sql"),
+            "CREATE OR REPLACE TABLE \"countries\" AS\nSELECT 'AU' AS code, 26 AS pop\n",
+        )
+        .expect("write analyst model");
+        assert!(!has_bundled_countries(custom_countries.path()));
+        assert!(!backdrop_allowed(Some(custom_countries.path()), "airports"));
+
+        // Saved Protocol with the bundled `countries` step allows it.
+        let bundled = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(bundled.path().join("models")).expect("models dir");
+        std::fs::write(
+            bundled.path().join("arcform.yaml"),
+            "name: demo\nsteps:\n  - name: countries\n    sql: models/countries.sql\n  - name: airports\n    sql: models/airports.sql\n",
+        )
+        .expect("write manifest");
+        std::fs::write(
+            bundled.path().join("models/countries.sql"),
+            format!(
+                "CREATE OR REPLACE TABLE \"{COUNTRIES}\" AS\n{}\n",
+                statement(COUNTRIES, COUNTRIES_FILE)
+            ),
+        )
+        .expect("write bundled model");
+        assert!(has_bundled_countries(bundled.path()));
+        assert!(backdrop_allowed(Some(bundled.path()), "airports"));
+        assert!(!backdrop_allowed(Some(bundled.path()), "countries"));
     }
 }

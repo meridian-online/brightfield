@@ -615,6 +615,12 @@ impl Dashboard {
         }
     }
 
+    /// Whether this dashboard contains a geographic point-map tile.
+    #[must_use]
+    pub fn has_point_map(&self) -> bool {
+        self.tiles.iter().any(|t| t.kind == chart_kinds::POINT_MAP)
+    }
+
     /// This dashboard with the countries at `file` drawn behind its point map: `file` is a copy of
     /// the Protocol's [`crate::boundaries::COUNTRIES`] table, declared as a source of that name.
     /// A dashboard with no point map is handed back as it was, declaring nothing.
@@ -1512,26 +1518,41 @@ fn is_tooltip_text_type(type_name: &str) -> bool {
     )
 }
 
-/// Whether a trusted FineType label is an explicitly non-identity / technical
-/// type that should never be chosen as a point-map tooltip identity field.
+/// Whether a trusted FineType label is a known technical, code, temporal,
+/// numeric, container, or sensitive non-identity type excluded from point-map
+/// hover tooltips.
+///
+/// Human-readable text labels (such as `representation.text.word`,
+/// `representation.text.entity_name`, and `representation.text.plain_text`),
+/// geographic place labels (`geography.location.city`, `country`, `region`,
+/// `continent`, `geography.address.*`), and person/organisation names are
+/// allowed through so name-based tiers and plain-text fallbacks still match.
 fn is_excluded_tooltip_label(label: &str) -> bool {
-    if matches!(
-        label,
-        "representation.text.entity_name"
-            | "representation.text.plain_text"
-            | "identity.person.full_name"
-            | "identity.person.first_name"
-            | "identity.person.last_name"
-            | "geography.location.city"
-            | "geography.location.country"
-            | "geography.location.region"
-            | "geography.location.continent"
-            | "geography.address.full_address"
-            | "geography.address.street_name"
-    ) {
+    let mut parts = label.split('.');
+    let Some(domain) = parts.next() else {
         return false;
+    };
+    let family = parts.next().unwrap_or_default();
+    let leaf = parts.next().unwrap_or_default();
+    match (domain, family, leaf) {
+        ("datetime" | "finance" | "technology" | "container", _, _) => true,
+        ("geography", "coordinate" | "format" | "index", _) => true,
+        ("geography", _, l) if l.ends_with("_code") || matches!(l, "postal_code" | "zip_code") => {
+            true
+        }
+        (
+            "representation",
+            "numeric" | "boolean" | "discrete" | "identifier" | "code" | "file" | "scientific",
+            _,
+        ) => true,
+        ("representation", "text", _) => false,
+        ("representation", _, l) if l.ends_with("_code") || l.ends_with("_id") => true,
+        ("identity", "person", "full_name" | "first_name" | "last_name" | "username") => false,
+        ("identity", "organization", _) => false,
+        ("identity", _, l) if l == "name" || l.ends_with("_name") => false,
+        ("identity", _, _) => true,
+        _ => false,
     }
-    true
 }
 
 /// Select up to [`POINT_MAP_TOOLTIP_MAX`] inferred identity columns for an
@@ -3787,6 +3808,26 @@ mod tests {
         assert_eq!(
             point_map_tooltip_columns(&with_fallback, "lon", "lat"),
             vec!["label", "country", "notes"]
+        );
+
+        // Short-text columns labelled `representation.text.word` still match
+        // name-based tiers, while technical/code labels remain excluded.
+        let with_word_label = vec![
+            labelled("uuid", "VARCHAR", 100, "representation.identifier.uuid"),
+            labelled(
+                "country_code",
+                "VARCHAR",
+                35,
+                "geography.location.country_code",
+            ),
+            labelled("name", "VARCHAR", 100, "representation.text.word"),
+            labelled("city", "VARCHAR", 80, "representation.text.word"),
+            labelled("lon", "DOUBLE", 100, "geography.coordinate.longitude"),
+            labelled("lat", "DOUBLE", 100, "geography.coordinate.latitude"),
+        ];
+        assert_eq!(
+            point_map_tooltip_columns(&with_word_label, "lon", "lat"),
+            vec!["name", "city"]
         );
 
         // Numeric-only geographic tables emit no extra tooltip channels.

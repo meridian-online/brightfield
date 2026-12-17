@@ -986,7 +986,18 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
     };
     match target {
         HoverTarget::Rows(probe) => {
-            let read = doc.nearest_row(layer.mark, &probe)?;
+            let read = match doc.try_nearest_row(layer.mark, &probe)? {
+                Ok(read) => read,
+                Err(e) if !layer.tooltip_channels.is_empty() => {
+                    eprintln!("warning: hover read on mark {}: {e}", layer.mark);
+                    let fallback = hover_probe_channels_only(&probe, &layer);
+                    doc.nearest_row(layer.mark, &fallback)?
+                }
+                Err(e) => {
+                    eprintln!("warning: hover read on mark {}: {e}", layer.mark);
+                    return None;
+                }
+            };
             if read.cells.is_empty() {
                 return None;
             }
@@ -1249,6 +1260,23 @@ fn hover_probe(plot: &PlotHandle, layer: &HoverLayer, p: kurbo::Point) -> Option
         read,
         radius: HOVER_RADIUS,
     })
+}
+
+/// Narrow `probe` to only the layer's own encoded channels, used as a fallback
+/// when a hand-written `channels:` entry names a missing column or expression.
+fn hover_probe_channels_only(probe: &NearestProbe, layer: &HoverLayer) -> NearestProbe {
+    let mut read: Vec<String> = Vec::new();
+    for (_, column) in &layer.channels {
+        if !read.iter().any(|c| c == column) {
+            read.push(column.clone());
+        }
+    }
+    NearestProbe {
+        x: probe.x.clone(),
+        y: probe.y.clone(),
+        read,
+        radius: probe.radius,
+    }
 }
 
 /// The shared Meridian overlay card frame used by the chart's hover readout and
