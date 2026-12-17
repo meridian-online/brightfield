@@ -3842,6 +3842,18 @@ mod tests {
             None,
             "a two-axis sweep wholly below the y edge committed"
         );
+        // A two-axis sweep exactly level inside the area has no height either.
+        let mid = area.y + area.height * 0.5;
+        let level = Drag {
+            start: kurbo::Point::new(area.x + 10.0, mid),
+            current: kurbo::Point::new(area.x + 60.0, mid),
+            ..below
+        };
+        assert_eq!(
+            resolve_gesture(&binding, &xy, level, None, None),
+            None,
+            "a level two-axis sweep committed"
+        );
         let committed =
             kurbo::Rect::new(area.x + 10.0, area.y + 10.0, area.x + 40.0, area.y + 30.0);
         let down = Drag {

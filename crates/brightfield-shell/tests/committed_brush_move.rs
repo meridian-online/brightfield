@@ -95,9 +95,9 @@ fn frame(
     let _ = ctx.run_ui(input, |ui| app.draw(ui));
 }
 
-/// A plain sweep: press at `from`, move to `to`, release — the draw path as
-/// it stands for a press outside a committed rectangle, used both to seed a committed rectangle and to
-/// draw the independent "fresh" comparison rectangle.
+/// A plain sweep: press at `from`, move to `to`, release: the draw path a
+/// press outside a committed rectangle takes, used both to seed a committed
+/// rectangle and to draw the independent "fresh" comparison rectangle.
 fn sweep(
     app: &mut MeridianApp,
     ctx: &egui::Context,
@@ -461,6 +461,26 @@ fn a_gesture_wholly_past_the_heros_data_edge_leaves_the_brush_as_it_stood() {
         ("map", fixture().as_path(), (0.30, 0.30), (0.50, 0.50)),
     ] {
         // A sweep in the left margin, from top to bottom of the data area.
+        // The control first: the same press carried into the data commits a
+        // new brush, so a press there starts the canvas's brush rather than
+        // landing on an axis part that would leave any brush alone.
+        let (mut control, cctx, craw, standing) = brushed(path, screen, a, b);
+        let top = left_margin_point(&control, 0.2);
+        let into = hero_point(&control, 0.8, 0.8);
+        sweep(&mut control, &cctx, &craw, top, into);
+        let swept = held(&control).unwrap_or_else(|| {
+            panic!("{name}: control: the sweep from the margin committed nothing")
+        });
+        let moved_bound = intervals(&swept)
+            .iter()
+            .zip(intervals(&standing).iter())
+            .any(|(s, t)| (s.1 - t.1).abs() > 1e-6 || (s.2 - t.2).abs() > 1e-6);
+        assert!(
+            moved_bound,
+            "{name}: control: the sweep from the margin into the data left the brush as it stood, \
+             so the press did not start the canvas's brush"
+        );
+
         let (mut app, ctx, raw, standing) = brushed(path, screen, a, b);
         let (top, foot) = (left_margin_point(&app, 0.2), left_margin_point(&app, 0.8));
         sweep(&mut app, &ctx, &raw, top, foot);

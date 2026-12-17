@@ -27,9 +27,10 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::{StackOffset, STACK_OFFSET_KEY};
 
-/// The authored grouped fixture, opened as a document — the shape these
-/// tests' claim is about, and the one no generated dashboard has: the generator gives
-/// each tile a single column, so no tile it composes carries a colour group.
+/// The authored grouped fixture, opened as a document: the shape these tests'
+/// claim is about, and the one no generated dashboard has. The generator
+/// gives each tile a single column, so no tile it composes carries a colour
+/// group.
 fn grouped_fixture() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/rect-bin-count-grouped-shares.yaml")
