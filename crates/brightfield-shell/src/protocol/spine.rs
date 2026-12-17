@@ -1249,11 +1249,12 @@ impl ProtocolModel {
                 rows,
             });
         }
-        // On a Protocol opened through arc's reading, every step (including
+        // On a Protocol opened through arc's reading, manifest steps (including
         // write-nothing and gate steps such as `finetype_validate`, steps that
         // change an existing asset via upsert/update, and earlier creators of a
-        // shared asset that own no asset node of their own) appears in the
-        // spine in manifest run order.
+        // shared asset that own no asset node of their own) appear in the spine
+        // in manifest run order
+        // (`write_nothing_operator_step_overlays_step_only_row_without_bogus_table_node`).
         if self.reading.is_some() {
             let family_nodes: BTreeSet<&AssetId> = graph
                 .nodes

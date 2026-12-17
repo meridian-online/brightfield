@@ -838,7 +838,7 @@ impl OneStepProtocol {
     /// after it are ones arc generated. An existing one-step or multi-step
     /// manifest matching that check is left as written (keeping user comments),
     /// returning [`SaveWrites::Nothing`] when the model is on disk or
-    /// [`SaveWrites::LoadModel`] when only the model needs writing back.
+    /// [`SaveWrites::LoadModel`] when the model needs writing back.
     /// **A load model missing from the folder is written back** when the
     /// manifest names this file at [`MODEL_PATH`] and any later steps read as
     /// generated over the model brightfield would write: the manifest still
