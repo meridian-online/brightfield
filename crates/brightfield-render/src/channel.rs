@@ -10,8 +10,8 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, FixedDomains, PlotAxis,
-    PlotScales, ScaleType,
+    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, resolve_plot_stack_offset,
+    FixedDomains, PlotAxis, PlotScales, ScaleType, StackOffset,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -1006,7 +1006,7 @@ impl ChannelMap {
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
             apply_opacity_option(&mut cm, v);
         }
-        cm.bind_stacked_value_axis(mark);
+        cm.bind_stacked_value_axis(mark, false);
         // A band channel bound to a plain column. A transform there (a bin, an
         // aggregate) is the lowerer's to shape, and is left as it was.
         for ch in band_channels_of(mark.kind) {
@@ -1089,8 +1089,8 @@ impl ChannelMap {
     /// `fill: steelblue` binds no column, so `get(Fill)` is `None` and no stack
     /// is bound — which is the same discriminator the parser and the lowerer
     /// use, reached from the map the loop just built.
-    fn bind_stacked_value_axis(&mut self, mark: &Mark) {
-        if self.get(Channel::Fill).is_none() {
+    fn bind_stacked_value_axis(&mut self, mark: &Mark, include_ungrouped: bool) {
+        if !include_ungrouped && self.get(Channel::Fill).is_none() {
             return;
         }
         for (bin_key, count_key, lo, hi, lo_col, hi_col) in [
@@ -1216,6 +1216,13 @@ impl ChannelMap {
                 .unwrap_or_default(),
         );
         if let Some(plot) = plot {
+            if matches!(
+                mark.kind,
+                MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
+            ) && resolve_plot_stack_offset(plot) == StackOffset::Normalize
+            {
+                cm.bind_stacked_value_axis(mark, true);
+            }
             if let Some(domain) = numeric_pair_attr(plot, "rDomain", params) {
                 cm.set_r_domain(domain);
             }
@@ -1549,5 +1556,65 @@ mod tests {
             !cm.has(Channel::X1) && !cm.has(Channel::X2),
             "a rectX binds no x interval — its x is the counted value"
         );
+    }
+
+    #[test]
+    fn ungrouped_binned_rect_binds_stack_edges_under_normalize_without_claiming_a_group() {
+        use brightfield_spec::ast::BinOperand;
+        use brightfield_spec::vocab::ImplStatus;
+
+        let mut options: indexmap::IndexMap<String, ValueOrParamRef<SpecValue>> =
+            Default::default();
+        options.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::Bin {
+                operand: BinOperand::Column("month_number".to_string()),
+                steps: Some(25),
+            }),
+        );
+        options.insert(
+            "y".to_string(),
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Count,
+                column: None,
+            }),
+        );
+        options.insert(
+            "fill".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("#b7b3ae".to_string())),
+        );
+        let mark = Mark {
+            kind: MarkKind::RectY,
+            status: ImplStatus::Implemented,
+            data: None,
+            options,
+        };
+
+        let mut norm_attrs = indexmap::IndexMap::new();
+        norm_attrs.insert(
+            "stackOffset".to_string(),
+            SpecValue::String("normalize".to_string()),
+        );
+        let norm_plot = PlotNode {
+            items: Vec::new(),
+            attributes: norm_attrs,
+        };
+        let cm = ChannelMap::from_mark_in(&mark, Some(&norm_plot));
+        assert_eq!(cm.get(Channel::Y1), Some(STACK_LO_Y_COL));
+        assert_eq!(cm.get(Channel::Y2), Some(STACK_HI_Y_COL));
+        assert_eq!(cm.get(Channel::Y), Some(STACK_HI_Y_COL));
+        assert_eq!(
+            cm.stacked_group(),
+            None,
+            "an ungrouped constant-fill ghost layer must not claim a grouping column"
+        );
+
+        let plain_plot = PlotNode {
+            items: Vec::new(),
+            attributes: indexmap::IndexMap::new(),
+        };
+        let plain = ChannelMap::from_mark_in(&mark, Some(&plain_plot));
+        assert_eq!(plain.get(Channel::Y), Some(AGGREGATE_COUNT_COL));
+        assert!(!plain.has(Channel::Y1) && !plain.has(Channel::Y2));
     }
 }

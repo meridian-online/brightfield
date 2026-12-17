@@ -2135,8 +2135,9 @@ impl Item<ChartDoc> for ChartItem {
                     cx.request_repaint();
                 }
             }
-            // The normalise pick, on the same footing and through the same
-            // rebuild — see [`ChartDoc::set_plot_stack_offset`].
+            // The normalise pick is a view-only interaction toggle that
+            // re-presents in memory while preserving active selections — see
+            // [`ChartDoc::set_plot_stack_offset`].
             if let Some((plot, state)) = normalise_picked {
                 if doc.set_plot_stack_offset(plot, state) {
                     cx.request_repaint();

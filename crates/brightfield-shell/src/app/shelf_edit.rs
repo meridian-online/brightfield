@@ -6,9 +6,7 @@ use brightfield_engine::ColumnProfile;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::edit::{self, ChartEdit, UndoOutcome, UndoStack};
-use brightfield_spec::layout::{
-    plot_scale_key, PlotAxis, ScaleType, StackOffset, STACK_OFFSET_KEY,
-};
+use brightfield_spec::layout::{plot_scale_key, PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::Activity;
@@ -491,19 +489,44 @@ impl ChartDoc {
         self.set_plot_attribute(plot, key, kind.wire_name(), "the scale switch was refused")
     }
 
-    /// **Write one plot's `stackOffset` and rebuild the page from it** — the
-    /// normalise control's half of [`Self::set_plot_scale`], through the same
-    /// edit, the same reload gate and the same rebuild.
+    /// **Toggle one plot's `stackOffset` (`count · share`) in memory and
+    /// re-present the page.**
     ///
-    /// Returns whether the picture changed, refusing on the same five
-    /// conditions the scale switch does.
+    /// This is a view-only interaction toggle: it updates the live spec and
+    /// re-presents while preserving active crossfilter selections, and never
+    /// pushes to [`Self::pending_edits`], seals [`Self::shelf_undo`], or marks
+    /// the document [`Self::has_unsaved_edit`].
+    ///
+    /// Returns whether the picture updated cleanly, leaving the previous page
+    /// standing and recording [`Self::chart_fault`] on refusal.
     pub fn set_plot_stack_offset(&mut self, plot: usize, offset: StackOffset) -> bool {
-        self.set_plot_attribute(
-            plot,
-            STACK_OFFSET_KEY,
-            offset.wire_name(),
-            "the normalise control was refused",
-        )
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let Some(path) = self.composed.plots.get(plot).map(|h| h.path.clone()) else {
+            return false;
+        };
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        self.activity.begin(Activity::EngineQuery);
+        let result = live.set_plot_stack_offset(&path, offset);
+        self.activity.end(Activity::EngineQuery);
+        match result {
+            Ok(composed) => {
+                self.composed = composed;
+                self.interaction_fault = None;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                self.interaction_fault = Some(ChartFault {
+                    title: "the normalise control was refused".to_string(),
+                    detail: e,
+                });
+                false
+            }
+        }
     }
 
     /// Write one string attribute onto one plot's node in the LIVE spec and

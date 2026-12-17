@@ -1,19 +1,23 @@
-//! **A tile's scale or normalise switch marks the window title unsaved.**
+//! **A tile's scale switch marks the window title unsaved; the view-only
+//! `count · share` normalise toggle leaves it clean.**
 //!
-//! A switch rewrites the live spec and rebuilds the page from it, and the
-//! file on disk keeps the spec it had. The window says so by appending
-//! [`UNSAVED_MARK`] to [`MeridianApp::title`], and the assertions here read
-//! that title: the sentence a reader sees, rather than the flag behind it.
+//! A scale switch rewrites the live spec, records a pending edit, and rebuilds
+//! the page while the file on disk keeps the spec it had. The window says so
+//! by appending [`UNSAVED_MARK`] to [`MeridianApp::title`], and the assertions
+//! here read that title: the sentence a reader sees, rather than the flag
+//! behind it. The `count · share` normalise toggle is a view-only interaction
+//! toggle that updates the rendered view without recording an unsaved edit.
 //!
 //! # What is covered and what is not
 //!
-//! Covered: the two switches marking the title, through the real gesture and
-//! through the document's own entry point; a refused switch leaving it
-//! unmarked, on both refusals that leave the previous page standing; a file
-//! opened, a brush swept, a focus moved and a pick of the state already showing
-//! leaving it unmarked; and a second file opened after an edit starting clean.
-//! Not covered: Save clearing the mark, which `tests/chart_save_writes_chart.rs`
-//! holds.
+//! Covered: the scale switch marking the title, through the real gesture and
+//! through the document's own entry point; the view-only normalise toggle
+//! changing the displayed reading while leaving the title unmarked; a refused
+//! switch leaving it unmarked, on both refusals that leave the previous page
+//! standing; a file opened, a brush swept, a focus moved and a pick of the
+//! state already showing leaving it unmarked; and a second file opened after
+//! an edit starting clean. Not covered: Save clearing the mark, which
+//! `tests/chart_save_writes_chart.rs` holds.
 
 use crate::support::harness::housing;
 use brightfield_protocol::layout::Flow;
@@ -358,11 +362,11 @@ fn a_y_scale_write_marks_the_title() {
     assert_eq!(live.app.title(), marked(&before));
 }
 
-/// **AC2.** Throwing the normalise control marks the title the same way. The
-/// fixture is authored with the offset on, so a click on the reading already
-/// showing leaves the title alone and the click that turns it off marks it.
+/// **AC2.** Throwing the `count · share` normalise control is a view-only
+/// interaction toggle: it updates the rendered stack offset without marking
+/// the window title unsaved or recording pending edits.
 #[test]
-fn throwing_the_normalise_control_marks_the_title() {
+fn throwing_the_normalise_control_leaves_the_title_unmarked() {
     let mut live = Live::open(grouped_boot());
     live.settle();
     let before = clean_title(&live);
@@ -375,11 +379,31 @@ fn throwing_the_normalise_control_marks_the_title() {
     );
 
     live.normalise_to(StackOffset::None);
-
+    assert_eq!(
+        live.app.chart_doc().normalise_switches[0].active,
+        StackOffset::None,
+        "clicking count must switch the displayed reading to count"
+    );
     assert_eq!(
         live.app.title(),
-        marked(&before),
-        "the normalise control changed the chart and the title says nothing"
+        before,
+        "toggling count · share must not mark a view-only toggle as an unsaved edit"
+    );
+    assert!(
+        !live.app.chart_doc().has_unsaved_work(),
+        "toggling count · share must not record unsaved work"
+    );
+
+    live.normalise_to(StackOffset::Normalize);
+    assert_eq!(
+        live.app.chart_doc().normalise_switches[0].active,
+        StackOffset::Normalize,
+        "clicking share must switch the displayed reading back to share"
+    );
+    assert_eq!(
+        live.app.title(),
+        before,
+        "toggling back to share must keep the title unmarked"
     );
 }
 
