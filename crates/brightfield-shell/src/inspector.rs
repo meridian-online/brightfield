@@ -1148,10 +1148,13 @@ impl InspectorPane {
     /// session or no mark that reads a table.
     ///
     /// A generated page reads its table under [`crate::data_file::SOURCE`],
-    /// which is replaced by the Protocol's own name for the held table so it
-    /// agrees with the Columns section. A chart whose presenting mark reads a
-    /// named table directly (such as a choropleth reading `<table>_countries`)
-    /// keeps that table's own name so the label matches the rows counted.
+    /// and a chart with derived columns reads it under `<table>_derived`
+    /// ([`crate::chart_kinds::is_derived_source_of`]). Both synthetic names
+    /// are replaced by the Protocol's own name for the held table so it agrees
+    /// with the Columns section. A chart whose presenting mark reads a
+    /// different table directly (such as a choropleth reading
+    /// `<table>_countries`) keeps that table's own name so the label matches
+    /// the rows counted.
     ///
     /// The rows are the presenting mark's, as the grid reads them, or the
     /// first mark's that reads a table where the presenting mark's rows are
@@ -1164,13 +1167,18 @@ impl InspectorPane {
         let spec = doc.live_spec()?;
         let (mark, source) = crate::pipeline::reads_source(spec)?;
         // A generated page reads its table under the synthetic `opened` source
-        // name; substitute the Protocol's own table name there, while keeping
-        // the presenting mark's real source name when a chart reads another
-        // step (such as a choropleth reading `<table>_countries`).
-        let table = if source == crate::data_file::SOURCE {
-            self.table.get().map_or(source, |t| t.table)
-        } else {
-            source
+        // name, and a derived-column chart reads `<table>_derived`; substitute
+        // the Protocol's own table name for those, while keeping the
+        // presenting mark's real source name when a chart reads another table
+        // (such as a choropleth reading `<table>_countries`).
+        let table = match self.table.get() {
+            Some(t)
+                if source == crate::data_file::SOURCE
+                    || crate::chart_kinds::is_derived_source_of(&source, &t.table) =>
+            {
+                t.table
+            }
+            _ => source,
         };
         if let Some(rows) = doc.composed.rows {
             return Some(format!(

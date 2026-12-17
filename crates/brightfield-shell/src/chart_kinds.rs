@@ -244,6 +244,24 @@ pub fn find(id: ChartKindId) -> Option<&'static ChartKind<String>> {
     registry().find(id)
 }
 
+/// Suffix [`rebind_source`] appends when a chart derives extra columns over a
+/// Protocol table.
+const DERIVED_SUFFIX: &str = "_derived";
+
+/// Whether `source` is the synthetic derived-column view name
+/// ([`rebind_source`]) for `table`.
+#[must_use]
+pub(crate) fn is_derived_source_of(source: &str, table: &str) -> bool {
+    source
+        .len()
+        .checked_sub(DERIVED_SUFFIX.len())
+        .is_some_and(|prefix_len| {
+            source.is_char_boundary(prefix_len)
+                && source[..prefix_len].eq_ignore_ascii_case(table)
+                && source[prefix_len..].eq_ignore_ascii_case(DERIVED_SUFFIX)
+        })
+}
+
 /// A spec written over [`SOURCE`], pointed at the table named `table` instead.
 ///
 /// The kinds and the dashboard write the fixed source name, which is a file
@@ -294,7 +312,7 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
                     let query = sql.replace(&rows, &node);
                     data.remove(ROWS);
                     data.remove(SOURCE);
-                    read = format!("{table}_derived");
+                    read = format!("{table}{DERIVED_SUFFIX}");
                     data.insert(Value::String(read.clone()), Value::String(query));
                 } else {
                     data.remove(SOURCE);

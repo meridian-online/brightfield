@@ -1139,3 +1139,241 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         "Inspector READS must report all 6 root rows, got {reads:?}"
     );
 }
+
+/// A saved chart reading a `<table>_derived` query (generated for tables with
+/// derived columns such as timestamp buckets) keeps its saved chart document
+/// and unsaved edits when switching to Grid, asks no close question, and
+/// displays the Protocol's table name in Inspector `READS`.
+#[test]
+fn saved_derived_chart_keeps_document_on_grid_switch_and_names_table_in_reads() {
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::protocol::NodeView;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    use brightfield_workbench::channel::ShelfChannel;
+    use egui_kittest::Harness;
+
+    let runner = crate::support::harness::runner();
+    let root = scenes::scratch()
+        .join("input")
+        .join("saved_derived_chart_grid");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("input folder");
+    let config_dir = root.join("config");
+    std::fs::create_dir_all(&config_dir).expect("config folder");
+    std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &config_dir);
+
+    let csv = root.join("events.csv");
+    let mut body = String::from("seen,amount,score\n");
+    for day in 1..=10_usize {
+        body.push_str(&format!(
+            "2024-02-{day:02} 10:00:00,{},{}\n",
+            day * 10,
+            day * 2
+        ));
+    }
+    std::fs::write(&csv, body).expect("events CSV writes");
+
+    let boot =
+        Boot::open(csv.to_str().expect("utf-8 csv"), Flow::Vertical, None).expect("events opens");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner.clone()));
+    app.set_history(Some(brightfield_protocol::HistoryStore::At(
+        root.join("history"),
+    )));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+
+    let settle = |h: &mut Harness<'_, MeridianApp>| {
+        for _ in 0..8 {
+            h.step();
+        }
+    };
+    let press_chord =
+        |h: &mut Harness<'_, MeridianApp>, modifiers: egui::Modifiers, key: egui::Key| {
+            h.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            h.step();
+            settle(h);
+        };
+    let open_inspector = |h: &mut Harness<'_, MeridianApp>| {
+        if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
+            press_chord(
+                h,
+                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+                egui::Key::B,
+            );
+        }
+        assert!(
+            !h.state().rail_is_collapsed(INSPECTOR_RAIL),
+            "inspector rail did not open"
+        );
+        h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
+        settle(h);
+    };
+
+    settle(&mut harness);
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .save_protocol(&ctx)
+        .expect("protocol saves")
+        .expect("protocol save succeeds");
+    settle(&mut harness);
+
+    let dir = harness
+        .state()
+        .protocol_model()
+        .source()
+        .expect("protocol source")
+        .dir
+        .clone();
+    let table_name = harness
+        .state()
+        .protocol_model()
+        .table_label()
+        .expect("table label")
+        .to_string();
+    let charts_dir = dir.join("charts");
+    std::fs::create_dir_all(&charts_dir).expect("charts dir");
+    let chart_file = charts_dir.join("derived_scatter.yaml");
+    std::fs::write(
+        &chart_file,
+        format!(
+            "data:\n  {table_name}_derived: \"SELECT *, amount * 2 AS doubled FROM \\\"{table_name}\\\"\"\n\
+             plot:\n  - mark: dot\n    data: {{ from: {table_name}_derived }}\n    x: amount\n    y: score\n"
+        ),
+    )
+    .expect("derived chart writes");
+
+    let reopened = Boot::open(dir.to_str().expect("utf-8 dir"), Flow::Vertical, None)
+        .expect("saved protocol reopens");
+    let mut app = MeridianApp::headless_with_layout(reopened, default_layout(), Mode::Light)
+        .running_with(Some(runner));
+    app.set_history(Some(brightfield_protocol::HistoryStore::At(
+        root.join("history"),
+    )));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+    settle(&mut harness);
+
+    let table_node = harness
+        .state()
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("root table held");
+    let proto = harness.state().protocol_model().protocol.clone();
+    let derived_chart = format!("chart.{proto}.derived_scatter");
+
+    // Open the saved derived chart via the Which chart sheet (starting from
+    // Grid so Chart asks which reader of the table to open).
+    press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::G,
+    );
+    press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::C,
+    );
+    assert_eq!(harness.state().open_overlay(), Some("which-chart"));
+    let at = harness
+        .state()
+        .which_chart_choices()
+        .and_then(|rows| {
+            rows.iter()
+                .position(|r| r == "derived_scatter \u{b7} chart")
+        })
+        .expect("derived_scatter offered in Which chart sheet");
+    for _ in 0..at {
+        press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::ArrowDown);
+    }
+    press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: derived_chart.clone(),
+            table: table_node.clone(),
+        }
+    );
+    assert!(harness.state().chart_doc().drawn_over.is_some());
+
+    // Inspector READS substitutes the Protocol's table name rather than the
+    // synthetic `_derived` query name.
+    open_inspector(&mut harness);
+    assert_eq!(
+        harness.state().inspector_reads().as_deref(),
+        Some(format!("{table_name} \u{b7} 10 rows").as_str()),
+        "Inspector READS should name the Protocol table rather than {table_name}_derived"
+    );
+
+    // Edit the saved derived chart, then switch to Grid (`⌘⌥G`): it must keep
+    // the saved chart document and its unsaved edit without asking the close
+    // question.
+    let profiles = harness
+        .state()
+        .protocol_model()
+        .source()
+        .expect("protocol source")
+        .profiles
+        .clone();
+    assert!(
+        harness.state_mut().chart_doc_mut().keep_shelf_column(
+            0,
+            ShelfChannel::Y,
+            "amount",
+            &profiles
+        ),
+        "editing y channel on derived chart failed"
+    );
+    settle(&mut harness);
+    assert!(harness.state().has_unsaved_work());
+
+    press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::G,
+    );
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "switching from a saved derived chart to Grid must not ask the close question"
+    );
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: table_node,
+            view: NodeView::Grid,
+        }
+    );
+    assert!(
+        harness.state().chart_doc().drawn_over.is_some(),
+        "saved derived chart document must stay loaded on Grid switch"
+    );
+    assert!(
+        harness
+            .state()
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/derived_scatter.yaml")),
+        "saved derived chart spec_path must stay intact"
+    );
+    assert!(
+        harness.state().has_unsaved_work(),
+        "unsaved shelf edit on derived chart must be preserved across Grid switch"
+    );
+}

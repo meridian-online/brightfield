@@ -336,23 +336,22 @@ impl MeridianApp {
     }
 
     /// Whether showing `node`'s Grid requires restoring `node`'s own table
-    /// session because the chart document currently holds a saved chart (such
-    /// as a choropleth reading `countries` and `<table>_countries`) whose
-    /// presenting rows mark does not read `node`'s unfiltered rows directly.
+    /// session because the chart document currently holds a saved chart whose
+    /// presenting rows mark reads a different Protocol table (such as a
+    /// choropleth reading `<table>_countries` or `countries`).
     pub(super) fn grid_needs_table_session(&self, node: &AssetId) -> bool {
         if self.charts.draft.is_some() || self.charts.doc.drawn_over.is_none() {
             return false;
         }
-        let Some(label) = self
-            .protocol
-            .doc
-            .model
-            .tabular_label_of(node)
-            .or_else(|| self.protocol.doc.model.label_of(node))
-        else {
+        let Some(source) = self.charts.doc.presenting_source_name() else {
             return false;
         };
-        !self.charts.doc.presenting_table_matches(label)
+        self.protocol
+            .doc
+            .model
+            .tables()
+            .into_iter()
+            .any(|(id, label, _)| id != *node && label.eq_ignore_ascii_case(&source))
     }
 
     /// What the canvas was put on that the window does not hold yet: a table's
