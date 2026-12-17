@@ -341,3 +341,540 @@ fn reload_refuses_while_a_remote_fetch_is_outstanding() {
          still outstanding — it raced the fetch instead of refusing"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Multi-table own-files Protocol reload
+// ---------------------------------------------------------------------------
+
+mod multi_table {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    use crate::support::harness::{button, runner};
+    use brightfield_keys::Availability;
+    use brightfield_ossie::{DecidedBy, Edit, Model};
+    use brightfield_render::model_scene::Selection;
+    use brightfield_shell::data_file::{self, Opened};
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::menu_bar::MenuHost;
+    use brightfield_shell::model_pane::{ModelPane, ModelView};
+    use brightfield_shell::own_files::{self, OwnProtocol};
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::window::{Boot, MeridianApp};
+
+    fn multi_scratch() -> &'static Path {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let root = std::env::temp_dir().join(format!("bf-reload-multi-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            for sub in ["config", "history", "db", "protocols", "inputs"] {
+                fs::create_dir_all(root.join(sub)).expect("a scratch folder");
+            }
+            std::env::set_var(
+                brightfield_shell::startup::CONFIG_DIR_VAR,
+                root.join("config"),
+            );
+            std::env::set_var(
+                brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+                root.join("protocols"),
+            );
+            std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+            std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+            root
+        })
+    }
+
+    fn folder_lock() -> MutexGuard<'static, ()> {
+        static OPENS: Mutex<()> = Mutex::new(());
+        OPENS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    struct MultiFixture {
+        protocol: OwnProtocol,
+        countries_csv: PathBuf,
+        cities_csv: PathBuf,
+        join_name: String,
+    }
+
+    const DOWNSTREAM_STEP: &str = "cities_with_countries";
+
+    /// Build a two-table own-files Protocol (`countries` + `world_cities`), a
+    /// kept relationship between them in `model.ossie.yaml`, and a downstream
+    /// join step (`cities_with_countries`) recorded in `arcform.yaml`.
+    fn build_two_table_protocol(name: &str) -> MultiFixture {
+        let input_dir = multi_scratch().join("inputs").join(name);
+        let _ = fs::remove_dir_all(&input_dir);
+        fs::create_dir_all(&input_dir).expect("input dir");
+
+        let countries_csv = input_dir.join("countries.csv");
+        let cities_csv = input_dir.join("world_cities.csv");
+        fs::write(
+            &countries_csv,
+            "code,country_name\nAU,Australia\nJP,Japan\nNZ,New Zealand\n",
+        )
+        .expect("write countries.csv");
+        fs::write(
+            &cities_csv,
+            "city,country_code,population\nSydney,AU,5312000\nMelbourne,AU,5078000\nTokyo,JP,13960000\n",
+        )
+        .expect("write world_cities.csv");
+
+        let opened = {
+            let _held = folder_lock();
+            data_file::open_any(&input_dir, &runner()).expect("two-table folder opens")
+        };
+        let Opened::Model(protocol) = opened else {
+            panic!("two CSV files must open as a multi-table model Protocol");
+        };
+
+        // Ensure a kept relationship exists between world_cities and countries.
+        let mut pane = ModelPane::open(protocol.clone(), runner()).expect("model reads");
+        let join_name = ensure_join(&mut pane.model);
+        pane.save_model(pane.model.clone())
+            .expect("model with join saves and runs");
+
+        // Record a downstream join step in `arcform.yaml` and run it.
+        let step_rel = "models/03_cities_with_countries.sql";
+        fs::write(
+            protocol.dir.join(step_rel),
+            "CREATE OR REPLACE TABLE cities_with_countries AS \
+             SELECT w.city, w.country_code, c.country_name, w.population \
+             FROM world_cities w JOIN countries c ON w.country_code = c.code;\n",
+        )
+        .expect("write downstream join step sql");
+
+        let manifest_path = protocol.dir.join("arcform.yaml");
+        let manifest_text = fs::read_to_string(&manifest_path).expect("read manifest");
+        let mut manifest: serde_yaml::Value =
+            serde_yaml::from_str(&manifest_text).expect("parse manifest");
+        let steps = manifest
+            .get_mut("steps")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+            .expect("manifest steps");
+        steps.push(
+            serde_yaml::from_str(&format!(
+                "name: {DOWNSTREAM_STEP}\nsql: {step_rel}\nproduces:\n  - {DOWNSTREAM_STEP}\n"
+            ))
+            .expect("step yaml"),
+        );
+        fs::write(
+            &manifest_path,
+            serde_yaml::to_string(&manifest).expect("serialise manifest"),
+        )
+        .expect("write manifest");
+
+        own_files::run_loads(&protocol, &runner()).expect("downstream join step runs");
+
+        MultiFixture {
+            protocol,
+            countries_csv,
+            cities_csv,
+            join_name,
+        }
+    }
+
+    fn ensure_join(model: &mut Model) -> String {
+        if let Some(existing) = model.relationships.first_mut() {
+            existing.meta.decided_by = DecidedBy::Analyst;
+            return existing.name.clone();
+        }
+        *model = brightfield_ossie::apply(
+            model,
+            &Edit::AddJoin {
+                from: "world_cities".to_string(),
+                from_columns: vec!["country_code".to_string()],
+                to: "countries".to_string(),
+                to_columns: vec!["code".to_string()],
+            },
+        )
+        .expect("join between world_cities and countries applies");
+        model
+            .relationships
+            .first()
+            .expect("added relationship")
+            .name
+            .clone()
+    }
+
+    fn manifest_step_names(dir: &Path) -> Vec<String> {
+        let text = fs::read_to_string(dir.join("arcform.yaml")).expect("read manifest");
+        let manifest: serde_yaml::Value = serde_yaml::from_str(&text).expect("parse manifest");
+        manifest
+            .get("steps")
+            .and_then(serde_yaml::Value::as_sequence)
+            .expect("steps sequence")
+            .iter()
+            .filter_map(|s| s.get("name").and_then(serde_yaml::Value::as_str))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn duckdb_row_count(dir: &Path, table: &str) -> i64 {
+        let db = arc::spec::protocol_db_path(dir).expect("protocol db path");
+        let conn = duckdb::Connection::open_with_flags(
+            &db,
+            duckdb::Config::default()
+                .access_mode(duckdb::AccessMode::ReadOnly)
+                .expect("read-only config"),
+        )
+        .expect("open protocol db");
+        conn.query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |row| {
+            row.get(0)
+        })
+        .expect("count rows")
+    }
+
+    fn open_harness(protocol: OwnProtocol) -> egui_kittest::Harness<'static, MeridianApp> {
+        let mut app =
+            MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+                .running_with(Some(runner()));
+        app.set_menu_host(MenuHost::Mark);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .adopt_own_protocol(&ctx, protocol)
+            .expect("multi-table Protocol adopts");
+        harness.step();
+        harness.step();
+        harness
+    }
+
+    fn rows_shown(app: &MeridianApp) -> u64 {
+        app.protocol_model()
+            .source()
+            .and_then(|s| s.columns.first())
+            .map_or(0, |c| c.rows)
+    }
+
+    fn columns_shown(app: &MeridianApp) -> Vec<String> {
+        app.protocol_model()
+            .source()
+            .map(|s| s.columns.iter().map(|c| c.column.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn click_pos(harness: &mut egui_kittest::Harness<'static, MeridianApp>, pos: egui::Pos2) {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.step();
+        harness.input_mut().events.push(button(pos, true));
+        harness.step();
+        harness.input_mut().events.push(button(pos, false));
+        harness.step();
+        harness.step();
+    }
+
+    /// Trigger `Protocol -> Reload data` through the title-band mark menu.
+    fn click_protocol_reload_data(harness: &mut egui_kittest::Harness<'static, MeridianApp>) {
+        let mark = harness
+            .state()
+            .mark_rect()
+            .expect("title band drew the mark");
+        click_pos(harness, mark.center());
+
+        let protocol_menu = harness
+            .state()
+            .mark_menu_drawn()
+            .iter()
+            .find(|row| row.menu == "Protocol" && row.longname.is_none())
+            .expect("Protocol menu is drawn")
+            .rect;
+        click_pos(harness, protocol_menu.center());
+
+        let reload_row = harness
+            .state()
+            .mark_menu_drawn()
+            .iter()
+            .find(|row| row.menu == "Protocol" && row.longname == Some("reload-data"))
+            .expect("Protocol -> Reload data row is drawn")
+            .rect;
+        click_pos(harness, reload_row.center());
+    }
+
+    #[test]
+    fn protocol_reload_data_from_table_grid_preserves_multi_table_protocol() {
+        let fixture = build_two_table_protocol("from_table_grid");
+        let dir = fixture.protocol.dir.clone();
+        assert_eq!(duckdb_row_count(&dir, DOWNSTREAM_STEP), 3);
+
+        let mut harness = open_harness(fixture.protocol);
+        let ctx = harness.ctx.clone();
+
+        // Open `world_cities` in the grid, matching the workflow where a table
+        // of the multi-table Protocol is on canvas over the waiting Model pane.
+        assert!(
+            harness
+                .state_mut()
+                .open_model_in_grid(&ctx, &Selection::Dataset("world_cities".to_string())),
+            "world_cities opens in grid"
+        );
+        harness.step();
+        harness.step();
+        assert!(harness.state().is_model_behind_grid());
+        assert_eq!(harness.state().model_grid_table(), Some("world_cities"));
+
+        // Edit `world_cities.csv` on disk to add a fourth city and a new column.
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code,population,hemisphere\n\
+             Sydney,AU,5312000,South\n\
+             Melbourne,AU,5078000,South\n\
+             Tokyo,JP,13960000,North\n\
+             Auckland,NZ,1657000,South\n",
+        )
+        .expect("update world_cities.csv");
+
+        // Choose `Protocol -> Reload data` through the menu.
+        click_protocol_reload_data(&mut harness);
+
+        // The multi-table Protocol must stay open — not replaced by a standalone
+        // `world_cities.parquet` single-table dashboard.
+        assert_eq!(
+            harness.state().open_protocol_dir(),
+            Some(dir.clone()),
+            "multi-table Protocol directory must remain open"
+        );
+        assert!(
+            harness.state().own_protocol().is_none(),
+            "must not downgrade to a single-source own_protocol"
+        );
+        assert!(
+            harness.state().is_model_behind_grid(),
+            "Model pane must remain behind the reopened table grid"
+        );
+        assert_eq!(
+            harness.state().model_grid_table(),
+            Some("world_cities"),
+            "active table grid must remain world_cities"
+        );
+        assert!(
+            harness.state().notifications().iter().next().is_none(),
+            "no error banners after reload: {:?}",
+            harness
+                .state()
+                .notifications()
+                .iter()
+                .map(|n| (&n.title, &n.body))
+                .collect::<Vec<_>>()
+        );
+
+        // Both source tables and the model relationship are preserved.
+        let pane = harness
+            .state()
+            .model_pane()
+            .expect("model pane must remain present");
+        let source_names: Vec<&str> = pane
+            .protocol
+            .sources
+            .tables
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert!(
+            source_names.contains(&"countries") && source_names.contains(&"world_cities"),
+            "both source tables must remain: {source_names:?}"
+        );
+        let dataset_names: Vec<&str> = pane
+            .model
+            .datasets
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            dataset_names.contains(&"countries") && dataset_names.contains(&"world_cities"),
+            "both model datasets must remain: {dataset_names:?}"
+        );
+        assert!(
+            pane.model
+                .relationships
+                .iter()
+                .any(|r| r.name == fixture.join_name),
+            "model relationship must remain: {:?}",
+            pane.model.relationships
+        );
+
+        // Reloaded table reflects the edited CSV rows and added column.
+        assert_eq!(
+            rows_shown(harness.state()),
+            4,
+            "reloaded world_cities grid must show the 4 rows on disk"
+        );
+        let grid_cols = columns_shown(harness.state());
+        assert!(
+            grid_cols.iter().any(|c| c == "hemisphere"),
+            "newly added CSV column must appear after reload: {grid_cols:?}"
+        );
+
+        // Downstream join step is preserved in `arcform.yaml`, in the spine,
+        // and re-executed over the reloaded data in DuckDB.
+        let steps = manifest_step_names(&dir);
+        assert!(
+            steps.iter().any(|s| s == DOWNSTREAM_STEP),
+            "downstream join step must remain in arcform.yaml: {steps:?}"
+        );
+        assert_eq!(
+            duckdb_row_count(&dir, DOWNSTREAM_STEP),
+            4,
+            "downstream join step must re-run over the 4 reloaded cities"
+        );
+        let spine_labels: Vec<String> = harness
+            .state()
+            .model_spine_rows()
+            .expect("model spine built")
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
+        assert!(
+            spine_labels.iter().any(|l| l.contains(DOWNSTREAM_STEP)),
+            "downstream join step must remain on the spine: {spine_labels:?}"
+        );
+
+        // Returning to the Model view draws the Model diagram with both tables intact.
+        assert!(harness.state_mut().back_to_model());
+        harness.step();
+        harness.step();
+        let pane = harness.state().model_pane().expect("model pane shown");
+        assert_eq!(pane.view, ModelView::Diagram);
+        assert!(
+            pane.drawn().diagram.is_some(),
+            "Model diagram must still render after reload"
+        );
+        assert_eq!(pane.layout().cards.len(), 2);
+    }
+
+    #[test]
+    fn protocol_reload_data_from_model_diagram_reloads_and_preserves_protocol() {
+        let fixture = build_two_table_protocol("from_model_diagram");
+        let dir = fixture.protocol.dir.clone();
+
+        let mut harness = open_harness(fixture.protocol);
+        assert!(harness.state().model_pane().is_some());
+        assert!(!harness.state().is_model_behind_grid());
+        assert_eq!(
+            harness.state().availability_of("reload-data"),
+            Some(Availability::Available),
+            "Reload data must be available on the Model pane"
+        );
+
+        // Edit `countries.csv` and `world_cities.csv` on disk.
+        fs::write(
+            &fixture.countries_csv,
+            "code,country_name\nAU,Australia\nJP,Japan\nNZ,New Zealand\nCA,Canada\n",
+        )
+        .expect("update countries.csv");
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code,population\n\
+             Sydney,AU,5312000\n\
+             Melbourne,AU,5078000\n\
+             Tokyo,JP,13960000\n\
+             Toronto,CA,2794000\n",
+        )
+        .expect("update world_cities.csv");
+
+        click_protocol_reload_data(&mut harness);
+
+        assert_eq!(harness.state().open_protocol_dir(), Some(dir.clone()));
+        assert!(!harness.state().is_model_behind_grid());
+        let pane = harness.state().model_pane().expect("model pane stays open");
+        assert_eq!(pane.view, ModelView::Diagram);
+        assert!(pane.drawn().diagram.is_some());
+        assert_eq!(pane.protocol.sources.tables.len(), 2);
+        assert_eq!(duckdb_row_count(&dir, "countries"), 4);
+        assert_eq!(duckdb_row_count(&dir, "world_cities"), 4);
+        assert_eq!(duckdb_row_count(&dir, DOWNSTREAM_STEP), 4);
+        assert!(manifest_step_names(&dir)
+            .iter()
+            .any(|s| s == DOWNSTREAM_STEP));
+    }
+
+    #[test]
+    fn protocol_reload_data_from_join_grid_preserves_multi_table_protocol() {
+        let fixture = build_two_table_protocol("from_join_grid");
+        let dir = fixture.protocol.dir.clone();
+
+        let mut harness = open_harness(fixture.protocol);
+        let ctx = harness.ctx.clone();
+        assert!(
+            harness
+                .state_mut()
+                .open_model_in_grid(&ctx, &Selection::Relationship(fixture.join_name.clone())),
+            "join rows open in grid"
+        );
+        harness.step();
+        harness.step();
+        assert!(harness.state().is_model_behind_grid());
+        assert_eq!(rows_shown(harness.state()), 3);
+
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code,population\n\
+             Sydney,AU,5312000\n\
+             Melbourne,AU,5078000\n\
+             Tokyo,JP,13960000\n\
+             Wellington,NZ,215000\n",
+        )
+        .expect("update world_cities.csv");
+
+        click_protocol_reload_data(&mut harness);
+
+        assert_eq!(harness.state().open_protocol_dir(), Some(dir.clone()));
+        assert!(harness.state().is_model_behind_grid());
+        assert_eq!(rows_shown(harness.state()), 4);
+        assert_eq!(duckdb_row_count(&dir, DOWNSTREAM_STEP), 4);
+        assert!(harness.state_mut().back_to_model());
+        harness.step();
+        assert!(harness
+            .state()
+            .model_pane()
+            .is_some_and(|p| p.drawn().diagram.is_some()));
+    }
+
+    #[test]
+    fn failed_multi_table_reload_keeps_protocol_open_with_error_banner() {
+        let fixture = build_two_table_protocol("failed_reload");
+        let dir = fixture.protocol.dir.clone();
+
+        let mut harness = open_harness(fixture.protocol);
+        let ctx = harness.ctx.clone();
+        assert!(harness
+            .state_mut()
+            .open_model_in_grid(&ctx, &Selection::Dataset("world_cities".to_string())));
+        harness.step();
+
+        // Remove one source CSV so reload fails.
+        fs::remove_file(&fixture.countries_csv).expect("remove countries.csv");
+        let manifest_before = fs::read(dir.join("arcform.yaml")).expect("read manifest");
+
+        click_protocol_reload_data(&mut harness);
+
+        assert_eq!(
+            harness.state().open_protocol_dir(),
+            Some(dir.clone()),
+            "failed reload must not discard the multi-table Protocol"
+        );
+        assert!(harness.state().model_pane().is_some());
+        assert!(harness.state().is_model_behind_grid());
+        assert!(
+            harness
+                .state()
+                .notifications()
+                .iter()
+                .any(|n| n.title.contains("Could not open")),
+            "failed reload must raise a Protocol open error banner"
+        );
+        assert_eq!(
+            fs::read(dir.join("arcform.yaml")).expect("read manifest after"),
+            manifest_before,
+            "failed reload must leave arcform.yaml untouched"
+        );
+    }
+}

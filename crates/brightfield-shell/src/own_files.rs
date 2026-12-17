@@ -1689,12 +1689,12 @@ fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
     named.then(|| dir.join(rel))
 }
 
-/// The own-files Protocol of one source in `dir` with its raw table read afresh from the source
-/// file and profiled, for its silver steps to be written again from what the file holds now: a
+/// The own-files Protocol in `dir` with its raw tables read afresh from its source
+/// files and profiled, for its silver steps to be written again from what the files hold now: a
 /// column added, renamed or retyped since the Protocol was made.
 ///
-/// Only the load steps are run. The steps after them were written for the file's earlier columns,
-/// and a silver step naming a column the file no longer has would fail the run before the new
+/// Only the load steps are run. The steps after them were written for the files' earlier columns,
+/// and a silver step naming a column a file no longer has would fail the run before the new
 /// columns could be profiled. arc runs a whole manifest, so the loads are run from a manifest of
 /// their own in a temporary folder, naming the Protocol's database by path (arc's `db:` key) so
 /// they write the tables the Protocol reads. The Protocol's own `arcform.yaml` is not touched.
@@ -1702,7 +1702,7 @@ fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables, a source file it names is missing,
-/// its manifest cannot be read, the temporary manifest cannot be written, the load fails, or the raw table cannot be profiled.
+/// its manifest cannot be read, the temporary manifest cannot be written, the load fails, or the raw tables cannot be profiled.
 pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
@@ -1863,6 +1863,105 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
         protocol: p,
         refused,
     })
+}
+
+/// Reload a multi-table own-files Protocol in `dir` from its source files on disk:
+/// re-run every source's load step and profile the refreshed raw tables
+/// ([`reload_one_source`]), rewrite the data packages, sync any added or removed
+/// columns and updated row counts into the written model while keeping roles,
+/// joins, and analyst decisions intact, rewrite the silver steps (keeping all
+/// downstream steps after them), and re-run the Protocol over the refreshed raw
+/// tables.
+///
+/// A run stopped by a step file the system refused does not stop the reload
+/// ([`run_preview_for_open`]): the Protocol stays open over the tables its last
+/// run made, and the refused file is returned for the window to name.
+///
+/// # Errors
+///
+/// The reason when the folder holds no record of its tables or no model Brightfield
+/// reads, a source file it names is missing, a load or write fails, or the Protocol
+/// run fails for a reason other than a refused step file.
+pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
+    let _reopening = reopen_lock(dir);
+    let p = reload_one_source(dir, runner)?;
+    write_packages(&p)?;
+    let model_path = dir.join(MODEL_FILE);
+    let text = std::fs::read_to_string(&model_path)
+        .map_err(|e| format!("{}: {e}", model_path.display()))?;
+    let mut model =
+        brightfield_ossie::read(&text).map_err(|e| format!("{}: {e}", model_path.display()))?;
+    let before = model.clone();
+    sync_model_fields_from_profiles(&mut model, &p);
+    if model != before {
+        crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))?;
+    }
+    write_silver(&p, &model)?;
+    drop_unmade_silver(&p, &model)?;
+    let refused = run_preview_for_open(&p.dir, runner)?;
+    Ok(Reopened {
+        protocol: p,
+        refused,
+    })
+}
+
+/// Bring each source dataset's field list and row count in `model` in line with
+/// the freshly profiled raw tables in `p`: existing columns keep their field
+/// metadata (including analyst decisions and FineType labels), newly added
+/// columns are appended, and columns removed from the source file are dropped
+/// so [`write_silver`] does not select a missing column. Combined datasets have
+/// no raw table of their own and are left unchanged.
+fn sync_model_fields_from_profiles(model: &mut Model, p: &OwnProtocol) {
+    use brightfield_ossie::{DecidedBy, Field, FieldMeta};
+    for dataset in &mut model.datasets {
+        if dataset.meta.combination.is_some() {
+            continue;
+        }
+        let Some(ProfileOutcome::Profiled {
+            row_count, columns, ..
+        }) = p
+            .profiles
+            .iter()
+            .find(|s| s.name == dataset.name)
+            .map(|s| &s.outcome)
+        else {
+            continue;
+        };
+        dataset.meta.rows = Some(*row_count);
+        let mut next_fields = Vec::with_capacity(columns.len());
+        let mut present: HashSet<&str> = HashSet::new();
+        for col in columns {
+            if LINEAGE.contains(&col.name.as_str()) {
+                continue;
+            }
+            present.insert(col.name.as_str());
+            if let Some(existing) = dataset.fields.iter().find(|f| f.name == col.name) {
+                next_fields.push(existing.clone());
+            } else {
+                next_fields.push(Field {
+                    name: col.name.clone(),
+                    expression_sql: col.name.clone(),
+                    dialects: Vec::new(),
+                    dialects_only: false,
+                    extras: Default::default(),
+                    datatype: None,
+                    meta: FieldMeta {
+                        finetype: col
+                            .semantic
+                            .is_usable()
+                            .then(|| col.semantic.label())
+                            .flatten()
+                            .map(str::to_string),
+                        decided_by: DecidedBy::Dovetail,
+                        other: serde_json::Map::new(),
+                    },
+                    other_extensions: Vec::new(),
+                });
+            }
+        }
+        dataset.fields = next_fields;
+        dataset.primary_key.retain(|k| present.contains(k.as_str()));
+    }
 }
 
 /// Copy the silver table `name` to a Parquet file in the Protocol folder, its lineage columns
