@@ -145,7 +145,7 @@ pub fn tile_plot(doc: &brightfield_shell::app::ChartDoc, column: &str) -> usize 
 }
 
 /// The `xScale` `column`'s tile carries in the spec the page was loaded from,
-/// linear when it names none.
+/// or linear, the scale a plot is drawn on when its node leaves the key out.
 pub fn tile_x_scale(
     doc: &brightfield_shell::app::ChartDoc,
     column: &str,
