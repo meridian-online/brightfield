@@ -800,6 +800,16 @@ impl MeridianApp {
         self.open_operation_section();
     }
 
+    /// The reader picked `tab` in the rail's strip: if an ask holds the rail,
+    /// its record takes that tab and the rail as open, so the ask's end
+    /// leaves the rail where the reader put it.
+    pub(super) fn reader_picked_tab_during_ask(&mut self, tab: super::RightRailTab) {
+        if let Some(before) = self.rail_before_ask.as_mut() {
+            before.tab = tab;
+            before.collapsed = false;
+        }
+    }
+
     /// **Close the Operation section and put the Inspector rail back** as it
     /// stood before the key opened it, for Esc from the field: the section at
     /// whatever the reader had set, the tab it showed, and the rail collapsed,

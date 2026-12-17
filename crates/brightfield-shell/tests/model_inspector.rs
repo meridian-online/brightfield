@@ -1517,3 +1517,79 @@ impl Window {
         assert_eq!(profile.non_null + profile.nulls, kept);
     }
 }
+
+/// **A tab the reader picks while Retype asks stands when the ask ends**,
+/// whether the rail was shut on Columns or open on Inspector before. Retype
+/// opens the rail on Inspector; a click on `Columns` in the strip is the
+/// reader's pick, and a click on another column's row there ends the ask and
+/// opens that column's card, with the rail left open on Columns.
+#[test]
+fn a_tab_picked_while_retype_asks_stands_when_it_ends() {
+    use brightfield_shell::window::RightRailTab;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    for shut_on_columns in [true, false] {
+        let _held = folder_lock();
+        let mut win = Window::over_retail();
+        let ctx = win.ctx.clone();
+        assert!(win
+            .app
+            .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+        win.frame(Vec::new());
+        if shut_on_columns {
+            win.app.set_right_rail_tab(RightRailTab::Columns);
+            if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+                win.toggle_inspector();
+            }
+        } else {
+            win.open_inspector();
+            win.app.set_right_rail_tab(RightRailTab::Inspector);
+        }
+        win.app.chart_doc_mut().select_column("name");
+        win.frame(Vec::new());
+
+        assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+        win.frame(Vec::new());
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+        let columns = win
+            .app
+            .named_controls()
+            .iter()
+            .find(|control| control.name.starts_with("Columns"))
+            .expect("the strip names Columns")
+            .rect
+            .center();
+        win.click(columns);
+        assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+        win.await_columns_tab("email");
+        let row = win
+            .app
+            .column_explorer_drawn()
+            .and_then(|drawn| drawn.rows.iter().find(|row| row.column == "email"))
+            .expect("the tab lists email")
+            .name_rect
+            .center();
+        win.click(row);
+        for _ in 0..4 {
+            win.frame(Vec::new());
+        }
+        assert!(
+            win.app.inspector_retype().picker().is_none(),
+            "shut {shut_on_columns}: selecting another column ended the ask"
+        );
+        assert!(
+            !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "shut {shut_on_columns}: the ask's end shut the rail"
+        );
+        assert_eq!(
+            win.app.right_rail_tab(),
+            RightRailTab::Columns,
+            "shut {shut_on_columns}: the ask's end took the reader's tab"
+        );
+        assert!(
+            win.app
+                .column_explorer_drawn()
+                .is_some_and(|drawn| drawn.cards.iter().any(|card| card.column == "email")),
+            "shut {shut_on_columns}: the email card opened"
+        );
+    }
+}

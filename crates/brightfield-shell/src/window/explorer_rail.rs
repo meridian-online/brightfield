@@ -278,8 +278,13 @@ impl MeridianApp {
     }
 
     /// Put the right rail on `tab`, as a click on its name in the strip does.
+    ///
+    /// The reader's pick: while an ask holds the rail, the way it stood before
+    /// the ask takes this tab, open, so the ask's end leaves it where the
+    /// reader put it. The sections an ask opened still go back as they stood.
     pub fn set_right_rail_tab(&mut self, tab: RightRailTab) {
         self.explorer.tab = tab;
+        self.reader_picked_tab_during_ask(tab);
         let now = self.tab_seen_now();
         self.explorer.seen = Some(now);
     }

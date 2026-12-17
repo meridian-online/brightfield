@@ -2446,3 +2446,60 @@ fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
         "the ribbon did not colour the hero by the column picked in the Columns tab"
     );
 }
+
+/// **A tab the reader picks during an ask stands when the ask ends.** With the
+/// rail shut on Columns, a foot field opens it on Inspector; a click on
+/// `Columns` in the strip is the reader's own pick, so Esc ends the ask with
+/// the rail open on Columns, and a row's click there opens its card.
+#[test]
+fn a_tab_picked_during_a_foot_field_stands_after_esc() {
+    let mut win = OpWindow::on_copy_of("california_housing_sample.csv");
+    win.cursor_on("house_age");
+    shut_on_columns(&mut win);
+    win.palette("filter-rows-at-cursor");
+    assert!(win.app.chart_doc().foot_asking().is_some());
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+
+    let columns = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|control| control.name.starts_with("Columns"))
+        .expect("the strip names Columns")
+        .rect
+        .center();
+    win.click(columns);
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    win.key(egui::Key::Escape);
+    assert!(
+        win.app.chart_doc().foot_asking().is_none(),
+        "Esc ended the ask"
+    );
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the ask's end shut the rail the reader had picked a tab in"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+
+    let row = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.iter().find(|row| row.column == "median_income"))
+        .expect("the tab lists median_income")
+        .name_rect
+        .center();
+    win.click(row);
+    assert!(
+        win.app.column_explorer_drawn().is_some_and(|drawn| drawn
+            .cards
+            .iter()
+            .any(|card| card.column == "median_income")),
+        "the card opened"
+    );
+    assert!(!win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+
+    // With the ask over, the tab follows the canvas again.
+    win.graph_to_canvas();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+}
