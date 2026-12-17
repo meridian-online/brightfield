@@ -643,19 +643,32 @@ struct BenchFrameHost {
     screen: egui::Vec2,
     scale: f32,
     screen_desc: egui_wgpu::ScreenDescriptor,
+    target: wgpu::Texture,
     view: wgpu::TextureView,
     clear: wgpu::Color,
+    clear_rgba: [u8; 4],
 }
 
 impl BenchFrameHost {
     fn new(boot: Boot, mode: Mode, scale: f32) -> Result<Self, String> {
+        let size = boot.window_size();
+        Self::new_at(boot, mode, scale, size, false)
+    }
+
+    fn new_at(
+        boot: Boot,
+        mode: Mode,
+        scale: f32,
+        size: (f32, f32),
+        allow_readback: bool,
+    ) -> Result<Self, String> {
         let (device, queue) = headless_device()?;
         let target_format = wgpu::TextureFormat::Rgba8Unorm;
         let egui_renderer = new_egui_renderer(&device, target_format);
         let chart_host = host_on_device(device.clone(), queue.clone(), egui_renderer.clone());
         let protocol_host = host_on_device(device.clone(), queue.clone(), egui_renderer.clone());
 
-        let (win_w, win_h) = boot.window_size();
+        let (win_w, win_h) = size;
         let app = MeridianApp::new(boot, chart_host, protocol_host, mode);
         let ctx = egui::Context::default();
         let screen = egui::vec2(win_w, win_h);
@@ -666,6 +679,11 @@ impl BenchFrameHost {
         let screen_desc = egui_wgpu::ScreenDescriptor {
             size_in_pixels: size_px,
             pixels_per_point: scale,
+        };
+        let usage = if allow_readback {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
         };
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("brightfield-bench-target"),
@@ -678,7 +696,7 @@ impl BenchFrameHost {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -692,6 +710,8 @@ impl BenchFrameHost {
             b: f64::from(page.b),
             a: 1.0,
         };
+        let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let clear_rgba = [to_u8(page.r), to_u8(page.g), to_u8(page.b), 255];
         Ok(Self {
             device,
             queue,
@@ -701,8 +721,10 @@ impl BenchFrameHost {
             screen,
             scale,
             screen_desc,
+            target,
             view,
             clear,
+            clear_rgba,
         })
     }
 
@@ -710,13 +732,22 @@ impl BenchFrameHost {
         &mut self,
         before_draw: impl FnOnce(&mut MeridianApp),
     ) -> Result<std::time::Duration, String> {
+        self.render_frame_with_events(before_draw, Vec::new())
+    }
+
+    fn render_frame_with_events(
+        &mut self,
+        before_draw: impl FnOnce(&mut MeridianApp),
+        events: Vec<egui::Event>,
+    ) -> Result<std::time::Duration, String> {
         let started = std::time::Instant::now();
         before_draw(&mut self.app);
 
-        let out = self.ctx.run_ui(
-            frame_input(self.screen, self.scale, Vec::new(), None),
-            |ui| self.app.draw(ui),
-        );
+        let out = self
+            .ctx
+            .run_ui(frame_input(self.screen, self.scale, events, None), |ui| {
+                self.app.draw(ui)
+            });
         {
             let mut r = self.egui_renderer.write();
             for (id, delta) in &out.textures_delta.set {
@@ -916,6 +947,107 @@ pub fn bench_frames(
         times.push(host.render_frame(|app| on_frame(app, i))?);
     }
     Ok(times)
+}
+
+/// Per-frame durations and post-loop ink readback returned by
+/// [`bench_frames_with_events`].
+#[derive(Debug, Clone)]
+pub struct BenchFrameRun {
+    /// Per-frame GPU-completed durations.
+    pub durations: Vec<std::time::Duration>,
+    /// Offscreen render target dimensions in device pixels `[width, height]`.
+    pub size_px: [u32; 2],
+    /// Device pixels in the final rendered frame that differ from the cleared
+    /// page tone. Read back once after all timed frames finish so readback
+    /// never perturbs [`Self::durations`].
+    pub inked_pixels: u64,
+    /// Total device pixels in the offscreen render target.
+    pub total_pixels: u64,
+    /// Whether every pixel in the final rendered frame held one identical RGBA
+    /// value (a clear-colour-independent blankness guard).
+    pub uniform: bool,
+}
+
+/// Configuration for [`bench_frames_with_events`].
+pub struct BenchFrameConfig {
+    /// Document boot payload to open in the headless window.
+    pub boot: Boot,
+    /// Light or dark theme mode.
+    pub mode: Mode,
+    /// Device pixels per logical point.
+    pub scale: f32,
+    /// Explicit logical window size `(width, height)` in points.
+    pub size: (f32, f32),
+    /// Total frames to render (caller discards warm-up frames from
+    /// [`BenchFrameRun::durations`]).
+    pub frames: usize,
+}
+
+/// [`bench_frames`] at an explicit logical window size, feeding synthetic
+/// [`egui::Event`]s per frame and reading back final-frame ink once after all
+/// timed frames complete.
+///
+/// `prepare` runs once before frame 0 (outside the frame clock); `events_for_frame`
+/// builds each frame's input events before that frame's timer starts; and
+/// `observe_frame` inspects `MeridianApp` after each frame's GPU completion so
+/// non-vacuity checks never add overhead to [`BenchFrameRun::durations`].
+///
+/// # Errors
+/// Returns a message if no GPU adapter/device is available or GPU polling fails.
+pub fn bench_frames_with_events(
+    config: BenchFrameConfig,
+    prepare: impl FnOnce(&mut MeridianApp),
+    mut events_for_frame: impl FnMut(&mut MeridianApp, usize) -> Vec<egui::Event>,
+    mut observe_frame: impl FnMut(&MeridianApp, usize),
+) -> Result<BenchFrameRun, String> {
+    let BenchFrameConfig {
+        boot,
+        mode,
+        scale,
+        size,
+        frames,
+    } = config;
+    let mut host = BenchFrameHost::new_at(boot, mode, scale, size, true)?;
+    prepare(&mut host.app);
+    let mut durations = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let events = events_for_frame(&mut host.app, i);
+        let dur = host.render_frame_with_events(|_| {}, events)?;
+        observe_frame(&host.app, i);
+        durations.push(dur);
+    }
+    let size_px = host.screen_desc.size_in_pixels;
+    let pixels = read_texture(
+        &host.device,
+        &host.queue,
+        &host.target,
+        size_px[0],
+        size_px[1],
+    );
+    let total_pixels = u64::from(size_px[0]) * u64::from(size_px[1]);
+    let mut inked_pixels = 0_u64;
+    let mut first_px: Option<[u8; 4]> = None;
+    let mut uniform = true;
+    for chunk in pixels.chunks_exact(4) {
+        let px = [chunk[0], chunk[1], chunk[2], chunk[3]];
+        if let Some(first) = first_px {
+            if px != first {
+                uniform = false;
+            }
+        } else {
+            first_px = Some(px);
+        }
+        if px != host.clear_rgba {
+            inked_pixels += 1;
+        }
+    }
+    Ok(BenchFrameRun {
+        durations,
+        size_px,
+        inked_pixels,
+        total_pixels,
+        uniform,
+    })
 }
 
 /// Render one gallery component solo — themed page, no window chrome — to a

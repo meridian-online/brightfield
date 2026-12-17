@@ -25,6 +25,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # Adapter identity for the machine profile — same wgpu the shell renders on.
 vello = { workspace = true, features = ["wgpu"] }
+egui = { workspace = true }
 pollster = { workspace = true }
 chrono = { workspace = true }
 

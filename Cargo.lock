@@ -961,6 +961,7 @@ dependencies = [
  "brightfield-workbench",
  "chrono",
  "duckdb",
+ "egui",
  "pollster",
  "serde",
  "serde_json",
