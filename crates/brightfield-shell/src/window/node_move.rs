@@ -354,7 +354,8 @@ impl MeridianApp {
                     Some(CanvasTarget::Grid(node.clone()))
                 }
                 CanvasHolds::Dashboard { node, table }
-                    if self.takes_run_tables()
+                    if self.tiles.is_none()
+                        && self.takes_run_tables()
                         && model.is_chart_node(node)
                         && model.is_viewable(table) =>
                 {
@@ -377,7 +378,8 @@ impl MeridianApp {
                 (!previewed).then(|| CanvasTarget::Grid(node.clone()))
             }
             CanvasHolds::Dashboard { node, table }
-                if (model.held_chart() != Some(node) || model.table() != Some(table))
+                if self.tiles.is_none()
+                    && (model.held_chart() != Some(node) || model.table() != Some(table))
                     && model.is_chart_node(node)
                     && model.is_viewable(table) =>
             {
@@ -518,6 +520,16 @@ impl MeridianApp {
     pub(super) fn restore_settled_canvas(&mut self) {
         if self.canvas_is_held(&self.settled_canvas) {
             self.canvas_holds = self.settled_canvas.clone();
+            if matches!(self.canvas_holds, CanvasHolds::Chart)
+                && self
+                    .tiles
+                    .as_ref()
+                    .is_some_and(|tiles| tiles.selected().is_none())
+            {
+                if let Some(index) = self.panel_before_grid.take() {
+                    self.open_panel_with_grid(index);
+                }
+            }
             return;
         }
         let table = self.protocol.doc.model.table().cloned();
