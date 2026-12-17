@@ -1912,11 +1912,11 @@ pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<MultiTableReloa
         brightfield_ossie::read(&text).map_err(|e| format!("{}: {e}", model_path.display()))?;
     let before = model.clone();
     sync_model_fields_from_profiles(&mut model, &p);
-    write_silver(&p, &model)?;
-    drop_unmade_silver(&p, &model)?;
     if model != before {
         crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))?;
     }
+    write_silver(&p, &model)?;
+    drop_unmade_silver(&p, &model)?;
     let (refused, run_error) = match run_preview_for_open(&p.dir, runner) {
         Ok(refused) => (refused, None),
         Err(err) => (None, Some(err)),
@@ -1929,13 +1929,14 @@ pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<MultiTableReloa
 }
 
 /// Bring each source dataset's field list and row count in `model` in line with
-/// the freshly profiled raw tables in `p`: existing columns keep their field
-/// metadata (including analyst decisions and FineType labels), newly added
-/// columns are appended, and columns removed from the source file are dropped
-/// so [`write_silver`] does not select a missing column. Combined datasets have
-/// no raw table of their own and are left unchanged.
+/// the freshly profiled raw tables in `p`: analyst-decided fields keep their
+/// metadata untouched, Dovetail-decided fields take the refreshed FineType
+/// label from the fresh profile, newly added columns are appended, and columns
+/// removed from the source file are dropped so [`write_silver`] does not select
+/// a missing column. Combined datasets have no raw table of their own and are
+/// left unchanged.
 fn sync_model_fields_from_profiles(model: &mut Model, p: &OwnProtocol) {
-    use brightfield_ossie::{DecidedBy, Field, FieldMeta};
+    use brightfield_ossie::DecidedBy;
     for dataset in &mut model.datasets {
         if dataset.meta.combination.is_some() {
             continue;
@@ -1959,27 +1960,13 @@ fn sync_model_fields_from_profiles(model: &mut Model, p: &OwnProtocol) {
             }
             present.insert(col.name.as_str());
             if let Some(existing) = dataset.fields.iter().find(|f| f.name == col.name) {
-                next_fields.push(existing.clone());
+                let mut field = existing.clone();
+                if field.meta.decided_by != DecidedBy::Analyst {
+                    field.meta.finetype = crate::discovery::usable_finetype_label(col);
+                }
+                next_fields.push(field);
             } else {
-                next_fields.push(Field {
-                    name: col.name.clone(),
-                    expression_sql: col.name.clone(),
-                    dialects: Vec::new(),
-                    dialects_only: false,
-                    extras: Default::default(),
-                    datatype: None,
-                    meta: FieldMeta {
-                        finetype: col
-                            .semantic
-                            .is_usable()
-                            .then(|| col.semantic.label())
-                            .flatten()
-                            .map(str::to_string),
-                        decided_by: DecidedBy::Dovetail,
-                        other: serde_json::Map::new(),
-                    },
-                    other_extensions: Vec::new(),
-                });
+                next_fields.push(crate::discovery::field_from_profile(col));
             }
         }
         dataset.fields = next_fields;
@@ -2469,5 +2456,168 @@ mod tests {
         let f = field(&column);
         assert_eq!(f["type"], "date");
         assert_eq!(f["x-finetype-label"], "datetime.date.iso");
+    }
+
+    #[test]
+    fn sync_model_fields_updates_dovetail_labels_and_keeps_analyst_labels() {
+        use brightfield_engine::{SemanticType, SourceProfile, ValueCheck};
+        use brightfield_ossie::{
+            Dataset, DatasetMeta, DecidedBy, Field, FieldMeta, ModelMeta, Role,
+        };
+
+        let make_col = |name: &str, semantic: SemanticType| ColumnProfile {
+            name: name.into(),
+            type_name: "VARCHAR".into(),
+            non_null: 3,
+            nulls: 0,
+            distinct: 3,
+            min: None,
+            max: None,
+            semantic,
+            temporal: None,
+            top: None,
+            example: None,
+            moments: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+        };
+        let make_field = |name: &str, label: Option<&str>, decided_by: DecidedBy| Field {
+            name: name.into(),
+            expression_sql: name.into(),
+            dialects: Vec::new(),
+            dialects_only: false,
+            extras: Default::default(),
+            datatype: None,
+            meta: FieldMeta {
+                finetype: label.map(str::to_string),
+                decided_by,
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        };
+
+        let mut model = Model {
+            name: "test".into(),
+            description: None,
+            metrics: Vec::new(),
+            extras: Default::default(),
+            datasets: vec![Dataset {
+                name: "cities".into(),
+                description: None,
+                metrics: Vec::new(),
+                extras: Default::default(),
+                source: "raw_cities".into(),
+                primary_key: vec!["city".into(), "dropped".into()],
+                fields: vec![
+                    make_field("city", None, DecidedBy::Dovetail),
+                    make_field(
+                        "population",
+                        Some("representation.numeric.integer_number"),
+                        DecidedBy::Dovetail,
+                    ),
+                    make_field("when_at", Some("datetime.date.iso"), DecidedBy::Dovetail),
+                    make_field(
+                        "code",
+                        Some("geography.location.country_code"),
+                        DecidedBy::Analyst,
+                    ),
+                    make_field("dropped", None, DecidedBy::Dovetail),
+                ],
+                meta: DatasetMeta {
+                    role: Role::Unclear,
+                    role_evidence: Vec::new(),
+                    role_scores: None,
+                    folded_into: None,
+                    fold_column: None,
+                    combined_into: None,
+                    combination: None,
+                    excluded: false,
+                    decided_by: DecidedBy::Dovetail,
+                    source_file: "cities.csv".into(),
+                    source_part: None,
+                    rows: Some(2),
+                    other: serde_json::Map::new(),
+                },
+                other_extensions: Vec::new(),
+            }],
+            relationships: Vec::new(),
+            meta: ModelMeta {
+                generator: "test".into(),
+                pass: None,
+                typing: None,
+                sample_rows: None,
+                rejected: Vec::new(),
+                skipped_sources: Vec::new(),
+                other: serde_json::Map::new(),
+            },
+            other_extensions: Vec::new(),
+        };
+
+        let p = OwnProtocol {
+            dir: PathBuf::from("/tmp/unused"),
+            sources: SourceSet::default(),
+            profiles: vec![SourceProfile {
+                name: "cities".into(),
+                outcome: ProfileOutcome::Profiled {
+                    row_count: 5,
+                    columns: vec![
+                        make_col("city", SemanticType::Unlabelled),
+                        // Retyped from integer to unusable/text: stale Dovetail label must clear.
+                        make_col("population", SemanticType::Unlabelled),
+                        // Retyped from iso date to timestamp: Dovetail label must update.
+                        make_col(
+                            "when_at",
+                            SemanticType::Labelled {
+                                label: "datetime.timestamp.iso_8601".into(),
+                                confidence: 0.99,
+                                check: ValueCheck::Checked {
+                                    checked: 5,
+                                    failed: 0,
+                                },
+                            },
+                        ),
+                        // Analyst-decided column keeps its label even when fresh profile says Unlabelled.
+                        make_col("code", SemanticType::Unlabelled),
+                        // Newly added column is appended with its fresh label.
+                        make_col(
+                            "region",
+                            SemanticType::Labelled {
+                                label: "geography.location.region".into(),
+                                confidence: 0.95,
+                                check: ValueCheck::Checked {
+                                    checked: 5,
+                                    failed: 0,
+                                },
+                            },
+                        ),
+                    ],
+                },
+            }],
+        };
+
+        sync_model_fields_from_profiles(&mut model, &p);
+
+        let ds = &model.datasets[0];
+        assert_eq!(ds.meta.rows, Some(5));
+        assert_eq!(ds.primary_key, vec!["city".to_string()]);
+        let field_of = |name: &str| ds.fields.iter().find(|f| f.name == name);
+        assert!(field_of("dropped").is_none());
+        assert_eq!(field_of("population").unwrap().meta.finetype, None);
+        assert_eq!(
+            field_of("when_at").unwrap().meta.finetype.as_deref(),
+            Some("datetime.timestamp.iso_8601")
+        );
+        assert_eq!(
+            field_of("code").unwrap().meta.decided_by,
+            DecidedBy::Analyst
+        );
+        assert_eq!(
+            field_of("code").unwrap().meta.finetype.as_deref(),
+            Some("geography.location.country_code")
+        );
+        assert_eq!(
+            field_of("region").unwrap().meta.finetype.as_deref(),
+            Some("geography.location.region")
+        );
     }
 }

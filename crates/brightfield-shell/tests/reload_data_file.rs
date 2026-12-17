@@ -1098,4 +1098,81 @@ mod multi_table {
             "reloading while discovering must restart the full discovery pass on the reloaded pane"
         );
     }
+
+    #[test]
+    fn retyping_a_dovetail_column_on_disk_reloads_values_without_nulls() {
+        let fixture = build_two_table_protocol("retype_dovetail_column");
+        let dir = fixture.protocol.dir.clone();
+
+        let mut harness = open_harness(fixture.protocol);
+        {
+            let pane = harness.state_mut().model_pane_mut().expect("model pane");
+            let mut model = pane.model.clone();
+            let cities = model
+                .datasets
+                .iter_mut()
+                .find(|d| d.name == "world_cities")
+                .expect("world_cities dataset");
+            let pop = cities
+                .fields
+                .iter_mut()
+                .find(|f| f.name == "population")
+                .expect("population field");
+            pop.meta.decided_by = DecidedBy::Dovetail;
+            pop.meta.finetype = Some("representation.numeric.integer_number".to_string());
+            pane.save_model(model)
+                .expect("save Dovetail integer label on population");
+        }
+        harness.step();
+
+        // Change `population` on disk from integers to formatted text values.
+        // Without refreshing Dovetail labels on reload, the stale integer cast
+        // would turn every value into NULL and put all 3 rows into `world_cities__failed`.
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code,population\n\
+             Sydney,AU,5.3M\n\
+             Melbourne,AU,5.1M\n\
+             Tokyo,JP,14.0M\n",
+        )
+        .expect("rewrite population as text");
+
+        click_protocol_reload_data(&mut harness);
+
+        assert!(
+            harness.state().notifications().iter().next().is_none(),
+            "reload after retyping Dovetail column must succeed: {:?}",
+            harness
+                .state()
+                .notifications()
+                .iter()
+                .map(|n| (&n.title, &n.body))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            duckdb_row_count(&dir, "world_cities__failed"),
+            0,
+            "retyped Dovetail column must not fail cast into __failed"
+        );
+
+        let db = arc::spec::protocol_db_path(&dir).expect("protocol db path");
+        let conn = duckdb::Connection::open_with_flags(
+            &db,
+            duckdb::Config::default()
+                .access_mode(duckdb::AccessMode::ReadOnly)
+                .expect("read-only config"),
+        )
+        .expect("open protocol db");
+        let non_null: i64 = conn
+            .query_row(
+                "SELECT count(population) FROM world_cities WHERE CAST(population AS VARCHAR) = '5.3M'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query reloaded population");
+        assert_eq!(
+            non_null, 1,
+            "silver world_cities must hold the reloaded text value '5.3M' rather than NULL"
+        );
+    }
 }
