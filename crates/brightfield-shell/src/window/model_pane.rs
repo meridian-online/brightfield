@@ -606,6 +606,7 @@ impl MeridianApp {
         };
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
+        let prev_staged = self.staged_protocol_dir();
         self.adopt_boot(Boot::empty());
         let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
@@ -620,6 +621,7 @@ impl MeridianApp {
             places: crate::spine::OpenPlaces::default(),
             spine: None,
         });
+        self.discard_replaced_staged(prev_staged);
         self.remember_own_protocol(&dir, false);
         if record_open {
             if let Some(src) = first_source {

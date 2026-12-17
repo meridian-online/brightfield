@@ -19,12 +19,16 @@ use std::time::Duration;
 use brightfield_shell::ask_grant::PanelAnswer;
 use brightfield_shell::design::Mode;
 use brightfield_shell::edition::{self, Edition};
+use brightfield_shell::node_activity::NodeActivity;
 use brightfield_shell::open_queue::{OpenQueue, OpenRequest};
 use brightfield_shell::overlays::CloseAnswer;
+use brightfield_shell::protocol::NodeView;
 use brightfield_shell::protocols_dir;
 use brightfield_shell::run::Runner;
 use brightfield_shell::telemetry::{self, ConsentState, Telemetry, TelemetryConfig};
-use brightfield_shell::window::{Boot, Leaving, MeridianApp, NO_PROTOCOLS_FOLDER_BANNER};
+use brightfield_shell::window::{
+    Boot, CanvasHolds, Leaving, MeridianApp, FOLDER_GONE_BANNER, NO_PROTOCOLS_FOLDER_BANNER,
+};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
@@ -729,4 +733,295 @@ fn close_question_save_and_close_on_staged_protocol_defers_folder_grant_and_pers
         assert!(panel.raised().is_empty());
         assert!(harness.state().front_door_is_live());
     }
+}
+
+#[test]
+fn leaving_a_staged_protocol_after_run_asks_close_question_and_discard_cleans_staging() {
+    let _clean = clean_first_launch();
+    let panel = LateProtocolsPanel::default();
+    let csv = make_csv("staged-run-leave", "events.csv");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel.raiser());
+
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 2, "cold launch");
+
+    harness.state().open_queue().push(OpenRequest::Path(csv));
+    step_checked(&mut harness, Some(&panel), 4, "after opening CSV");
+
+    if !managed() {
+        return;
+    }
+    let staged = harness
+        .state()
+        .staged_protocol_dir()
+        .expect("managed edition stages raw file");
+    assert!(staged.is_dir());
+
+    // Keep a filter edit and Run it so pending edits are recorded into the staged manifest and
+    // carries_unsaved_mark() clears.
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value >= 20".to_string()),
+            order: None,
+        });
+    let ctx = harness.ctx.clone();
+    assert!(harness.state_mut().run_protocol(&ctx));
+    for _ in 0..80 {
+        step_checked(&mut harness, Some(&panel), 1, "waiting for run");
+        if !harness.state().run_outstanding() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!harness.state().run_outstanding(), "run finished");
+    assert!(
+        !harness.state().carries_unsaved_mark(),
+        "Run recorded the pending edit into the staged manifest"
+    );
+
+    // Going Home must still ask the close question because the staged Protocol has not been saved
+    // to a Protocols folder yet.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().leave(&ctx, Leaving::Home);
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "Home over ran staged Protocol opens close question",
+    );
+    assert_eq!(harness.state().open_overlay(), Some("close-question"));
+    let question = harness
+        .state()
+        .close_question()
+        .expect("close question present");
+    assert!(
+        question
+            .edits
+            .iter()
+            .any(|line| line.contains("Protocols folder")),
+        "close question explains the Protocol is not saved yet: {:?}",
+        question.edits
+    );
+
+    // Choosing Close without saving returns Home and removes the abandoned staged folder.
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        3,
+        "after discarding staged Protocol",
+    );
+    assert!(harness.state().front_door_is_live());
+    assert!(
+        !staged.exists(),
+        "abandoned staged folder was cleaned up on discard: {}",
+        staged.display()
+    );
+}
+
+#[test]
+fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_focus_on_worker() {
+    let _clean = clean_first_launch();
+    if !managed() {
+        return;
+    }
+
+    // Part A: AddSource over a drafted staged Protocol promotes and adds the second CSV cleanly.
+    let panel = LateProtocolsPanel::default();
+    let first_csv = make_csv("add-source-first", "orders.csv");
+    let second_csv = make_csv("add-source-second", "customers.csv");
+    std::fs::write(&second_csv, "id,city\n1,Sydney\n2,Melbourne\n").expect("second CSV");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel.raiser());
+
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 2, "cold launch");
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::Path(first_csv));
+    step_checked(&mut harness, Some(&panel), 4, "first CSV staged");
+    assert!(harness.state().staged_protocol_dir().is_some());
+
+    // Edit grid view so AddSource opens the close question.
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value >= 10".to_string()),
+            order: None,
+        });
+    harness
+        .state()
+        .open_queue()
+        .push(OpenRequest::AddSource(second_csv));
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "AddSource opens close question",
+    );
+    assert_eq!(harness.state().open_overlay(), Some("close-question"));
+
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        3,
+        "Save and close triggers Protocols-folder sheet",
+    );
+    assert_eq!(
+        active_onboarding_prompts(&harness, Some(&panel)),
+        vec!["protocols-folder-sheet"]
+    );
+
+    let chosen = scratch()
+        .join("chosen")
+        .join("add-source-promoted")
+        .join("Protocols");
+    panel.answer_last(Some(chosen.clone()));
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        4,
+        "after granting folder for AddSource",
+    );
+    assert!(
+        !harness
+            .state()
+            .notifications()
+            .iter()
+            .any(|n| n.id == meridian_egui::NotificationId::new(FOLDER_GONE_BANNER)),
+        "AddSource must not hit folder-gone after promotion"
+    );
+    let persisted = harness
+        .state()
+        .held_protocol_dir()
+        .expect("promoted Protocol stays open");
+    assert_eq!(persisted.parent(), Some(chosen.as_path()));
+    let manifest =
+        std::fs::read_to_string(persisted.join("arcform.yaml")).expect("promoted manifest");
+    assert!(
+        manifest.contains("customers"),
+        "second source was added into the promoted Protocol:\n{manifest}"
+    );
+
+    // Part B: With opens running on a worker, Save and close before Focus promotes synchronously
+    // and lands on the focused target node rather than losing it to an emptied worker window.
+    let _ = std::fs::remove_file(
+        scratch()
+            .join("config")
+            .join(protocols_dir::PREFERENCES_FILE),
+    );
+    let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
+    let panel_b = LateProtocolsPanel::default();
+    let focus_csv = make_csv("worker-focus", "metrics.csv");
+    let app_b = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .opening_protocols_on_a_worker()
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel_b.raiser());
+
+    let (mut harness_b, _frames_b) = build_harness(app_b, Some(panel_b.clone()));
+    step_checked(&mut harness_b, Some(&panel_b), 2, "worker cold launch");
+    harness_b
+        .state()
+        .open_queue()
+        .push(OpenRequest::Path(focus_csv));
+    for _ in 0..80 {
+        step_checked(&mut harness_b, Some(&panel_b), 1, "waiting for worker open");
+        if harness_b.state().staged_protocol_dir().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        harness_b.state().staged_protocol_dir().is_some(),
+        "worker opened staged Protocol"
+    );
+
+    let target_node = harness_b
+        .state()
+        .protocol_doc()
+        .model
+        .node_of_step_table("raw_metrics")
+        .cloned()
+        .expect("raw_metrics node exists");
+
+    harness_b
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value >= 20".to_string()),
+            order: None,
+        });
+    let ctx_b = harness_b.ctx.clone();
+    harness_b.state_mut().leave(
+        &ctx_b,
+        Leaving::Focus {
+            node: target_node.clone(),
+            then: NodeActivity::Grid,
+        },
+    );
+    step_checked(
+        &mut harness_b,
+        Some(&panel_b),
+        2,
+        "Focus over drafted staged Protocol opens close question",
+    );
+    assert_eq!(harness_b.state().open_overlay(), Some("close-question"));
+
+    let ctx_b = harness_b.ctx.clone();
+    harness_b
+        .state_mut()
+        .answer_close_question(&ctx_b, CloseAnswer::SaveAndClose);
+    step_checked(
+        &mut harness_b,
+        Some(&panel_b),
+        2,
+        "Save and close before Focus raises folder sheet",
+    );
+    let chosen_b = scratch()
+        .join("chosen")
+        .join("worker-focus-promoted")
+        .join("Protocols");
+    panel_b.answer_last(Some(chosen_b.clone()));
+    step_checked(
+        &mut harness_b,
+        Some(&panel_b),
+        4,
+        "after granting folder before Focus",
+    );
+    assert!(
+        !harness_b.state().front_door_is_live(),
+        "window stayed on the promoted Protocol rather than emptying to the door"
+    );
+    assert_eq!(
+        harness_b
+            .state()
+            .held_protocol_dir()
+            .and_then(|d| d.parent().map(Path::to_path_buf)),
+        Some(chosen_b),
+        "Protocol promoted into chosen folder"
+    );
+    assert_eq!(
+        harness_b.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: target_node,
+            view: NodeView::Grid,
+        },
+        "Focus target node was preserved after synchronous promotion"
+    );
 }

@@ -361,9 +361,11 @@ impl MeridianApp {
             .dismiss(NotificationId::new("open-data-file"));
         self.notifications
             .dismiss(NotificationId::new(NEW_PROTOCOL_BANNER));
+        let prev_staged = self.staged_protocol_dir();
         self.adopt_boot(Boot::empty());
         let dir = protocol.dir.clone();
         self.empty_protocol = Some(protocol);
+        self.discard_replaced_staged(prev_staged);
         self.browser_requested = true;
         self.remember_own_protocol(&dir, false);
         // The door lists the Protocol from the moment it is made.

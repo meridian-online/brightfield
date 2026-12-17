@@ -428,9 +428,12 @@ impl MeridianApp {
                     crate::open_queue::OpenRequest::Link(link),
                     Some(crate::telemetry::events::OpenHow::Finder),
                 )),
+                ProtocolsFolderThen::SaveAndLeave(to) => {
+                    self.forget_rest_not_opened_for(&to);
+                    None
+                }
                 ProtocolsFolderThen::NewProtocol
                 | ProtocolsFolderThen::Save
-                | ProtocolsFolderThen::SaveAndLeave(_)
                 | ProtocolsFolderThen::Archive(..) => None,
             };
             match request {

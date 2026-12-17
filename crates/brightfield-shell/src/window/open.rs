@@ -310,7 +310,9 @@ impl MeridianApp {
         opened: crate::data_file::OpenedFile,
         preserve_chrome: bool,
     ) {
+        let prev_staged = self.staged_protocol_dir();
         self.adopt_opened_boot_inner(ctx, Boot::of_opened_file(opened), preserve_chrome);
+        self.discard_replaced_staged(prev_staged);
         self.note_first_file_opened();
     }
 
@@ -376,6 +378,7 @@ impl MeridianApp {
         kind: OneSourceOpenKind,
         preserve_chrome: bool,
     ) {
+        let prev_staged = self.staged_protocol_dir();
         let OneSourceRead {
             boot,
             protocol,
@@ -385,6 +388,7 @@ impl MeridianApp {
         self.adopt_opened_boot_inner(ctx, boot, preserve_chrome);
         self.remember_own_protocol(&protocol.dir, true);
         self.own_protocol = Some(protocol);
+        self.discard_replaced_staged(prev_staged);
         match kind {
             OneSourceOpenKind::New => {
                 self.record_telemetry_file_opened(&source_path);
@@ -1217,6 +1221,30 @@ impl MeridianApp {
             .filter(|dir| crate::protocols_dir::is_staged(dir))
     }
 
+    /// Remove an abandoned container-staged Protocol folder `dir` once nothing in this window
+    /// holds or writes into it.
+    pub(super) fn discard_staged_dir(&self, dir: &std::path::Path) {
+        if !crate::protocols_dir::is_staged(dir) || !dir.is_dir() {
+            return;
+        }
+        if self.open_protocol_dir().as_deref() == Some(dir) {
+            return;
+        }
+        if self.running.iter().any(|r| r.run.dir() == dir) {
+            return;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Remove a previously open staged Protocol folder once a different document has replaced it.
+    pub(super) fn discard_replaced_staged(&self, previous: Option<PathBuf>) {
+        if let Some(dir) = previous {
+            if self.held_protocol_dir().as_deref() != Some(dir.as_path()) {
+                self.discard_staged_dir(&dir);
+            }
+        }
+    }
+
     /// Open the Protocol saved at `path` — the route a front door row for a
     /// saved Protocol takes.
     ///
@@ -1510,7 +1538,11 @@ impl MeridianApp {
         else {
             return;
         };
-        if opened.is_ok() && (self.close_after_runs || self.carries_unsaved_mark()) {
+        if opened.is_ok()
+            && (self.close_after_runs
+                || self.carries_unsaved_mark()
+                || self.staged_protocol_dir().is_some())
+        {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
             // A close question already up for another way out is not replaced: the open is held
@@ -1720,7 +1752,9 @@ impl MeridianApp {
                 return;
             }
         };
+        let prev_staged = self.staged_protocol_dir();
         self.adopt_boot(boot);
+        self.discard_replaced_staged(prev_staged);
         if let ProtocolOpenTelemetry::User(how) = telemetry {
             self.telemetry_open_how = how;
             self.record_telemetry_file_opened(std::path::Path::new(path));

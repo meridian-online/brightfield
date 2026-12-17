@@ -10,12 +10,28 @@ use meridian_egui::{Notification, NotificationId, Severity, Toast};
 use crate::editor::EDITOR;
 use crate::protocol::NodeView;
 
-use super::protocol_folder::OPEN_WRITING;
+use super::protocol_folder::{LEFT_BEHIND_BANNER, NOT_FOLLOWED_BANNER, OPEN_WRITING};
 use super::{
     display_name, not_put_back_sentence, now_secs, readers_sentence, remembered_id, Ask,
-    CanvasHolds, MeridianApp, ProtocolsFolderThen, FOLDER_GONE_TITLE, REMOVAL_NOT_PUT_BACK,
-    SQL_FILE_LEFT_BEHIND,
+    CanvasHolds, MeridianApp, Move, ProtocolOpenTelemetry, ProtocolsFolderThen, FOLDER_GONE_TITLE,
+    REMOVAL_NOT_PUT_BACK, SQL_FILE_LEFT_BEHIND,
 };
+
+/// How [`MeridianApp::promote_staged_protocol`] reopens the newly persisted Protocol after moving
+/// it out of the container staging folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromoteReopen {
+    /// Do not reopen: the caller is leaving or replacing this document (`Close`, `Home`, `Quit`,
+    /// `Make`, `Landed`, or opening a different document).
+    None,
+    /// Reopen through [`MeridianApp::reopen_moved`] (on a worker when the window opens there):
+    /// ordinary `Cmd+S` / Save where nothing runs immediately after.
+    Async,
+    /// Reopen synchronously on the window's thread so an in-document follow-up (`AddSource`,
+    /// `Focus`, `OpenChart`, `OpenReport`, `Move`, `Reload`, `CloseDraft`, `ClosePlace`) acts on
+    /// the promoted folder instead of an emptied window or the removed staged path.
+    Sync,
+}
 
 /// The banner that says the YAML editor's buffer was not saved, and why.
 const EDITOR_NOT_SAVED_BANNER: &str = "editor-not-saved";
@@ -269,16 +285,15 @@ impl MeridianApp {
     /// is listed on the next launch and the Protocols section leads with it —
     /// which is the whole of what saving buys a reader who closes the window.
     pub fn save_protocol(&mut self, ctx: &egui::Context) -> Option<Result<PathBuf, String>> {
-        self.save_protocol_with_reopen(ctx, true)
+        self.save_protocol_with_reopen(ctx, PromoteReopen::Async)
     }
 
-    /// [`Self::save_protocol`], controlling whether a container-staged Protocol that promotes into
-    /// the granted Protocols folder reopens in place (`true` for ordinary Save) or leaves that to
-    /// the caller (`false` when closing, going Home, or opening another document).
+    /// [`Self::save_protocol`], controlling how a container-staged Protocol that promotes into
+    /// the granted Protocols folder is reopened ([`PromoteReopen`]).
     pub(super) fn save_protocol_with_reopen(
         &mut self,
         ctx: &egui::Context,
-        reopen_promoted: bool,
+        reopen_promoted: PromoteReopen,
     ) -> Option<Result<PathBuf, String>> {
         // A folder deleted or moved in the Finder is not made again by a Save.
         if self.refuse_if_the_folder_is_gone(ctx) {
@@ -298,23 +313,6 @@ impl MeridianApp {
             return Some(saved);
         }
         let banner = NotificationId::new("save-protocol");
-        let staged_dir = self.staged_protocol_dir();
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
-            let staged = staged_dir?;
-            let target_root = crate::protocols_dir::granted_root()?;
-            let result = self
-                .promote_staged_protocol(ctx, &staged, &target_root, reopen_promoted)
-                .map(|dir| {
-                    self.notifications.dismiss(banner);
-                    self.toasts.push(Toast::new(
-                        Severity::Success,
-                        format!("Saved {}", display_name(&dir)),
-                    ));
-                    dir.join(arc::spec::MANIFEST_FILENAME)
-                });
-            ctx.request_repaint();
-            return Some(result);
-        };
         // Chart edits over a node the window moved to have no chart file of
         // their own yet unless they belong to a draft or saved chart. Protocol
         // work over a ran step (a grid filter or sort, a kept step, or a
@@ -333,6 +331,25 @@ impl MeridianApp {
                 return Some(Err(why));
             }
         }
+        let staged_dir = self.staged_protocol_dir();
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            let staged = staged_dir?;
+            let target_root = crate::protocols_dir::granted_root()?;
+            let result = self
+                .promote_staged_protocol(ctx, &staged, &target_root, reopen_promoted)
+                .map(|(dir, clean)| {
+                    self.notifications.dismiss(banner);
+                    if clean {
+                        self.toasts.push(Toast::new(
+                            Severity::Success,
+                            format!("Saved {}", display_name(&dir)),
+                        ));
+                    }
+                    dir.join(arc::spec::MANIFEST_FILENAME)
+                });
+            ctx.request_repaint();
+            return Some(result);
+        };
         let will_promote = staged_dir.is_some() && crate::protocols_dir::granted_root().is_some();
         let written = self
             .write_source(&source)
@@ -395,12 +412,14 @@ impl MeridianApp {
                         let target_root =
                             crate::protocols_dir::granted_root().expect("checked by will_promote");
                         self.promote_staged_protocol(ctx, &staged, &target_root, reopen_promoted)
-                            .map(|dir| {
+                            .map(|(dir, clean)| {
                                 self.notifications.dismiss(banner);
-                                self.toasts.push(Toast::new(
-                                    Severity::Success,
-                                    format!("Saved {}", display_name(&dir)),
-                                ));
+                                if clean {
+                                    self.toasts.push(Toast::new(
+                                        Severity::Success,
+                                        format!("Saved {}", display_name(&dir)),
+                                    ));
+                                }
                                 dir.join(arc::spec::MANIFEST_FILENAME)
                             })
                     }
@@ -447,14 +466,16 @@ impl MeridianApp {
     }
 
     /// Move a container-staged Protocol at `staged` into the granted Protocols folder `target_root`,
-    /// repointing Recents and launch-restore, and optionally reopening it in place at its new path.
+    /// surfacing any cross-volume `left_behind` or `warnings` banners just as
+    /// [`Self::move_open_protocol`] does, repointing Recents and launch-restore, and reopening at
+    /// the new path as `reopen` asks. Answers the new folder and whether the move had no warnings.
     fn promote_staged_protocol(
         &mut self,
         ctx: &egui::Context,
         staged: &std::path::Path,
         target_root: &std::path::Path,
-        reopen: bool,
-    ) -> Result<PathBuf, String> {
+        reopen: PromoteReopen,
+    ) -> Result<(PathBuf, bool), String> {
         let banner = NotificationId::new("save-protocol");
         if self.run_outstanding() {
             let why = "A run is writing into this Protocol's folder. Save again once it finishes."
@@ -477,7 +498,25 @@ impl MeridianApp {
         let moved =
             crate::rename::relocate_with(staged, target_root, &crate::rename::FolderOps::system());
         match moved {
-            Ok(crate::rename::Moved { to: new, .. }) => {
+            Ok(crate::rename::Moved {
+                to: new,
+                left_behind,
+                warnings,
+            }) => {
+                let clean = left_behind.is_none() && warnings.is_empty();
+                if let Some(left) = left_behind {
+                    self.notifications.raise(
+                        Notification::new(
+                            NotificationId::new(LEFT_BEHIND_BANNER),
+                            Severity::Warning,
+                            "The Protocol moved, and part of its old folder is left",
+                        )
+                        .body(left),
+                    );
+                }
+                self.notifications
+                    .dismiss(NotificationId::new(NOT_FOLLOWED_BANNER));
+                self.say_not_followed(&Move::Relocate(target_root.to_path_buf()), &warnings);
                 let layout = self.layout.live_mut();
                 layout.repoint(staged, &new);
                 if let Some(canonical) = canonical.filter(|c| c != staged) {
@@ -485,10 +524,19 @@ impl MeridianApp {
                 }
                 self.remember_own_protocol(&new, false);
                 self.forget_door_listing();
-                if reopen {
-                    self.reopen_moved(ctx, &new);
+                match reopen {
+                    PromoteReopen::None => {}
+                    PromoteReopen::Async => self.reopen_moved(ctx, &new),
+                    PromoteReopen::Sync => {
+                        self.open_protocol_path_then(
+                            ctx,
+                            &new.to_string_lossy(),
+                            ProtocolOpenTelemetry::Internal,
+                            None,
+                        );
+                    }
                 }
-                Ok(new)
+                Ok((new, clean))
             }
             Err(why) => {
                 eprintln!("could not save the staged Protocol: {why}");
