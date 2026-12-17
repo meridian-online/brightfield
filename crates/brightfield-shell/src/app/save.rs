@@ -237,9 +237,10 @@ impl ChartDoc {
     }
 
     /// As [`Self::save_chart_at`], stripping any automatic countries backdrop
-    /// layer from the saved YAML when `keep_countries_backdrop` is `false` (so
-    /// a draft saved into a Protocol without a `countries` step never leaves a
-    /// dangling `from: countries` reference).
+    /// layer from the saved YAML when `keep_countries_backdrop` is `false` so
+    /// a draft saved into a Protocol without a `countries` step leaves no
+    /// dangling `from: countries` reference
+    /// (`saving_a_backdrop_draft_with_no_runner_omits_unbound_countries`).
     ///
     /// # Errors
     ///
