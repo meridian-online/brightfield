@@ -78,6 +78,7 @@ mod committed_brush_move;
 mod console;
 mod credentials_sheet;
 mod crosswalk_chart;
+mod dashboard_layout_bounds;
 mod dashboard_names_charts;
 mod data_file;
 mod declared_margins;

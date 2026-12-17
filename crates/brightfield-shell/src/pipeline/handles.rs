@@ -172,6 +172,15 @@ pub struct PlotHandle {
     /// the plot carries no plot title. Read by tile head chrome so controls
     /// drop below a long or wrapped title instead of painting over it.
     pub title_box: Option<kurbo::Rect>,
+    /// **Each drawn y-axis tick label and its plot-local bounding box**, planned
+    /// through [`brightfield_render::axis::plan_y_axis_labels`] so layout checks
+    /// see the exact glyphs and boxes rendered.
+    pub y_tick_label_boxes: Vec<(String, kurbo::Rect)>,
+    /// **Each drawn horizontal (`barX`) count or fraction label and its
+    /// plot-local bounding box**, planned through
+    /// [`brightfield_render::mark::plan_bar_x_labels`] so layout checks see the
+    /// exact glyphs and boxes rendered.
+    pub bar_label_boxes: Vec<(String, kurbo::Rect)>,
 }
 
 /// One of the three parts of an axis a pointer can land on.

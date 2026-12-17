@@ -931,6 +931,27 @@ impl Scale {
         }
     }
 
+    /// Non-negative pixel distance between adjacent band centres on a
+    /// categorical band scale, or `None` for non-band or empty scales.
+    #[must_use]
+    pub fn band_step(&self) -> Option<f64> {
+        match self {
+            Self::Band {
+                categories,
+                range_start,
+                range_end,
+                ..
+            } => {
+                let n = categories.len() as f64;
+                if n == 0.0 {
+                    return None;
+                }
+                Some((range_end - range_start).abs() / n)
+            }
+            _ => None,
+        }
+    }
+
     /// Look up the colour for a category.
     ///
     /// On the Harbour palette a category past its seventh slot wears the

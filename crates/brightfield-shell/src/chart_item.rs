@@ -3493,6 +3493,8 @@ mod tests {
             legend_right: None,
             axes: brightfield_render::axis::PlotAxes::default(),
             title_box: None,
+            y_tick_label_boxes: Vec::new(),
+            bar_label_boxes: Vec::new(),
         }
     }
 

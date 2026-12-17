@@ -170,6 +170,11 @@ pub fn label_columns_for(
         .filter(|c| c.name != x && c.name != y)
         .filter_map(|c| {
             let role = storage_role(c)?;
+            if role == LabelRole::Number
+                && (is_axis_transform_sibling(&c.name, x) || is_axis_transform_sibling(&c.name, y))
+            {
+                return None;
+            }
             refined_by_label(c).then(|| {
                 (
                     c,
@@ -205,6 +210,34 @@ pub fn label_columns_for(
         .filter(|(_, col)| col.role != LabelRole::Number)
         .map(|(_, col)| col)
         .collect()
+}
+
+/// Transform suffixes stripped from an axis column name when checking whether a
+/// numeric candidate column is an un-transformed sibling of a plotted axis
+/// (for example `training_compute_flop` alongside `training_compute_log10`).
+const AXIS_TRANSFORM_SUFFIXES: [&str; 8] = [
+    "_log10", "_log2", "_log", "_ln", "_sqrt", "_norm", "_scaled", "_zscore",
+];
+
+/// Whether numeric candidate `candidate` is an un-transformed sibling of a
+/// transformed axis column `axis` (such as `training_compute_flop` or
+/// `training_compute` when the axis plots `training_compute_log10`).
+fn is_axis_transform_sibling(candidate: &str, axis: &str) -> bool {
+    let axis_lower = axis.to_ascii_lowercase();
+    let Some(stem) = AXIS_TRANSFORM_SUFFIXES
+        .iter()
+        .find_map(|suffix| axis_lower.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    if stem.len() < 3 {
+        return false;
+    }
+    let cand_lower = candidate.to_ascii_lowercase();
+    cand_lower == stem
+        || cand_lower
+            .strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with('_'))
 }
 
 /// Whether `x` and `y` form a geographic coordinate pair on `columns`, by FineType coordinate label
@@ -338,16 +371,29 @@ pub fn name_regions_shown(
         .map(|region| {
             let region = i32::try_from(region).ok()?;
             let rows = summary.rows.get(&region).copied().filter(|&n| n > 0.0)?;
-            columns.iter().enumerate().find_map(|(i, shown)| {
+            let at = Region { region, rows };
+            // Try readable word/category columns first in table order, falling
+            // back to numeric ranges only when no text or category distinguishes
+            // the region.
+            let word_name = columns.iter().enumerate().find_map(|(i, shown)| {
                 let facts = &summary.columns[i];
-                let at = Region { region, rows };
                 match shown.column.role {
                     LabelRole::Text => name_by_term(rules, &summary, facts, at),
                     LabelRole::Category => name_by_value(rules, &summary, facts, at),
-                    LabelRole::Number => {
-                        name_by_range(&shown.column.name, &shown.representation, facts, at)
-                    }
+                    LabelRole::Number => None,
                 }
+            });
+            word_name.or_else(|| {
+                columns.iter().enumerate().find_map(|(i, shown)| {
+                    (shown.column.role == LabelRole::Number).then(|| {
+                        name_by_range(
+                            &shown.column.name,
+                            &shown.representation,
+                            &summary.columns[i],
+                            at,
+                        )
+                    })?
+                })
             })
         })
         .collect()
@@ -632,7 +678,7 @@ fn name_by_range(name: &str, rep: &Representation, facts: &Facts, at: Region) ->
 /// (`0.012–0.034`). `None` when the two ends print the same, since that is no range.
 fn range_text(rep: &Representation, lo: f64, hi: f64) -> Option<String> {
     let largest = lo.abs().max(hi.abs());
-    let (lo, hi, decimals) = if largest > 0.0 && largest.is_finite() {
+    let (rounded_lo, rounded_hi, decimals) = if largest > 0.0 && largest.is_finite() {
         let exponent = largest.log10().floor() - 1.0;
         let step = 10_f64.powf(exponent);
         // The clamp keeps the float within `0..=12` before the cast.
@@ -643,6 +689,11 @@ fn range_text(rep: &Representation, lo: f64, hi: f64) -> Option<String> {
     } else {
         (lo, hi, 0)
     };
+    // Reject ranges whose rounding collapses a strictly positive lower quartile
+    // (or strictly negative upper quartile) to zero across orders of magnitude.
+    if (lo > 0.0 && rounded_lo <= 0.0) || (hi < 0.0 && rounded_hi >= 0.0) {
+        return None;
+    }
     let fixed = NumberFormat::parse(&format!(",.{decimals}f"));
     let print = |v: f64| {
         if *rep != Representation::default() {
@@ -653,8 +704,13 @@ fn range_text(rep: &Representation, lo: f64, hi: f64) -> Option<String> {
             format_number(v)
         }
     };
-    let (lo, hi) = (print(lo), print(hi));
-    (lo != hi).then(|| format!("{lo}\u{2013}{hi}"))
+    let (lo_text, hi_text) = (print(rounded_lo), print(rounded_hi));
+    // Reject raw scientific-notation ranges (e.g. `1e+12–9.7e+13`) so scatter
+    // overlays never paint formulaic expressions over points.
+    if lo_text.contains(['e', 'E']) || hi_text.contains(['e', 'E']) {
+        return None;
+    }
+    (lo_text != hi_text).then(|| format!("{lo_text}\u{2013}{hi_text}"))
 }
 
 #[cfg(test)]
@@ -1337,5 +1393,58 @@ mod tests {
             literal_range_name(&["120", "150", "175", "200", "230"], &others).as_deref(),
             Some("c 150\u{2013}200")
         );
+    }
+
+    #[test]
+    fn axis_transform_siblings_and_scientific_ranges_never_name_a_region() {
+        // `training_compute_flop` is an un-transformed sibling of y-axis `training_compute_log10`.
+        let rows = 1_000;
+        let epoch_cols = [
+            profile("publication_year", "DOUBLE", rows, 80),
+            profile("training_compute_flop", "DOUBLE", rows, 600),
+            profile("training_compute_log10", "DOUBLE", rows, 600),
+            profile("domain", "VARCHAR", rows, 8),
+            profile("access", "VARCHAR", rows, 4),
+        ];
+        let picked = label_columns_for(
+            &epoch_cols,
+            "publication_year",
+            "training_compute_log10",
+            false,
+        );
+        assert!(
+            picked.iter().all(|c| c.name != "training_compute_flop"),
+            "axis transform sibling training_compute_flop should be skipped: {picked:?}"
+        );
+
+        // Order-of-magnitude collapse (positive q1 rounded to 0) and raw scientific notation
+        // (`1e+12–9.7e+13`) both produce no name rather than formulaic clutter.
+        assert_eq!(
+            range_name(
+                &[1e8, 1e9, 1e11, 9.7e13, 2e14],
+                &[1e20, 1e21, 1e22, 1e23, 1e24],
+            ),
+            None
+        );
+        assert_eq!(
+            range_name(
+                &[1e12, 2e12, 5e12, 9.7e13, 1e14],
+                &[1e20, 1e21, 1e22, 1e23, 1e24],
+            ),
+            None
+        );
+
+        // Readable categories take precedence over numeric ranges regardless of column order.
+        let table = "CREATE TABLE t (x DOUBLE, y DOUBLE, score DOUBLE, kind VARCHAR); \
+            INSERT INTO t VALUES \
+            (1.5, 0.5, 900, 'Language'), (1.5, 1.5, 920, 'Language'), \
+            (1.5, 2.5, 940, 'Language'), (1.5, 3.5, 960, 'Language'), (1.5, 4.5, 980, 'Language'), \
+            (7.5, 0.5, 10, 'Vision'), (7.5, 1.5, 20, 'Vision'), (7.5, 2.5, 30, 'Vision'), \
+            (4.5, 0.5, 10, 'Vision'), (4.5, 1.5, 20, 'Vision'), (4.5, 2.5, 30, 'Vision');";
+        let cols = [
+            column("score", LabelRole::Number),
+            column("kind", LabelRole::Category),
+        ];
+        assert_eq!(names(table, &cols)[0].as_deref(), Some("Language"));
     }
 }
