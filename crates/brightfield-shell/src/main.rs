@@ -1572,11 +1572,13 @@ fn main() -> Result<(), String> {
     // Likewise for dovetail, the own-files discoverer, under its own variable.
     if std::env::var_os(brightfield_shell::discovery::DOVETAIL_ENV).is_some()
         || std::env::var_os(brightfield_shell::run::RUNNER_ENV).is_some()
+        || std::env::var_os(brightfield_shell::secrets_probe::PROBE_ENV).is_some()
     {
         brightfield_shell::rosetta::refuse_if_translated(false);
     }
     brightfield_shell::discovery::serve_as_dovetail_if_asked();
     brightfield_shell::run::serve_as_runner_if_asked();
+    brightfield_shell::secrets_probe::serve_if_asked();
     let mut startup_trace = brightfield_shell::startup_trace::StartupTrace::from_env();
     // Answered before any window work: print to stdout, exit 0, open nothing.
     // Nothing below this match — the layout read, the spec boot, the viewport,

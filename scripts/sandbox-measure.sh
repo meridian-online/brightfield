@@ -9,6 +9,10 @@
 #   scripts/sandbox-measure.sh assets [--package APP] [BINARY]
 #                                                  downloaded asset packs
 #                                                  in the app's container
+#   scripts/sandbox-measure.sh secrets [--package APP] [BINARY]
+#                                                  macOS Keychain and
+#                                                  --secrets-stdin handoff
+#                                                  to brightfield-helper
 #
 # assets runs BINARY (brightfield-shell, or with --package the package's own
 # Contents/MacOS/brightfield) as arc under the Store entitlements, and pulls,
@@ -415,9 +419,258 @@ with open(sys.argv[1], "r+b") as f:
     [ "$assets_skipped" -eq 0 ] || { echo "$assets_skipped run row(s) skipped: this build has no pack_probe; give a debug build to measure them" >&2; exit 3; }
 }
 
+secrets_cleanup() {
+    if [ -n "${secrets_server:-}" ]; then kill "$secrets_server" 2>/dev/null || true; fi
+}
+
+secrets() {
+    local bin="" store_app=""
+    if [ "${1:-}" = "--package" ]; then
+        store_app="${2:?--package needs the path of the Store package, Brightfield.app}"
+        bin="$store_app/Contents/MacOS/brightfield"
+        package="$store_app"
+        shift 2
+    fi
+    bin="${1:-${bin:-${CARGO_TARGET_DIR:-$root/target}/debug/brightfield-shell}}"
+    [ -x "$bin" ] || { echo "no binary at $bin; build with: cargo build -p brightfield-shell --bin brightfield-shell" >&2; exit 2; }
+    command -v python3 >/dev/null || { echo "python3 is needed to run the local probe HTTP server" >&2; exit 2; }
+    mkdir -p "$apps"
+    trap 'secrets_cleanup' EXIT
+    trap 'secrets_cleanup; exit 130' INT TERM
+
+    # Build a throwaway bundle carrying verbatim Mac App Store entitlements:
+    # Contents/MacOS/brightfield with packaging/store/Brightfield.entitlements and
+    # Contents/Helpers/brightfield-helper with packaging/store/Helper.entitlements
+    # (zero keychain-access-groups on either binary).
+    local app; app="$(make_app secrets "$root/packaging/store/Brightfield.entitlements" "$bin")"
+    if [ ! -x "$app/Contents/Helpers/brightfield-helper" ]; then
+        mkdir -p "$app/Contents/Helpers"
+        cp "$bin" "$app/Contents/Helpers/brightfield-helper"
+        chmod 755 "$app/Contents/Helpers/brightfield-helper"
+    fi
+    codesign --force --sign - -i online.meridian.sandlab.secrets.helper \
+        --entitlements "$root/packaging/store/Helper.entitlements" \
+        "$app/Contents/Helpers/brightfield-helper" 2>/dev/null
+    codesign --force --sign - \
+        --entitlements "$root/packaging/store/Brightfield.entitlements" \
+        "$app" 2>/dev/null
+
+    local secrets_data; secrets_data="$(container_of secrets)"
+    # A first launch makes the sandbox container.
+    BRIGHTFIELD_RUN_AS_ARC=1 "$app/Contents/MacOS/brightfield" --version >/dev/null 2>&1 || true
+    [ -d "$secrets_data" ] || { echo "no container at $secrets_data after a first launch" >&2; exit 1; }
+
+    local proto_dir="$secrets_data/tmp/bf-secrets-proto"
+    local scrub_dir="$secrets_data/tmp/bf-secrets-scrub"
+    local creds_dir="$secrets_data/tmp/bf-secrets-config"
+    local probe_tmpdir="$secrets_data/tmp/bf-secrets-tmp"
+    local probe_db="$secrets_data/tmp/bf-secrets-db"
+    local probe_cache="$secrets_data/tmp/bf-secrets-cache"
+    local probe_history="$secrets_data/tmp/bf-secrets-history"
+    local outside_control="$work/secrets-outside-control.txt"
+    local server_report="$work/secrets-server-report.json"
+    rm -rf "$proto_dir" "$scrub_dir" "$creds_dir" "$probe_tmpdir" "$probe_db" "$probe_cache" "$probe_history" "$server_report"
+    mkdir -p "$proto_dir" "$scrub_dir" "$creds_dir" "$probe_tmpdir" "$probe_db" "$probe_cache" "$probe_history"
+    printf 'never-granted\n' > "$outside_control"
+
+    # Ephemeral high-entropy token for this measurement only.
+    local token; token="bf-sandlab-secret-$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
+    local port; port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+
+    BF_PROBE_TOKEN="$token" BF_PROBE_PORT="$port" BF_PROBE_REPORT="$server_report" \
+        python3 -I -c '
+import http.server, json, os, pathlib
+
+token = os.environ["BF_PROBE_TOKEN"]
+port = int(os.environ["BF_PROBE_PORT"])
+report_path = pathlib.Path(os.environ["BF_PROBE_REPORT"])
+state = {"secret_check_ok": False, "scrub_hop0_ok": False, "redirect_stripped_ok": False}
+
+def write_report():
+    tmp = report_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.replace(report_path)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok\n")
+        elif self.path == "/secret-check":
+            if auth == f"Bearer {token}":
+                state["secret_check_ok"] = True
+                write_report()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"authenticated\n")
+            else:
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b"unauthorized\n")
+        elif self.path == "/scrub-check":
+            if auth == f"Bearer {token}":
+                state["scrub_hop0_ok"] = True
+                write_report()
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port}/echo-fail/{token}")
+                self.end_headers()
+            else:
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b"unauthorized\n")
+        elif self.path == f"/echo-fail/{token}":
+            if auth is None:
+                state["redirect_stripped_ok"] = True
+                write_report()
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b"rejected\n")
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+write_report()
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+' >/dev/null 2>&1 &
+    secrets_server=$!
+    local ready=0
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if curl -sf -o /dev/null "http://127.0.0.1:$port/health"; then
+            ready=1
+            break
+        fi
+        sleep 0.2
+    done
+    [ "$ready" = 1 ] || { echo "probe HTTP server did not come up on 127.0.0.1:$port" >&2; exit 1; }
+
+    cat > "$proto_dir/arcform.yaml" <<YAML
+name: secrets_sandbox_probe
+engine: duckdb
+steps:
+  - name: fetch_authenticated
+    op: http_fetch@1
+    with:
+      url: "http://127.0.0.1:$port/secret-check"
+      out: build/fetched.txt
+      headers_env:
+        Authorization:
+          env: PROBE_API_TOKEN
+          prefix: "Bearer "
+YAML
+
+    cat > "$scrub_dir/arcform.yaml" <<YAML
+name: secrets_sandbox_scrub_probe
+engine: duckdb
+steps:
+  - name: fetch_scrub
+    op: http_fetch@1
+    with:
+      url: "http://127.0.0.1:$port/scrub-check"
+      out: build/scrub.txt
+      headers_env:
+        Authorization:
+          env: PROBE_API_TOKEN
+          prefix: "Bearer "
+YAML
+
+    printf 'case\texit\tresult\n'
+    local probe_out="$work/secrets-probe.out"
+    local probe_err="$work/secrets-probe.err"
+    local probe_status=0
+    set +e
+    printf '%s\n' "$token" | env -u PROBE_API_TOKEN -u BRIGHTFIELD_RUN_AS_ARC -u BRIGHTFIELD_RUN_AS_DOVETAIL \
+        HOME="$secrets_data" \
+        TMPDIR="$probe_tmpdir" \
+        BRIGHTFIELD_SECRETS_SANDBOX_PROBE=1 \
+        NO_COLOR=1 \
+        ARCFORM_DB_DIR="$probe_db" \
+        ARCFORM_FETCH_CACHE="$probe_cache" \
+        ARCFORM_HISTORY_DIR="$probe_history" \
+        "$app/Contents/MacOS/brightfield" \
+        "$proto_dir" "$scrub_dir" "$creds_dir/credentials.json" "$outside_control" \
+        >"$probe_out" 2>"$probe_err"
+    probe_status=$?
+    set -e
+
+    cat "$probe_out"
+    if [ -s "$probe_err" ]; then
+        cat "$probe_err" >&2
+    fi
+
+    local server_ok=0
+    local server_msg=""
+    server_msg="$(python3 -I -c '
+import json, sys
+try:
+    d = json.loads(open(sys.argv[1]).read())
+except Exception as e:
+    print(f"missing server report: {e}")
+    sys.exit(1)
+ok = bool(d.get("secret_check_ok")) and bool(d.get("scrub_hop0_ok")) and bool(d.get("redirect_stripped_ok"))
+if ok:
+    print("Bearer token received on /secret-check and /scrub-check; stripped on redirect hop")
+    sys.exit(0)
+print(f"incomplete server checks: {d}")
+sys.exit(1)
+' "$server_report" 2>&1)" && server_ok=1 || server_ok=0
+
+    if [ "$server_ok" = 1 ]; then
+        printf 'server-verified\t0\t%s\n' "$server_msg"
+    else
+        printf 'server-verified\t1\t%s\n' "$server_msg"
+    fi
+
+    local container_ok=0
+    local container_msg=""
+    container_msg="$(BF_PROBE_TOKEN="$token" python3 -I -c '
+import os, pathlib, sys
+needle = os.environ["BF_PROBE_TOKEN"].encode()
+root = pathlib.Path(sys.argv[1])
+scanned = 0
+hits = []
+for p in sorted(root.rglob("*")):
+    if not p.is_file() or p.is_symlink():
+        continue
+    try:
+        data = p.read_bytes()
+    except OSError:
+        continue
+    scanned += 1
+    if needle in data:
+        hits.append(str(p.relative_to(root)))
+if hits:
+    print(f"raw secret bytes found in container: {hits}")
+    sys.exit(1)
+print(f"0 raw secret bytes across {scanned} file(s) in sandbox container")
+' "$secrets_data" 2>&1)" && container_ok=1 || container_ok=0
+
+    if [ "$container_ok" = 1 ]; then
+        printf 'container-clean\t0\t%s\n' "$container_msg"
+    else
+        printf 'container-clean\t1\t%s\n' "$container_msg"
+    fi
+
+    local missing_rows=""
+    for expected_row in sandbox-control keychain-set keychain-get explicit-unbound helper-runner stdin-handoff no-temp-files scrub-logs keychain-delete; do
+        if ! grep -q "^${expected_row}	0	" "$probe_out"; then
+            missing_rows="${missing_rows} ${expected_row}"
+        fi
+    done
+
+    if [ "$probe_status" -ne 0 ] || [ "$server_ok" -ne 1 ] || [ "$container_ok" -ne 1 ] || [ -n "$missing_rows" ]; then
+        echo "secrets sandbox probe failed (probe_exit=$probe_status, server_ok=$server_ok, container_ok=$container_ok, missing_or_failed:${missing_rows:- none}); logs in $work/secrets-probe.{out,err}" >&2
+        exit 1
+    fi
+}
+
 case "${1:-}" in
     baseline) shift; baseline "$@" ;;
     premises) shift; premises "$@" ;;
     assets) shift; assets "$@" ;;
-    *) echo "usage: $0 baseline [--package APP] [BINARY] | premises [APP] | assets [--package APP] [BINARY]" >&2; exit 2 ;;
+    secrets) shift; secrets "$@" ;;
+    *) echo "usage: $0 baseline [--package APP] [BINARY] | premises [APP] | assets [--package APP] [BINARY] | secrets [--package APP] [BINARY]" >&2; exit 2 ;;
 esac
