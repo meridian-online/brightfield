@@ -1142,6 +1142,7 @@ pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
         columns
             .iter()
             .filter(|c| nameable(&c.name))
+            .filter(|c| !crate::protocol_panels::is_lineage_column(&c.name))
             .filter(|c| c.non_null > 0 && c.distinct > 1)
     };
 

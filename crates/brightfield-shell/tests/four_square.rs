@@ -803,3 +803,503 @@ fn picking_a_cell_while_previews_compose_leaves_no_stuck_activity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Opening a 12-column CSV, saving a `Filter rows` step (`status = 'returned'`),
+/// running it, and opening `New chart` omits internal `__source_file`,
+/// `__source_part`, and `__source_row` staging columns from the filtered
+/// output snapshot, the Grid, the Columns tab, and the four-square chart
+/// suggestions (`binned-histogram`, `scatter`, and `dashboard`).
+#[test]
+fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_suggestions() {
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::node_rows::{rows_from_run, NodeRows};
+    use brightfield_shell::open_queue::OpenRequest;
+    use brightfield_shell::run::Runner;
+    use brightfield_shell::window::{Boot, MeridianApp};
+    use std::time::{Duration, Instant};
+
+    let expected_columns = [
+        "order_id",
+        "order_date",
+        "customer_id",
+        "region",
+        "category",
+        "product",
+        "status",
+        "quantity",
+        "unit_price",
+        "discount",
+        "shipping_cost",
+        "total_amount",
+    ];
+    let mut csv = format!("{}\n", expected_columns.join(","));
+    // Interleave returned and completed orders so `__source_row` has gaps in
+    // the filtered table (which would otherwise defeat `numbers_the_rows`).
+    let rows = [
+        (
+            1001,
+            "2026-01-03",
+            501,
+            "North",
+            "Apparel",
+            "Jacket",
+            "completed",
+            1,
+            120.0,
+            0.0,
+            8.5,
+            128.5,
+        ),
+        (
+            1002,
+            "2026-01-04",
+            502,
+            "South",
+            "Home",
+            "Lamp",
+            "returned",
+            2,
+            45.0,
+            5.0,
+            6.0,
+            91.0,
+        ),
+        (
+            1003,
+            "2026-01-05",
+            503,
+            "East",
+            "Tech",
+            "Mouse",
+            "completed",
+            3,
+            25.0,
+            0.0,
+            4.0,
+            79.0,
+        ),
+        (
+            1004,
+            "2026-01-06",
+            504,
+            "West",
+            "Apparel",
+            "Boots",
+            "returned",
+            1,
+            160.0,
+            10.0,
+            9.0,
+            159.0,
+        ),
+        (
+            1005,
+            "2026-01-07",
+            505,
+            "North",
+            "Tech",
+            "Keyboard",
+            "completed",
+            2,
+            85.0,
+            5.0,
+            5.0,
+            170.0,
+        ),
+        (
+            1006,
+            "2026-01-08",
+            506,
+            "South",
+            "Home",
+            "Kettle",
+            "returned",
+            4,
+            38.0,
+            4.0,
+            7.5,
+            155.5,
+        ),
+        (
+            1007,
+            "2026-01-09",
+            507,
+            "East",
+            "Apparel",
+            "Scarf",
+            "completed",
+            5,
+            18.0,
+            0.0,
+            3.5,
+            93.5,
+        ),
+        (
+            1008,
+            "2026-01-10",
+            508,
+            "West",
+            "Tech",
+            "Webcam",
+            "returned",
+            2,
+            92.0,
+            8.0,
+            6.5,
+            182.5,
+        ),
+        (
+            1009,
+            "2026-01-11",
+            509,
+            "North",
+            "Home",
+            "Mug",
+            "completed",
+            6,
+            14.0,
+            2.0,
+            4.5,
+            86.5,
+        ),
+        (
+            1010,
+            "2026-01-12",
+            510,
+            "South",
+            "Apparel",
+            "Coat",
+            "returned",
+            3,
+            210.0,
+            15.0,
+            12.0,
+            627.0,
+        ),
+        (
+            1011,
+            "2026-01-13",
+            511,
+            "East",
+            "Tech",
+            "Stand",
+            "completed",
+            1,
+            55.0,
+            0.0,
+            5.5,
+            60.5,
+        ),
+        (
+            1012,
+            "2026-01-14",
+            512,
+            "West",
+            "Home",
+            "Blanket",
+            "returned",
+            5,
+            64.0,
+            6.0,
+            9.5,
+            323.5,
+        ),
+    ];
+    for (id, date, cust, region, cat, prod, status, qty, price, disc, ship, total) in rows {
+        csv.push_str(&format!(
+            "{id},{date},{cust},{region},{cat},{prod},{status},{qty},{price},{disc},{ship},{total}\n"
+        ));
+    }
+
+    let root = scenes::scratch();
+    let input_dir = root
+        .join("input")
+        .join(format!("ecommerce-orders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&input_dir);
+    std::fs::create_dir_all(&input_dir).expect("create input dir");
+    let csv_path = input_dir.join("ecommerce_orders.csv");
+    std::fs::write(&csv_path, csv).expect("write ecommerce_orders.csv");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+
+    fn step_until(
+        harness: &mut egui_kittest::Harness<'_, MeridianApp>,
+        timeout: Duration,
+        mut done: impl FnMut(&MeridianApp) -> bool,
+        what: &str,
+    ) {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            harness.step();
+            if done(harness.state()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    // 1. Open the 12-column CSV through the real own-files Protocol flow.
+    harness
+        .state_mut()
+        .open_queue()
+        .push(OpenRequest::Path(csv_path.clone()));
+    step_until(
+        &mut harness,
+        Duration::from_secs(30),
+        |app| app.own_protocol().is_some() && !app.work_outstanding(),
+        "ecommerce_orders.csv to open as an own-files Protocol",
+    );
+    let protocol_dir = harness
+        .state()
+        .own_protocol()
+        .expect("own-files protocol")
+        .dir
+        .clone();
+
+    // 2. Apply `Filter rows` (`status = 'returned'`) and save (`Cmd+S`).
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("status = 'returned'".to_owned()),
+            order: None,
+        });
+    harness.step();
+    let ctx = harness.ctx.clone();
+    let saved = harness
+        .state_mut()
+        .save_protocol(&ctx)
+        .expect("save_protocol returned None");
+    assert!(saved.is_ok(), "saving filtered step failed: {saved:?}");
+    harness.step();
+
+    let filtered_label = "ecommerce_orders_filtered_by_status";
+    let filtered_node = harness
+        .state()
+        .protocol_model()
+        .node_of_step_table(filtered_label)
+        .cloned()
+        .expect("saved filtered step node exists on the spine");
+
+    // 3. Move to the filtered step's Grid (triggering the preview run that
+    //    materialises `ecommerce_orders_filtered_by_status` in DuckDB) and
+    //    verify both the Grid header band and the Columns tab unconditionally
+    //    before opening `New chart`.
+    assert!(
+        !harness.state_mut().move_to_node(
+            &ctx,
+            &filtered_node,
+            brightfield_shell::node_activity::NodeActivity::Grid,
+        ) || harness.state().protocol_model().table() == Some(&filtered_node),
+        "move_to_node should start preview run or immediately hold the filtered step"
+    );
+    step_until(
+        &mut harness,
+        Duration::from_secs(30),
+        |app| {
+            app.protocol_model().table() == Some(&filtered_node)
+                && !app.run_in_progress()
+                && !app.work_outstanding()
+        },
+        "preview run to materialise and move to ecommerce_orders_filtered_by_status",
+    );
+    // Open the right rail on the Columns tab so `column_explorer_drawn` is
+    // guaranteed to draw over the filtered step's Grid.
+    harness
+        .state_mut()
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Columns);
+    harness.step();
+    harness.step();
+
+    // 4. Grid and Columns tab assertions: only the 12 business columns appear.
+    let band_cols: Vec<String> = harness
+        .state()
+        .chart_doc()
+        .grid_band_facts()
+        .columns()
+        .map(|f| f.column.clone())
+        .collect();
+    assert_eq!(
+        band_cols, expected_columns,
+        "filtered step grid header band must show only the 12 business columns"
+    );
+    let explorer = harness
+        .state()
+        .column_explorer_drawn()
+        .expect("Columns tab must draw over the filtered step grid");
+    let explorer_cols: Vec<&str> = explorer.rows.iter().map(|r| r.column.as_str()).collect();
+    assert_eq!(
+        explorer_cols, expected_columns,
+        "Columns tab must list only the 12 business columns in order"
+    );
+
+    // 5. Open `View -> New chart` over the filtered step and wait for the
+    //    four-square cards to finish composing.
+    harness.state_mut().open_queue().ask_verb("new-chart");
+    step_until(
+        &mut harness,
+        Duration::from_secs(30),
+        |app| app.four_square_cells().is_some() && !app.four_square_pending(),
+        "New chart four-square to open and finish composing",
+    );
+
+    // 6. Engine integration assertion: `rows_from_run` omits `__source_*` from
+    //    the filtered output Parquet snapshot and keeps the 12 CSV columns in order.
+    let snap_dir = tempfile::tempdir().expect("snapshot temp dir");
+    let snap = rows_from_run(
+        &protocol_dir,
+        &[filtered_label.to_owned()],
+        snap_dir.path(),
+        false,
+    )
+    .expect("rows_from_run succeeds");
+    let NodeRows::Ready { tables, .. } = snap else {
+        panic!("expected Ready snapshot for {filtered_label}, got {snap:?}");
+    };
+    let parquet_path = &tables[0].1;
+    let conn = duckdb::Connection::open_in_memory().expect("duckdb opens");
+    let describe_sql = format!(
+        "DESCRIBE SELECT * FROM read_parquet('{}')",
+        parquet_path.to_string_lossy().replace('\'', "''")
+    );
+    let mut stmt = conn.prepare(&describe_sql).expect("describe prepares");
+    let output_cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("describe runs")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        output_cols, expected_columns,
+        "filtered output snapshot leaked internal staging columns or altered column order"
+    );
+
+    // 7. Four-square suggestion assertions: binned-histogram, scatter, and
+    //    dashboard cards omit `__source_file`, `__source_part`, and `__source_row`.
+    let specs = harness
+        .state()
+        .four_square_specs()
+        .expect("four-square specs available");
+    assert!(
+        specs[0].is_some() && specs[1].is_some() && specs[3].is_some(),
+        "expected binned-histogram, scatter, and dashboard specs: {specs:?}"
+    );
+    for (i, spec_opt) in specs.iter().enumerate() {
+        if let Some(spec) = spec_opt {
+            for lineage in brightfield_ossie::LINEAGE {
+                assert!(
+                    !spec.contains(lineage),
+                    "four-square card {i} plotted internal lineage column {lineage}:\n{spec}"
+                );
+            }
+        }
+    }
+
+    // 8. A previously saved chart that explicitly references `__source_row` on
+    //    the filtered step still composes when opened, while the Grid stays
+    //    free of `__source_*` columns.
+    let charts_dir = protocol_dir.join("charts");
+    std::fs::create_dir_all(&charts_dir).expect("create charts dir");
+    let lineage_chart_path = charts_dir.join("by_source_row.yaml");
+    std::fs::write(
+        &lineage_chart_path,
+        format!(
+            "plot:\n  - mark: dot\n    data:\n      from: {filtered_label}\n    x: __source_row\n    y: total_amount\n"
+        ),
+    )
+    .expect("write lineage chart");
+
+    let reopened = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let mut reopen_harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), reopened);
+    reopen_harness
+        .state_mut()
+        .open_queue()
+        .push(OpenRequest::Path(protocol_dir.clone()));
+    step_until(
+        &mut reopen_harness,
+        Duration::from_secs(30),
+        |app| {
+            app.protocol_model()
+                .node_of_step_table(filtered_label)
+                .is_some()
+                && !app.work_outstanding()
+        },
+        "reopened protocol to finish loading",
+    );
+    let chart_node = reopen_harness
+        .state()
+        .protocol_model()
+        .charts_reading(
+            reopen_harness
+                .state()
+                .protocol_model()
+                .node_of_step_table(filtered_label)
+                .expect("filtered node in reopened protocol"),
+        )
+        .into_iter()
+        .find(|id| {
+            reopen_harness
+                .state()
+                .protocol_model()
+                .label_of(id)
+                .is_some_and(|l| l == "by_source_row")
+        })
+        .expect("saved by_source_row chart node exists after reopen");
+    let reopen_filtered = reopen_harness
+        .state()
+        .protocol_model()
+        .node_of_step_table(filtered_label)
+        .cloned()
+        .expect("filtered node exists");
+    let reopen_ctx = reopen_harness.ctx.clone();
+    // Open the saved chart referencing `__source_row` through the spine/activity path.
+    reopen_harness.state_mut().move_to_node(
+        &reopen_ctx,
+        &reopen_filtered,
+        brightfield_shell::node_activity::NodeActivity::Grid,
+    );
+    step_until(
+        &mut reopen_harness,
+        Duration::from_secs(30),
+        |app| app.protocol_model().table() == Some(&reopen_filtered) && !app.work_outstanding(),
+        "reopened window to hold filtered step",
+    );
+    reopen_harness
+        .state_mut()
+        .open_queue()
+        .ask_verb("show-chart");
+    reopen_harness.step();
+    reopen_harness.step();
+    assert_eq!(
+        reopen_harness.state().canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_node,
+            table: reopen_filtered,
+        },
+        "saved chart referencing __source_row must open and compose cleanly"
+    );
+    assert!(
+        !reopen_harness.state().chart_doc().composed.plots.is_empty(),
+        "saved chart referencing __source_row must compose a plot"
+    );
+    let reopened_band_cols: Vec<String> = reopen_harness
+        .state()
+        .chart_doc()
+        .grid_band_facts()
+        .columns()
+        .map(|f| f.column.clone())
+        .collect();
+    assert_eq!(
+        reopened_band_cols, expected_columns,
+        "companion grid beside a lineage-referencing chart must still omit __source_* columns"
+    );
+
+    let _ = std::fs::remove_dir_all(&input_dir);
+}

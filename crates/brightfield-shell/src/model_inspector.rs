@@ -777,13 +777,6 @@ pub fn silver_rows_sql(dataset: &str) -> String {
     )
 }
 
-/// What the grid shows for a derived step table in the Protocol's database: the columns as
-/// materialised by the step, matching [`crate::node_rows::rows_from_run`].
-#[must_use]
-pub fn table_rows_sql(table: &str) -> String {
-    format!("SELECT * FROM {}", quoted(table))
-}
-
 /// Whether the Protocol in `dir`'s database currently holds a table or view named `table`
 /// (compared case-insensitively as DuckDB resolves identifiers).
 ///
@@ -806,6 +799,30 @@ pub fn table_exists(dir: &Path, table: &str) -> Result<bool, String> {
         )
         .map_err(|e| e.to_string())?;
     Ok(count > 0)
+}
+
+/// Write `table` from the Protocol in `dir`'s database to a Parquet file named `table` in the
+/// Protocol's `.grid` folder, omitting Brightfield's internal staging lineage columns
+/// (`__source_file`, `__source_part`, `__source_row`) on non-quarantine, non-raw tables when at
+/// least one other column remains, matching [`crate::node_rows::rows_from_run`].
+///
+/// # Errors
+///
+/// The reason when the folder cannot be made, the database cannot be opened or the copy fails.
+pub fn snapshot_table(dir: &Path, table: &str) -> Result<PathBuf, String> {
+    let folder = dir.join(GRID_DIR);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let file = folder.join(format!("{table}.parquet"));
+    let conn = attach(dir)?;
+    let raw_tables = crate::protocol_panels::raw_load_tables(dir);
+    let select =
+        crate::protocol_panels::select_without_lineage(&conn, &quoted(table), table, &raw_tables);
+    conn.execute_batch(&format!(
+        "COPY ({select}) TO {} (FORMAT parquet)",
+        literal(&file.to_string_lossy())
+    ))
+    .map_err(|e| format!("could not copy the rows to {}: {e}", file.display()))?;
+    Ok(file)
 }
 
 /// Write what `sql` selects from the Protocol in `dir`'s database to a Parquet file named `name`

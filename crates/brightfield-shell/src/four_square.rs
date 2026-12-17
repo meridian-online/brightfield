@@ -1316,4 +1316,61 @@ mod tests {
             dash_vp.height
         );
     }
+
+    #[test]
+    fn suggestions_and_dashboard_never_plot_internal_lineage_columns() {
+        // Simulate a filtered table whose profiles still carry leading internal
+        // staging columns, including a gapped `__source_row` that would escape
+        // `numbers_the_rows` and take the first quantitative slot if not filtered.
+        let mut source_row = ranged("__source_row", "2", "97");
+        source_row.type_name = "BIGINT".to_string();
+        source_row.distinct = 18;
+        source_row.non_null = 18;
+
+        let mut source_part = column("__source_part", "VARCHAR", 0);
+        source_part.non_null = 0;
+        source_part.nulls = 18;
+
+        let columns = vec![
+            column("__source_file", "VARCHAR", 2),
+            source_part,
+            source_row,
+            column("amount", "DOUBLE", 18),
+            column("quantity", "BIGINT", 6),
+            column("status", "VARCHAR", 3),
+        ];
+
+        let fields = chart_kinds::fields_of(&columns);
+        assert!(
+            fields
+                .iter()
+                .all(|f| !crate::protocol_panels::is_lineage_column(&f.name)),
+            "fields_of leaked internal lineage columns: {fields:?}"
+        );
+
+        let cells = suggestions(&columns, "orders_filtered_by_status", path(), None);
+        for (i, cell) in cells.iter().enumerate() {
+            if let Some(spec) = cell.spec() {
+                for lineage in brightfield_ossie::LINEAGE {
+                    assert!(
+                        !spec.contains(lineage),
+                        "four-square cell {i} spec referenced {lineage}:\n{spec}"
+                    );
+                }
+            }
+            if let Some(preview) = cell.preview_spec() {
+                for lineage in brightfield_ossie::LINEAGE {
+                    assert!(
+                        !preview.contains(lineage),
+                        "four-square cell {i} preview referenced {lineage}:\n{preview}"
+                    );
+                }
+            }
+        }
+        assert!(
+            cells[0].spec().is_some_and(|s| s.contains("amount")),
+            "binned-histogram should bind the first business measure, got {:?}",
+            cells[0].spec()
+        );
+    }
 }

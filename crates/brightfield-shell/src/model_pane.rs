@@ -1125,7 +1125,7 @@ impl ModelPane {
                             "No run has made {name} yet. Run the Protocol first."
                         ));
                     }
-                    (name.clone(), model_inspector::table_rows_sql(name))
+                    return model_inspector::snapshot_table(&self.protocol.dir, name);
                 }
             }
             Selection::Relationship(name) => {

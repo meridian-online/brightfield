@@ -1727,7 +1727,15 @@ impl Boot {
                     if others.is_empty() {
                         return Ok(Vec::new());
                     }
-                    match crate::node_rows::rows_from_run(dir, others, copy.path(), false)? {
+                    let chart_rows_dir = copy.path().join("chart-rows");
+                    std::fs::create_dir_all(&chart_rows_dir)
+                        .map_err(|e| format!("could not make {}: {e}", chart_rows_dir.display()))?;
+                    match crate::node_rows::rows_from_run_verbatim(
+                        dir,
+                        others,
+                        &chart_rows_dir,
+                        false,
+                    )? {
                         crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
                         crate::node_rows::NodeRows::NotReached { tables, reasons } => {
                             Err(reasons.into_values().next().unwrap_or_else(|| {

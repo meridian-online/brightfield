@@ -475,6 +475,9 @@ pub enum Omission {
     /// row, as a row id or a sequence number is. The private
     /// `numbers_the_rows` holds the rule.
     NumbersRows,
+    /// Brightfield's own internal staging lineage metadata (`__source_file`,
+    /// `__source_part`, `__source_row`).
+    InternalLineage,
     /// Nothing in this build draws it: a category too wide to read, a name that
     /// cannot be written into the emitted SQL, or a type no kind's slot takes.
     NoPicture,
@@ -492,6 +495,9 @@ impl std::fmt::Display for Omission {
                 "it numbers the rows, one whole number to a row in an unbroken run, \
                  so every bin of it holds the same count",
             ),
+            Self::InternalLineage => {
+                f.write_str("an internal lineage column recording where each row came from")
+            }
             Self::NoPicture => f.write_str("no chart in this build fits it"),
         }
     }
@@ -1074,6 +1080,9 @@ impl Dashboard {
 /// column outright. Finally the registry is asked which of the kinds a lone
 /// column can fill takes that field, and the first one builds.
 fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> {
+    if crate::protocol_panels::is_lineage_column(&column.name) {
+        return Err(Omission::InternalLineage);
+    }
     if column.non_null == 0 {
         return Err(Omission::NoValues);
     }

@@ -71,9 +71,31 @@ pub(super) fn compose_chart_file(
     let charts_dir = dir.join(CHARTS_DIR);
     let resolved = crate::dashboard_file::resolve(&text, &charts_dir)?;
     let reads = crate::protocol_panels::protocol_tables(&resolved.text);
-    let (mine, mut others): (Vec<String>, Vec<String>) = reads
+    let lower_spec = resolved.text.to_ascii_lowercase();
+    let needs_lineage = brightfield_ossie::LINEAGE
+        .iter()
+        .any(|col| lower_spec.contains(col));
+    let (mut mine, mut others): (Vec<String>, Vec<String>) = reads
         .into_iter()
         .partition(|name| name.eq_ignore_ascii_case(held_label));
+    // A saved chart or dashboard that names an internal lineage column
+    // (`__source_file`, `__source_part`, `__source_row`) needs a verbatim
+    // snapshot of the held table too, because the grid's snapshot omits those
+    // columns.
+    if needs_lineage {
+        let mut remaining_mine = Vec::new();
+        for name in mine {
+            if known_tables
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&name))
+            {
+                others.push(name);
+            } else {
+                remaining_mine.push(name);
+            }
+        }
+        mine = remaining_mine;
+    }
     // A name a query reads that no table or view of the graph has is the
     // query's own business, not a table to copy rows of.
     others.retain(|name| {
@@ -538,9 +560,13 @@ impl MeridianApp {
         if tables.is_empty() {
             return Ok(Vec::new());
         }
+        // Write verbatim snapshots for saved charts in a subfolder so they never
+        // overwrite the lineage-stripped grid snapshot in `.grid/`.
         let into = match &self.run_table_copy {
-            Some(copy) => copy.path().to_path_buf(),
-            None => dir.join(crate::model_inspector::GRID_DIR),
+            Some(copy) => copy.path().join("chart-rows"),
+            None => dir
+                .join(crate::model_inspector::GRID_DIR)
+                .join("chart-rows"),
         };
         std::fs::create_dir_all(&into)
             .map_err(|e| format!("could not make {}: {e}", into.display()))?;
@@ -551,7 +577,7 @@ impl MeridianApp {
             );
         }
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
-        match crate::node_rows::rows_from_run(dir, tables, &into, confined)? {
+        match crate::node_rows::rows_from_run_verbatim(dir, tables, &into, confined)? {
             crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
             crate::node_rows::NodeRows::NotReached { tables, reasons } => {
                 Err(reasons.into_values().next().unwrap_or_else(|| {

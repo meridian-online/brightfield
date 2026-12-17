@@ -617,7 +617,17 @@ impl MeridianApp {
             self.say_if_the_folder_is_gone(ctx);
             return;
         }
-        let written = crate::export::export_table(db, table, format, path);
+        let protocol_dir = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|s| s.dir.as_path())
+            .or_else(|| self.protocol.doc.model.manifest_dir());
+        let written = match protocol_dir {
+            Some(dir) => crate::export::export_table_in(dir, db, table, format, path),
+            None => crate::export::export_table(db, table, format, path),
+        };
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
