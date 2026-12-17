@@ -274,9 +274,9 @@ fn export_bundled_backdrop(parent: &Path, target: &Path) -> Option<std::path::Pa
 ///
 /// Stored at a content-addressed path (hashed over `COUNTRIES_BYTES` and
 /// `BACKDROP_EXPORT_SELECT`) in the user's cache directory and staged via an
-/// unpredictable `tempfile` directory before atomic rename, so every process
-/// reuses the same immutable file without leaving per-process directories in
-/// `/tmp`. Each call verifies the cached file is still present on disk and
+/// unpredictable `tempfile` directory before atomic rename, so repeated calls
+/// and launches reuse the same immutable file without leaving per-process
+/// directories in `/tmp` (`bundled_backdrop_copy_exports_varchar_geom_offline`). Each call verifies the cached file is still present on disk and
 /// re-exports it if a cache cleaner evicted it mid-session. Falls back to a
 /// private `tempfile` directory when no user cache directory is writable.
 #[must_use]
