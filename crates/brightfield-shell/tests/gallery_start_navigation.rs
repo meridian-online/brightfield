@@ -288,6 +288,10 @@ fn activating_table_from_spine_graph_view_menu_and_quick_open_opens_standalone_g
     harness.state().open_queue().ask_verb("show-grid");
     settle(&mut harness);
     assert_standalone_grid_with_inspector(&mut harness, "models");
+    assert!(
+        harness.state().protocol_model().row_pages().is_empty(),
+        "panel-tile Protocol must not expose standalone chart row pages while holding a Grid"
+    );
 
     // 2. Clicking a second table node in the SPINE switches the standalone Grid
     //    and respects the reader's Inspector rail toggle.
@@ -430,4 +434,54 @@ fn activating_table_from_spine_graph_view_menu_and_quick_open_opens_standalone_g
             harness.state().availability_of(verb)
         );
     }
+}
+
+#[test]
+fn running_protocol_from_standalone_grid_over_panel_tiles_preserves_grid_and_return_to_panel() {
+    let _guard = datasets_into_scratch("run_from_standalone_grid");
+    let mut harness = open_epoch_ai(Mode::Light);
+
+    harness.state().open_queue().ask_verb("show-grid");
+    settle(&mut harness);
+    assert_standalone_grid_with_inspector(&mut harness, "models");
+    assert!(
+        harness.state().protocol_model().row_pages().is_empty(),
+        "panel-tile Protocol must not offer standalone chart row pages"
+    );
+
+    harness.state().open_queue().ask_verb("run-protocol");
+    harness.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while harness.state().run_outstanding() || harness.state().panel_tiles_reloading() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Epoch AI Models run from standalone Grid timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        harness.step();
+    }
+    settle(&mut harness);
+
+    assert!(
+        harness.state().close_question().is_none(),
+        "running the Protocol from a standalone Grid must not raise a close question"
+    );
+    assert!(
+        harness
+            .state()
+            .protocol_model()
+            .source()
+            .is_some_and(|s| s.through_arc),
+        "held run table should remain loaded through arc after Protocol run"
+    );
+    assert_standalone_grid_with_inspector(&mut harness, "models");
+
+    harness.state().open_queue().ask_verb("show-chart");
+    settle(&mut harness);
+    assert_eq!(harness.state().canvas_holds(), &CanvasHolds::Chart);
+    assert_eq!(
+        harness.state().panel_tiles().and_then(|t| t.selected()),
+        Some(0),
+        "View -> Chart must still return to the open panel after running from standalone Grid"
+    );
 }

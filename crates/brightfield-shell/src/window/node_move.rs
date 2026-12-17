@@ -412,6 +412,10 @@ impl MeridianApp {
         let takes_charts = self.takes_run_tables() && self.tiles.is_none();
         self.protocol.doc.model.set_offers_views(offers);
         self.protocol.doc.model.set_offers_charts(takes_charts);
+        self.protocol
+            .doc
+            .model
+            .set_panel_tiles(self.tiles.is_some());
         match self.node_the_canvas_wants() {
             Some(CanvasTarget::Grid(node)) => {
                 self.node_preview.left_for(Some(&node));
