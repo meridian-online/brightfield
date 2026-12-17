@@ -261,6 +261,9 @@ pub struct ProtocolModel {
     /// Whether the Protocol's saved charts and dashboards can open from its
     /// last run though no table is held yet. See [`Self::set_offers_charts`].
     offers_charts: bool,
+    /// Whether this window shows panel tiles over the Protocol rather than
+    /// standalone saved chart pages. See [`Self::set_panel_tiles`].
+    panel_tiles: bool,
     /// The generated steps in this Protocol, when the folder holds any. See
     /// [`ProtocolInputs::generated`].
     generated: Option<crate::generated::GeneratedProtocol>,
@@ -388,6 +391,7 @@ impl ProtocolModel {
             source: inputs.source,
             offers_views: false,
             offers_charts: false,
+            panel_tiles: false,
             generated: inputs.generated,
             edits: inputs.edits,
             reading: inputs.reading,

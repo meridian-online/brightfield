@@ -154,23 +154,21 @@ impl MeridianApp {
     }
 
     /// Whether the window can move between the nodes of its Protocol: it holds
-    /// a data file's Protocol (including a table opened from the model pane, so
-    /// a ran step derived from it moves onto the ran table's session), and
-    /// neither the model pane itself, a model join preview, nor a Protocol's
-    /// panel tiles.
+    /// a data file's or run-table's Protocol (including a table opened from the
+    /// model pane, so a ran step derived from it moves onto the ran table's
+    /// session), and neither the model pane itself nor a model join preview.
     pub(super) fn can_move(&self) -> bool {
         !self.front_door_is_live()
             && self.model.as_ref().is_none_or(|m| m.grid_table.is_some())
-            && self.tiles.is_none()
             && self.protocol.doc.model.source().is_some()
     }
 
     /// Whether the window holds a trusted Protocol Brightfield did not make
     /// and no table of it yet: one opened through arc's reading
-    /// ([`crate::protocol::load_protocol_through_arc`]), with neither panel
-    /// tiles nor the model pane over it. The grid of a table its last run made
-    /// is then taken as the table the window holds ([`Self::take_run_table`]),
-    /// and a step is added from there.
+    /// ([`crate::protocol::load_protocol_through_arc`]), without the model pane
+    /// over it. The grid of a table its last run made is then taken as the
+    /// table the window holds ([`Self::take_run_table`]), and a step is added
+    /// from there.
     ///
     /// A restricted Protocol takes none: nothing of it is opened or recorded
     /// until it is trusted.
@@ -178,7 +176,6 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         !self.front_door_is_live()
             && self.model.is_none()
-            && self.tiles.is_none()
             && self.restricted.is_none()
             && model.source().is_none()
             && model.reading().is_some()
@@ -249,7 +246,25 @@ impl MeridianApp {
         if boot.protocol.table.as_ref() != Some(node) {
             return Err("the Protocol could not be laid out with this table held".to_string());
         }
-        self.adopt_boot(boot);
+        if self.tiles.is_some() {
+            let entering_from_panel = self.protocol.doc.model.source().is_none();
+            let preserved_tiles = self.tiles.take();
+            let preserved_panel_before_grid = self.panel_before_grid.take();
+            let preserved_canvas = self.canvas_holds.clone();
+            let preserved_spine = self.spine_width;
+            self.adopt_boot_reloading(boot);
+            self.tiles = preserved_tiles;
+            self.panel_before_grid = preserved_panel_before_grid;
+            self.canvas_holds = preserved_canvas;
+            self.reconcile_canvas_holds();
+            if entering_from_panel {
+                self.collapsed
+                    .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+            }
+            self.set_spine_width(preserved_spine);
+        } else {
+            self.adopt_boot(boot);
+        }
         self.run_table_copy = Some(copy);
         Ok(true)
     }
@@ -339,7 +354,8 @@ impl MeridianApp {
                     Some(CanvasTarget::Grid(node.clone()))
                 }
                 CanvasHolds::Dashboard { node, table }
-                    if self.takes_run_tables()
+                    if self.tiles.is_none()
+                        && self.takes_run_tables()
                         && model.is_chart_node(node)
                         && model.is_viewable(table) =>
                 {
@@ -362,7 +378,8 @@ impl MeridianApp {
                 (!previewed).then(|| CanvasTarget::Grid(node.clone()))
             }
             CanvasHolds::Dashboard { node, table }
-                if (model.held_chart() != Some(node) || model.table() != Some(table))
+                if self.tiles.is_none()
+                    && (model.held_chart() != Some(node) || model.table() != Some(table))
                     && model.is_chart_node(node)
                     && model.is_viewable(table) =>
             {
@@ -389,13 +406,16 @@ impl MeridianApp {
         // and run, and otherwise why there are none.
         let model = &self.protocol.doc.model;
         let offers = self.model.is_none()
-            && self.tiles.is_none()
             && model.source().is_none()
             && model.reading().is_some()
             && model.manifest_dir().is_some();
-        let takes_charts = self.takes_run_tables();
+        let takes_charts = self.takes_run_tables() && self.tiles.is_none();
         self.protocol.doc.model.set_offers_views(offers);
         self.protocol.doc.model.set_offers_charts(takes_charts);
+        self.protocol
+            .doc
+            .model
+            .set_panel_tiles(self.tiles.is_some());
         match self.node_the_canvas_wants() {
             Some(CanvasTarget::Grid(node)) => {
                 self.node_preview.left_for(Some(&node));
@@ -502,15 +522,31 @@ impl MeridianApp {
     /// window still holds it, and otherwise the held table's opening canvas or
     /// the graph.
     pub(super) fn restore_settled_canvas(&mut self) {
-        self.canvas_holds = if self.canvas_is_held(&self.settled_canvas) {
-            self.settled_canvas.clone()
-        } else {
-            let table = self.protocol.doc.model.table().cloned();
-            match table {
-                Some(table) => self.default_table_canvas(table),
-                None => CanvasHolds::Graph,
+        if self.canvas_is_held(&self.settled_canvas) {
+            self.canvas_holds = self.settled_canvas.clone();
+            if matches!(self.canvas_holds, CanvasHolds::Chart)
+                && self
+                    .tiles
+                    .as_ref()
+                    .is_some_and(|tiles| tiles.selected().is_none())
+            {
+                if let Some(index) = self.panel_before_grid.take() {
+                    self.open_panel_with_grid(index);
+                }
             }
-        };
+            return;
+        }
+        let table = self.protocol.doc.model.table().cloned();
+        match table {
+            Some(table) => self.canvas_holds = self.default_table_canvas(table),
+            None if self.tiles.is_some() => {
+                self.canvas_holds = CanvasHolds::Chart;
+                if let Some(index) = self.panel_before_grid.take() {
+                    self.open_panel_with_grid(index);
+                }
+            }
+            None => self.canvas_holds = CanvasHolds::Graph,
+        }
     }
 
     /// Whether the window holds what `holds` names, so no move is asked for:

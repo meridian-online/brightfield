@@ -433,6 +433,11 @@ pub fn header_pass(
                     gesture,
                     verb: None,
                 });
+            } else if response.clicked() && !response.double_clicked() {
+                // A plain single click on a column header selects the column
+                // so the Inspector's Column section opens with its details.
+                doc.select_column(name);
+                ui.ctx().request_repaint();
             }
             if response.secondary_clicked() {
                 hit = Some(HeaderHit {

@@ -265,6 +265,12 @@ impl MeridianApp {
         when(own_table, Condition::DraftOpens);
         when(
             own_table
+                || (!matches!(self.canvas_holds, CanvasHolds::Chart)
+                    && self
+                        .tiles
+                        .as_ref()
+                        .and_then(crate::panel_tiles::PanelTiles::panels)
+                        .is_some())
                 || focus
                     .as_ref()
                     .is_some_and(|f| self.chart_held_over(f).is_some()),

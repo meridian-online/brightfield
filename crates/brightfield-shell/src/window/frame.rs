@@ -1808,9 +1808,9 @@ impl MeridianApp {
                                         mode,
                                     },
                                 );
-                            } else if let Some(tiles) =
-                                tiles.as_mut().filter(|t| t.selected().is_none())
-                            {
+                            } else if let Some(tiles) = tiles.as_mut().filter(|t| {
+                                matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
+                            }) {
                                 // **An arc Protocol's own panels, as tiles**, across
                                 // the whole canvas. Both documents are empty, so no
                                 // grid and no page stands here.
@@ -2811,11 +2811,8 @@ impl MeridianApp {
                     self.run_protocol(&ctx);
                 }
                 crate::report_view::ReportViewAction::BackToPanels => {
-                    if self.tiles.is_some() {
-                        self.graph_reached_from = None;
-                        self.canvas_holds = CanvasHolds::Chart;
+                    if self.return_to_panel_from_grid(Some(&ctx)) {
                         self.report_view.reset(&self.report_worker);
-                        ctx.request_repaint();
                     }
                 }
             }
