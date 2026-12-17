@@ -187,10 +187,11 @@ pub enum PlotPlacement {
     Skip,
 }
 
-/// Placements that compose a generated dashboard's hero alone, when
+/// Placements that compose a generated dashboard's first plot alone, when
 /// `has_hero`, and skip each of its column tiles, whatever the table's width:
 /// `a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`
-/// reads the count composed.
+/// reads the count composed. The first plot is the hero, or the sole tile of
+/// a table that earned one, which is the whole picture.
 #[must_use]
 pub(crate) fn hero_placements(plot_len: usize, has_hero: bool) -> Vec<PlotPlacement> {
     let mut placements = vec![PlotPlacement::Skip; plot_len];
@@ -198,6 +199,16 @@ pub(crate) fn hero_placements(plot_len: usize, has_hero: bool) -> Vec<PlotPlacem
         placements[0] = PlotPlacement::Hero;
     }
     placements
+}
+
+/// **What a generated dashboard of `plot_len` plots is composed with when it
+/// is opened**, before its first `present`: its first plot, the hero or a sole
+/// tile, and no column tile. Every route that builds a generated dashboard's
+/// session reads this (opening a data file, and a move to a ran step's table),
+/// so no first frame composes the tiles the window does not draw.
+#[must_use]
+pub(crate) fn opening_placements(plot_len: usize) -> Vec<PlotPlacement> {
+    hero_placements(plot_len, true)
 }
 
 type ExecutedMarks = (

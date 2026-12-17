@@ -2730,17 +2730,15 @@ impl MeridianApp {
     /// Where each of the composed dashboard's plots landed **on the screen**,
     /// in the order the composition placed them.
     ///
-    /// The plot rects the composition produced, moved by the origin of the
-    /// view that drew each one — so a caller can ask which pane a tile was
-    /// drawn in, and where in it, without repeating the page arithmetic.
-    /// Empty on a frame that presented no raster.
+    /// The plot rects the composition produced, placed at the page's origin,
+    /// so a caller can ask where a plot was drawn without repeating the page
+    /// arithmetic. Empty on a frame that presented no raster.
     ///
-    /// **The views a page is drawn in** are [`crate::app::PaneViews`]. Each
-    /// plot is placed through [`crate::app::plot_window_rect`], which is the
-    /// one expression the chrome drawn on a tile is placed by as well. A
-    /// *pointer* is placed by [`crate::app::PaneViews::moved_at`] instead,
-    /// which is a rect test and can answer that there is no page there at all.
-    /// A skipped plot is a zero-sized rect at the page's origin.
+    /// Each plot is placed through [`crate::app::plot_window_rect`], which is
+    /// the one expression the chrome drawn on a plot is placed by as well. A
+    /// *pointer* is placed by [`crate::app::page_offset`] instead, which is a
+    /// rect test against the hero pane and can answer that there is no page
+    /// there at all. A skipped plot is a zero-sized rect.
     #[must_use]
     pub fn composed_plot_rects(&self) -> Vec<egui::Rect> {
         let Some(page) = self.charts.doc.raster_rect else {
@@ -3504,9 +3502,9 @@ pub use apply::{
 };
 use boot::{boot_tile_body, opening_canvas};
 pub use boot::{
-    chart_toolbar_band, chart_window_size, fit_window_to_display, graph_takes_the_canvas,
-    names_a_data_file, protocol_window_size, protocol_window_size_for, window_size_on_display,
-    Boot, CanvasHolds, DisplayFit, OpeningSurface,
+    chart_toolbar_band, chart_window_size, fit_window_to_display, generated_window_size,
+    graph_takes_the_canvas, names_a_data_file, protocol_window_size, protocol_window_size_for,
+    window_size_on_display, Boot, CanvasHolds, DisplayFit, OpeningSurface,
 };
 pub(crate) use canvas_panes::canvas_condition_frame;
 #[cfg(test)]

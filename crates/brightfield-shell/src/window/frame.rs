@@ -386,8 +386,8 @@ impl MeridianApp {
         self.settle_pending_foot_ask(&ctx);
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
-        // The Outline lists the columns of a step's preview while the grid
-        // shows one over a table the window does not hold.
+        // The outline's rows carry the columns of a step's preview while the
+        // grid shows one over a table the window does not hold.
         let previewed = self.previewed_step_columns();
         self.protocol.doc.model.set_previewed_columns(previewed);
         // Sync the hero's out-of-range row counts into an open settings list so
@@ -2132,7 +2132,7 @@ impl MeridianApp {
                                         canvas_split = drag_canvas_split(ui, body, split);
                                     }
                                 } else if standalone_split && item == CHART {
-                                    charts.doc.pane_views = None;
+                                    charts.doc.hero_pane = None;
                                     charts.doc.grid_density = Some(GridDensity::Compact);
                                     let split = canvas_split;
                                     canvas_panes = draw_canvas_standalone_split(
@@ -2159,7 +2159,7 @@ impl MeridianApp {
                                         &charts.doc,
                                         true,
                                     ));
-                                    charts.doc.pane_views = None;
+                                    charts.doc.hero_pane = None;
                                     draw_canvas_chart_pane(
                                         ui,
                                         body,

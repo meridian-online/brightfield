@@ -1273,3 +1273,123 @@ fn an_authored_spec_keeps_its_source_through_a_second_switch() {
 // ---------------------------------------------------------------------------
 // One scale switch on the pane header in columns view, replacing per-tile switches
 // ---------------------------------------------------------------------------
+
+/// **A log histogram narrowed from another plot keeps its own bins.** An
+/// authored page of two plots: `population` binned on a log axis, drawn as
+/// the unfiltered layer behind the layer `$sel` narrows, beside a
+/// `median_income` histogram whose `intervalX` brush publishes `$sel`.
+///
+/// After a brush on `median_income`, the unfiltered layer's bins are what
+/// they were, the filtered layer holds fewer rows, and every bin it still
+/// holds stands on an edge of the log cut. A build that re-cut the log plot
+/// on the filtered rows would pass a test that only counted, and fails the
+/// edge check. The axis's ticks stay where they were too.
+#[test]
+fn a_brush_on_another_plot_narrows_a_log_histogram_on_its_own_bins() {
+    use brightfield_engine::coordinator::Interaction;
+    use brightfield_engine::SqlPredicate;
+    use brightfield_spec::analysis::ComponentPath;
+    use brightfield_sql::ir::ScalarValue;
+
+    let dir = scratch_dir("log-ghost");
+    let spec = dir.join("log_ghost.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "params:\n  sel: {{ select: crossfilter }}\n\
+             data:\n  housing:\n    file: \"{data}\"\n\
+             hconcat:\n\
+             \x20 - plot:\n\
+             \x20     - mark: rectY\n\
+             \x20       data: {{ from: housing }}\n\
+             \x20       x: {{ bin: population }}\n\
+             \x20       y: {{ count: }}\n\
+             \x20       fill: \"#c4bcb0\"\n\
+             \x20     - mark: rectY\n\
+             \x20       data: {{ from: housing, filterBy: $sel }}\n\
+             \x20       x: {{ bin: population }}\n\
+             \x20       y: {{ count: }}\n\
+             \x20   xScale: log\n\
+             \x20   width: 420\n\
+             \x20   height: 320\n\
+             \x20 - plot:\n\
+             \x20     - mark: rectY\n\
+             \x20       data: {{ from: housing }}\n\
+             \x20       x: {{ bin: median_income }}\n\
+             \x20       y: {{ count: }}\n\
+             \x20     - select: intervalX\n\
+             \x20       as: $sel\n\
+             \x20   width: 420\n\
+             \x20   height: 320\n",
+            data = housing().display()
+        ),
+    )
+    .expect("the spec writes");
+    let boot = Boot::open(spec.to_str().expect("utf-8 path"), Flow::Vertical, None)
+        .expect("the authored spec opens");
+    let mut live = Live::open(boot);
+    live.settle();
+    assert!(
+        matches!(
+            live.doc().composed.plots[0]
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Log { .. })
+        ),
+        "population's axis is not log, so this measures nothing about log bins"
+    );
+
+    let marks = marks_binning(live.app.chart_doc_mut(), "population");
+    assert_eq!(marks.len(), 2, "the log plot draws two layers: {marks:?}");
+    let (ghost, filtered) = (marks[0], marks[1]);
+    let ghost_before = mark_bins(live.app.chart_doc_mut(), ghost, "population");
+    let filtered_before = mark_bins(live.app.chart_doc_mut(), filtered, "population");
+    let ticks_before = x_tick_labels(live.doc(), 0);
+    let total = |bins: &[(f64, f64)]| bins.iter().map(|(_, c)| *c).sum::<f64>();
+    assert!(
+        (total(&ghost_before) - total(&filtered_before)).abs() < f64::EPSILON,
+        "nothing is selected yet, so the two layers hold the same rows"
+    );
+
+    let income = ComponentPath(live.doc().composed.plots[1].path.clone());
+    assert!(live
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: "sel".to_string(),
+            contributor: income,
+            predicate: SqlPredicate::Interval {
+                column: "median_income".to_string(),
+                lo: ScalarValue::Float(2.0),
+                hi: ScalarValue::Float(4.0),
+                meta: None,
+            },
+        }));
+    live.settle();
+
+    let ghost_after = mark_bins(live.app.chart_doc_mut(), ghost, "population");
+    let filtered_after = mark_bins(live.app.chart_doc_mut(), filtered, "population");
+    assert_eq!(
+        ghost_after, ghost_before,
+        "the unfiltered layer is what the plot keeps behind the selection"
+    );
+    assert!(
+        total(&filtered_after) < total(&filtered_before) && total(&filtered_after) > 0.0,
+        "the filtered layer holds {} rows and held {}",
+        total(&filtered_after),
+        total(&filtered_before)
+    );
+    let edges: Vec<f64> = ghost_before.iter().map(|(bin, _)| *bin).collect();
+    for (bin, _) in &filtered_after {
+        assert!(
+            edges.iter().any(|e| (e - bin).abs() < f64::EPSILON),
+            "the narrowed layer stands on {bin}, which is not one of the log edges {edges:?}"
+        );
+    }
+    assert_eq!(
+        x_tick_labels(live.doc(), 0),
+        ticks_before,
+        "the brush moved the log plot's ticks"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

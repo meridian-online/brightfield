@@ -18,7 +18,8 @@
 //! `tests/equal_aspect_resize.rs` are: [`MeridianApp::headless`] over
 //! `california_housing_sample.csv`, a real secondary-button drag for each
 //! pan (the shape `tests/navigation_extent.rs`'s
-//! `a_secondary_button_drag_pans_and_queries_on_release` already drives).
+//! `a_secondary_button_drag_pans_and_queries_on_release` already drives), and
+//! a real primary-button click for the column-select assertion.
 
 use brightfield_engine::ProfileOutcome;
 use brightfield_shell::data_file;
@@ -134,8 +135,9 @@ fn pan_the_map(app: &mut MeridianApp, ctx: &egui::Context) {
 }
 
 /// Two pans past the data keep the hero placed with its axes drawn and read
-/// as empty, `composed.plots` keeps one index per tile, and a pan back over
-/// the data restores the points with no reset.
+/// as empty, `composed.plots` keeps one index per tile, a click on the
+/// emptied hero still selects its column, and a pan back over the data
+/// restores the points with no reset.
 #[test]
 fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
     let (mut app, ctx) = settled();
@@ -187,6 +189,33 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
         hero.scales.get(Channel::X).is_some() && hero.scales.get(Channel::Y).is_some(),
         "the empty hero drew no axes — `scales` carries neither a continuous \
          X nor a continuous Y to draw ticks from"
+    );
+
+    // A click on the emptied hero still selects the column it draws: the
+    // plot under the press is found by its placed rect, which the empty
+    // hero keeps, and its index is still the column's in `tile_columns()`.
+    app.chart_doc_mut().select_column("");
+    assert_eq!(app.chart_doc().selected_column(), None);
+    let hero_column = app.chart_doc().tile_columns()[0].column.clone();
+    let on_hero = plot_data_point(&app, 0, 0.5, 0.5);
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::PointerMoved(on_hero),
+            button(on_hero, egui::PointerButton::Primary, true),
+        ],
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![button(on_hero, egui::PointerButton::Primary, false)],
+    );
+    let selected = app.chart_doc().selected_column().map(|f| f.column.clone());
+    assert_eq!(
+        selected.as_deref(),
+        Some(hero_column.as_str()),
+        "a click on the emptied hero selected {selected:?}, not its column"
     );
 
     // AC3 — a pan back over the data restores the points, with no reset.

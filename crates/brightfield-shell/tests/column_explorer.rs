@@ -1991,3 +1991,189 @@ fn an_unrun_steps_card_says_why_it_stays_linear() {
     );
     assert_eq!(win.app.explorer_rebins().started(), 0);
 }
+
+/// **A log card is not left waiting on a session a shelf preview took away.**
+/// A shelf preview is put up between the frame a card asks for its picture
+/// and the frame that would start its read. The Columns tab is drawn only
+/// over the grid, where no hero pane holds the keys, so the next frame backs
+/// out of the preview at its head, before the card's read is asked of the
+/// session: the session asked of is the one drawn, nothing is refused, and
+/// the read starts on that frame with no input.
+#[test]
+fn a_card_asked_for_under_a_shelf_preview_is_read_on_the_next_frame() {
+    use brightfield_shell::grid_scale::GridScale;
+    use brightfield_workbench::channel::ShelfChannel;
+    let path = rebin_file("put-back", 100);
+    let mut win = rebin_window(&path);
+    let table = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("a data file's protocol")
+        .profiles
+        .clone();
+    toggle_card(&mut win, "pos");
+    assert_eq!(win.app.explorer_rebins().started(), 0);
+    let at = numeric_card(&win, "pos")
+        .switch
+        .iter()
+        .find(|(s, _)| *s == GridScale::Log)
+        .expect("the switch offers log")
+        .1
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    win.run(vec![
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+    ]);
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        0,
+        "fixture check: the read started before the preview could be put up"
+    );
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .preview_shelf_column(0, ShelfChannel::X, "signed", &table),
+        "fixture check: the shelf drew no preview"
+    );
+    win.run(vec![Vec::new()]);
+    assert!(
+        win.app.chart_doc().shelf_preview().is_none(),
+        "the preview stood over the grid, where no hero pane holds the keys"
+    );
+    assert!(
+        !win.app.explorer_rebins().refuses_any(),
+        "the card's read was refused, so it waits on a session put back"
+    );
+    assert_eq!(
+        win.app.explorer_rebins().started(),
+        1,
+        "the frame after the preview started no read"
+    );
+}
+
+/// **A column picked in the Columns tab is the one `z c` puts on colour**:
+/// a click on its row selects it and puts the Outline's cursor on it, the
+/// chart is shown, and `z c`, the Outline's chord, colours the hero by it.
+#[test]
+fn a_column_picked_in_the_columns_tab_is_put_on_colour_by_z_c() {
+    use brightfield_render::channel::Channel;
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    let at = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.iter().find(|row| row.column == "house_age"))
+        .expect("a house_age row")
+        .name_rect
+        .center();
+    win.click(at);
+    assert_eq!(
+        win.app.chart_doc().selected_column_name(),
+        Some("house_age")
+    );
+    let fill = |win: &Window| {
+        win.app.chart_doc().composed.plots[0]
+            .hover
+            .as_ref()
+            .and_then(|layer| layer.column(Channel::Fill).map(str::to_owned))
+    };
+    win.press("cmd-alt-c");
+    assert_ne!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid),
+        "fixture check: the chart is not on the canvas"
+    );
+    assert_ne!(
+        fill(&win).as_deref(),
+        Some("house_age"),
+        "fixture check: the hero is already coloured by house_age"
+    );
+    // `z c` is the Outline's chord: the keys go to the navigator, where the
+    // Outline's cursor followed the column the tab picked.
+    assert_eq!(
+        win.app.protocol_model().outline_column(),
+        Some("house_age"),
+        "the Outline's cursor did not follow the column the Columns tab picked"
+    );
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::protocol::OUTLINE
+    )));
+    win.settle();
+    win.press("z c");
+    assert_eq!(
+        fill(&win).as_deref(),
+        Some("house_age"),
+        "z c did not colour the hero by the column picked in the Columns tab"
+    );
+}
+
+/// **The order picked in the Columns tab comes back with the document.** A
+/// click on the tab's `name` sort word lists the columns by name; the
+/// document is saved, another file is opened, and the saved one reopened:
+/// the tab's own rows read in name order again.
+#[test]
+fn a_sort_picked_in_the_columns_tab_comes_back_when_the_document_is_reopened() {
+    use brightfield_workbench::persist::SortField;
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    let source = rows(&win);
+    let mut by_name = source.clone();
+    by_name.sort_by_key(|c| c.to_lowercase());
+    assert_ne!(
+        source, by_name,
+        "fixture check: the file is already in name order"
+    );
+    let at = win
+        .app
+        .column_explorer_drawn()
+        .expect("the explorer drew")
+        .sort_words
+        .iter()
+        .find(|(field, _)| *field == SortField::Name)
+        .expect("the tab offers a name sort")
+        .1
+        .center();
+    win.click(at);
+    assert_eq!(
+        rows(&win),
+        by_name,
+        "the name sort did not order the tab's rows"
+    );
+
+    let manifest = win
+        .app
+        .save_protocol(&win.ctx)
+        .expect("a Protocol to save")
+        .expect("the Save writes");
+    let other = rebin_file("sort-other", 10);
+    win.app.open_data_file(&win.ctx, &other.to_string_lossy());
+    win.settle();
+    assert_ne!(
+        win.app.grid_sort().field,
+        SortField::Name,
+        "fixture check: the other file took the first one's order"
+    );
+    win.app
+        .open_protocol_path(&win.ctx, &manifest.to_string_lossy());
+    win.settle();
+    if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-g");
+    }
+    if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+    }
+    await_rows(&mut win);
+    assert_eq!(
+        rows(&win),
+        by_name,
+        "the reopened document's Columns tab lists its columns out of the order picked"
+    );
+}

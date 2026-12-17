@@ -896,9 +896,8 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         (live, columns, dashboard, spec)
     };
 
-    let _ = live.set_plot_placements(Some(crate::pipeline::hero_placements(
+    let _ = live.set_plot_placements(Some(crate::pipeline::opening_placements(
         dashboard.tiles().len(),
-        dashboard.hero_index().is_some(),
     )));
 
     let at = std::time::Instant::now();

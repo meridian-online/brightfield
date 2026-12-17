@@ -1,9 +1,9 @@
 //! **A brush in the grid can be kept as the grid's filter, and saved as a step.**
 //!
-//! Covers every path that turns an ephemeral chart selection (a brush on the
-//! dashboard's hero, a categorical click, or a brush on a ran step's hero) into
-//! the grid's footer `where`, and verifies that Save records it through `arc`
-//! as a `filter-rows` step named by its effect.
+//! Covers the paths that turn an ephemeral chart selection (a brush on the
+//! dashboard's hero or a categorical click) into the grid's footer `where`,
+//! and verifies that Save records it through `arc` as a `filter-rows` step
+//! named by its effect.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -245,6 +245,95 @@ impl Window {
             .expect("rows count reported")
             .selected
     }
+}
+
+/// The housing sample as CSV without its coordinate pair: the dashboard's
+/// hero is then a histogram, whose brush is one column's interval.
+fn housing_without_coordinates() -> String {
+    let raw = std::fs::read_to_string(crate::support::harness::housing())
+        .expect("the housing sample reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let keep: Vec<usize> = (0..header.len())
+        .filter(|&i| !matches!(header[i].trim(), "longitude" | "latitude"))
+        .collect();
+    let pick = |cells: Vec<&str>| {
+        keep.iter()
+            .map(|&i| cells[i].trim())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut out = pick(header.clone());
+    out.push('\n');
+    for line in lines {
+        out.push_str(&pick(line.split(',').collect()));
+        out.push('\n');
+    }
+    out
+}
+
+/// **At the window's default size, 1440 by 900, a one-column brush on the
+/// hero is offered to keep**: the status band draws the predicate, the
+/// selected count and Keep as filter in that order, and the click moves the
+/// predicate into the grid's `where`.
+#[test]
+fn a_one_column_hero_brush_is_kept_at_the_default_window_size() {
+    let mut win = Window::open_csv(
+        "one-column-default-size",
+        "housing_no_coordinates.csv",
+        &housing_without_coordinates(),
+    );
+    assert_eq!(win.screen, SCREEN);
+    assert_eq!(SCREEN.size(), egui::vec2(1440.0, 900.0));
+    win.show("show-chart");
+    win.brush_hero();
+    let brushed_sql = win
+        .app
+        .chart_doc()
+        .brush_filter_sql()
+        .expect("the brush on the hero gives SQL");
+    let columns: Vec<String> = win
+        .app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .map(|c| c.column.clone())
+        .collect();
+    let named: Vec<&String> = columns
+        .iter()
+        .filter(|c| brushed_sql.contains(&format!("\"{c}\"")))
+        .collect();
+    assert_eq!(
+        named,
+        vec![&columns[0]],
+        "the histogram's brush is the hero column's interval alone: {brushed_sql:?}"
+    );
+
+    win.show("show-grid");
+    let drawn = &win.app.rail().drawn;
+    let at = drawn
+        .iter()
+        .position(|id| *id == PREDICATE_READOUT)
+        .expect("predicate readout drew");
+    assert_eq!(drawn.get(at + 1), Some(&SELECTED_ROWS_STATUS_ID));
+    assert_eq!(
+        drawn.get(at + 2),
+        Some(&KEEP_BRUSH_STATUS_ID),
+        "the status band at 1440 by 900 had no room for Keep as filter: {drawn:?}"
+    );
+    let keep = win
+        .keep_status_rect()
+        .expect("keep as filter status control drew");
+    assert!(
+        SCREEN.contains_rect(keep),
+        "Keep as filter drew off the window: {keep:?}"
+    );
+    win.click(keep.center());
+    assert_eq!(
+        win.app.chart_doc().grid_view().condition.as_deref(),
+        Some(brushed_sql.as_str())
+    );
+    assert!(!win.app.chart_doc().selection_active());
 }
 
 /// Brushing the dashboard's hero shows "Keep as filter" beside the brushed

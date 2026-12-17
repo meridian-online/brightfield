@@ -35,12 +35,6 @@ fn grouped_fixture() -> std::path::PathBuf {
         .join("../../examples/rect-bin-count-grouped-shares.yaml")
 }
 
-fn housing_boot() -> Boot {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
-}
-
 /// The housing sample without its coordinate pair, in a folder `TempDir`
 /// holds: its hero is a histogram, which carries a scale switch.
 fn no_coord_housing_boot() -> (tempfile::TempDir, Boot) {
@@ -360,25 +354,31 @@ fn the_control_offers_its_two_readings_and_names_its_column() {
     }
 }
 
-/// **The housing dashboard draws none of these.** Its hero is a point map
-/// with no colour group, so there is no stack to re-measure. The regions
-/// switch on it is what says the page drew its chrome at all, rather than this
-/// passing over a page that drew nothing.
+/// **A histogram hero with no colour group draws no normalise control.** The
+/// housing sample without its coordinate pair opens on a histogram hero of
+/// one column, so there is no stack to re-measure. The hero's scale switch is
+/// what says the page drew its chrome at all, and it is drawn on the same
+/// plot a normalise control would be, rather than this passing over a page
+/// that drew nothing or over a map that carries neither.
 #[test]
-fn the_housing_dashboard_draws_no_normalise_control() {
-    let mut live = Live::open(housing_boot());
+fn a_histogram_hero_with_no_colour_group_draws_no_normalise_control() {
+    let (_hold, boot) = no_coord_housing_boot();
+    let mut live = Live::open(boot);
     live.settle();
+    let hero = &live.doc().composed.plots[0];
     assert!(
-        !live.doc().regions_switches.is_empty(),
-        "fixture check: the hero drew no regions switch, so the page drew no chrome"
+        hero.marks
+            .contains(&brightfield_spec::vocab::MarkKind::RectY),
+        "fixture check: the hero is not a histogram: {:?}",
+        hero.marks
     );
     assert!(
-        live.doc()
-            .composed
-            .plots
-            .iter()
-            .all(|p| p.group_column.is_none()),
-        "fixture check: no tile on this page carries a colour group"
+        hero.group_column.is_none(),
+        "fixture check: the hero carries a colour group"
+    );
+    assert!(
+        live.doc().scale_switches.iter().any(|s| s.plot == 0),
+        "fixture check: the histogram hero drew no scale switch, so the page drew no chrome"
     );
     assert!(
         live.doc().normalise_switches.is_empty(),
@@ -512,6 +512,32 @@ fn the_choice_survives_a_brush_on_a_sibling_plot() {
     );
 }
 
+/// Minimal `ColumnFacts` for the first plot of a two-plot spec, so a press
+/// the canvas heard, which selects the plot under it, has a column to move
+/// off. One entry only: the page composes its first plot as a hero and every
+/// plot past the list, so the grouped histogram is still drawn.
+fn tile_facts(column: &str) -> brightfield_shell::one_step::ColumnFacts {
+    brightfield_shell::one_step::ColumnFacts {
+        column: column.to_string(),
+        label: None,
+        leaf: "INTEGER".to_string(),
+        storage: "INTEGER".to_string(),
+        tile: None,
+        because: String::new(),
+        paired: None,
+        coordinate: false,
+        rows: 29,
+        nulls: 0,
+        invalid: 0,
+        min: None,
+        max: None,
+        moments: None,
+        title: None,
+        icon: None,
+        representation: brightfield_shell::representation::Representation::default(),
+    }
+}
+
 /// A two-plot spec whose grouped histogram carries both a normalise control
 /// and an `intervalX` brush binding, so a press on the control would start a
 /// brush and move the selected tile if `on_chrome` in `chart_item.rs` omitted
@@ -600,6 +626,23 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
     let control = live.control();
     assert_eq!(control.plot, 1, "the grouped histogram is plot 1");
     assert_eq!(control.active, StackOffset::Normalize);
+    // The first plot's column selected first, so a press the canvas heard,
+    // which selects the plot under it, shows as the selection moving.
+    live.app
+        .chart_doc_mut()
+        .set_tile_columns(vec![tile_facts("hour")]);
+    live.settle();
+    assert_eq!(
+        live.control().plot,
+        1,
+        "fixture check: the grouped plot is still drawn"
+    );
+    live.app.chart_doc_mut().select_column("hour");
+    assert_eq!(
+        live.doc().selected_column_name(),
+        Some("hour"),
+        "fixture check: no column is selected, so the press below could select none and pass"
+    );
     assert!(
         live.doc().composed.plots[control.plot].gesture.is_some(),
         "fixture check: the grouped plot carries a live brush binding"
@@ -624,6 +667,11 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
         vec![egui::Event::PointerMoved(count_pos)],
         vec![egui::Event::PointerMoved(count_pos), button(true)],
     ]);
+    assert_eq!(
+        live.doc().selected_column_name(),
+        Some("hour"),
+        "the press on the normalise control selected the plot under it"
+    );
     assert!(
         live.doc().gesture_ink.is_none(),
         "the press on the normalise control started a brush: {:?}",

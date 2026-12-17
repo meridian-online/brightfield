@@ -293,8 +293,8 @@ struct Drag {
     /// [`crate::app::page_offset`] answered at the press edge.
     ///
     /// [`Self::start`] is in this origin and so is [`Self::current`], for as
-    /// long as the button is down: the sweep is the difference between them,
-    /// and a difference across two origins is not a distance.
+    /// long as the button is down, so a sweep that leaves the hero pane keeps
+    /// measuring the hand rather than losing the page under the pointer.
     by: egui::Vec2,
     /// **This is a move, not a draw** — `Some` with the committed rectangle
     /// as it stood at the press edge, raster-local and in the same origin as
@@ -491,10 +491,9 @@ impl ChartItem {
         ui_layer: egui::LayerId,
     ) -> (bool, GestureFrame) {
         let mut repaint = false;
-        // **The page's two origins, and which of them each reader gets.**
-        // `raster` is the page as it was painted, at the first view's origin;
-        // the second view shows the same page moved up. `page_offset` decides
-        // the offset, and takes a gesture's latched origin when there is one —
+        // **Where the page is for each reader.** `raster` is the page as it
+        // was painted. `page_offset` answers no page for a pointer outside the
+        // hero pane, and takes a gesture's latched origin when there is one;
         // read its docs for why a frame and a gesture answer differently.
         let at = ctx.input(|i| i.pointer.hover_pos());
         let page_of = |latched: Option<egui::Vec2>| {
@@ -511,12 +510,15 @@ impl ChartItem {
         //
         // Read against THIS frame's origin: the press edge, the hover
         // crosshair and the wheel zoom below are all facts about one frame.
-        // The two gesture updates read `drag_page` and `pan_page` instead.
+        // The two gesture updates read `drag_page` and `pan_page` instead,
+        // wherever the hand is: the page is the hero alone, so a sweep or a
+        // pan that leaves it, into the grid pane or past the pane's edge, is
+        // still measured, and the brush is clamped to its plot's data area.
         let input = surface_input(ctx, frame_page);
         let hovered = input.hovered;
         let pointer = input.pointer_pos;
-        let drag_pointer = page_local(at, drag_page);
-        let pan_pointer = page_local(at, pan_page);
+        let drag_pointer = hand_on_page(at, drag_page);
+        let pan_pointer = hand_on_page(at, pan_page);
         let down = matches!(
             input.pointer_primary,
             brightfield_render::canvas_host::ButtonState::Down
@@ -645,10 +647,9 @@ impl ChartItem {
                     plot_at(&doc.composed.plots, p).map(|plot| Pan { plot, last: p, by })
                 });
             } else if secondary_down {
-                // Both points in the origin the press latched. `last` was read
-                // a frame ago, so a pan that crosses the boundary would
-                // otherwise step by the hand's travel plus the offset between
-                // the views.
+                // Both points in the origin the press latched, so a pan that
+                // leaves the hero pane keeps stepping by the hand's travel
+                // rather than stopping where the page is not drawn.
                 if let (Some(pan), Some(p)) = (self.pan, pan_pointer) {
                     let lock = doc.axis_lock;
                     let outcome = doc.composed.plots.get(pan.plot).map(|handle| {
@@ -842,10 +843,9 @@ impl ChartItem {
         });
 
         // The origin the transient ink is painted in: the drag's own while one
-        // is in progress, and this frame's otherwise. A page drawn in two views
-        // has two origins, and the brush rectangle belongs to the gesture, so
-        // it stays where the sweep is rather than jumping the instant the
-        // pointer crosses into the other pane.
+        // is in progress, and this frame's otherwise. The brush rectangle
+        // belongs to the gesture, so it stays with the sweep when the pointer
+        // leaves the hero pane, where this frame reads no page.
         let page = self
             .drag
             .map_or(frame_page, |d| Some(page_at(raster, d.by)));
@@ -1572,9 +1572,9 @@ fn draw_axis_chrome(
         raster.min + egui::vec2(area.x as f32, area.y as f32),
         egui::vec2(area.width as f32, area.height as f32),
     );
-    let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
-        views.first.intersect(ui.clip_rect())
-    });
+    let pane = doc
+        .hero_pane
+        .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
     let painter = ui.painter().with_clip_rect(pane);
 
     let open_bar = doc.axis_list_open.and_then(|channel| {
@@ -1652,16 +1652,17 @@ fn page_at(raster: egui::Rect, by: egui::Vec2) -> egui::Rect {
     raster.translate(by)
 }
 
-/// A window-space point in page-local logical pixels, or `None` when it is off
-/// that page.
+/// A window-space point in the origin of `page`, on the page or off it: where
+/// a gesture's hand is once the press has latched the page. A sweep or a pan
+/// that leaves the page keeps following the hand, and the brush it draws is
+/// clamped to its plot's data area (`drag_rect`).
 ///
-/// [`surface_input`]'s own mapping, for the pages this frame's input was *not*
-/// read against — the origins a drag and a pan latched. `page` is an
-/// [`Option`] for the reason [`surface_input`]'s rect is: there are frames on
-/// which the pointer is reading no page, and a caller that had to remember to
-/// check would be the caller that forgot.
-fn page_local(at: Option<egui::Pos2>, page: Option<egui::Rect>) -> Option<kurbo::Point> {
-    let (p, page) = at.zip(page).filter(|(p, page)| page.contains(*p))?;
+/// For the pages this frame's input was *not* read against, the origins a
+/// drag and a pan latched. `page` is an [`Option`] for the reason
+/// [`surface_input`]'s rect is: there are frames on which the pointer is
+/// reading no page.
+fn hand_on_page(at: Option<egui::Pos2>, page: Option<egui::Rect>) -> Option<kurbo::Point> {
+    let (p, page) = at.zip(page)?;
     Some(kurbo::Point::new(
         f64::from(p.x - page.min.x),
         f64::from(p.y - page.min.y),
@@ -1945,18 +1946,15 @@ impl Item<ChartDoc> for ChartItem {
             // would aim this frame's gestures at a raster that is not there.
             doc.raster_rect = None;
             doc.gesture_ink = None;
-            // **The first view's own clip.** A page drawn in a pane group is
-            // drawn in the boxes `PaneViews` names and nowhere else, and the
-            // box this paint is laid out in is their union — which, since the
-            // two panes stand side by side at the same height, reaches past
-            // the map pane's own right edge into the grid pane beside it, not
-            // below either pane's own frame. The clip is narrowed to the first
-            // view for the paint and put back afterwards, because
-            // `Ui::interact` takes its hit rect from the clip and the gestures
-            // below are aimed at the whole page across both views.
+            // **The hero pane's own clip.** A page laid out wider than the
+            // hero pane (`ChartDoc::hero_pane`) reaches past the pane's right
+            // edge into the grid pane beside it. The clip is narrowed to the
+            // hero pane for the paint and put back afterwards, because
+            // `Ui::interact` takes its hit rect from the clip and a gesture
+            // that started on the chart keeps its drag past the pane's edge.
             let laid = ui.clip_rect();
-            if let Some(views) = doc.pane_views {
-                ui.shrink_clip_rect(views.first);
+            if let Some(hero) = doc.hero_pane {
+                ui.shrink_clip_rect(hero);
             }
             let rect = match module_of(doc) {
                 Some(mut module) => {
@@ -1978,27 +1976,6 @@ impl Item<ChartDoc> for ChartItem {
                 return;
             };
 
-            // **The second pane's view of the same page**, when a canvas is
-            // drawing this document across two panes. The same texture,
-            // painted again at the origin that pane reads the page from and
-            // clipped to that pane, which is what makes one composition — one
-            // session, one selection — two views.
-            //
-            // Drawn whether or not the second view has scrolled, because the
-            // paint above is clipped to the *first* view: at a scroll of zero
-            // the two are the same pixels in a box the first paint did not
-            // reach rather than a second copy of pixels already there.
-            if let Some(view) = doc.pane_views {
-                if let Some(texture) = doc.canvas_texture() {
-                    let painter = ui.painter().with_clip_rect(view.second);
-                    painter.image(
-                        texture,
-                        rect.translate(view.moved()),
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                }
-            }
             // **Each histogram tile's own scale switch**, drawn over the page
             // the two paints above just put down and recorded on the document
             // — [`ChartDoc::scale_switches`].
@@ -2045,9 +2022,9 @@ impl Item<ChartDoc> for ChartItem {
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
             //
-            // The page as it was painted goes in; which of its two origins each
-            // reader gets is decided inside, because a press and a sweep do not
-            // get the same answer — `crate::app::page_offset`.
+            // The page as it was painted goes in; where each reader finds it
+            // is decided inside, because a press and a sweep do not get the
+            // same answer outside the hero pane: `crate::app::page_offset`.
             let (repaint, gesture) = self.drive_gestures(doc, &ctx, rect, ui.layer_id());
             if repaint {
                 cx.request_repaint();
@@ -2099,24 +2076,7 @@ impl Item<ChartDoc> for ChartItem {
             if textured {
                 if let Some((page, r)) = ink {
                     let tokens = overlay_tokens(mode);
-                    let overlay_clip = doc.pane_views.map(|views| {
-                        let drag_plot = self.drag.map(|d| d.plot);
-                        let is_second = drag_plot.is_some_and(|idx| {
-                            #[allow(clippy::cast_possible_truncation)]
-                            let cx = doc
-                                .composed
-                                .plots
-                                .get(idx)
-                                .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
-                            views.second_draws(cx)
-                        });
-                        if is_second {
-                            views.second
-                        } else {
-                            views.first
-                        }
-                    });
-                    if let Some(clip) = overlay_clip {
+                    if let Some(clip) = doc.hero_pane {
                         ui.scope(|ui| {
                             ui.shrink_clip_rect(clip);
                             let mut painter = EguiOverlay::new(ui, page);
@@ -2220,9 +2180,9 @@ impl Item<ChartDoc> for ChartItem {
                 // ring's outer side lies on the edge and is still drawn. On the
                 // canvas the clip spans the grid's view as well, so the edge is
                 // the hero's own view.
-                let pane = doc.pane_views.map_or(ui.clip_rect(), |views| {
-                    views.first.intersect(ui.clip_rect())
-                });
+                let pane = doc
+                    .hero_pane
+                    .map_or(ui.clip_rect(), |hero| hero.intersect(ui.clip_rect()));
                 ui.painter().rect_stroke(
                     legend::ring_rect(block, data).intersect(pane),
                     0.0,
@@ -2659,19 +2619,10 @@ fn draw_normalise_switch(
     ))
 }
 
-/// The pane clip rect a plot's overlay switch paints into: the view that
-/// draws the plot, or `laid` on a page drawn in one view.
-fn plot_switch_clip(doc: &ChartDoc, plot: &PlotHandle, laid: egui::Rect) -> egui::Rect {
-    let Some(views) = doc.pane_views else {
-        return laid;
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-    if views.second_draws(centre) {
-        views.second
-    } else {
-        views.first
-    }
+/// The pane clip rect a plot's overlay switch paints into: the hero pane, or
+/// `laid` on a page drawn in one view.
+fn plot_switch_clip(doc: &ChartDoc, laid: egui::Rect) -> egui::Rect {
+    doc.hero_pane.unwrap_or(laid)
 }
 
 /// **Every grouped histogram's normalise control on this page**, drawn and
@@ -2701,7 +2652,7 @@ fn draw_normalise_switches(
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
-        let clip = plot_switch_clip(doc, plot, laid);
+        let clip = plot_switch_clip(doc, laid);
         let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let scale_rect = switches.iter().find(|s| s.plot == i).map(|s| s.rect);
         let Some((record, picked)) = draw_normalise_switch(
@@ -2898,7 +2849,7 @@ fn draw_regions_switches(
         if !live.offers_regions_switch(plot) {
             continue;
         }
-        let clip = plot_switch_clip(doc, plot, laid);
+        let clip = plot_switch_clip(doc, laid);
         let tile = doc.plot_window_rect_at(page, plot);
         // A count of rows past the end of x drawn at the right is written at
         // the right of this row, where the switch would sit; one at the left
@@ -2977,22 +2928,14 @@ fn draw_unmatched_notes(
 ) -> Vec<UnmatchedNoteDrawn> {
     let sem = semantic(mode.is_dark());
     let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
-    let views = doc.pane_views;
-    let laid = ui.clip_rect();
+    let clip = doc.hero_pane.unwrap_or_else(|| ui.clip_rect());
     let inset = spacing::SPACE_2;
     let mut drawn = Vec::new();
     for (i, plot) in doc.composed.plots.iter().enumerate() {
         let Some(text) = plot.shapes.as_ref().and_then(|s| s.unmatched_note()) else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
-        };
+        let tile = crate::app::plot_window_rect(page, plot);
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.clone(),
             font.clone(),
@@ -3053,7 +2996,7 @@ fn draw_scale_switches(
         let Some(axis) = binned_axis(plot, &facts.column) else {
             continue;
         };
-        let clip = plot_switch_clip(doc, plot, laid);
+        let clip = plot_switch_clip(doc, laid);
         let bounds = HeadBounds::for_plot(doc.plot_window_rect_at(page, plot), plot);
         let subject = SwitchSubject {
             plot: i,

@@ -436,7 +436,7 @@ fn a_window_without_a_data_file_reads_select_as_a_search() {
 }
 
 #[test]
-fn the_typed_grid_title_is_cut_short_inside_its_header_in_a_narrow_window() {
+fn the_typed_grid_title_stays_clear_of_the_next_control_in_a_narrow_window() {
     let (mut win, _f) = Window::housing(&TempDir::new("narrow-title"));
     // Switch from the calm Grid opening to the dashboard split view with the
     // inspector rail collapsed so the grid pane sits beside the chart.
@@ -452,7 +452,8 @@ fn the_typed_grid_title_is_cut_short_inside_its_header_in_a_narrow_window() {
     win.type_text("select * from california_housing order by median_income desc");
     assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
     win.settle();
-    for width in [1000.0, 900.0, 800.0] {
+    let mut neighbours = 0;
+    for width in [1000.0, 900.0, 800.0, 700.0, 640.0, 600.0] {
         win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
         win.settle();
         let raw = egui::RawInput {
@@ -478,5 +479,31 @@ fn the_typed_grid_title_is_cut_short_inside_its_header_in_a_narrow_window() {
             title.text,
             title.ink
         );
+        // The next thing the header draws after the title, the count of the
+        // columns on screen at its trailing end, starts where the title has
+        // stopped, or is left out where there is no room for both.
+        let next: Vec<_> = texts
+            .iter()
+            .filter(|t| {
+                header.intersects(t.ink)
+                    && t.ink.left() > title.ink.left()
+                    && !t.text.starts_with("Grid \u{b7}")
+            })
+            .collect();
+        for other in &next {
+            assert!(
+                title.ink.right() < other.ink.left(),
+                "width={width}: the title {:?} at {:?} runs under {:?} at {:?}",
+                title.text,
+                title.ink,
+                other.text,
+                other.ink
+            );
+        }
+        neighbours += next.len();
     }
+    assert!(
+        neighbours > 0,
+        "the header drew nothing after the title at any width, so the title met nothing"
+    );
 }

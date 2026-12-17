@@ -561,7 +561,7 @@ fn draw_hero_pane_body(
     } else {
         map_body
     };
-    charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
+    charts.doc.hero_pane = Some(map_body);
     // **A draft nothing was picked or put on draws the four-square** under its
     // shelf, in place of its empty plot. A column the shelf previews draws the
     // chart instead, so the preview is seen.
@@ -600,7 +600,7 @@ fn draw_hero_pane_body(
 pub(super) fn clear_live_chart_surface(doc: &mut ChartDoc) {
     doc.raster_rect = None;
     doc.gesture_ink = None;
-    doc.pane_views = None;
+    doc.hero_pane = None;
 }
 
 /// The canvas's pane group: where its two panes go, what they draw, and the
@@ -630,9 +630,10 @@ pub(super) struct CanvasGroup<'a, 'h> {
 /// Columns tab describes each column. So the page composes its hero alone
 /// ([`crate::pipeline::hero_placements`]), laid out at the hero pane's own
 /// content width plus the gutter and a tile and clipped to the hero pane: the
-/// hero is composed at exactly the room the pane has.
-/// [`crate::app::PaneViews::sole`] is the record of that, and it is what keeps
-/// a press in the grid pane off a plot nobody can see.
+/// spec still declares the column beside the hero, and a constrained `hconcat`
+/// shares its box by the declared widths, so the page laid at the pane alone
+/// would give the hero less than the pane. [`crate::app::ChartDoc::hero_pane`]
+/// is the record of the pane's box, and a press outside it is over no page.
 ///
 /// Skipped rather than removed from the spec, so the plots keep the indices
 /// the tile columns describe them by.

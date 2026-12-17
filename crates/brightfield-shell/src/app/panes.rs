@@ -1,4 +1,5 @@
-//! Drawn chart-pane geometry, split views, and per-frame control records.
+//! Drawn chart-pane geometry, the hero pane's pointer bound, and per-frame
+//! control records.
 
 use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
 use brightfield_workbench::channel::ShelfChannel;
@@ -11,125 +12,28 @@ use brightfield_workbench::channel::ShelfChannel;
 /// spec declares none.
 pub const MIN_CHART_EXTENT: f32 = 160.0;
 
-/// **The boxes one composed page is drawn in**, for a canvas drawing that page
-/// in one pane of a pane group: the box each view fills and how far the page
-/// is moved up inside the second.
+/// **How far the page is moved for a pointer**, in logical points, or `None`
+/// where no pane drew the page under the pointer.
 ///
-/// The type is shaped for a page drawn at two origins, a first view at the
-/// page's own origin and a second moved up by [`Self::by`]. The canvas builds
-/// it through [`Self::sole`], where both views are the hero pane's box and
-/// the page is not moved. What it still answers is the pointer: a point
-/// outside the hero pane is over no page ([`Self::moved_at`]), so a press
-/// beside the hero lands on no plot rather than at the page's origin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PaneViews {
-    /// The box the first view fills, in window-space logical points — the pane
-    /// that draws the page at the page's own origin.
-    pub first: egui::Rect,
-    /// The box the second view fills, in window-space logical points. Nothing
-    /// it paints reaches outside this, and a pointer outside it is not in this
-    /// view.
-    pub second: egui::Rect,
-    /// How far the page is moved **up** inside [`Self::second`], in logical
-    /// points — the scroll, and zero at rest.
-    pub by: f32,
-    /// **Where the second view's part of the page begins**, as a page-local x
-    /// in logical points: the page left of this is the first view's and the
-    /// page from here on is the second's. See [`Self::second_draws`].
-    pub from_x: f32,
-}
-
-impl PaneViews {
-    /// **The page drawn in one pane of the group**, the pane beside it drawing
-    /// something that is not the page at all.
-    ///
-    /// The arrangement whose grid pane draws a *table*: the hero is the whole
-    /// of what the page shows. Both boxes are `first`, the second view is the
-    /// first, and the page is drawn at its own origin.
-    ///
-    /// **`Some(Self::sole(..))` and not `None`**, and the difference is the
-    /// pointer: [`page_offset`] reads `None` as *one view whose box IS the
-    /// page's*. Through this, a press in the pane beside the hero answers
-    /// `None`, over no page.
-    #[must_use]
-    pub fn sole(first: egui::Rect) -> Self {
-        Self {
-            first,
-            second: first,
-            by: 0.0,
-            from_x: first.width(),
-        }
-    }
-
-    /// **Whether the second view draws the page at page-local `x`** — the
-    /// containment rule for a *plot* on a page drawn at two origins, read by
-    /// [`plot_window_rect`].
-    ///
-    /// Membership is **horizontal and page-local**: the first view takes the
-    /// page's first [`Self::from_x`] points across and the second the rest.
-    /// A **pointer** is the other subject and gets [`Self::moved_at`] instead.
-    #[must_use]
-    pub fn second_draws(self, x: f32) -> bool {
-        x >= self.from_x
-    }
-
-    /// **The translation the second view draws the page by**, in logical
-    /// points: the scroll, drawn at the page's own origin, and for
-    /// [`Self::sole`], where there is no scroll, zero.
-    #[must_use]
-    pub fn moved(self) -> egui::Vec2 {
-        egui::vec2(0.0, -self.by)
-    }
-
-    /// **Which view drew `page` under `at`**, as the translation that view
-    /// moved it by — `None` where neither of them drew it.
-    ///
-    /// The rect test the pointer needs and the plot does not. Each pane paints
-    /// inside its own box, so the page is under the pointer exactly where one
-    /// of these two boxes is. `None` is everywhere else, and it is a different
-    /// answer from the first view's zero, which is why this returns an
-    /// [`Option`] rather than an offset a caller has to know to disbelieve.
-    ///
-    /// The two boxes are either disjoint by construction — a pane gap between
-    /// them — or the same box, which is [`Self::sole`]. So the order of the
-    /// tests here is not a tie-break: where they coincide both arms answer
-    /// [`Self::moved`], and `sole`'s move is zero.
-    #[must_use]
-    pub fn moved_at(self, at: egui::Pos2) -> Option<egui::Vec2> {
-        if self.second.contains(at) {
-            Some(self.moved())
-        } else if self.first.contains(at) {
-            Some(egui::Vec2::ZERO)
-        } else {
-            None
-        }
-    }
-}
-
-/// **How far up the page is moved for a pointer**, in logical points, or
-/// `None` where no pane drew a page under the pointer: zero for the first
-/// view's origin and [`PaneViews::by`] for the second's.
+/// The one place a screen point becomes a page origin. `hero_pane` is the box
+/// the canvas draws a generated dashboard's page in
+/// ([`ChartDoc::hero_pane`](super::ChartDoc::hero_pane)): the page is laid out
+/// at the hero pane's width plus the gutter and the column it declares, and
+/// composed with its hero alone, so what is painted is the hero and fits the
+/// pane. A point outside the box is over no page, so a press in the grid pane
+/// beside the hero lands on no plot. `None` is one view whose box is the
+/// page's, and the raster's own containment test is the one that matters
+/// there.
 ///
-/// The one place a screen point becomes a page origin. `latched` is a gesture's
-/// own origin, captured at its press edge, and when it is `Some` it is the
-/// answer whatever the pointer has crossed since — including out of the pane
-/// group entirely, because a sweep is the difference between two points and a
-/// difference is a distance inside one origin and arithmetic across two.
-///
-/// **Why the answer can be absence.** A page drawn in a pane group is drawn
-/// in the boxes [`PaneViews`] names and nowhere else. Answering the first
-/// view's origin for a point outside them would put the pointer on whatever
-/// the page has there. See [`PaneViews::moved_at`].
-///
-/// **Why a gesture latches and a frame does not.** A press, a hover and a wheel
-/// zoom are facts about one frame, so the origin the pointer is in *now* is the
-/// right one for them. A brush and a pan are relations *between* frames: the
-/// drag's start and the pan's previous point were taken in the origin the press
-/// chose, and differencing them against a point read in another origin would
-/// subtract across two coordinate systems.
+/// `latched` is a gesture's own origin, captured at its press edge, and when it
+/// is `Some` it is the answer whatever the pointer has crossed since,
+/// including out of the hero pane: a brush and a pan are relations between
+/// frames, so a sweep that started on the chart keeps measuring the hand
+/// after it leaves the pane. A press, a hover and a wheel zoom are facts
+/// about one frame and read the box now.
 #[must_use]
 pub fn page_offset(
-    views: Option<PaneViews>,
+    hero_pane: Option<egui::Rect>,
     latched: Option<egui::Vec2>,
     at: Option<egui::Pos2>,
 ) -> Option<egui::Vec2> {
@@ -137,46 +41,28 @@ pub fn page_offset(
         return Some(by);
     }
     let at = at?;
-    match views {
-        Some(views) => views.moved_at(at),
-        // One view, and its box IS the page's: a document drawn in one pane
-        // lays the raster out inside that pane, so the containment test that
-        // matters is the raster's own and the callers already make it.
+    match hero_pane {
+        Some(pane) => pane.contains(at).then_some(egui::Vec2::ZERO),
         None => Some(egui::Vec2::ZERO),
     }
 }
 
 /// **Where a plot on the page lands on the window**, given the box the page's
-/// own origin was painted at and the views it was painted in.
+/// own origin was painted at.
 ///
-/// A plot belongs to whichever view draws its part of the page —
-/// [`PaneViews::second_draws`] is that rule, and this is
-/// [`PaneViews::moved_at`]'s counterpart for a plot rather than for a pointer.
-///
-/// Written as a function so a surface that draws chrome ON a tile and a test
-/// that reads a tile's box back are asking one question. The other reader is
+/// Written as a function so a surface that draws chrome on a plot and a test
+/// that reads a plot's box back are asking one question. The other reader is
 /// [`crate::window::MeridianApp::composed_plot_rects`], which is the test hook.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub fn plot_window_rect(
-    page: egui::Rect,
-    views: Option<PaneViews>,
-    plot: &crate::pipeline::PlotHandle,
-) -> egui::Rect {
-    let at = egui::Rect::from_min_size(
+pub fn plot_window_rect(page: egui::Rect, plot: &crate::pipeline::PlotHandle) -> egui::Rect {
+    egui::Rect::from_min_size(
         egui::pos2(
             page.left() + plot.rect.x as f32,
             page.top() + plot.rect.y as f32,
         ),
         egui::vec2(plot.rect.width as f32, plot.rect.height as f32),
-    );
-    // The centre, page-local: a plot deep inside one view's part of the page
-    // cannot be handed to the other by a boundary that moved half a point.
-    let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-    match views {
-        Some(view) if view.second_draws(centre) => at.translate(view.moved()),
-        _ => at,
-    }
+    )
 }
 
 /// **What one hover read produced**, held for as long as the pointer stays

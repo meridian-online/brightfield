@@ -87,7 +87,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `run.rs` | Running a Protocol: what Run writes and starts, the runs the window waits on, the run state, and landing a finished run. |
 | `save.rs` | Saving: what Cmd+S saves, the unsaved work recorded through arc as steps, and taking on the Protocol the folder holds once written. |
 | `share.rs` | Share: its menu, the Save a copy to share dialog, and the Protocol archive it saves. |
-| `shelf_host.rs` | The chart's shelf in the window: its band under the hero's header, its keys, its list and the Outline's chips. |
+| `shelf_host.rs` | The chart's shelf in the window: its band under the hero's header, its keys, and its list of columns under the spine. |
 | `situation.rs` | What the window tells the command registry, and the commands the inspector's Column section lists for a selected column, retyping it and choosing its format among them. |
 | `sources.rs` | The open Protocol's sources: the sources browser, New Protocol, adding files and folders as sources, and selecting a source on the spine. |
 | `start.rs` | The window's starts: the way back to the front door, the shipped starting points, a start fetched on a worker, and a Protocol archive from a link or from this Mac. |
@@ -204,7 +204,7 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | `editor.rs` | `Making`, `EditorDrawn`, `PendingWork`, step SQL, editor buffer/save bridges, typed SQL steps, step removal toggles, grid view recording, and grid cursor state. |
 | `interact.rs` | `GRID_CONTRIBUTOR`, `conjunctive_selection_names`, live coordinator access, nearest/bin probing, crossfilter selection clauses, interaction dispatch, and interval drags. |
 | `navigation.rs` | Continuous pan/zoom navigation, axis lock, dense-region polling, and parameter value updates. |
-| `panes.rs` | `MIN_CHART_EXTENT`, `PaneViews`, `PaneSplit`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridLayout`, `GridScale`, `GridSort`, `SortField` re-exports). |
+| `panes.rs` | `MIN_CHART_EXTENT`, `page_offset`, `plot_window_rect`, `HoverReadout`, `AxisRowValues`, `ShelfListState`, and per-frame drawn switch/chrome records (plus `GridSort` and `SortField` re-exports). |
 | `save.rs` | `VERSION_REFUSED`, `NO_STORE`, `ChartSaveError`, `SaveText`, `SteppedBack`, `VersionShown`, `version_spec`, saving, canonical edit paths, and Versions panel cursor/step-back navigation. |
 | `shelf_edit.rs` | `NAMED_CHARTS_REFUSAL`, worker-backed shelf page loading (`ShelfWorker`, `ShelfLoad`), shelf previews, shelf undo (`ShelfUndo`), expression/SQL column scanners, and plot/axis shelf editing. |
 

@@ -122,13 +122,14 @@ pub(crate) fn has_chart_reading_in(graph: &AssetGraph, table: &AssetId) -> bool 
 }
 
 impl ProtocolModel {
-    /// **List the columns of the preview of `node` in the Outline in place of
-    /// the held table's**, or the held table's again with `None`. The grid of
-    /// a step that is kept or recorded and not yet run shows the step's
-    /// preview while the window still holds the table it reads, so the
-    /// Outline beside a column the step renamed, hid or added would otherwise
-    /// list the table before it. The columns are rows under the node's own
-    /// row, where a run's profile puts them once the step has run.
+    /// **Give the outline's rows the columns of the preview of `node` in place
+    /// of the held table's**, or the held table's again with `None`. The grid
+    /// of a step that is kept or recorded and not yet run shows the step's
+    /// preview while the window still holds the table it reads, so the node
+    /// jump, which lists the outline's rows, would otherwise offer the table
+    /// before it under a column the step renamed, hid or added. The columns
+    /// are rows under the node's own row, where a run's profile puts them once
+    /// the step has run.
     pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<PreviewedColumn>)>) {
         self.previewed_columns = columns;
     }

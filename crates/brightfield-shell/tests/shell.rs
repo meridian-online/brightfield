@@ -111,6 +111,8 @@ mod grid_foot;
 mod grid_spot;
 mod hand_written_fixtures;
 mod hero_only_compose;
+mod hero_pane_bound;
+mod hero_time_axis;
 mod hover_readout;
 mod inspector_contract;
 mod interval_slider;

@@ -47,7 +47,7 @@ pub(super) struct ShelfLoad {
     /// The edits that put it there, onto the kept spec.
     ///
     /// Nothing replaces the kept page while this loads: every edit to it (a
-    /// switch, a settings row, an undo, another column, a restack in columns),
+    /// switch, a settings row, an undo, another column),
     /// a version drawn and a document handed over either lets a kept load land
     /// first or drops a preview's. What may change meanwhile is the page's layout, which the pane
     /// writes into its spec as it resizes, and a landed page takes the layout

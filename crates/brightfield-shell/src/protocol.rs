@@ -283,9 +283,9 @@ pub struct ProtocolModel {
     manifest_dir: Option<PathBuf>,
     /// Which column the chart document has selected — a tile's, or a column
     /// of the table the dashboard draws no tile for — mirrored in from it each
-    /// frame so the rail's highlight and the inspector's heading cannot name
-    /// two different columns. The inspector's heading is a tile's, so a
-    /// selected column with no tile is highlighted and has no heading.
+    /// frame so the Outline's `z` and the inspector's heading cannot name two
+    /// different columns. The inspector's heading is a tile's, so a selected
+    /// column with no tile has no heading.
     selected_column: Option<String>,
     /// The columns of a step's preview while the grid shows one in place of
     /// the held table's rows ([`Self::set_previewed_columns`]).

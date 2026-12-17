@@ -584,3 +584,31 @@ fn the_chart_palette_lists_built_operations_and_greys_them_where_they_cannot_sta
     assert!(listed.contains(&"filter-rows-at-cursor"));
     assert!(listed.contains(&"sort-rows-at-cursor"));
 }
+
+/// **With no grid on the canvas, Filter rows and Sort rows say why they are
+/// greyed, and `w` is not the grid's key.** Over the Protocol's graph there
+/// are no rows to filter or sort, so both commands read "needs a table's
+/// rows" wherever they are listed; `w` is bound only where the grid holds the
+/// keys, so pressed over the graph it opens no field and says nothing in the
+/// grid's name. The grid always draws its rows and the foot row under them,
+/// so with the grid on the canvas the key opens the field
+/// (`the_palette_opens_filter_rows_in_the_where_field`).
+#[test]
+fn with_no_grid_on_the_canvas_the_row_commands_say_they_need_rows() {
+    use brightfield_keys::Availability;
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    win.graph_to_canvas();
+    for (verb, sentence) in [
+        ("filter-rows-at-cursor", "Filter rows needs a table's rows."),
+        ("sort-rows-at-cursor", "Sort rows needs a table's rows."),
+    ] {
+        assert_eq!(
+            win.app.availability_of(verb),
+            Some(Availability::Missing(sentence.to_owned())),
+            "{verb} over the graph"
+        );
+    }
+    win.press("w");
+    assert_eq!(win.app.chart_doc().foot_asking(), None);
+    assert_eq!(win.app.operation_said(), None);
+}

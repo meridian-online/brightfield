@@ -44,7 +44,15 @@ fn fixture() -> PathBuf {
 /// the settle count `tests/canvas_pane_group.rs` and `tests/region_gate.rs`
 /// both use for a resizable panel's reported size to be read back.
 fn window(screen: egui::Rect) -> (MeridianApp, egui::Context, egui::RawInput) {
-    let path = fixture();
+    window_over(&fixture(), screen)
+}
+
+/// [`window`] over the data file at `path`.
+fn window_over(
+    path: &std::path::Path,
+    screen: egui::Rect,
+) -> (MeridianApp, egui::Context, egui::RawInput) {
+    let path = path.to_path_buf();
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let mut app = MeridianApp::headless(boot, Mode::Light);
@@ -153,14 +161,10 @@ fn click_at(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::RawInput, at
 // Reading the committed rectangle and the predicate it means
 // ---------------------------------------------------------------------------
 
-/// `plot`'s own committed selection, in WINDOW space — the pixel box
-/// `PlotHandle::committed_rect` carries, **raster-local**: the same frame
-/// `plot.rect` is in, which is not the frame `composed_plot_rects` answers in
-/// once a plot is drawn in the canvas's *second* view (a scrolled column
-/// tile) — that accessor's own doc names the reason there are two rules for
-/// placing a point on it. `committed_rect` is translated by the same offset
-/// `composed_plot_rects` already resolved for `plot.rect`, so it inherits
-/// the second view's shift instead of re-deriving it.
+/// `plot`'s own committed selection, in WINDOW space: the pixel box
+/// `PlotHandle::committed_rect` carries is raster-local, the frame `plot.rect`
+/// is in, so it is translated by the offset `composed_plot_rects` resolved
+/// for `plot.rect`.
 fn committed_window_rect(app: &MeridianApp, plot: usize) -> egui::Rect {
     let drawn = app.composed_plot_rects()[plot];
     let handle = &app.chart_doc().composed.plots[plot];
@@ -315,5 +319,98 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
         &redrawn,
         &fresh_outside,
         "AC2: a press outside the rectangle did not draw a plain new brush there",
+    );
+}
+
+/// [`fixture`] without its coordinate pair, so the generator draws no map and
+/// the hero is a histogram, brushed along `x` alone (`intervalX`).
+fn no_coordinates() -> PathBuf {
+    let raw = std::fs::read_to_string(fixture()).expect("the fixture reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let keep: Vec<usize> = (0..header.len())
+        .filter(|&i| !matches!(header[i].trim(), "longitude" | "latitude"))
+        .collect();
+    let pick = |cells: Vec<&str>| {
+        keep.iter()
+            .map(|&i| cells[i].trim())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut text = pick(header.clone());
+    text.push('\n');
+    for line in lines {
+        text.push_str(&pick(line.split(',').collect()));
+        text.push('\n');
+    }
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "committed-brush-move-{}",
+        std::thread::current()
+            .name()
+            .unwrap_or("main")
+            .replace("::", "-")
+    ));
+    std::fs::create_dir_all(&dir).expect("the folder makes");
+    let path = dir.join("housing_without_coordinates.csv");
+    std::fs::write(&path, text).expect("the file writes");
+    path
+}
+
+/// **A committed one-axis brush on a histogram hero moves**: a press inside
+/// it slides it along `x` and commits the interval a fresh sweep of the
+/// moved rectangle commits, and a press inside with no movement leaves it.
+#[test]
+fn a_committed_one_axis_brush_on_a_histogram_hero_moves() {
+    let path = no_coordinates();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let (mut app, ctx, raw) = window_over(&path, screen);
+    let hero = &app.chart_doc().composed.plots[0];
+    assert!(
+        hero.marks
+            .contains(&brightfield_spec::vocab::MarkKind::RectY),
+        "fixture check: the hero is not a histogram: {:?}",
+        hero.marks
+    );
+
+    let a = hero_point(&app, 0.20, 0.5);
+    let b = hero_point(&app, 0.55, 0.5);
+    sweep(&mut app, &ctx, &raw, a, b);
+    let first = held(&app).expect("fixture check: the sweep committed a selection");
+    assert_eq!(
+        intervals(&first).len(),
+        1,
+        "the histogram's brush is one axis: {first:?}"
+    );
+
+    let rect = committed_window_rect(&app, 0);
+    assert!(
+        rect.width() > 8.0,
+        "fixture check: the committed rectangle {rect:?} has room to press inside of"
+    );
+    let delta = egui::vec2(30.0, 0.0);
+    drag_move(&mut app, &ctx, &raw, rect, delta);
+    let moved = held(&app).expect("the move committed a shifted selection");
+    let shifted = intervals(&moved)[0].1 - intervals(&first)[0].1;
+    assert!(
+        shifted.abs() > 1e-9,
+        "the move left the interval where it was"
+    );
+
+    let (mut fresh, fctx, fraw) = window_over(&path, screen);
+    sweep(&mut fresh, &fctx, &fraw, rect.min + delta, rect.max + delta);
+    let fresh_predicate = held(&fresh).expect("the fresh sweep committed a selection");
+    assert_same_interval(
+        &moved,
+        &fresh_predicate,
+        "the moved one-axis rectangle vs a fresh draw of it",
+    );
+
+    let rect_now = committed_window_rect(&app, 0);
+    click_at(&mut app, &ctx, &raw, rect_now.center());
+    let unmoved = held(&app).expect("a click inside left no selection standing");
+    assert_same_interval(
+        &unmoved,
+        &moved,
+        "a press inside with no movement changed the selection",
     );
 }

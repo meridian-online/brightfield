@@ -352,8 +352,8 @@ fn the_band_is_44_high_under_the_heros_header_and_the_hero_gives_up_that_height(
         "the plot gives up 44"
     );
 
-    let views = with.app.chart_doc().pane_views.as_ref().expect("views");
-    assert_eq!(views.first, a.body, "the page is composed in what is left");
+    let hero = with.app.chart_doc().hero_pane.expect("the hero pane's box");
+    assert_eq!(hero, a.body, "the page is composed in what is left");
 
     let (ga, gb) = (
         with.app.canvas_panes().pane("grid").expect("grid pane"),

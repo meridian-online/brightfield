@@ -224,7 +224,7 @@ fn capture(name: &str, mode: Mode, placement: Placement) -> (image::RgbaImage, S
                         });
             }
             seen.right = doc.legend_rect;
-            seen.hero_pane = doc.pane_views.map(|views| views.first);
+            seen.hero_pane = doc.hero_pane;
             seen.open = doc.colour_list_open;
         },
     )

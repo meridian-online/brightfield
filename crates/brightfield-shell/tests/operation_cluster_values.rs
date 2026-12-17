@@ -90,14 +90,17 @@ fn cluster_values_starts_from_header_menu_and_palette_with_the_same_draft() {
     // by opening the menu, scrolling to the bottom item, and clicking it.
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
     win.cursor_on("city");
+    let mut passes = 0;
     until_making(&mut win, |win| {
+        passes += 1;
         win.header(
             "city",
             brightfield_shell::operation_ui::HeaderPart::Menu,
             brightfield_shell::operation_ui::header::Gesture::Secondary,
         );
-        // A retry, while arc's description is still being read, opens the
-        // menu again where the last pass left its scroll, at the bottom.
+        // The first opening shows the menu's first row. A retry, while arc's
+        // description is still being read, opens the menu again where the
+        // last pass left its scroll, at the bottom, and only a retry may.
         let menu_pos = win
             .text_rects
             .iter()
@@ -107,10 +110,17 @@ fn cluster_values_starts_from_header_menu_and_palette_with_the_same_draft() {
             .text_rects
             .iter()
             .any(|(text, _)| text.contains("Merge near-duplicate values"));
-        assert!(
-            menu_pos.is_some() || scrolled,
-            "the header menu opened with neither its first row nor its last"
-        );
+        if passes == 1 {
+            assert!(
+                menu_pos.is_some(),
+                "the header menu's first opening did not show its first row"
+            );
+        } else {
+            assert!(
+                menu_pos.is_some() || scrolled,
+                "the header menu opened again with neither its first row nor its last"
+            );
+        }
         if let Some(menu_pos) = menu_pos {
             win.run(vec![egui::Event::PointerMoved(menu_pos)]);
             win.run(vec![egui::Event::MouseWheel {

@@ -89,8 +89,8 @@ pub use editor::{EditorDrawn, Making, PendingWork};
 pub use interact::GRID_CONTRIBUTOR;
 pub use panes::{
     page_offset, plot_window_rect, AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, GridSort,
-    HoverReadout, NormaliseSwitchDrawn, PaneViews, RegionsSwitchDrawn, ScaleSwitchDrawn,
-    ShelfListState, SortField, UnmatchedNoteDrawn, MIN_CHART_EXTENT,
+    HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn, ShelfListState,
+    SortField, UnmatchedNoteDrawn, MIN_CHART_EXTENT,
 };
 pub use save::{ChartSaveError, NO_STORE, VERSION_REFUSED};
 use save::{SteppedBack, VersionShown};
@@ -281,14 +281,17 @@ pub struct ChartDoc {
     /// arithmetic — which is the only kind of assertion that could have caught
     /// this window clipping its own raster.
     pub viewport: Option<egui::Rect>,
-    /// **The boxes this document's page is drawn in**, when a canvas is
-    /// drawing one page across two panes — see [`PaneViews`].
+    /// **The box the hero pane draws this document's page in**, for a
+    /// generated dashboard: its page is laid out at the pane's width plus the
+    /// gutter and the column the spec declares beside the hero, and composed
+    /// with the hero alone, so the hero fills the pane. A pointer outside it
+    /// is over no page ([`page_offset`]).
     ///
-    /// `None` for a document drawn in one view, which is what an authored
-    /// spec gets — `an_authored_spec_still_draws_one_pane`. Written by the
-    /// canvas each frame *before* the pane draws, because it is a fact about
-    /// the layout the frame chose rather than about the document.
-    pub pane_views: Option<PaneViews>,
+    /// `None` for a document drawn in one view whose box is the page's.
+    /// Written by the canvas each frame *before* the pane draws, because it
+    /// is a fact about the layout the frame chose rather than about the
+    /// document.
+    pub hero_pane: Option<egui::Rect>,
     /// **What the grid's table laid out**, as of the frame it drew in — see
     /// [`crate::data_grid::TableDrawn`].
     ///
@@ -321,7 +324,7 @@ pub struct ChartDoc {
     /// the workbench's per-draw context, and neither says whether this draw is
     /// the grid pane beneath the hero or the grid as the canvas's whole view. So
     /// the canvas writes it here before it draws, the way it writes
-    /// [`Self::pane_views`], and the item reads it back.
+    /// [`Self::hero_pane`], and the item reads it back.
     ///
     /// Written at **every** branch of the canvas that draws a chart body, not
     /// only at the two that draw the grid — a density left standing from a
@@ -571,8 +574,8 @@ pub struct ChartDoc {
     /// different split of one page without a second spec: the emitted values
     /// — [`crate::dashboard::HERO_WIDTH`] and
     /// [`crate::dashboard::COLUMN_TILE_WIDTH`] — are the default and are
-    /// written back unchanged, so a document nobody transposed is laid out
-    /// exactly as its own source says.
+    /// written back unchanged until the hero pane is laid out, so a document
+    /// no pane has drawn is laid out exactly as its own source says.
     page_widths: (f32, f32),
     /// Which of the page's plots are composed, when only some are: the hero
     /// alone on a generated dashboard. See [`crate::pipeline::hero_placements`].
@@ -782,7 +785,7 @@ impl ChartDoc {
             composed,
             hover_readout: None,
             viewport: None,
-            pane_views: None,
+            hero_pane: None,
             table_drawn: None,
             tables_filed: 0,
             grid_density: None,
@@ -885,7 +888,7 @@ impl ChartDoc {
             composed,
             hover_readout: None,
             viewport: None,
-            pane_views: None,
+            hero_pane: None,
             table_drawn: None,
             tables_filed: 0,
             grid_density: None,
@@ -1052,7 +1055,7 @@ impl ChartDoc {
             crate::dashboard::HERO_WIDTH as f32,
             crate::dashboard::COLUMN_TILE_WIDTH as f32,
         );
-        self.pane_views = None;
+        self.hero_pane = None;
         self.table_drawn = None;
         self.tables_filed = 0;
         self.grid_density = None;
@@ -1341,11 +1344,13 @@ impl ChartDoc {
         self.stacked_tiles
     }
 
-    /// Whether this document is a live generated tile grid rather than a
-    /// non-tile, saved `drawn_over`, or historical `version_shown` view.
+    /// Whether this document is a generated tile grid rather than a non-tile
+    /// or saved `drawn_over` view. A saved version shown in its place counts:
+    /// it is drawn in the hero pane at the same layout, so its column tiles
+    /// lie past the pane's edge and are drawn nowhere either.
     #[must_use]
     pub(crate) fn supports_plot_placements(&self) -> bool {
-        !self.tile_columns.is_empty() && self.drawn_over.is_none() && self.version_shown.is_none()
+        !self.tile_columns.is_empty() && self.drawn_over.is_none()
     }
 
     /// Set which of the page's plots are composed; `None` composes each of
@@ -1372,7 +1377,7 @@ impl ChartDoc {
         if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
             return egui::Rect::NOTHING;
         }
-        plot_window_rect(page, self.pane_views, plot)
+        plot_window_rect(page, plot)
     }
 
     /// Page-to-window translation for pointer position `at`; see
@@ -1383,7 +1388,7 @@ impl ChartDoc {
         latched: Option<egui::Vec2>,
         at: Option<egui::Pos2>,
     ) -> Option<egui::Vec2> {
-        page_offset(self.pane_views, latched, at)
+        page_offset(self.hero_pane, latched, at)
     }
 
     /// Lay the page's hero out `hero` points wide and its tiles `tile` points
@@ -1528,11 +1533,11 @@ impl ChartDoc {
         self.selected_untiled = None;
     }
 
-    /// Select by column name — what an outline row's click resolves to.
-    /// A column this document draws no tile for is still selected, by name
-    /// ([`Self::selected_column_name`]): the Outline's cursor lands on its row
-    /// and `z` puts it on a channel, as a chip on the row does. A name the
-    /// table has no column of selects nothing.
+    /// Select by column name: what a pick in the Columns tab resolves to. A
+    /// column this document draws no tile for is still selected, by name
+    /// ([`Self::selected_column_name`]): the Outline's cursor lands on it and
+    /// `z` puts it on a channel. A name the table has no column of selects
+    /// nothing.
     ///
     /// Prefers an entry that is **not** the other half's joint tile: of a
     /// coordinate pair's two columns, the one sharing its name with the

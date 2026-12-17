@@ -5,9 +5,10 @@
 //! opens with its hero composed and its tiles skipped, however wide it is,
 //! and [`ChartDoc::composed_plots`] is the count that says so
 //! (`a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`).
-//! An authored dashboard, and a saved version on show, still compose each of
-//! their plots, since each is drawn
-//! (`an_authored_dashboard_and_a_shown_version_compose_every_plot`).
+//! An authored dashboard still composes each of its plots, since each is
+//! drawn; a saved version on show is drawn in the hero pane at the same
+//! layout, so it composes its hero alone
+//! (`an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero`).
 //!
 //! No GPU: `MeridianApp::headless` reserves the same boxes and paints no
 //! pixels.
@@ -205,7 +206,7 @@ fn a_narrow_table_composes_its_hero_alone_too() {
 }
 
 #[test]
-fn an_authored_dashboard_and_a_shown_version_compose_every_plot() {
+fn an_authored_dashboard_composes_every_plot_and_a_shown_version_its_hero() {
     use brightfield_protocol::chart_history::LocalHistory;
     use brightfield_protocol::HistoryStore;
     use brightfield_workbench::arrangement::LEDGER_RAIL;
@@ -311,7 +312,33 @@ fn an_authored_dashboard_and_a_shown_version_compose_every_plot() {
     assert_eq!(versioned.doc().composed.plots.len(), 26);
     assert_eq!(
         versioned.doc().composed_plots(),
-        26,
-        "a version on show composes every plot it holds"
+        1,
+        "a version on show is drawn in the hero pane, its tiles past the pane's edge, \
+         so it composes its hero alone"
     );
+}
+
+/// **A generated dashboard opens at the window its hero and the grid pane
+/// beside it need**, 1662 by 916 for the housing sample, and **the window does
+/// not grow with the tile count**: two tables whose tile counts differ open at
+/// one size, since no tile is drawn.
+#[test]
+fn the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count() {
+    hermetic_home();
+    let housing_boot = Boot::data_file(&housing().to_string_lossy()).expect("housing opens");
+    assert_eq!(
+        housing_boot.window_size(),
+        (1662.0, 916.0),
+        "the housing sample opens at the window its hero and grid pane need"
+    );
+
+    let (few, many) = (TempDir::new("few-tiles"), TempDir::new("many-tiles"));
+    let few = Boot::data_file(&write_wide_csv(&few.0, 4).to_string_lossy()).expect("few opens");
+    let many = Boot::data_file(&write_wide_csv(&many.0, 30).to_string_lossy()).expect("many opens");
+    assert_ne!(
+        few.stacked_tiles, many.stacked_tiles,
+        "the two tables earn the same tile count, so equal windows say nothing"
+    );
+    assert_eq!(few.window_size(), many.window_size());
+    assert_eq!(few.window_size().0, housing_boot.window_size().0);
 }

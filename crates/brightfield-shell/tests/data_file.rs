@@ -393,10 +393,7 @@ fn a_table_of_one_category_opens_on_its_ranking() {
     } = data_file::open(&path.to_string_lossy()).expect("one category is a ranking, not a refusal");
     let tile = dashboard.sole_tile().expect("one column is one tile");
     assert_eq!(tile.kind(), brightfield_shell::ranked_bars::KIND_ID);
-    assert!(
-        !composed.plots.is_empty(),
-        "the ranking composed no plot at all"
-    );
+    assert_the_sole_tile_is_the_picture(&composed);
     // …and the Data pane beside it still holds the file's own rows, which is
     // the property every kind in the registry is held to.
     assert_eq!(
@@ -407,6 +404,55 @@ fn a_table_of_one_category_opens_on_its_ranking() {
         5,
         "the ranking aggregates in its own query, so the table behind it is \
          still the file"
+    );
+}
+
+/// The sole tile of a one-column file, composed as the whole picture: a plot
+/// with a rect of its own on a page bigger than a point, with ink on it. A
+/// sole tile is no column beside a hero, so it is not skipped.
+fn assert_the_sole_tile_is_the_picture(composed: &brightfield_shell::pipeline::Composed) {
+    assert_eq!(composed.plots.len(), 1, "one column is one plot");
+    let plot = &composed.plots[0];
+    assert!(
+        plot.rect.width > 1.0 && plot.rect.height > 1.0,
+        "the sole tile was skipped: {:?}",
+        plot.rect
+    );
+    assert!(
+        composed.width > 1 && composed.height > 1,
+        "the page is {}x{}",
+        composed.width,
+        composed.height
+    );
+    assert!(
+        !crate::support::harness::painted(composed).is_empty(),
+        "the sole tile drew no mark"
+    );
+}
+
+/// **A one-column numeric file opens on its sole tile**, composed as the
+/// picture and sized from it, as a one-category file does.
+#[test]
+fn a_table_of_one_number_opens_on_its_sole_tile() {
+    let dir = TempDir::new("one-number");
+    let path = dir.write("values.csv", "value\n1.5\n2.25\n3\n4.75\n5\n6.5\n");
+    let data_file::OpenedFile {
+        composed,
+        dashboard,
+        ..
+    } = data_file::open(&path.to_string_lossy()).expect("one number opens");
+    assert!(dashboard.sole_tile().is_some(), "one column is one tile");
+    assert_the_sole_tile_is_the_picture(&composed);
+    let boot = Boot::data_file(&path.to_string_lossy()).expect("the window opens");
+    let (w, h) = boot.window_size();
+    assert_eq!(
+        (w, h),
+        brightfield_shell::window::chart_window_size(&boot.composed),
+        "a sole tile's window is sized from its picture"
+    );
+    assert!(
+        w > 400.0 && h > 300.0,
+        "the window is sized around a page that drew nothing: {w}x{h}"
     );
 }
 
