@@ -370,7 +370,7 @@ pub struct HeavySpillArmResult {
     pub memory_limit_mib: u64,
     /// Thread cap applied while `memory_limit_mib` is enforced (`CREATE TABLE`,
     /// dashboard composition, and first brush; lifted to baseline alongside
-    /// `memory_limit` only around `profile_sources()`) so per-thread reader
+    /// `memory_limit` while `profile_sources()` runs) so per-thread reader
     /// buffers and query state stay within `memory_limit_mib`.
     pub spill_threads: u64,
     /// DuckDB `IN_MEMORY_TABLE` accounting after composition, bytes.
@@ -1289,7 +1289,7 @@ struct SpillSessionBaseline {
 }
 
 /// Apply the spill-arm memory, thread, and insertion-order cap on `session`
-/// and verify that all spill settings (including the previously configured
+/// and verify that the spill settings (including the previously configured
 /// `temp_directory`) read back as active.
 fn apply_spill_cap(
     session: &mut Session,
@@ -1333,7 +1333,7 @@ fn restore_spill_baseline(
 
 /// Parse DuckDB's human-formatted byte settings (such as `"512.0 MiB"`,
 /// `"512MiB"`, or `"1.0 GiB"`) into bytes so [`verify_spill_session_settings`]
-/// checks the active limit numerically rather than only checking non-emptiness.
+/// checks the active limit numerically rather than checking non-emptiness.
 fn parse_duckdb_memory_bytes(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1454,9 +1454,9 @@ fn verify_spill_session_settings(
 /// dashboard composition (`present`), and first crossfilter brush
 /// (`time_first_brush`).
 ///
-/// Baseline memory and thread settings are restored only around
+/// Baseline memory and thread settings are restored around
 /// `Session::profile_sources()` because DuckDB's exact `quantile_cont` and
-/// `quantile_disc` accumulators buffer every non-null value in memory without
+/// `quantile_disc` accumulators buffer non-null values in memory without
 /// spilling (exceeding 512 MiB on the 8M-row, 9-quantile-column heavy fixture
 /// even on a single thread). Immediately after `profile_sources()` returns,
 /// the `memory_limit`, `threads`, and `preserve_insertion_order` spill cap is
@@ -1532,11 +1532,11 @@ pub fn measure_materialised_spill_arm(
 
         // Temporarily lift the spill cap around `profile_sources()` because
         // Brightfield's profile pass evaluates exact `quantile_cont` /
-        // `quantile_disc` across every numeric and temporal column in one
-        // pass, which buffers ~580+ MiB of unspillable state on the 1 GiB
-        // fixture even at `threads = 1`. Re-apply the spill cap immediately
-        // afterwards so DuckDB evicts back under `memory_limit_mib` before
-        // dashboard composition and first-brush timing.
+        // `quantile_disc` across numeric and temporal columns in one pass,
+        // which buffers ~580+ MiB of unspillable state on the 1 GiB fixture
+        // even at `threads = 1`. Re-apply the spill cap immediately afterwards
+        // so DuckDB evicts back under `memory_limit_mib` before dashboard
+        // composition and first-brush timing.
         restore_spill_baseline(live.coordinator().session_mut(), &baseline)?;
         let profile_outcome = live
             .coordinator()
