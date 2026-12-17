@@ -108,8 +108,8 @@ const BACKDROP_FRESH: &str = "countries.backdrop.fresh";
 ///
 /// The copy is made afresh and put in place only when its bytes differ from the copy already
 /// there, so an open of an unchanged Protocol leaves the file as it was. A table the Protocol has
-/// not made yet gives no copy; that failure is said on stderr, and the map then draws with nothing
-/// behind it.
+/// not made yet gives no copy; that failure is said on stderr, and callers fall back to
+/// [`bundled_backdrop_copy`] (`CountriesBackdrop::Bundled`).
 #[must_use]
 pub fn backdrop_copy(dir: &Path) -> Option<std::path::PathBuf> {
     let steps = existing_steps(dir)

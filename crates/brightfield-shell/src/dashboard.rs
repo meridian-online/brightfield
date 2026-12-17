@@ -390,8 +390,10 @@ pub struct Tile {
     paired: Option<(String, Field)>,
     /// Whether a point map draws the countries behind its points, and if so
     /// whether those points reach below 60°S — see
-    /// [`chart_kinds::backdrop_layer`]. `None` for the other kinds' tiles, and for a
-    /// map whose Protocol holds no countries table.
+    /// [`chart_kinds::backdrop_layer`]. Set when a countries backdrop (the
+    /// Protocol's copy or [`crate::boundaries::bundled_backdrop_copy`]) is
+    /// attached; `None` for non-map tiles, for `CountriesBackdrop::None`, or
+    /// when no backdrop copy is available.
     backdrop: Option<bool>,
     /// Inferred identity columns (at most [`POINT_MAP_TOOLTIP_MAX`]) emitted
     /// under `channels:` on a generated point map so hover tooltips identify
@@ -621,9 +623,12 @@ impl Dashboard {
         self.tiles.iter().any(|t| t.kind == chart_kinds::POINT_MAP)
     }
 
-    /// This dashboard with the countries at `file` drawn behind its point map: `file` is a copy of
-    /// the Protocol's [`crate::boundaries::COUNTRIES`] table, declared as a source of that name.
-    /// A dashboard with no point map is handed back as it was, declaring nothing.
+    /// This dashboard with the countries at `file` drawn behind its point map:
+    /// `file` is a Parquet copy of the [`crate::boundaries::COUNTRIES`] table
+    /// (from the Protocol's [`crate::boundaries::backdrop_copy`] or the
+    /// offline [`crate::boundaries::bundled_backdrop_copy`]), declared as a
+    /// source of that name. A dashboard with no point map is handed back as it
+    /// was, declaring nothing.
     ///
     /// Whether the map keeps Antarctica is read off the latitude's profile: it does when the
     /// column's minimum is south of [`chart_kinds::ANTARCTIC_LATITUDE`].

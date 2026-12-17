@@ -542,7 +542,10 @@ pub enum ChartChange {
     Channel {
         /// The plot's path, as `root/hconcat[0]/vconcat[1]` names it.
         plot: String,
-        /// The mark's ordinal among the plot's marks, from 0.
+        /// The mark's ordinal among the plot's data marks, from 0, excluding
+        /// any automatic countries backdrop layer (`is_countries_backdrop`); on
+        /// a map carrying that backdrop this ordinal is shifted relative to raw
+        /// YAML layer indices and `ChartEdit` mark ordinals.
         mark: usize,
         /// The channel's key, as the chart spells it (`x`).
         channel: String,

@@ -591,8 +591,8 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
 ///
 /// An option no control declares, so the chart pane never shows it. Direct
 /// callers (`crate::dashboard::Dashboard` and `crate::four_square::suggestions`)
-/// pass the resolved backdrop flag straight to [`point_map_tile_with`] and
-/// [`point_map_block`] instead, deciding backdrop availability from
+/// pass the resolved backdrop flag straight to `point_map_tile_with` and
+/// `point_map_block` instead, deciding backdrop availability from
 /// [`crate::boundaries::backdrop_allowed`] and the bundled offline fallback
 /// ([`crate::boundaries::bundled_backdrop_copy`]).
 pub const COUNTRIES_BACKDROP: &str = "countries-backdrop";
