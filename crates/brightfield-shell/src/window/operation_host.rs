@@ -295,11 +295,13 @@ impl ByExampleSampleRead {
 }
 
 /// Outcome of ensuring the model table grid copies a step reads are current.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum ModelCopiesStatus {
     /// Needed model table copies are current and ready to read.
     Ready,
-    /// A run this window started is writing the database, so refresh waits for it.
-    WaitingForRun,
+    /// Refresh is deferred until an in-flight run finishes or a copy retry
+    /// cooldown after a previous successful copy elapses.
+    Waiting,
     /// Refreshing a model table's grid copy failed with this error.
     Failed(String),
 }
@@ -2319,7 +2321,7 @@ impl MeridianApp {
         }
         let running = self.model_database_is_being_run();
         let mut database: Option<Option<std::time::SystemTime>> = None;
-        let mut waiting_for_run = false;
+        let mut waiting_for_copy = false;
         let mut first_error: Option<String> = None;
         for table in tables {
             let Some((model_name, path)) = roots
@@ -2337,7 +2339,7 @@ impl MeridianApp {
                 self.operation
                     .copy_due
                     .set(Some(std::time::Instant::now() + COPY_AGAIN_AFTER));
-                waiting_for_run = true;
+                waiting_for_copy = true;
                 continue;
             }
             let mut tried = self.operation.copies_tried.borrow_mut();
@@ -2347,10 +2349,12 @@ impl MeridianApp {
                 .filter(|(due, _)| *due > std::time::Instant::now());
             if let Some((due, last_err)) = waiting {
                 self.operation.copy_due.set(Some(due));
-                if first_error.is_none() {
-                    first_error = Some(last_err.unwrap_or_else(|| {
-                        format!("Could not refresh the grid copy for {model_name}")
-                    }));
+                if let Some(err) = last_err {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                } else {
+                    waiting_for_copy = true;
                 }
                 continue;
             }
@@ -2370,8 +2374,8 @@ impl MeridianApp {
         }
         if let Some(err) = first_error {
             ModelCopiesStatus::Failed(err)
-        } else if waiting_for_run {
-            ModelCopiesStatus::WaitingForRun
+        } else if waiting_for_copy {
+            ModelCopiesStatus::Waiting
         } else {
             ModelCopiesStatus::Ready
         }

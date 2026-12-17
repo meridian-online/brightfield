@@ -105,15 +105,16 @@ impl MeridianApp {
                 .peek(&key)
                 .unwrap_or(ProfileRead::Reading),
             ProfileAsk::Read { for_inspector } => {
-                // Return a stored profile immediately without re-running model-table copy checks
-                // on each frame, and keep stored columns visible while an in-flight run writes
-                // the database.
-                if let Some(stored) = self.charts.column_profiles.peek(&key) {
-                    return stored;
+                // Return a standing profile without re-running model-table copy checks on each
+                // frame, keeping stored columns visible during an in-flight run while still
+                // letting fresh asks retry a passing refusal.
+                if let Some(standing) = self.charts.column_profiles.read_cached(&key, for_inspector)
+                {
+                    return standing;
                 }
                 match self.ensure_model_copies_for_table(table) {
                     super::operation_host::ModelCopiesStatus::Ready => {}
-                    super::operation_host::ModelCopiesStatus::WaitingForRun => {
+                    super::operation_host::ModelCopiesStatus::Waiting => {
                         return ProfileRead::Reading;
                     }
                     super::operation_host::ModelCopiesStatus::Failed(err) => {
@@ -295,5 +296,73 @@ impl MeridianApp {
         };
         let columns = self.column_profile_for(&table.table, ask);
         Some(InspectedTable { table, columns })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::{Boot, Mode};
+
+    /// A passing refusal held for a table stays shown on a repeat inspector ask,
+    /// while a fresh ask (by name via `for_inspector: false`) falls through
+    /// `read_cached` and starts a new profile read.
+    #[test]
+    fn column_profile_for_retries_passing_refusal_on_fresh_ask() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("items.csv");
+        std::fs::write(&csv, "k,v\n1,10\n2,20\n").expect("write csv");
+        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open csv");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        let source = app.typed_source(None).expect("typed source");
+        let key = app.profile_key_for("items", None, &source);
+        app.charts
+            .column_profiles
+            .seed_passing_for_test(key, "took too long", true);
+
+        // Repeat inspector ask keeps showing the passing refusal without starting a read.
+        assert_eq!(
+            app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: true,
+                },
+            ),
+            ProfileRead::Failed("took too long".to_string())
+        );
+        assert_eq!(app.column_profiles_started(), 0);
+
+        // Fresh ask by name (`for_inspector: false`) starts a new profile read.
+        assert_eq!(
+            app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: false,
+                },
+            ),
+            ProfileRead::Reading
+        );
+        assert_eq!(app.column_profiles_started(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let columns = loop {
+            match app.column_profile_for(
+                "items",
+                ProfileAsk::Read {
+                    for_inspector: false,
+                },
+            ) {
+                ProfileRead::Read(cols) => break cols,
+                ProfileRead::Reading => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "retry read never settled"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ProfileRead::Failed(err) => panic!("retry read failed: {err}"),
+            }
+        };
+        assert_eq!(columns.len(), 2);
     }
 }
