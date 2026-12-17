@@ -1638,12 +1638,12 @@ pub(crate) fn sql_string(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-/// Whether a table snapshot keeps every column or omits Brightfield's internal
-/// staging lineage columns (`__source_file`, `__source_part`, `__source_row`)
-/// on non-quarantine, non-raw tables.
+/// Whether a table snapshot keeps columns verbatim or omits Brightfield's
+/// internal staging lineage columns (`__source_file`, `__source_part`,
+/// `__source_row`) on non-quarantine, non-raw tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SnapshotColumns {
-    /// Keep every column verbatim (agent panels and share verification).
+    /// Keep columns verbatim (agent panels and share verification).
     All,
     /// Exclude internal staging lineage columns from non-quarantine, non-raw
     /// tables whenever at least one other column remains (grid, charts, export).
@@ -1677,9 +1677,10 @@ pub(crate) fn is_lineage_column(column: &str) -> bool {
 /// table and at least one other column remains.
 ///
 /// Falls back to `SELECT * FROM <qualified>` if the table cannot be described
-/// (such as a broken view), if it carries no lineage columns, or if every
-/// column is a lineage column, so DuckDB reports any real error on copy rather
-/// than failing with an empty projection or missing `EXCLUDE` target.
+/// (such as a broken view), if it carries no lineage columns, or if only
+/// lineage columns are present, so DuckDB reports any real error on copy rather
+/// than failing with an empty projection or missing `EXCLUDE` target
+/// (`derived_step_snapshots_omit_internal_lineage_while_quarantine_and_raw_keep_them`).
 pub(crate) fn select_without_lineage(
     conn: &duckdb::Connection,
     qualified: &str,

@@ -805,10 +805,10 @@ fn picking_a_cell_while_previews_compose_leaves_no_stuck_activity() {
 }
 
 /// Opening a 12-column CSV, saving a `Filter rows` step (`status = 'returned'`),
-/// running it, and opening `New chart` must omit internal `__source_file`,
+/// running it, and opening `New chart` omits internal `__source_file`,
 /// `__source_part`, and `__source_row` staging columns from the filtered
-/// output snapshot, the Grid, the Columns tab, and every four-square chart
-/// suggestion (`binned-histogram`, `scatter`, and `dashboard`).
+/// output snapshot, the Grid, the Columns tab, and the four-square chart
+/// suggestions (`binned-histogram`, `scatter`, and `dashboard`).
 #[test]
 fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_suggestions() {
     use brightfield_shell::design::Mode;
@@ -1165,7 +1165,7 @@ fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_sugges
     }
 
     // 6. Four-square suggestion assertions: binned-histogram, scatter, and
-    //    dashboard cards must never plot `__source_file`, `__source_part`, or `__source_row`.
+    //    dashboard cards omit `__source_file`, `__source_part`, and `__source_row`.
     let specs = harness
         .state()
         .four_square_specs()
