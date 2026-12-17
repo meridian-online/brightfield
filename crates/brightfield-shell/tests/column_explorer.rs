@@ -2261,8 +2261,8 @@ fn a_card_refused_under_a_shelf_preview_in_the_split_is_read_once_backed_out() {
 
 /// **With the right rail shut, the greyed sentence still points at a tab
 /// the reader can open**: the shut rail's stub is named Columns, and its key
-/// opens the rail on the Columns tab with the explorer drawn, so "pick one in
-/// the Columns tab" stays true where it is shown.
+/// opens the rail on the Columns tab with the explorer drawn, so "open
+/// Columns in the right rail and pick one" stays true where it is shown.
 #[test]
 fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
     const VERB: &str = "put-column-on-colour";
@@ -2278,7 +2278,7 @@ fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("Columns tab"),
+        sentence.contains("open Columns in the right rail"),
         "the greyed sentence reads {sentence:?}"
     );
     assert!(
@@ -2302,6 +2302,65 @@ fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
             .column_explorer_drawn()
             .is_some_and(|drawn| !drawn.rows.is_empty()),
         "the rail opened without the Columns tab's rows"
+    );
+}
+
+/// **With the dashboard alone on the canvas and the rail shut, the greyed
+/// sentence says how to reach the Columns tab, and following it makes the
+/// command available.** There the rail follows to Inspector, so the sentence
+/// names the rail and the tab rather than a tab on show: open the right
+/// rail, click Columns, click a row.
+#[test]
+fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
+    const VERB: &str = "put-column-on-colour";
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
+    win.press("cmd-\\");
+    assert!(
+        win.app.split_partner().is_none(),
+        "fixture check: the dashboard is not alone on the canvas"
+    );
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+        win.settle();
+    }
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    let sentence = match win.app.availability_of(VERB) {
+        Some(brightfield_keys::Availability::Missing(sentence)) => sentence,
+        other => panic!("with no column picked the command reads {other:?}"),
+    };
+    assert!(
+        sentence.contains("open Columns in the right rail"),
+        "the greyed sentence does not say how to reach the Columns tab: {sentence:?}"
+    );
+
+    // Follow it with real input: the rail's key, the Columns tab, a row.
+    win.press("cmd-alt-b");
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail did not open"
+    );
+    let columns = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|control| control.name.starts_with("Columns"))
+        .map(|control| control.rect.center())
+        .expect("the open rail names a Columns tab");
+    win.click(columns);
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    let row = win
+        .app
+        .column_explorer_drawn()
+        .and_then(|drawn| drawn.rows.iter().find(|row| row.column == "house_age"))
+        .expect("the Columns tab drew a house_age row over the dashboard")
+        .name_rect
+        .center();
+    win.click(row);
+    assert_eq!(
+        win.app.availability_of(VERB),
+        Some(brightfield_keys::Availability::Available),
+        "following the sentence left the command greyed"
     );
 }
 
@@ -2343,13 +2402,13 @@ fn a_column_picked_in_the_columns_tab_is_put_on_colour_from_the_ribbon() {
     let at = ribbon_tab(&win);
     win.click(at);
     // Greyed, and the sentence is true where it is shown: the Columns tab is
-    // drawn beside the hero.
+    // open in the right rail, beside the hero.
     let sentence = match win.app.availability_of(VERB) {
         Some(brightfield_keys::Availability::Missing(sentence)) => sentence,
         other => panic!("with no column picked the command reads {other:?}"),
     };
     assert!(
-        sentence.contains("Columns tab"),
+        sentence.contains("open Columns in the right rail"),
         "the greyed sentence reads {sentence:?}"
     );
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);

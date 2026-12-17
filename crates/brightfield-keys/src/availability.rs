@@ -167,18 +167,18 @@ impl Need {
         match self {
             Need::Sources(2) => "{command} needs two sources.",
             Need::Sources(_) => "{command} needs more sources.",
-            Need::Column(ColumnKind::Any) => "{command} needs a column: pick one in the Columns tab.",
+            Need::Column(ColumnKind::Any) => "{command} needs a column: open Columns in the right rail and pick one.",
             Need::Column(ColumnKind::Quantitative) => {
-                "{command} needs a quantitative column: pick one in the Columns tab."
+                "{command} needs a quantitative column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Categorical) => {
-                "{command} needs a categorical column: pick one in the Columns tab."
+                "{command} needs a categorical column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Temporal) => {
-                "{command} needs a date or time column: pick one in the Columns tab."
+                "{command} needs a date or time column: open Columns in the right rail and pick one."
             }
             Need::Column(ColumnKind::Boolean) => {
-                "{command} needs a true or false column: pick one in the Columns tab."
+                "{command} needs a true or false column: open Columns in the right rail and pick one."
             }
             Need::Selected(Selected::Protocol) => "{command} needs a Protocol open.",
             Need::Selected(Selected::Graph) => {
@@ -591,7 +591,8 @@ mod tests {
         assert_eq!(
             availability(&typed, &holding(None)),
             Availability::Missing(
-                "Map needs a quantitative column: pick one in the Columns tab.".into()
+                "Map needs a quantitative column: open Columns in the right rail and pick one."
+                    .into()
             )
         );
         for other in [ColumnKind::Any, ColumnKind::Categorical] {
