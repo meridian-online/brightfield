@@ -10,7 +10,7 @@ The navigator rail lists the places the reader has been, above the spine, the wa
 - `Place::Grid(node)` is a table or view listed as rows, `<node> · Grid`.
 - `Place::Chart { node, table }` is a chart or dashboard drawn over `table`, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work for that chart over that table (and no draft is open). Clicking, walking, or closing onto a chart place whose chart or table is not yet held opens it through `follow_the_canvas` -> `open_chart_node`, asking before replacing unsaved work.
 
-A bare chart opened with no Protocol behind it, and the Protocol's panel tiles, are no place, since neither is a node of the Protocol that a click could put back. `MeridianApp::places_shown` is the one test for these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
+A bare chart opened with no Protocol behind it, and the Protocol's panel gallery or open panel view, are no place, since neither is a node of the Protocol that a click could put back. When a panel-tile Protocol leaves the panel view for its workflow graph, a standalone table Grid, or a Report preview, open places appear above the spine for those views. `MeridianApp::places_shown` is the one test for these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
 
 ## The model's places
 
@@ -38,7 +38,7 @@ The navigator's pane draws the places first, then the spine below them in its ow
 
 ## Their keys
 
-All three are global and sit in the Window menu. They need an open Protocol with its places drawn, which is the `PlacesShown` condition: while the panel tiles hold the canvas the list is not shown, so the menu greys the three, and a key says why rather than walk or close a list the reader cannot see. Over the model they walk and close the model's list.
+All three are global and sit in the Window menu. They need an open Protocol with its places drawn, which is the `PlacesShown` condition: while the panel gallery or an open panel holds the canvas the list is not shown, so the menu greys the three, and a key says why rather than walk or close a list the reader cannot see. Once the canvas holds the Protocol's workflow graph, a standalone table Grid, or a Report over panel tiles, the list appears and the three keys act on it. Over the model they walk and close the model's list.
 
 | Verb | Key | Does |
 |---|---|---|

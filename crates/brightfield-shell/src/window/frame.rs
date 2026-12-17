@@ -2811,11 +2811,8 @@ impl MeridianApp {
                     self.run_protocol(&ctx);
                 }
                 crate::report_view::ReportViewAction::BackToPanels => {
-                    if self.tiles.is_some() {
-                        self.graph_reached_from = None;
-                        self.canvas_holds = CanvasHolds::Chart;
+                    if self.return_to_panel_from_grid(Some(&ctx)) {
                         self.report_view.reset(&self.report_worker);
-                        ctx.request_repaint();
                     }
                 }
             }

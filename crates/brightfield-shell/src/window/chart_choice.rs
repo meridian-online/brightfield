@@ -168,18 +168,22 @@ impl MeridianApp {
     /// chart that reads it, a draft when none does, and the Which chart sheet
     /// when several do. Answers whether it was taken.
     ///
-    /// While the model or a Protocol's panel tiles hold the window, the one
-    /// chart Chart shows is the one held over the held table, put back on the
-    /// canvas as it is; `ChartOpens` greys Chart there with its sentence
-    /// otherwise
+    /// While a Protocol's panel tiles are open on a standalone table Grid,
+    /// workflow Graph, or Report, Chart returns to the panel that was open (or
+    /// the All Panels gallery); on the panel gallery or an open panel itself,
+    /// `ChartOpens` greys Chart with its sentence. While the model holds the
+    /// window, the one chart Chart shows is the one held over the held table,
+    /// put back on the canvas as it is; `ChartOpens` greys Chart there with its
+    /// sentence otherwise
     /// (`chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why`).
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
         if !self.holds_protocol_tables() {
-            if self
-                .tiles
-                .as_ref()
-                .and_then(crate::panel_tiles::PanelTiles::panels)
-                .is_some()
+            if !matches!(self.canvas_holds, CanvasHolds::Chart)
+                && self
+                    .tiles
+                    .as_ref()
+                    .and_then(crate::panel_tiles::PanelTiles::panels)
+                    .is_some()
             {
                 return self.return_to_panel_from_grid(Some(ctx));
             }

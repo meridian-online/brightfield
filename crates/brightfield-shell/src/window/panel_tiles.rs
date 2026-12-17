@@ -199,9 +199,9 @@ impl MeridianApp {
             if in_grid {
                 self.back_to_model();
             } else if on_report_over_tiles {
-                self.graph_reached_from = None;
-                self.canvas_holds = super::CanvasHolds::Chart;
-                self.report_view.reset(&self.report_worker);
+                if self.return_to_panel_from_grid(Some(ctx)) {
+                    self.report_view.reset(&self.report_worker);
+                }
             } else if on_grid_over_tiles {
                 self.return_to_panel_from_grid(Some(ctx));
             } else if on_graph_over_tiles {
@@ -261,6 +261,14 @@ impl MeridianApp {
     /// Answers whether the tile opened. A panel that will not load live says
     /// why in a banner, and the tiles stay.
     pub fn open_panel_with_grid(&mut self, index: usize) -> bool {
+        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_unsaved_work() {
+            let banner = NotificationId::new("panel-unsaved");
+            self.notifications.raise(
+                Notification::new(banner, Severity::Warning, "This table has unsaved edits")
+                    .body("Save the Protocol, or undo its edits, before opening a panel."),
+            );
+            return false;
+        }
         let opened = {
             let Some(panels) = self.tiles.as_ref().and_then(PanelTiles::panels) else {
                 return false;
