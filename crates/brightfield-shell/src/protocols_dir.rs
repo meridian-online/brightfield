@@ -257,7 +257,7 @@ pub fn staging_root() -> PathBuf {
 }
 
 /// Where a newly opened raw data file's Protocol is created: the granted Protocols folder when one
-/// is available (always in the full edition, and in the managed edition once chosen), or
+/// is available (the full edition's folder, or the managed edition's once chosen), or
 /// [`staging_root`] in the managed edition before the explorer grants a Protocols folder.
 #[must_use]
 pub fn new_protocol_parent() -> PathBuf {
