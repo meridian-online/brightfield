@@ -1140,10 +1140,19 @@ fn the_columns_tab_describes_the_joined_grid_a_run_moves_to() {
         .map(|(key, answer)| (key.rows.clone(), answer.as_ref().map(|r| r.included).ok()))
         .expect("an answer is kept for the card");
     assert_eq!(rows.condition, None);
-    assert!(
-        rows.data.is_file(),
-        "the rows are read from {:?}",
-        rows.data
-    );
+    // The file the card's rows are kept against is the one the run moved the
+    // grid to: the joined table's rows, each with its country's name.
+    let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+    let (joined, named): (i64, i64) = conn
+        .query_row(
+            &format!(
+                "SELECT count(*), count(country_name) FROM '{}'",
+                rows.data.display()
+            ),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap_or_else(|e| panic!("{:?} reads as the joined rows: {e}", rows.data));
+    assert_eq!((joined, named), (6, 6), "{:?}", rows.data);
     assert_eq!(included, Some(6), "the bins cover the six joined rows");
 }

@@ -850,7 +850,7 @@ fn step_histogram(
 /// busiest, an empty one at no height and any other at least a pixel. Each
 /// bar's right edge is the next bar's left edge exactly, and the last ends on
 /// the plot's right.
-fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
+pub(super) fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
     let peak = counts.iter().copied().max().unwrap_or(0).max(1);
     let n = counts.len().max(1);
     #[allow(clippy::cast_precision_loss)]

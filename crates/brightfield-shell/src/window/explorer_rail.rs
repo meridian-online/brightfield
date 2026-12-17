@@ -227,6 +227,7 @@ impl ExplorerRail {
         self.state.table_changed();
         self.rebins.forget();
         self.table = None;
+        self.typed_answer = None;
         self.rows_refused = false;
         if !keep_tab {
             self.seen = None;
@@ -436,7 +437,11 @@ impl MeridianApp {
             }
             // A model's table is read from copies of the tables it is made
             // from: until they are current the read waits, and a copy that
-            // cannot be made says why rather than reading for ever.
+            // cannot be made says why rather than reading for ever. A stale
+            // copy is written before `key` is made: `preview_request`, which
+            // the frame asks before it works out the key, writes the copies
+            // its chain reads, so a copy current here was current for the key
+            // (`the_columns_tab_starts_one_read_over_a_rewritten_model_copy`).
             if self.charts.column_profiles.peek_profiles(key).is_none() {
                 match self.ensure_model_copies_for_table(step) {
                     super::operation_host::ModelCopiesStatus::Ready => {}
@@ -833,5 +838,13 @@ mod tests {
         rail.document_changed(false);
         rail.follow(grid("a"), false);
         assert_eq!(rail.tab, RightRailTab::Columns);
+    }
+
+    #[test]
+    fn a_new_document_lets_the_last_statement_answer_go() {
+        let mut rail = ExplorerRail::default();
+        rail.typed_answer = Some((Arc::from(Vec::new()), 3));
+        rail.document_changed(true);
+        assert!(rail.typed_answer.is_none());
     }
 }

@@ -1914,13 +1914,13 @@ mod tests {
     #[test]
     fn the_outline_repeats_no_point_over_equal_neighbours() {
         let plot = egui::Rect::from_min_size(egui::pos2(10.3, 20.0), egui::vec2(241.7, 60.0));
-        let points = card::step_outline(plot, &[3, 5, 5, 5, 2, 2, 9]);
+        let counts = [3, 5, 5, 5, 2, 2, 9];
+        let points = card::step_outline(plot, &counts);
         assert_clean_outline(&points);
-        // Three equal bars are one flat top: its two ends and nothing between.
-        let flat: Vec<_> = points
-            .iter()
-            .filter(|p| (p.y - points[2].y).abs() < 1e-3)
-            .collect();
+        // The three bars of 5 are one flat top: its two ends and nothing
+        // between. No other bar stands at their height.
+        let top = card::step_bars(plot, &counts)[1].top();
+        let flat: Vec<_> = points.iter().filter(|p| (p.y - top).abs() < 1e-3).collect();
         assert_eq!(flat.len(), 2, "{points:?}");
     }
 
