@@ -354,6 +354,14 @@ pub struct ComposeTimings {
     pub worst_tile_id: String,
     /// Per-tile timings in placed-plot order.
     pub per_tile: Vec<TileTiming>,
+    /// Total DuckDB query phase duration for the enclosing `present` or `apply`
+    /// call (mark queries, automatic sample estimation on settled navigation,
+    /// unsampled facts, and status row counts), ms.
+    pub duckdb_query_ms: f64,
+    /// Total scene composition duration for the enclosing `present` or `apply`
+    /// call (Arrow batch assembly, layout, scale/axis build, Vello scene
+    /// encoding, and overlays), ms.
+    pub compose_ms: f64,
 }
 
 /// The status band's row count: how many of [`Self::total`] the current
