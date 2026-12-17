@@ -546,3 +546,586 @@ fn a_pick_while_a_protocol_opens_on_a_worker_is_refused_and_writes_nothing() {
     assert_eq!(steps(&dir), before, "the pick wrote into the folder");
     held.release();
 }
+
+/// Build an orders CSV with 40 rows where exactly 25 rows have `status = shipped`
+/// and every row has a country name matching the bundled world boundaries.
+fn write_filtered_orders_protocol(dir: &Path) -> PathBuf {
+    let csv = dir.join("ecommerce_orders.csv");
+    let countries = [
+        "United States",
+        "United Kingdom",
+        "Germany",
+        "France",
+        "Australia",
+    ];
+    let mut body = String::from("order_id,customer,status,country,amount\n");
+    for i in 1..=40_usize {
+        let status = if i <= 25 { "shipped" } else { "cancelled" };
+        let country = countries[(i - 1) % countries.len()];
+        let amount = 10 * i;
+        body.push_str(&format!("{i},cust_{i},{status},{country},{amount}\n"));
+    }
+    std::fs::write(&csv, body).expect("orders CSV writes");
+    csv
+}
+
+/// Creating, saving, closing, and reopening a choropleth over a 25-row
+/// filtered orders table must never leave the 176-row `countries` geometry
+/// table stuck in Inspector `READS` or in the filtered table's Grid.
+#[test]
+fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
+    use brightfield_engine::RowsAudience;
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::node_activity::NodeActivity;
+    use brightfield_shell::protocol::{NodeView, SpineRole};
+    use brightfield_shell::spine::SpineWidth;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    use egui_kittest::Harness;
+
+    let runner = crate::support::harness::runner();
+    let root = scenes::scratch()
+        .join("input")
+        .join("choropleth_filtered_grid");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("input folder");
+    let config_dir = root.join("config");
+    std::fs::create_dir_all(&config_dir).expect("config folder");
+    std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &config_dir);
+    let csv = write_filtered_orders_protocol(&root);
+
+    let boot = Boot::open(csv.to_str().expect("utf-8 csv"), Flow::Vertical, None)
+        .expect("orders CSV opens");
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner.clone()));
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+
+    let settle = |h: &mut Harness<'_, MeridianApp>| {
+        for _ in 0..8 {
+            h.step();
+        }
+    };
+    let press_chord =
+        |h: &mut Harness<'_, MeridianApp>, modifiers: egui::Modifiers, key: egui::Key| {
+            h.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            h.step();
+            settle(h);
+        };
+    let click_at = |h: &mut Harness<'_, MeridianApp>, pos: egui::Pos2| {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.step();
+        h.input_mut()
+            .events
+            .push(crate::support::harness::button(pos, true));
+        h.step();
+        h.input_mut()
+            .events
+            .push(crate::support::harness::button(pos, false));
+        settle(h);
+    };
+    let open_inspector = |h: &mut Harness<'_, MeridianApp>| {
+        if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
+            press_chord(
+                h,
+                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+                egui::Key::B,
+            );
+        }
+        assert!(
+            !h.state().rail_is_collapsed(INSPECTOR_RAIL),
+            "inspector rail did not open"
+        );
+        h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
+        settle(h);
+    };
+    let live_grid_columns = |h: &mut Harness<'_, MeridianApp>| -> Vec<String> {
+        let mark = h
+            .state()
+            .chart_doc()
+            .live_dashboard()
+            .expect("live dashboard")
+            .rows_mark();
+        let batches = h
+            .state_mut()
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("live coordinator")
+            .session_mut()
+            .execute_step_rows(mark, RowsAudience::Reader)
+            .expect("step rows execute");
+        batches
+            .first()
+            .expect("at least one batch")
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect()
+    };
+
+    settle(&mut harness);
+    // Save the Protocol so we can record a filtered step and pick a choropleth.
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .save_protocol(&ctx)
+        .expect("protocol saves")
+        .expect("protocol save succeeds");
+    settle(&mut harness);
+
+    let dir = harness
+        .state()
+        .protocol_model()
+        .source()
+        .expect("protocol source")
+        .dir
+        .clone();
+    let source_table = harness
+        .state()
+        .protocol_model()
+        .table_label()
+        .expect("source table label")
+        .to_string();
+    let filtered_step = "ecommerce_orders_filtered_by_status";
+    brightfield_shell::operation::record_sql(
+        &runner,
+        &dir,
+        &format!("SELECT * FROM {source_table} WHERE status = 'shipped'"),
+        filtered_step,
+    )
+    .expect("filtered step records");
+    brightfield_shell::own_files::run_preview(&dir, &runner)
+        .expect("protocol runs with filtered step");
+
+    // Reopen the saved Protocol with the filtered step in place.
+    let reopened = Boot::open(dir.to_str().expect("utf-8 dir"), Flow::Vertical, None)
+        .expect("saved protocol reopens");
+    let app = MeridianApp::headless_with_layout(reopened, default_layout(), Mode::Light)
+        .running_with(Some(runner));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+    settle(&mut harness);
+
+    // Move onto the filtered table's Grid.
+    let filtered_node = harness
+        .state()
+        .protocol_model()
+        .tables()
+        .into_iter()
+        .find(|(_, label, _)| label == filtered_step)
+        .map(|(id, _, _)| id)
+        .expect("filtered table is in protocol graph");
+    let ctx = harness.ctx.clone();
+    assert!(
+        harness
+            .state_mut()
+            .move_to_node(&ctx, &filtered_node, NodeActivity::Grid),
+        "failed to move to filtered table"
+    );
+    settle(&mut harness);
+    open_inspector(&mut harness);
+
+    let expected_columns = vec![
+        "order_id".to_string(),
+        "customer".to_string(),
+        "status".to_string(),
+        "country".to_string(),
+        "amount".to_string(),
+    ];
+    let before_drawn = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("filtered table grid drew");
+    assert_eq!(
+        before_drawn.rows, 25,
+        "filtered table must start at 25 rows"
+    );
+    assert_eq!(before_drawn.columns, expected_columns.len());
+    assert_eq!(live_grid_columns(&mut harness), expected_columns);
+
+    // Build a choropleth from the filtered table.
+    press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::N,
+    );
+    let cells = harness
+        .state()
+        .four_square_cells()
+        .expect("four-square shows");
+    let at = cells
+        .iter()
+        .position(|says| says.starts_with(MAP_SAYS))
+        .unwrap_or_else(|| panic!("no choropleth offer in {cells:?}"));
+    let ctx = harness.ctx.clone();
+    assert!(
+        harness.state_mut().pick_suggestion(&ctx, at),
+        "choropleth pick failed"
+    );
+    settle(&mut harness);
+    open_inspector(&mut harness);
+
+    // While the choropleth draft is open, Inspector READS must report the
+    // filtered table's 25 rows (never countries' 176 rows).
+    assert_eq!(
+        harness.state().inspector_reads().as_deref(),
+        Some("ecommerce_orders_filtered_by_status \u{b7} 25 rows"),
+        "Inspector READS reported the wrong row count after picking choropleth"
+    );
+    assert_ne!(
+        harness
+            .state()
+            .chart_doc()
+            .live_dashboard()
+            .and_then(|live| live.rows_source()),
+        Some("countries"),
+        "choropleth rows_source must not point at the countries backdrop"
+    );
+
+    // Save the choropleth, then close its chart tab to return to the filtered
+    // table's Grid.
+    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+    open_inspector(&mut harness);
+    assert_eq!(
+        harness.state().inspector_reads().as_deref(),
+        Some("ecommerce_orders_filtered_by_status \u{b7} 25 rows"),
+        "Inspector READS must stay at 25 rows after saving choropleth"
+    );
+
+    // Close the saved choropleth tab (`⌘W`).
+    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    open_inspector(&mut harness);
+
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: filtered_node.clone(),
+            view: NodeView::Grid,
+        },
+        "closing the choropleth tab must return to the filtered table's Grid"
+    );
+    let after_close = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("filtered table grid drew after closing choropleth");
+    assert_eq!(
+        after_close.rows, 25,
+        "Grid after closing choropleth must show 25 filtered order rows, not 176 countries rows"
+    );
+    assert_eq!(
+        after_close.columns,
+        expected_columns.len(),
+        "Grid after closing choropleth must show the 5 filtered order columns"
+    );
+    let cols_after_close = live_grid_columns(&mut harness);
+    assert_eq!(
+        cols_after_close, expected_columns,
+        "Grid columns after closing choropleth must be the filtered order columns, not countries geometry"
+    );
+    let reads_after_close = harness
+        .state()
+        .inspector_reads()
+        .expect("Inspector READS shows after closing choropleth");
+    assert!(
+        reads_after_close.starts_with("ecommerce_orders_filtered_by_status \u{b7} 25"),
+        "Inspector READS after closing choropleth must report 25 rows, got {reads_after_close:?}"
+    );
+    assert!(
+        !reads_after_close.contains("176"),
+        "Inspector READS must not show countries' 176 rows: {reads_after_close:?}"
+    );
+
+    // Reopen the saved choropleth from the spine, then close it again:
+    // returning to the filtered table's Grid must still show the 25 filtered rows.
+    if harness.state().spine_width() == SpineWidth::Thin {
+        press_chord(
+            &mut harness,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::B,
+        );
+    }
+    let choro_row = harness
+        .state()
+        .spine_rows()
+        .iter()
+        .find(|row| row.role == SpineRole::Asset && row.label.ends_with("_choropleth"))
+        .map(|row| row.rect)
+        .unwrap_or_else(|| {
+            panic!(
+                "no saved choropleth row in spine: {:?}",
+                harness
+                    .state()
+                    .spine_rows()
+                    .iter()
+                    .map(|r| (r.role, &r.label))
+                    .collect::<Vec<_>>()
+            )
+        });
+    click_at(&mut harness, choro_row.center());
+    assert!(
+        matches!(
+            harness.state().canvas_holds(),
+            CanvasHolds::Dashboard { .. }
+        ),
+        "clicking saved choropleth row must reopen it: {:?}",
+        harness.state().canvas_holds()
+    );
+    assert_ne!(
+        harness.state().protocol_model().table_label(),
+        Some("countries"),
+        "reopening a saved choropleth must not pivot the held table onto countries"
+    );
+
+    // Close the reopened choropleth tab (`⌘W`) and verify Grid and Inspector again.
+    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    open_inspector(&mut harness);
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: filtered_node,
+            view: NodeView::Grid,
+        }
+    );
+    let after_reopen_close = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("filtered table grid drew after closing reopened choropleth");
+    assert_eq!(after_reopen_close.rows, 25);
+    assert_eq!(after_reopen_close.columns, expected_columns.len());
+    assert_eq!(live_grid_columns(&mut harness), expected_columns);
+    let reads_after_reopen = harness
+        .state()
+        .inspector_reads()
+        .expect("Inspector READS shows after closing reopened choropleth");
+    assert!(
+        reads_after_reopen.starts_with("ecommerce_orders_filtered_by_status \u{b7} 25"),
+        "Inspector READS after reopening and closing choropleth must report 25 rows, got {reads_after_reopen:?}"
+    );
+}
+
+/// Saving and closing a choropleth over the opened root table (including a row
+/// whose country is unmatched) restores the root table's full rows and columns
+/// on Grid, and closing an edited saved choropleth asks once and restores Grid
+/// cleanly without re-asking.
+#[test]
+fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when_edited() {
+    use brightfield_engine::RowsAudience;
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::protocol::NodeView;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::window::{Boot, MeridianApp, RightRailTab};
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    use brightfield_workbench::channel::ShelfChannel;
+    use egui_kittest::Harness;
+
+    let runner = crate::support::harness::runner();
+    let root = scenes::scratch()
+        .join("input")
+        .join("choropleth_root_table_grid");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("input folder");
+    let config_dir = root.join("config");
+    std::fs::create_dir_all(&config_dir).expect("config folder");
+    std::env::set_var(brightfield_shell::startup::CONFIG_DIR_VAR, &config_dir);
+
+    // 6 rows including 1 unmatched country (`Unspecified`): the joined table
+    // filtered by `iso_a3 <> 'ATA'` has 5 rows + `iso_a3`, `countries` has 176
+    // rows + geometry columns, and the root table itself has 6 rows + 3 columns.
+    let csv = root.join("root_orders.csv");
+    std::fs::write(
+        &csv,
+        "id,country,amount\n\
+         1,France,10\n\
+         2,UK,5\n\
+         3,United Kingdom,2.5\n\
+         4,Spain,1\n\
+         5,Unspecified,4\n\
+         6,France,3\n",
+    )
+    .expect("root orders CSV writes");
+
+    let boot = Boot::open(csv.to_str().expect("utf-8 csv"), Flow::Vertical, None)
+        .expect("root orders CSV opens");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+        .running_with(Some(runner));
+    app.set_history(Some(brightfield_protocol::HistoryStore::At(
+        root.join("history"),
+    )));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+
+    let settle = |h: &mut Harness<'_, MeridianApp>| {
+        for _ in 0..8 {
+            h.step();
+        }
+    };
+    let press_chord =
+        |h: &mut Harness<'_, MeridianApp>, modifiers: egui::Modifiers, key: egui::Key| {
+            h.input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            h.step();
+            settle(h);
+        };
+    let open_inspector = |h: &mut Harness<'_, MeridianApp>| {
+        if h.state().rail_is_collapsed(INSPECTOR_RAIL) {
+            press_chord(
+                h,
+                egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+                egui::Key::B,
+            );
+        }
+        assert!(
+            !h.state().rail_is_collapsed(INSPECTOR_RAIL),
+            "inspector rail did not open"
+        );
+        h.state_mut().set_right_rail_tab(RightRailTab::Inspector);
+        settle(h);
+    };
+    let live_grid_columns = |h: &mut Harness<'_, MeridianApp>| -> Vec<String> {
+        let mark = h
+            .state()
+            .chart_doc()
+            .live_dashboard()
+            .expect("live dashboard")
+            .rows_mark();
+        let batches = h
+            .state_mut()
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("live coordinator")
+            .session_mut()
+            .execute_step_rows(mark, RowsAudience::Reader)
+            .expect("step rows execute");
+        batches
+            .first()
+            .expect("at least one batch")
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect()
+    };
+
+    settle(&mut harness);
+    let root_node = harness
+        .state()
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("root table held");
+    let expected_columns = vec![
+        "id".to_string(),
+        "country".to_string(),
+        "amount".to_string(),
+    ];
+
+    // Pick choropleth and save it.
+    press_chord(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::N,
+    );
+    let at = harness
+        .state()
+        .four_square_cells()
+        .expect("four-square shows")
+        .iter()
+        .position(|says| says.starts_with(MAP_SAYS))
+        .expect("choropleth offered");
+    let ctx = harness.ctx.clone();
+    assert!(harness.state_mut().pick_suggestion(&ctx, at));
+    settle(&mut harness);
+    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+
+    // Edit the saved choropleth, then press ⌘W to close it onto the root
+    // table's Grid: it must ask the close question once and restore the full
+    // 6-row root table without re-asking.
+    let profiles = harness
+        .state()
+        .protocol_model()
+        .source()
+        .expect("protocol source")
+        .profiles
+        .clone();
+    assert!(
+        harness.state_mut().chart_doc_mut().keep_shelf_column(
+            0,
+            ShelfChannel::Colour,
+            "amount",
+            &profiles
+        ),
+        "changing colour column on saved choropleth failed"
+    );
+    settle(&mut harness);
+    assert!(harness.state().has_unsaved_work());
+
+    press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    assert_eq!(
+        harness.state().open_overlay(),
+        Some("close-question"),
+        "closing an edited saved choropleth onto Grid must ask before replacing it"
+    );
+
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    settle(&mut harness);
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "close question must not re-open after CloseWithoutSaving"
+    );
+    open_inspector(&mut harness);
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: root_node,
+            view: NodeView::Grid,
+        }
+    );
+    let drawn = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("root table grid drew");
+    assert_eq!(
+        drawn.rows, 6,
+        "Grid must restore all 6 root rows including unmatched country, not 5 joined or 176 countries"
+    );
+    assert_eq!(drawn.columns, expected_columns.len());
+    assert_eq!(live_grid_columns(&mut harness), expected_columns);
+    let reads = harness
+        .state()
+        .inspector_reads()
+        .expect("Inspector READS shows");
+    assert!(
+        reads.starts_with("root_orders \u{b7} 6"),
+        "Inspector READS must report all 6 root rows, got {reads:?}"
+    );
+}

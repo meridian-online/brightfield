@@ -1218,6 +1218,35 @@ impl ChartDoc {
         self.live.is_some()
     }
 
+    /// Whether this document's live presenting rows mark reads `table`
+    /// directly from a file source with no static `data.filter`, so a Grid
+    /// view of `table` reading this document sees `table`'s full rows and
+    /// columns.
+    #[must_use]
+    pub(crate) fn presenting_table_matches(&self, table: &str) -> bool {
+        let Some(spec) = self.live_spec() else {
+            return false;
+        };
+        let Some((mark_index, source)) = crate::pipeline::reads_source(spec) else {
+            return false;
+        };
+        if !source.eq_ignore_ascii_case(table) {
+            return false;
+        }
+        if !matches!(
+            spec.data.get(&source).map(|d| &d.kind),
+            Some(brightfield_spec::ast::DataSourceKind::File(_))
+        ) {
+            return false;
+        }
+        let marks = brightfield_sql::collect_marks(spec);
+        matches!(
+            marks.get(mark_index).and_then(|m| m.data.as_ref()),
+            Some(brightfield_spec::ast::MarkData::From { extras, .. })
+                if !extras.contains_key("filter")
+        )
+    }
+
     /// Whether a tile's switch, a column kept on the shelf or a step back to a
     /// saved version has changed this document's live spec since it was opened
     /// or last saved — a change the chart file does not carry, and one the
