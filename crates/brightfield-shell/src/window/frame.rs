@@ -873,12 +873,7 @@ impl MeridianApp {
             let packs = self.missing_packs_shown().map(<[_]>::to_vec);
             let secrets = self.missing_secrets_shown().map(<[_]>::to_vec);
             (packs.is_some() || secrets.is_some()).then(|| {
-                let refused = match self.availability_of(RUN_PROTOCOL) {
-                    Some(brightfield_keys::Availability::Missing(reason)) => {
-                        Some(reason.to_string())
-                    }
-                    _ => None,
-                };
+                let refused = self.banner_run_refused(secrets.is_some());
                 (
                     packs.unwrap_or_default(),
                     secrets.unwrap_or_default(),
