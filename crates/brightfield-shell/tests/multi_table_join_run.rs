@@ -1146,7 +1146,7 @@ fn the_columns_tab_describes_the_joined_grid_a_run_moves_to() {
     let (joined, named): (i64, i64) = conn
         .query_row(
             &format!(
-                "SELECT count(*), count(country_name) FROM '{}'",
+                "SELECT count(*), count(countries_country_name) FROM '{}'",
                 rows.data.display()
             ),
             [],
