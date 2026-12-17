@@ -368,10 +368,11 @@ pub struct HeavySpillArmResult {
     pub spill_bytes_peak: u64,
     /// Configured `SET memory_limit = '<N>MiB'` limit (512 MiB in production).
     pub memory_limit_mib: u64,
-    /// Thread cap applied only during `CREATE TABLE ... AS SELECT` so CSV
-    /// reader buffers fit inside `memory_limit_mib` before baseline threads
-    /// are restored for profiling, composition, and first brush.
-    pub copy_threads: u64,
+    /// Thread cap applied while `memory_limit_mib` is enforced (`CREATE TABLE`,
+    /// dashboard composition, and first brush; lifted to baseline alongside
+    /// `memory_limit` while `profile_sources()` runs) so per-thread reader
+    /// buffers and query state stay within `memory_limit_mib`.
+    pub spill_threads: u64,
     /// DuckDB `IN_MEMORY_TABLE` accounting after composition, bytes.
     pub in_memory_table_bytes: Option<u64>,
     /// Row count matching the brush interval.
@@ -1188,10 +1189,12 @@ fn time_first_brush(
 
 /// Time the heavy `read_in_place` arm (`file:` view, no materialisation).
 ///
-/// Mirrors [`measure_materialised_spill_arm`] step for step (same plain DuckDB
-/// profiling without semantic classification, same `Dashboard::of`, same
-/// `reload_str` + `present`, same default parallelism, and same first brush)
-/// so the comparison isolates the storage choice.
+/// Mirrors [`measure_materialised_spill_arm`] in query sequence (same plain
+/// DuckDB profiling without semantic classification, same `Dashboard::of`,
+/// same `reload_str` + `present`, and same first brush) at the session's
+/// default DuckDB `memory_limit` and thread settings (left unchanged) so the
+/// comparison reflects the trade-off between reading in place and spilling
+/// under a 512 MiB cap.
 ///
 /// # Errors
 ///
@@ -1261,17 +1264,210 @@ pub fn measure_read_in_place_arm(path: &Path) -> Result<HeavyArmResult, String> 
     })
 }
 
+/// Compute the thread cap for a memory-limited spill session so per-thread
+/// reader buffers, hash-aggregate tables, and buffer-pool working sets fit
+/// inside `memory_limit_mib` without raising parallelism above
+/// `baseline_threads`.
+#[must_use]
+pub fn spill_arm_threads(memory_limit_mib: u64, baseline_threads: u64) -> u64 {
+    let budget_threads = (memory_limit_mib / 128).clamp(1, 4);
+    if baseline_threads == 0 {
+        budget_threads
+    } else {
+        baseline_threads.min(budget_threads)
+    }
+}
+
+/// Captured baseline DuckDB session settings restored temporarily around
+/// `Session::profile_sources()` (whose exact `quantile_cont` / `quantile_disc`
+/// accumulators hold unspillable per-column value buffers that exceed 512 MiB
+/// across 8M rows even on a single thread).
+#[derive(Debug, Clone)]
+struct SpillSessionBaseline {
+    memory_limit: String,
+    threads: u64,
+    preserve_insertion_order: String,
+}
+
+/// Apply the spill-arm memory, thread, and insertion-order cap on `session`
+/// and verify that the spill settings (including the previously configured
+/// `temp_directory`) read back as active.
+fn apply_spill_cap(
+    session: &mut Session,
+    memory_limit_mib: u64,
+    spill_threads: u64,
+) -> Result<(), String> {
+    session
+        .execute_uncached(&format!("SET memory_limit = '{memory_limit_mib}MiB'"))
+        .map_err(|e| format!("set memory_limit: {e}"))?;
+    session
+        .execute_uncached(&format!("SET threads = {spill_threads}"))
+        .map_err(|e| format!("set spill threads: {e}"))?;
+    session
+        .execute_uncached("SET preserve_insertion_order = false")
+        .map_err(|e| format!("set preserve_insertion_order: {e}"))?;
+
+    verify_spill_session_settings(session, memory_limit_mib, spill_threads)
+}
+
+/// Restore the baseline memory, thread, and insertion-order settings captured
+/// before [`apply_spill_cap`] (leaving `temp_directory` configured).
+fn restore_spill_baseline(
+    session: &mut Session,
+    baseline: &SpillSessionBaseline,
+) -> Result<(), String> {
+    let quoted_memory = baseline.memory_limit.replace('\'', "''");
+    session
+        .execute_uncached(&format!("SET memory_limit = '{quoted_memory}'"))
+        .map_err(|e| format!("restore memory_limit: {e}"))?;
+    session
+        .execute_uncached(&format!("SET threads = {}", baseline.threads))
+        .map_err(|e| format!("restore threads: {e}"))?;
+    session
+        .execute_uncached(&format!(
+            "SET preserve_insertion_order = {}",
+            baseline.preserve_insertion_order
+        ))
+        .map_err(|e| format!("restore preserve_insertion_order: {e}"))?;
+    Ok(())
+}
+
+/// Parse DuckDB's human-formatted byte settings (such as `"512.0 MiB"`,
+/// `"512MiB"`, or `"1.0 GiB"`) into bytes so [`verify_spill_session_settings`]
+/// checks the active limit numerically rather than checking non-emptiness.
+fn parse_duckdb_memory_bytes(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let split_at = trimmed
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(trimmed.len());
+    let num_str = trimmed[..split_at].trim();
+    let unit = trimmed[split_at..].trim();
+    let value: f64 = num_str.parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let scale: f64 = match unit {
+        "" | "B" | "bytes" => 1.0,
+        "KiB" => 1024.0,
+        "MiB" => 1024.0 * 1024.0,
+        "GiB" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "KB" => 1_000.0,
+        "MB" => 1_000_000.0,
+        "GB" => 1_000_000_000.0,
+        "TB" => 1_000_000_000_000.0,
+        _ => return None,
+    };
+    Some((value * scale).round() as u64)
+}
+
+/// Capture baseline settings, apply the spill cap, and return
+/// `(baseline, spill_threads)`.
+fn configure_spill_session(
+    session: &mut Session,
+    spill_dir: &Path,
+    memory_limit_mib: u64,
+) -> Result<(SpillSessionBaseline, u64), String> {
+    let baseline_memory_limit = session
+        .duckdb_setting("memory_limit")
+        .map_err(|e| format!("read baseline memory_limit: {e}"))?;
+    let baseline_threads_raw = session
+        .duckdb_setting("threads")
+        .map_err(|e| format!("read baseline threads: {e}"))?;
+    let baseline_threads: u64 = baseline_threads_raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("parse baseline threads `{baseline_threads_raw}`: {e}"))?;
+    let baseline_preserve = session
+        .duckdb_setting("preserve_insertion_order")
+        .map_err(|e| format!("read baseline preserve_insertion_order: {e}"))?;
+    let baseline = SpillSessionBaseline {
+        memory_limit: baseline_memory_limit,
+        threads: baseline_threads,
+        preserve_insertion_order: baseline_preserve,
+    };
+    let spill_threads = spill_arm_threads(memory_limit_mib, baseline.threads);
+    // DuckDB forbids re-setting `temp_directory` once spill files have been
+    // written to it, so configure it once up front and leave it active when
+    // re-applying the memory/thread cap after `profile_sources()`.
+    let escaped_spill = spill_dir.to_string_lossy().replace('\'', "''");
+    session
+        .execute_uncached(&format!("SET temp_directory = '{escaped_spill}'"))
+        .map_err(|e| format!("set temp_directory: {e}"))?;
+    apply_spill_cap(session, memory_limit_mib, spill_threads)?;
+    Ok((baseline, spill_threads))
+}
+
+/// Confirm the spill-arm DuckDB settings are active rather than assuming `SET`
+/// took effect or survived subsequent session work.
+fn verify_spill_session_settings(
+    session: &Session,
+    expected_memory_limit_mib: u64,
+    expected_threads: u64,
+) -> Result<(), String> {
+    let configured_temp = session
+        .duckdb_setting("temp_directory")
+        .map_err(|e| format!("read temp_directory: {e}"))?;
+    if configured_temp.trim().is_empty() {
+        return Err("temp_directory setting read back empty".to_string());
+    }
+    let configured_memory = session
+        .duckdb_setting("memory_limit")
+        .map_err(|e| format!("read memory_limit: {e}"))?;
+    let expected_bytes = expected_memory_limit_mib.saturating_mul(1024 * 1024);
+    let actual_bytes = parse_duckdb_memory_bytes(&configured_memory)
+        .ok_or_else(|| format!("could not parse memory_limit setting `{configured_memory}`"))?;
+    // Allow 5% rounding tolerance (min 1 MiB) for DuckDB's 1-decimal-place
+    // GiB formatting (e.g. 1500 MiB formatted as "1.5 GiB").
+    let tolerance = (expected_bytes / 20).max(1024 * 1024);
+    if actual_bytes.abs_diff(expected_bytes) > tolerance {
+        return Err(format!(
+            "expected memory_limit ~{expected_memory_limit_mib}MiB ({expected_bytes} B), got `{configured_memory}` ({actual_bytes} B)"
+        ));
+    }
+    let active_threads = session
+        .duckdb_setting("threads")
+        .map_err(|e| format!("read threads: {e}"))?;
+    let expected_threads_str = expected_threads.to_string();
+    if active_threads.trim() != expected_threads_str {
+        return Err(format!(
+            "expected spill threads to be {expected_threads_str}, got {active_threads}"
+        ));
+    }
+    let active_preserve = session
+        .duckdb_setting("preserve_insertion_order")
+        .map_err(|e| format!("read preserve_insertion_order: {e}"))?;
+    if !active_preserve.trim().eq_ignore_ascii_case("false") {
+        return Err(format!(
+            "expected preserve_insertion_order to be false under spill cap, got {active_preserve}"
+        ));
+    }
+    Ok(())
+}
+
 /// Time the heavy `materialised_spill` arm: bypasses `MATERIALISE_UNDER_BYTES`,
-/// sets `memory_limit = '<memory_limit_mib>MiB'` and `temp_directory = spill_dir`,
-/// copies the source into a session table (allowing DuckDB disk spill), restores
-/// baseline `threads` and `preserve_insertion_order` immediately after the copy,
-/// then runs the exact same profile + first compose + first brush as
-/// [`measure_read_in_place_arm`].
+/// sets `memory_limit = '<memory_limit_mib>MiB'`, `temp_directory = spill_dir`,
+/// `threads = spill_arm_threads(memory_limit_mib, baseline_threads)`, and
+/// `preserve_insertion_order = false` for materialisation (`CREATE TABLE`),
+/// dashboard composition (`present`), and first crossfilter brush
+/// (`time_first_brush`).
+///
+/// Baseline memory and thread settings are restored around
+/// `Session::profile_sources()` because DuckDB's exact `quantile_cont` and
+/// `quantile_disc` accumulators buffer non-null values in memory without
+/// spilling (exceeding 512 MiB on the 8M-row, 9-quantile-column heavy fixture
+/// even on a single thread). Immediately after `profile_sources()` returns,
+/// the `memory_limit`, `threads`, and `preserve_insertion_order` spill cap is
+/// re-applied so DuckDB evicts blocks back to `temp_directory` before
+/// composition and first-brush measurement.
 ///
 /// # Errors
 ///
 /// Returns an error if DuckDB fails to configure settings, create the session
-/// table, restore baseline settings, compose the dashboard, or execute a
+/// table, profile the materialised table, compose the dashboard, or execute a
 /// non-vacuous first brush.
 pub fn measure_materialised_spill_arm(
     path: &Path,
@@ -1290,79 +1486,19 @@ pub fn measure_materialised_spill_arm(
         let source_spec = data_file::source_spec(path);
         let mut live = pipeline::LiveDashboard::load_str_unsampled(&source_spec, None)?.sampled();
 
-        let escaped_spill = spill_dir.to_string_lossy().replace('\'', "''");
         let mat_table = format!("{}__bf_materialised", data_file::SOURCE);
-        // DuckDB's CSV reader double-buffers ~30.5 MiB blocks (~61 MiB per
-        // active thread); on high-core hosts default parallelism can exhaust a
-        // 512 MiB memory limit on reader buffers before spilling engages. Cap
-        // `threads` and disable `preserve_insertion_order` for the duration of
-        // the `CREATE TABLE` copy, then restore both immediately so profiling,
-        // composition, and first brush run under the same default parallelism
-        // as `measure_read_in_place_arm`.
-        let copy_threads = (memory_limit_mib / 128).clamp(1, 4);
         let mat_start = Instant::now();
-        {
+        let (baseline, spill_threads) = {
             let session = live.coordinator().session_mut();
-            let baseline_threads = session
-                .duckdb_setting("threads")
-                .map_err(|e| format!("read baseline threads: {e}"))?;
-            let baseline_preserve = session
-                .duckdb_setting("preserve_insertion_order")
-                .map_err(|e| format!("read baseline preserve_insertion_order: {e}"))?;
+            let (baseline, spill_threads) =
+                configure_spill_session(session, spill_dir, memory_limit_mib)?;
 
             session
-                .execute_uncached(&format!("SET temp_directory = '{escaped_spill}'"))
-                .map_err(|e| format!("set temp_directory: {e}"))?;
-            session
-                .execute_uncached(&format!("SET memory_limit = '{memory_limit_mib}MiB'"))
-                .map_err(|e| format!("set memory_limit: {e}"))?;
-            session
-                .execute_uncached(&format!("SET threads = {copy_threads}"))
-                .map_err(|e| format!("set copy threads: {e}"))?;
-            session
-                .execute_uncached("SET preserve_insertion_order = false")
-                .map_err(|e| format!("set preserve_insertion_order: {e}"))?;
-
-            // Verify settings took effect rather than assuming SET succeeded silently.
-            let configured_temp = session
-                .duckdb_setting("temp_directory")
-                .map_err(|e| format!("read temp_directory: {e}"))?;
-            if configured_temp.trim().is_empty() {
-                return Err("temp_directory setting read back empty".to_string());
-            }
-            let _ = session
-                .duckdb_setting("memory_limit")
-                .map_err(|e| format!("read memory_limit: {e}"))?;
-
-            let copy_res = session
                 .execute_uncached(&format!(
                     "CREATE TABLE \"{mat_table}\" AS SELECT * FROM \"{}\"",
                     data_file::SOURCE
                 ))
-                .map_err(|e| format!("materialise with spill: {e}"));
-
-            // Always restore baseline thread/order settings before proceeding
-            // or returning so post-copy work compares like with like.
-            let restore_threads = session
-                .execute_uncached(&format!("SET threads = {baseline_threads}"))
-                .map_err(|e| format!("restore threads: {e}"));
-            let restore_preserve = session
-                .execute_uncached(&format!(
-                    "SET preserve_insertion_order = {baseline_preserve}"
-                ))
-                .map_err(|e| format!("restore preserve_insertion_order: {e}"));
-            copy_res?;
-            restore_threads?;
-            restore_preserve?;
-
-            let restored_threads = session
-                .duckdb_setting("threads")
-                .map_err(|e| format!("verify restored threads: {e}"))?;
-            if restored_threads != baseline_threads {
-                return Err(format!(
-                    "expected threads to restore to {baseline_threads}, got {restored_threads}"
-                ));
-            }
+                .map_err(|e| format!("materialise with spill: {e}"))?;
 
             session
                 .execute_uncached(&format!(
@@ -1382,7 +1518,8 @@ pub fn measure_materialised_spill_arm(
                     "expected session table `{mat_table}` to exist after materialisation, found {created}"
                 ));
             }
-        }
+            (baseline, spill_threads)
+        };
         let materialise_ms = round3(mat_start.elapsed().as_secs_f64() * 1000.0);
 
         let mut spill_files_written = false;
@@ -1394,14 +1531,23 @@ pub fn measure_materialised_spill_arm(
             &mut spill_bytes_peak,
         );
 
-        let columns = match live
+        // Temporarily lift the spill cap around `profile_sources()` because
+        // Brightfield's profile pass evaluates exact `quantile_cont` /
+        // `quantile_disc` across numeric and temporal columns in one pass,
+        // which buffers ~580+ MiB of unspillable state on the 1 GiB fixture
+        // even at `threads = 1`. Re-apply the spill cap immediately afterwards
+        // so DuckDB evicts back under `memory_limit_mib` before dashboard
+        // composition and first-brush timing.
+        restore_spill_baseline(live.coordinator().session_mut(), &baseline)?;
+        let profile_outcome = live
             .coordinator()
             .session()
             .profile_sources()
             .into_iter()
             .find(|p| p.name == data_file::SOURCE)
-            .map(|p| p.outcome)
-        {
+            .map(|p| p.outcome);
+
+        let columns = match profile_outcome {
             Some(ProfileOutcome::Profiled { columns, .. }) => columns,
             Some(ProfileOutcome::Failed(reason)) => {
                 return Err(format!(
@@ -1416,6 +1562,11 @@ pub fn measure_materialised_spill_arm(
                 ));
             }
         };
+        apply_spill_cap(
+            live.coordinator().session_mut(),
+            memory_limit_mib,
+            spill_threads,
+        )?;
 
         let dashboard = Dashboard::of(path, &columns);
         if dashboard.tiles().is_empty() {
@@ -1471,6 +1622,11 @@ pub fn measure_materialised_spill_arm(
             &mut spill_files_written,
             &mut spill_bytes_peak,
         );
+        verify_spill_session_settings(
+            live.coordinator().session(),
+            memory_limit_mib,
+            spill_threads,
+        )?;
 
         Ok(HeavySpillArmResult {
             open_ms,
@@ -1482,7 +1638,7 @@ pub fn measure_materialised_spill_arm(
             spill_files_written,
             spill_bytes_peak,
             memory_limit_mib,
-            copy_threads,
+            spill_threads,
             in_memory_table_bytes,
             brushed_rows,
             unfiltered_rows,
@@ -2184,8 +2340,8 @@ mod tests {
         );
         conn.execute_batch(&sql).expect("generate spill fixture");
 
-        // 1. Default 512 MiB limit: creates the session table, restores
-        //    baseline threads after the copy, and stays comfortably in memory.
+        // 1. Default 512 MiB limit: creates the session table under the spill
+        //    cap and stays comfortably in memory without writing spill files.
         let spill_generous = dir.join("spill-generous");
         let generous = measure_materialised_spill_arm(
             &parquet_path,
@@ -2195,6 +2351,7 @@ mod tests {
         .expect("generous spill arm");
         assert!(generous.materialised);
         assert_eq!(generous.memory_limit_mib, 512);
+        assert!(generous.spill_threads >= 1 && generous.spill_threads <= 4);
         assert!(generous.open_ms > 0.0);
         assert!(generous.first_brush_ms > 0.0);
         assert!(generous.brushed_rows > 0 && generous.brushed_rows < generous.unfiltered_rows);
@@ -2204,12 +2361,16 @@ mod tests {
         );
 
         // 2. Tight 64 MiB limit on the same fixture: proves temp_directory is
-        //    configured and spill telemetry detects written spill files.
+        //    configured, spill_threads drops to 1, and spill telemetry detects
+        //    written spill files under the 64 MiB cap across materialisation,
+        //    composition, and first brush while profile_sources() runs with
+        //    the cap lifted.
         let spill_tight = dir.join("spill-tight");
         let tight = measure_materialised_spill_arm(&parquet_path, &spill_tight, 64)
             .expect("tight spill arm");
         assert!(tight.materialised);
         assert_eq!(tight.memory_limit_mib, 64);
+        assert_eq!(tight.spill_threads, 1);
         assert!(tight.open_ms > 0.0);
         assert!(tight.first_brush_ms > 0.0);
         assert!(tight.brushed_rows > 0 && tight.brushed_rows < tight.unfiltered_rows);
@@ -2220,6 +2381,131 @@ mod tests {
         assert!(
             tight.spill_bytes_peak > 0,
             "spill_bytes_peak must be non-zero when spill_files_written is true"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spill_arm_thread_and_memory_policy_bounds_high_core_hosts_and_reapplies_cap_after_profile() {
+        // High-core hosts (16 / 18 cores) are capped to 4 threads at 512 MiB
+        // and 1 thread at 64 MiB; low-core hosts are never raised above baseline.
+        assert_eq!(spill_arm_threads(512, 16), 4);
+        assert_eq!(spill_arm_threads(512, 18), 4);
+        assert_eq!(spill_arm_threads(64, 16), 1);
+        assert_eq!(spill_arm_threads(256, 16), 2);
+        assert_eq!(spill_arm_threads(512, 2), 2);
+        assert_eq!(spill_arm_threads(512, 1), 1);
+        assert_eq!(spill_arm_threads(4096, 16), 4);
+        assert_eq!(spill_arm_threads(512, 0), 4);
+
+        // Memory-limit readback parser handles DuckDB's formatted outputs and
+        // rejects unparseable strings.
+        assert_eq!(
+            parse_duckdb_memory_bytes("512.0 MiB"),
+            Some(512 * 1024 * 1024)
+        );
+        assert_eq!(parse_duckdb_memory_bytes("512MiB"), Some(512 * 1024 * 1024));
+        assert_eq!(
+            parse_duckdb_memory_bytes("1.0 GiB"),
+            Some(1024 * 1024 * 1024)
+        );
+        assert_eq!(parse_duckdb_memory_bytes(""), None);
+        assert_eq!(parse_duckdb_memory_bytes("not-a-size"), None);
+
+        // Drive the real session transition: configure spill cap -> materialise
+        // with spill -> lift to baseline for profile_sources() -> re-apply spill
+        // cap without failing on an already-used temp_directory -> verify
+        // verification catches any drifted setting.
+        let dir = std::env::temp_dir().join(format!("bf-spill-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let spill_dir = dir.join("spill");
+        std::fs::create_dir_all(&spill_dir).expect("create spill dir");
+        let parquet_path = dir.join("wide_spill.parquet");
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        conn.execute_batch(&format!(
+            "COPY (
+                SELECT
+                    i::BIGINT AS id,
+                    (hash(i * 11 + 7) % 12)::DOUBLE AS measure_0,
+                    ((hash(i * 13 + 1) % 100000) / 10.0)::DOUBLE AS measure_1,
+                    ((hash(i * 17 + 2) % 100000) / 10.0)::DOUBLE AS measure_2,
+                    ((hash(i * 19 + 3) % 100000) / 10.0)::DOUBLE AS measure_3,
+                    (repeat('x', 360) || i::VARCHAR)::VARCHAR AS payload_0
+                FROM range(120000) AS r(i)
+            ) TO '{}' (FORMAT PARQUET, ROW_GROUP_SIZE 16384)",
+            parquet_path.display()
+        ))
+        .expect("write parquet");
+
+        let source_spec = data_file::source_spec(&parquet_path);
+        let mut live = pipeline::LiveDashboard::load_str_unsampled(&source_spec, None)
+            .expect("load source")
+            .sampled();
+        let session = live.coordinator().session_mut();
+        let (baseline, spill_threads) =
+            configure_spill_session(session, &spill_dir, 48).expect("configure spill");
+        assert_eq!(spill_threads, 1);
+
+        session
+            .execute_uncached(&format!(
+                "CREATE TABLE \"{}__bf_materialised\" AS SELECT * FROM \"{}\"",
+                data_file::SOURCE,
+                data_file::SOURCE
+            ))
+            .expect("materialise with spill");
+        session
+            .execute_uncached(&format!(
+                "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM \"{}__bf_materialised\"",
+                data_file::SOURCE,
+                data_file::SOURCE
+            ))
+            .expect("repoint view");
+
+        let mut spilled = false;
+        let mut peak = 0u64;
+        observe_spill(session, &spill_dir, &mut spilled, &mut peak);
+        assert!(
+            spilled && peak > 0,
+            "48 MiB limit over ~55 MiB table must spill to temp_directory"
+        );
+
+        // Lifting to baseline restores baseline threads/memory_limit so
+        // profile_sources() runs cleanly, and verify_spill_session_settings
+        // rejects the lifted state (non-vacuity check on the verifier).
+        restore_spill_baseline(session, &baseline).expect("restore baseline");
+        assert!(
+            verify_spill_session_settings(session, 48, spill_threads).is_err(),
+            "verifier must fail when spill cap is lifted back to baseline"
+        );
+        let profiled = live
+            .coordinator()
+            .session()
+            .profile_sources()
+            .into_iter()
+            .find(|p| p.name == data_file::SOURCE)
+            .expect("profile source");
+        assert!(
+            matches!(profiled.outcome, ProfileOutcome::Profiled { .. }),
+            "profile_sources over spilled table should succeed: {:?}",
+            profiled.outcome
+        );
+
+        // Re-applying the spill cap after temp_directory has already been used
+        // must succeed (without attempting to switch temp_directory) and keep
+        // memory_limit, threads, and preserve_insertion_order enforced.
+        let session = live.coordinator().session_mut();
+        apply_spill_cap(session, 48, spill_threads).expect("re-apply spill cap");
+        verify_spill_session_settings(session, 48, spill_threads).expect("verify spill cap");
+
+        // Verifier must also reject preserve_insertion_order = true under cap.
+        session
+            .execute_uncached("SET preserve_insertion_order = true")
+            .expect("flip preserve_insertion_order");
+        assert!(
+            verify_spill_session_settings(session, 48, spill_threads).is_err(),
+            "verifier must reject preserve_insertion_order = true under spill cap"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
