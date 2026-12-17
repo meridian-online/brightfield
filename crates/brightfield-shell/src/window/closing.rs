@@ -415,18 +415,13 @@ impl MeridianApp {
         {
             self.drop_the_draft();
         }
+        let replaces = to.replaces_document();
         match to {
             // The window's close shows the door and leaves the app running, so a run the window
             // started goes on and lands as it does after Home.
             Leaving::Close | Leaving::Home => self.open_home(ctx),
             Leaving::Quit => self.close_once_runs_land(ctx),
             Leaving::Open(request) => {
-                let replaces = !matches!(
-                    request,
-                    crate::open_queue::OpenRequest::AddSource(_)
-                        | crate::open_queue::OpenRequest::AddSources(_)
-                        | crate::open_queue::OpenRequest::AddJoined(..)
-                );
                 if replaces {
                     if let Some(staged) = self.staged_protocol_dir() {
                         self.empty_documents();
@@ -709,7 +704,7 @@ impl MeridianApp {
                 file = crate::discovery::MODEL_FILE.to_string();
             }
         }
-        if edits.is_empty() && self.staged_protocol_dir().is_some() {
+        if self.staged_protocol_dir().is_some() {
             edits.push("Not saved to a Protocols folder yet".to_string());
         }
         let protocol = self.open_protocol_dir().map_or_else(

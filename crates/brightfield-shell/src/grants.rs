@@ -645,16 +645,23 @@ mod tests {
     fn downloads_needs_no_grant() {
         let root = std::env::temp_dir().join(format!("bf-grants-downloads-{}", std::process::id()));
         let downloads = root.join("Downloads");
+        let staging = root.join("staged-protocols");
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&downloads).expect("a Downloads folder");
+        std::fs::create_dir_all(&staging).expect("a staging folder");
         std::fs::create_dir_all(&elsewhere).expect("another folder");
         let downloads = canonical(&downloads);
+        let staging = canonical(&staging);
         let elsewhere = canonical(&elsewhere);
         let grants = Grants::in_memory();
         let asked = grants.needs_beside(
-            &[downloads.join("a.csv"), elsewhere.join("b.csv")],
+            &[
+                downloads.join("a.csv"),
+                staging.join("airports").join("arcform.yaml"),
+                elsewhere.join("b.csv"),
+            ],
             Some(&downloads),
-            None,
+            Some(&staging),
         );
         assert_eq!(asked, vec![elsewhere]);
         let _ = std::fs::remove_dir_all(&root);

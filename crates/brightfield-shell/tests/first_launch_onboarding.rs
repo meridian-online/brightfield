@@ -712,6 +712,11 @@ fn close_question_save_and_close_on_staged_protocol_defers_folder_grant_and_pers
             harness.state().front_door_is_live(),
             "returns to front door once saved and promoted"
         );
+        assert_eq!(
+            harness.state().layout().reopen_protocol,
+            None,
+            "returning to the door clears launch-restore even after promoting a staged Protocol"
+        );
         let persisted = chosen.join("readings");
         assert!(
             persisted.join("arcform.yaml").is_file(),
