@@ -2219,6 +2219,60 @@ impl MeridianApp {
         chain
     }
 
+    /// Clear the retry cooldown for refreshing model table grid copies, called after a run lands
+    /// so stale copies refresh on the next frame instead of waiting out [`COPY_AGAIN_AFTER`].
+    pub(super) fn clear_model_copy_cooldown(&self) {
+        self.operation.copies_tried.borrow_mut().clear();
+        self.operation.copy_due.set(None);
+    }
+
+    /// Ensure every model table read by `table`'s preview chain has a current grid copy before a
+    /// preview-backed read (such as the inspector's column profile) runs against
+    /// [`Self::typed_source`]. Returns `true` when all needed copies are current and ready (or
+    /// when `table` reads no model table).
+    pub(super) fn ensure_model_copies_for_table(&self, table: &str) -> bool {
+        let model = &self.protocol.doc.model;
+        let Some(generated) = model.generated() else {
+            return true;
+        };
+        let label = table.to_lowercase();
+        let Some(step) = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+            model.is_typed(&s.name)
+        }) else {
+            return true;
+        };
+        let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
+            return true;
+        };
+        let roots = self.model_file_roots();
+        if roots.is_empty() {
+            return true;
+        }
+        let with_roots = crate::generated::with_file_roots(
+            &generated.root_table,
+            &generated.steps,
+            chain,
+            &[],
+            &roots,
+        );
+        let needed: Vec<String> = with_roots
+            .iter()
+            .filter_map(|(name, op)| {
+                let brightfield_engine::PreviewOp::ReadFile { path, .. } = op else {
+                    return None;
+                };
+                roots
+                    .iter()
+                    .any(|(root_name, copy)| root_name == name && copy == path)
+                    .then(|| name.clone())
+            })
+            .collect();
+        if needed.is_empty() {
+            return true;
+        }
+        self.ensure_model_grid_copies(&needed)
+    }
+
     /// Ensure model tables in `tables` beside the grid have current grid
     /// copies, applying the same run-in-progress deferral and
     /// [`COPY_AGAIN_AFTER`] retry cooldown as [`Self::chain_over_model_tables`].

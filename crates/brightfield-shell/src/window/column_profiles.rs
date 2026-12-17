@@ -88,6 +88,9 @@ impl MeridianApp {
     /// Where the profile of `table` stands, starting its read under `ask`
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
+        if matches!(ask, ProfileAsk::Read { .. }) && !self.ensure_model_copies_for_table(table) {
+            return ProfileRead::Reading;
+        }
         let Some(source) = self.typed_source(None) else {
             return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
         };
