@@ -600,7 +600,7 @@ impl MeridianApp {
     /// diagram, and downstream steps preserved.
     pub(super) fn reload_model_protocol(&mut self, ctx: &egui::Context) {
         use brightfield_render::model_scene::Selection;
-        let Some((dir, prev_view, prev_selected, prev_places, prev_grid_target)) =
+        let Some((dir, prev_view, prev_selected, prev_places, prev_grid_target, was_discovering)) =
             self.model.as_ref().map(|m| {
                 let target = match (&m.grid_table, &m.grid_join) {
                     (Some(table), _) => Some(Selection::Dataset(table.clone())),
@@ -613,6 +613,7 @@ impl MeridianApp {
                     m.doc.focus.selected.clone(),
                     m.places.clone(),
                     target,
+                    m.doc.discovering(),
                 )
             })
         else {
@@ -664,7 +665,7 @@ impl MeridianApp {
                 return;
             }
         };
-        if !self.open_model_pane_with(ctx, reloaded.protocol, runner, false, false) {
+        if !self.open_model_pane_with(ctx, reloaded.protocol, runner, was_discovering, false) {
             return;
         }
         if let Some(path) = reloaded.refused {
@@ -742,6 +743,9 @@ impl MeridianApp {
         self.spine_width = preserved_chrome.1;
         self.inspector_open = preserved_chrome.2;
         self.sync_places();
+        if let Some(err) = reloaded.run_error {
+            self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), err);
+        }
         self.retitle(ctx);
         ctx.request_repaint();
     }

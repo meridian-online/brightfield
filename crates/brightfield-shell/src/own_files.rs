@@ -1865,6 +1865,22 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
     })
 }
 
+/// The outcome of [`reload_multi_table`]: the reloaded Protocol, any step file
+/// refused during the preview run, and any non-refusal error from the final
+/// preview run after the updated model and silver steps were written to disk.
+#[derive(Debug)]
+pub struct MultiTableReload {
+    /// The Protocol, its raw tables profiled from the reloaded source files.
+    pub protocol: OwnProtocol,
+    /// A step file inside the Protocol folder that the OS refused to read.
+    pub refused: Option<PathBuf>,
+    /// Error from the post-write preview run (for example a downstream step
+    /// referencing a removed column), returned alongside the written Protocol
+    /// so the window reopens over the updated `model.ossie.yaml` instead of
+    /// keeping a stale in-memory model.
+    pub run_error: Option<String>,
+}
+
 /// Reload a multi-table own-files Protocol in `dir` from its source files on disk:
 /// re-run the source load steps and profile the refreshed raw tables
 /// ([`reload_one_source`]), rewrite the data packages, sync any added or removed
@@ -1875,14 +1891,17 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
 ///
 /// A run stopped by a step file the system refused does not stop the reload
 /// ([`run_preview_for_open`]): the Protocol stays open over the tables its last
-/// run made, and the refused file is returned for the window to name.
+/// run made, and the refused file is returned for the window to name. A run
+/// that fails for another reason after the model and silver steps have been
+/// written still returns `Ok` with `run_error: Some(...)` so the window adopts
+/// the updated model on disk and surfaces the error banner rather than holding
+/// a stale in-memory model.
 ///
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables or no model Brightfield
-/// reads, a source file it names is missing, a load or write fails, or the Protocol
-/// run fails for a reason other than a refused step file.
-pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
+/// reads, a source file it names is missing, or a load or pre-run write fails.
+pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<MultiTableReload, String> {
     let _reopening = reopen_lock(dir);
     let p = reload_one_source(dir, runner)?;
     write_packages(&p)?;
@@ -1893,15 +1912,19 @@ pub fn reload_multi_table(dir: &Path, runner: &Runner) -> Result<Reopened, Strin
         brightfield_ossie::read(&text).map_err(|e| format!("{}: {e}", model_path.display()))?;
     let before = model.clone();
     sync_model_fields_from_profiles(&mut model, &p);
+    write_silver(&p, &model)?;
+    drop_unmade_silver(&p, &model)?;
     if model != before {
         crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))?;
     }
-    write_silver(&p, &model)?;
-    drop_unmade_silver(&p, &model)?;
-    let refused = run_preview_for_open(&p.dir, runner)?;
-    Ok(Reopened {
+    let (refused, run_error) = match run_preview_for_open(&p.dir, runner) {
+        Ok(refused) => (refused, None),
+        Err(err) => (None, Some(err)),
+    };
+    Ok(MultiTableReload {
         protocol: p,
         refused,
+        run_error,
     })
 }
 

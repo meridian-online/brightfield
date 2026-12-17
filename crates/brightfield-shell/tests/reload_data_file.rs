@@ -877,4 +877,225 @@ mod multi_table {
             "failed reload must leave arcform.yaml untouched"
         );
     }
+
+    #[test]
+    fn removing_a_column_updates_model_prunes_primary_key_and_keeps_analyst_metadata() {
+        let fixture = build_two_table_protocol("drop_column_sync");
+        let dir = fixture.protocol.dir.clone();
+
+        // Add an extra `region` column first and reload so it enters the model,
+        // then mark `country_code` as analyst-decided and include `region` in `primary_key`.
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code,population,region\n\
+             Sydney,AU,5312000,NSW\n\
+             Melbourne,AU,5078000,VIC\n\
+             Tokyo,JP,13960000,Kanto\n",
+        )
+        .expect("add region column");
+
+        let mut harness = open_harness(fixture.protocol);
+        click_protocol_reload_data(&mut harness);
+
+        let analyst_label = "geography.location.country_code".to_string();
+        {
+            let pane = harness.state_mut().model_pane_mut().expect("model pane");
+            let mut model = pane.model.clone();
+            let cities = model
+                .datasets
+                .iter_mut()
+                .find(|d| d.name == "world_cities")
+                .expect("world_cities dataset");
+            assert!(
+                cities.fields.iter().any(|f| f.name == "region"),
+                "region column must be in model before removal"
+            );
+            cities.primary_key = vec!["city".to_string(), "region".to_string()];
+            let cc = cities
+                .fields
+                .iter_mut()
+                .find(|f| f.name == "country_code")
+                .expect("country_code field");
+            cc.meta.decided_by = DecidedBy::Analyst;
+            cc.meta.finetype = Some(analyst_label.clone());
+            pane.save_model(model).expect("save analyst model edits");
+        }
+        harness.step();
+
+        // Remove `region` from `world_cities.csv` (the downstream join step does not read it).
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code,population\n\
+             Sydney,AU,5312000\n\
+             Melbourne,AU,5078000\n\
+             Tokyo,JP,13960000\n",
+        )
+        .expect("remove region column");
+
+        click_protocol_reload_data(&mut harness);
+
+        assert!(
+            harness.state().notifications().iter().next().is_none(),
+            "reload after dropping unused column must succeed: {:?}",
+            harness
+                .state()
+                .notifications()
+                .iter()
+                .map(|n| (&n.title, &n.body))
+                .collect::<Vec<_>>()
+        );
+
+        let pane = harness.state().model_pane().expect("model pane stays open");
+        let cities = pane
+            .model
+            .datasets
+            .iter()
+            .find(|d| d.name == "world_cities")
+            .expect("world_cities dataset");
+        assert!(
+            !cities.fields.iter().any(|f| f.name == "region"),
+            "removed column must be dropped from model fields: {:?}",
+            cities.fields
+        );
+        assert_eq!(
+            cities.primary_key,
+            vec!["city".to_string()],
+            "removed column must be pruned from primary_key"
+        );
+        let cc = cities
+            .fields
+            .iter()
+            .find(|f| f.name == "country_code")
+            .expect("country_code field stays");
+        assert_eq!(cc.meta.decided_by, DecidedBy::Analyst);
+        assert_eq!(cc.meta.finetype.as_deref(), Some(analyst_label.as_str()));
+
+        // Disk model agrees with in-memory pane model.
+        let disk_text =
+            fs::read_to_string(dir.join(brightfield_shell::discovery::MODEL_FILE)).expect("model");
+        let disk_model = brightfield_ossie::read(&disk_text).expect("parse disk model");
+        let disk_cities = disk_model
+            .datasets
+            .iter()
+            .find(|d| d.name == "world_cities")
+            .expect("world_cities on disk");
+        assert!(!disk_cities.fields.iter().any(|f| f.name == "region"));
+        assert_eq!(disk_cities.primary_key, vec!["city".to_string()]);
+    }
+
+    #[test]
+    fn reload_with_post_write_run_failure_syncs_pane_to_written_model() {
+        let fixture = build_two_table_protocol("post_write_run_failure");
+        let dir = fixture.protocol.dir.clone();
+
+        let mut harness = open_harness(fixture.protocol);
+        let ctx = harness.ctx.clone();
+        assert!(harness
+            .state_mut()
+            .open_model_in_grid(&ctx, &Selection::Dataset("world_cities".to_string())));
+        harness.step();
+
+        // Remove `population` from `world_cities.csv`: loads, model sync, and silver
+        // rewrite succeed, then downstream `cities_with_countries` fails because it
+        // still selects `w.population`.
+        fs::write(
+            &fixture.cities_csv,
+            "city,country_code\nSydney,AU\nMelbourne,AU\nTokyo,JP\n",
+        )
+        .expect("drop population column");
+
+        click_protocol_reload_data(&mut harness);
+
+        assert_eq!(
+            harness.state().open_protocol_dir(),
+            Some(dir.clone()),
+            "multi-table Protocol must stay open when downstream run fails"
+        );
+        assert!(
+            harness
+                .state()
+                .notifications()
+                .iter()
+                .any(|n| n.title.contains("Could not open")),
+            "post-write run failure must surface an error banner"
+        );
+
+        let disk_text =
+            fs::read_to_string(dir.join(brightfield_shell::discovery::MODEL_FILE)).expect("model");
+        let disk_model = brightfield_ossie::read(&disk_text).expect("parse disk model");
+        let pane = harness.state().model_pane().expect("model pane stays open");
+        let pane_cities = pane
+            .model
+            .datasets
+            .iter()
+            .find(|d| d.name == "world_cities")
+            .expect("world_cities in pane");
+        let disk_cities = disk_model
+            .datasets
+            .iter()
+            .find(|d| d.name == "world_cities")
+            .expect("world_cities on disk");
+
+        assert!(
+            !disk_cities.fields.iter().any(|f| f.name == "population"),
+            "removed column must be dropped on disk"
+        );
+        assert!(
+            !pane_cities.fields.iter().any(|f| f.name == "population"),
+            "pane model must match model.ossie.yaml on disk instead of holding stale fields"
+        );
+        assert_eq!(
+            pane_cities.fields, disk_cities.fields,
+            "in-memory pane fields must agree with disk model"
+        );
+    }
+
+    #[test]
+    fn reload_during_full_discovery_pass_restarts_full_pass_on_reloaded_pane() {
+        use brightfield_shell::discovery::{Cancel, Discovery, Pass};
+
+        struct WaitingDiscovery;
+        impl Discovery for WaitingDiscovery {
+            fn discover(&self, _protocol: &OwnProtocol, _pass: Pass) -> Result<Model, String> {
+                Err("unused".to_string())
+            }
+
+            fn discover_until(
+                &self,
+                _protocol: &OwnProtocol,
+                _pass: Pass,
+                cancel: &Cancel,
+            ) -> Result<Model, String> {
+                while !cancel.requested() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err("cancelled".to_string())
+            }
+        }
+
+        let fixture = build_two_table_protocol("during_discovery");
+        let mut harness = open_harness(fixture.protocol);
+        harness
+            .state_mut()
+            .model_pane_mut()
+            .expect("model pane")
+            .start_full_pass(WaitingDiscovery);
+        assert!(
+            harness
+                .state()
+                .model_pane()
+                .is_some_and(ModelPane::discovering),
+            "precondition: full discovery pass is running"
+        );
+
+        click_protocol_reload_data(&mut harness);
+
+        assert!(
+            harness
+                .state()
+                .model_pane()
+                .is_some_and(ModelPane::discovering),
+            "reloading while discovering must restart the full discovery pass on the reloaded pane"
+        );
+    }
 }
