@@ -1641,23 +1641,59 @@ pub(crate) fn sql_string(text: &str) -> String {
 /// Whether a table snapshot keeps columns verbatim or omits Brightfield's
 /// internal staging lineage columns (`__source_file`, `__source_part`,
 /// `__source_row`) on non-quarantine, non-raw tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SnapshotColumns {
-    /// Keep columns verbatim (agent panels and share verification).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SnapshotColumns<'a> {
+    /// Keep columns verbatim (agent panels, saved charts naming lineage, and share verification).
     All,
-    /// Exclude internal staging lineage columns from non-quarantine, non-raw
-    /// tables whenever at least one other column remains (grid, charts, export).
-    ExcludeLineage,
+    /// Exclude internal staging lineage columns from tables outside
+    /// `raw_tables` and `*__failed` quarantine tables whenever at least one
+    /// other column remains (grid, charts, export).
+    ExcludeLineage(&'a BTreeSet<String>),
 }
 
-/// Whether `table` is a raw staging or failed-rows quarantine table whose
-/// internal lineage columns (`__source_file`, `__source_part`, `__source_row`)
-/// are part of the table's own contract and must stay visible.
+/// The raw load tables of the Protocol in `dir`, in lower case: `raw_<name>`
+/// for every source in `.sources.json`, plus any `raw_<suffix>` table declared
+/// in `produces:` by a `load_<suffix>` step in `arcform.yaml`.
+///
+/// Matching against the Protocol's declared load steps rather than a bare
+/// `raw_` name prefix keeps a source file named `raw_orders.csv` (whose silver
+/// table is `raw_orders` and whose raw load table is `raw_raw_orders`) from
+/// leaking internal staging columns.
 #[must_use]
-pub(crate) fn keeps_lineage(table: &str) -> bool {
+pub(crate) fn raw_load_tables(dir: &Path) -> BTreeSet<String> {
+    let mut raw = BTreeSet::new();
+    if let Ok(sources) = crate::own_files::read_sources(dir) {
+        for table in sources.tables {
+            raw.insert(format!("raw_{}", table.name).to_ascii_lowercase());
+        }
+    }
+    if let Ok(manifest) = arc::spec::Manifest::load(dir) {
+        for step in manifest.steps {
+            let lower_step = step.name.to_ascii_lowercase();
+            if let Some(suffix) = lower_step.strip_prefix("load_") {
+                if suffix.is_empty() {
+                    continue;
+                }
+                let expected = format!("raw_{suffix}");
+                for produced in step.produces {
+                    if produced.to_ascii_lowercase() == expected {
+                        raw.insert(expected.clone());
+                    }
+                }
+            }
+        }
+    }
+    raw
+}
+
+/// Whether `table` is a declared raw load table or a failed-rows quarantine
+/// table (`*__failed`) whose internal lineage columns (`__source_file`,
+/// `__source_part`, `__source_row`) are part of the table's own contract.
+#[must_use]
+pub(crate) fn keeps_lineage(table: &str, raw_tables: &BTreeSet<String>) -> bool {
     let bare = table.rsplit('.').next().unwrap_or(table);
     let lower = bare.to_ascii_lowercase();
-    lower.ends_with("__failed") || lower.starts_with("raw_")
+    lower.ends_with("__failed") || raw_tables.contains(&lower)
 }
 
 /// Whether `column` is one of Brightfield's internal staging lineage columns
@@ -1673,8 +1709,8 @@ pub(crate) fn is_lineage_column(column: &str) -> bool {
 /// A `SELECT` query over `qualified` (an already-quoted table reference such as
 /// `"__protocol"."main"."orders_filtered_by_status"`) that omits Brightfield's
 /// internal lineage columns (`__source_file`, `__source_part`, `__source_row`)
-/// when `table` is neither a raw staging table nor a failed-rows quarantine
-/// table and at least one other column remains.
+/// when `table` is neither in `raw_tables` nor a `*__failed` quarantine table
+/// and at least one other column remains.
 ///
 /// Falls back to `SELECT * FROM <qualified>` if the table cannot be described
 /// (such as a broken view), if it carries no lineage columns, or if only
@@ -1685,9 +1721,10 @@ pub(crate) fn select_without_lineage(
     conn: &duckdb::Connection,
     qualified: &str,
     table: &str,
+    raw_tables: &BTreeSet<String>,
 ) -> String {
     let all = format!("SELECT * FROM {qualified}");
-    if keeps_lineage(table) {
+    if keeps_lineage(table, raw_tables) {
         return all;
     }
     let Ok(mut stmt) = conn.prepare(&format!("DESCRIBE SELECT * FROM {qualified}")) else {
@@ -1736,20 +1773,21 @@ pub(crate) fn snapshot_tables(
 }
 
 /// As [`snapshot_tables`], omitting Brightfield's internal staging lineage columns
-/// (`__source_file`, `__source_part`, `__source_row`) from non-quarantine, non-raw tables when at
-/// least one business column remains.
+/// (`__source_file`, `__source_part`, `__source_row`) from tables outside `raw_tables` and
+/// `*__failed` quarantine tables when at least one business column remains.
 pub(crate) fn snapshot_tables_excluding_lineage(
     db: &Path,
     wanted: &BTreeSet<String>,
     out: &Path,
     confined: bool,
+    raw_tables: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
     snapshot_tables_cancellable(
         db,
         wanted,
         out,
         confined,
-        SnapshotColumns::ExcludeLineage,
+        SnapshotColumns::ExcludeLineage(raw_tables),
         &ReloadCancel::default(),
     )
 }
@@ -1759,7 +1797,7 @@ fn snapshot_tables_cancellable(
     wanted: &BTreeSet<String>,
     out: &Path,
     confined: bool,
-    columns: SnapshotColumns,
+    columns: SnapshotColumns<'_>,
     cancel: &ReloadCancel,
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
     if cancel.is_cancelled() {
@@ -1868,7 +1906,7 @@ fn snapshot_tables_cancellable(
 fn copy_attached(
     conn: &duckdb::Connection,
     wanted: &BTreeSet<String>,
-    columns: SnapshotColumns,
+    columns: SnapshotColumns<'_>,
     cancel: &ReloadCancel,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), duckdb::Error> {
     let mut stmt = conn.prepare(
@@ -1903,7 +1941,9 @@ fn copy_attached(
         let qualified = format!("{}.{}.{}", quote(ATTACHED), quote(schema), quote(table));
         let select = match columns {
             SnapshotColumns::All => format!("SELECT * FROM {qualified}"),
-            SnapshotColumns::ExcludeLineage => select_without_lineage(conn, &qualified, table),
+            SnapshotColumns::ExcludeLineage(raw_tables) => {
+                select_without_lineage(conn, &qualified, table, raw_tables)
+            }
         };
         match conn.execute_batch(&format!("CREATE TABLE {} AS {select}", quote(&lowered))) {
             Ok(()) => copied.push(lowered),

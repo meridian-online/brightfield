@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::protocol_panels::{
-    parquet_name, shipped_database, snapshot_tables_excluding_lineage, with_protocol_tables,
+    parquet_name, raw_load_tables, shipped_database, snapshot_tables,
+    snapshot_tables_excluding_lineage, with_protocol_tables,
 };
 
 /// What the last run holds for the tables a node reads.
@@ -50,6 +51,32 @@ pub fn rows_from_run(
     into: &Path,
     confined: bool,
 ) -> Result<NodeRows, String> {
+    rows_from_run_with(dir, tables, into, confined, false)
+}
+
+/// As [`rows_from_run`], keeping all columns verbatim (including internal
+/// staging lineage columns) for saved charts and dashboards whose specs may
+/// reference them directly.
+///
+/// # Errors
+///
+/// As [`rows_from_run`].
+pub fn rows_from_run_verbatim(
+    dir: &Path,
+    tables: &[String],
+    into: &Path,
+    confined: bool,
+) -> Result<NodeRows, String> {
+    rows_from_run_with(dir, tables, into, confined, true)
+}
+
+fn rows_from_run_with(
+    dir: &Path,
+    tables: &[String],
+    into: &Path,
+    confined: bool,
+    verbatim: bool,
+) -> Result<NodeRows, String> {
     let not_reached = |reasons| NodeRows::NotReached {
         tables: tables.to_vec(),
         reasons,
@@ -61,8 +88,13 @@ pub fn rows_from_run(
         return Ok(not_reached(BTreeMap::new()));
     };
     let wanted: BTreeSet<String> = tables.iter().cloned().collect();
-    let failed = snapshot_tables_excluding_lineage(&db, &wanted, into, confined)
-        .map_err(|problem| problem.message())?;
+    let failed = if verbatim {
+        snapshot_tables(&db, &wanted, into, confined)
+    } else {
+        let raw_tables = raw_load_tables(dir);
+        snapshot_tables_excluding_lineage(&db, &wanted, into, confined, &raw_tables)
+    }
+    .map_err(|problem| problem.message())?;
 
     let mut missing = Vec::new();
     let mut reasons = BTreeMap::new();
@@ -266,18 +298,42 @@ mod tests {
              SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
              3::BIGINT AS __source_row, 'total' AS \"column\", 'bad' AS \"value\"; \
              CREATE TABLE raw_orders AS \
-             SELECT 'orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+             SELECT 'raw_orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+             1::BIGINT AS __source_row, 101 AS order_id, 'returned' AS status; \
+             CREATE TABLE raw_orders_filtered_by_status AS \
+             SELECT 'raw_orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
+             1::BIGINT AS __source_row, 101 AS order_id, 'returned' AS status; \
+             CREATE TABLE raw_raw_orders AS \
+             SELECT 'raw_orders.csv' AS __source_file, NULL::VARCHAR AS __source_part, \
              1::BIGINT AS __source_row, '101' AS order_id; \
              CREATE TABLE partial_lineage AS \
              SELECT 7::BIGINT AS __source_row, 42 AS amount; \
              CREATE TABLE lineage_only AS \
              SELECT 'orders.csv' AS __source_file, 1::BIGINT AS __source_row;",
         ));
+        // Declare `load_raw_orders` producing `raw_raw_orders`, matching what
+        // opening `raw_orders.csv` writes: only `raw_raw_orders` is a raw load
+        // table, while the silver table `raw_orders` and its filtered step
+        // `raw_orders_filtered_by_status` must omit internal lineage columns.
+        std::fs::create_dir_all(dir.path().join("models")).unwrap();
+        std::fs::write(
+            dir.path().join("models/01_load_raw_orders.sql"),
+            "SELECT 1;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("arcform.yaml"),
+            "name: fixture\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: load_raw_orders\n    sql: models/01_load_raw_orders.sql\n    produces:\n      - raw_raw_orders\n",
+        )
+        .unwrap();
+        arc::spec::Manifest::load(dir.path()).expect("fixture manifest loads");
         let out = tempfile::tempdir().unwrap();
         let wanted = names(&[
             "orders_filtered_by_status",
             "orders__failed",
             "raw_orders",
+            "raw_orders_filtered_by_status",
+            "raw_raw_orders",
             "partial_lineage",
             "lineage_only",
         ]);
@@ -307,8 +363,18 @@ mod tests {
         );
         assert_eq!(
             cols_of("raw_orders"),
+            vec!["order_id", "status"],
+            "silver table whose own name starts with raw_ must omit lineage columns"
+        );
+        assert_eq!(
+            cols_of("raw_orders_filtered_by_status"),
+            vec!["order_id", "status"],
+            "filtered step over raw_orders must omit lineage columns"
+        );
+        assert_eq!(
+            cols_of("raw_raw_orders"),
             vec!["__source_file", "__source_part", "__source_row", "order_id"],
-            "raw load table must keep lineage columns"
+            "declared raw load table must keep lineage columns"
         );
         assert_eq!(
             cols_of("partial_lineage"),
@@ -319,6 +385,30 @@ mod tests {
             cols_of("lineage_only"),
             vec!["__source_file", "__source_row"],
             "table with only lineage columns falls back instead of empty projection"
+        );
+
+        let verbatim_out = tempfile::tempdir().unwrap();
+        let verbatim = rows_from_run_verbatim(
+            dir.path(),
+            &names(&["orders_filtered_by_status"]),
+            verbatim_out.path(),
+            false,
+        )
+        .unwrap();
+        let NodeRows::Ready { tables, .. } = verbatim else {
+            panic!("expected Ready verbatim snapshot, got {verbatim:?}");
+        };
+        assert_eq!(
+            parquet_columns(&tables[0].1),
+            vec![
+                "__source_file",
+                "__source_part",
+                "__source_row",
+                "order_id",
+                "status",
+                "total"
+            ],
+            "rows_from_run_verbatim keeps all columns for saved charts referencing lineage"
         );
     }
 }

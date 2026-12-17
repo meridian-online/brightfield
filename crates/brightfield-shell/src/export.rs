@@ -507,7 +507,8 @@ fn copy_attached_table(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("could not write {}: {e}", parent.display()))?;
     }
-    let select = crate::protocol_panels::select_without_lineage(conn, &qualified, &name);
+    let no_raw = BTreeSet::new();
+    let select = crate::protocol_panels::select_without_lineage(conn, &qualified, &name, &no_raw);
     let existed = out.exists();
     if let Err(e) = conn.execute_batch(&format!(
         "COPY ({select}) TO {} ({})",

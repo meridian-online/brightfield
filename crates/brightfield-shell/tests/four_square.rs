@@ -1086,10 +1086,18 @@ fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_sugges
         .cloned()
         .expect("saved filtered step node exists on the spine");
 
-    // 3. Open `View -> New chart` on the filtered step (triggers the preview
-    //    run that materialises `ecommerce_orders_filtered_by_status` in DuckDB,
-    //    moves the window to that step, and opens the suggestion four-square).
-    harness.state_mut().open_queue().ask_verb("new-chart");
+    // 3. Move to the filtered step's Grid (triggering the preview run that
+    //    materialises `ecommerce_orders_filtered_by_status` in DuckDB) and
+    //    verify both the Grid header band and the Columns tab unconditionally
+    //    before opening `New chart`.
+    assert!(
+        !harness.state_mut().move_to_node(
+            &ctx,
+            &filtered_node,
+            brightfield_shell::node_activity::NodeActivity::Grid,
+        ) || harness.state().protocol_model().table() == Some(&filtered_node),
+        "move_to_node should start preview run or immediately hold the filtered step"
+    );
     step_until(
         &mut harness,
         Duration::from_secs(30),
@@ -1100,11 +1108,39 @@ fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_sugges
         },
         "preview run to materialise and move to ecommerce_orders_filtered_by_status",
     );
-    // Once the filtered step is held, trigger `new-chart` if the move landed on
-    // its grid first, then wait for the four-square cards to finish composing.
-    if harness.state().four_square_cells().is_none() {
-        harness.state_mut().open_queue().ask_verb("new-chart");
-    }
+    // Open the right rail on the Columns tab so `column_explorer_drawn` is
+    // guaranteed to draw over the filtered step's Grid.
+    harness
+        .state_mut()
+        .set_right_rail_tab(brightfield_shell::window::RightRailTab::Columns);
+    harness.step();
+    harness.step();
+
+    // 4. Grid and Columns tab assertions: only the 12 business columns appear.
+    let band_cols: Vec<String> = harness
+        .state()
+        .chart_doc()
+        .grid_band_facts()
+        .columns()
+        .map(|f| f.column.clone())
+        .collect();
+    assert_eq!(
+        band_cols, expected_columns,
+        "filtered step grid header band must show only the 12 business columns"
+    );
+    let explorer = harness
+        .state()
+        .column_explorer_drawn()
+        .expect("Columns tab must draw over the filtered step grid");
+    let explorer_cols: Vec<&str> = explorer.rows.iter().map(|r| r.column.as_str()).collect();
+    assert_eq!(
+        explorer_cols, expected_columns,
+        "Columns tab must list only the 12 business columns in order"
+    );
+
+    // 5. Open `View -> New chart` over the filtered step and wait for the
+    //    four-square cards to finish composing.
+    harness.state_mut().open_queue().ask_verb("new-chart");
     step_until(
         &mut harness,
         Duration::from_secs(30),
@@ -1112,7 +1148,7 @@ fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_sugges
         "New chart four-square to open and finish composing",
     );
 
-    // 4. Engine integration assertion: `rows_from_run` omits `__source_*` from
+    // 6. Engine integration assertion: `rows_from_run` omits `__source_*` from
     //    the filtered output Parquet snapshot and keeps the 12 CSV columns in order.
     let snap_dir = tempfile::tempdir().expect("snapshot temp dir");
     let snap = rows_from_run(
@@ -1142,29 +1178,7 @@ fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_sugges
         "filtered output snapshot leaked internal staging columns or altered column order"
     );
 
-    // 5. Grid and Columns tab assertions: only the 12 business columns appear.
-    let band_cols: Vec<String> = harness
-        .state()
-        .chart_doc()
-        .grid_band_facts()
-        .columns()
-        .map(|f| f.column.clone())
-        .collect();
-    assert_eq!(
-        band_cols, expected_columns,
-        "filtered step grid header band must show only the 12 business columns"
-    );
-    if let Some(explorer) = harness.state().column_explorer_drawn() {
-        let explorer_cols: Vec<&str> = explorer.rows.iter().map(|r| r.column.as_str()).collect();
-        assert!(
-            explorer_cols
-                .iter()
-                .all(|col| !col.starts_with("__source_")),
-            "Columns tab leaked internal staging columns: {explorer_cols:?}"
-        );
-    }
-
-    // 6. Four-square suggestion assertions: binned-histogram, scatter, and
+    // 7. Four-square suggestion assertions: binned-histogram, scatter, and
     //    dashboard cards omit `__source_file`, `__source_part`, and `__source_row`.
     let specs = harness
         .state()
@@ -1184,6 +1198,108 @@ fn saved_filtered_csv_step_omits_internal_lineage_from_grid_and_new_chart_sugges
             }
         }
     }
+
+    // 8. A previously saved chart that explicitly references `__source_row` on
+    //    the filtered step still composes when opened, while the Grid stays
+    //    free of `__source_*` columns.
+    let charts_dir = protocol_dir.join("charts");
+    std::fs::create_dir_all(&charts_dir).expect("create charts dir");
+    let lineage_chart_path = charts_dir.join("by_source_row.yaml");
+    std::fs::write(
+        &lineage_chart_path,
+        format!(
+            "plot:\n  - mark: dot\n    data:\n      from: {filtered_label}\n    x: __source_row\n    y: total_amount\n"
+        ),
+    )
+    .expect("write lineage chart");
+
+    let reopened = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))));
+    let mut reopen_harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), reopened);
+    reopen_harness
+        .state_mut()
+        .open_queue()
+        .push(OpenRequest::Path(protocol_dir.clone()));
+    step_until(
+        &mut reopen_harness,
+        Duration::from_secs(30),
+        |app| {
+            app.protocol_model()
+                .node_of_step_table(filtered_label)
+                .is_some()
+                && !app.work_outstanding()
+        },
+        "reopened protocol to finish loading",
+    );
+    let chart_node = reopen_harness
+        .state()
+        .protocol_model()
+        .charts_reading(
+            reopen_harness
+                .state()
+                .protocol_model()
+                .node_of_step_table(filtered_label)
+                .expect("filtered node in reopened protocol"),
+        )
+        .into_iter()
+        .find(|id| {
+            reopen_harness
+                .state()
+                .protocol_model()
+                .label_of(id)
+                .is_some_and(|l| l == "by_source_row")
+        })
+        .expect("saved by_source_row chart node exists after reopen");
+    let reopen_filtered = reopen_harness
+        .state()
+        .protocol_model()
+        .node_of_step_table(filtered_label)
+        .cloned()
+        .expect("filtered node exists");
+    let reopen_ctx = reopen_harness.ctx.clone();
+    // Open the saved chart referencing `__source_row` through the spine/activity path.
+    reopen_harness.state_mut().move_to_node(
+        &reopen_ctx,
+        &reopen_filtered,
+        brightfield_shell::node_activity::NodeActivity::Grid,
+    );
+    step_until(
+        &mut reopen_harness,
+        Duration::from_secs(30),
+        |app| app.protocol_model().table() == Some(&reopen_filtered) && !app.work_outstanding(),
+        "reopened window to hold filtered step",
+    );
+    reopen_harness
+        .state_mut()
+        .open_queue()
+        .ask_verb("show-chart");
+    reopen_harness.step();
+    reopen_harness.step();
+    assert_eq!(
+        reopen_harness.state().canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart_node,
+            table: reopen_filtered,
+        },
+        "saved chart referencing __source_row must open and compose cleanly"
+    );
+    assert!(
+        !reopen_harness.state().chart_doc().composed.plots.is_empty(),
+        "saved chart referencing __source_row must compose a plot"
+    );
+    let reopened_band_cols: Vec<String> = reopen_harness
+        .state()
+        .chart_doc()
+        .grid_band_facts()
+        .columns()
+        .map(|f| f.column.clone())
+        .collect();
+    assert_eq!(
+        reopened_band_cols, expected_columns,
+        "companion grid beside a lineage-referencing chart must still omit __source_* columns"
+    );
 
     let _ = std::fs::remove_dir_all(&input_dir);
 }

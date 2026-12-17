@@ -814,7 +814,9 @@ pub fn snapshot_table(dir: &Path, table: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let file = folder.join(format!("{table}.parquet"));
     let conn = attach(dir)?;
-    let select = crate::protocol_panels::select_without_lineage(&conn, &quoted(table), table);
+    let raw_tables = crate::protocol_panels::raw_load_tables(dir);
+    let select =
+        crate::protocol_panels::select_without_lineage(&conn, &quoted(table), table, &raw_tables);
     conn.execute_batch(&format!(
         "COPY ({select}) TO {} (FORMAT parquet)",
         literal(&file.to_string_lossy())
