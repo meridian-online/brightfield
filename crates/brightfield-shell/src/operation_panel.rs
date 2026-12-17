@@ -289,8 +289,8 @@ impl Item<ChartDoc> for OperationPane {
 
         // Draw straight into the Inspector section's own scroll area rather
         // than nesting a second ScrollArea here (matching `Step` in
-        // `docs/inspector.md`), so narrow or short rails never clip inside an
-        // inner scroll viewport or draw overlapping bars.
+        // `docs/inspector.md`), avoiding inner-viewport clipping and
+        // overlapping scroll bars.
         ui.label(
             egui::RichText::new(crate::operation_ui::title(hand.long_name))
                 .font(ui_font())
