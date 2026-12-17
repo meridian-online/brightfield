@@ -901,6 +901,7 @@ pub fn band_content_width(
     } else {
         0.0
     };
+    let non_null = facts.rows.saturating_sub(facts.nulls);
     let distinct = if frame.density.is_full() {
         // The full density states its distinct count inside the caption rows,
         // which are two-ended and elide.
@@ -908,7 +909,7 @@ pub fn band_content_width(
     } else {
         facts.moments.as_ref().map_or(0.0, |moments| {
             width_of(
-                &format!("{} distinct", thousands(moments.distinct)),
+                &format!("{} distinct", thousands(moments.distinct.min(non_null))),
                 detail_font(),
             )
         })
@@ -1132,7 +1133,9 @@ pub fn draw_column_band(
 
     // 6. The statistics — the full density's alone.
     let stats = if frame.density.is_full() {
+        let non_null = facts.rows.saturating_sub(facts.nulls);
         let stats = facts.moments.as_ref().map(|moments| {
+            let distinct = moments.distinct.min(non_null);
             let stats = BandStats {
                 mean: moments.mean,
                 mean_text: format!("mean {}", format_statistic(moments.mean)),
@@ -1145,8 +1148,8 @@ pub fn draw_column_band(
                         .sd
                         .map_or_else(|| "\u{2014}".to_string(), format_statistic)
                 ),
-                distinct: moments.distinct,
-                distinct_text: format!("{} distinct", thousands(moments.distinct)),
+                distinct,
+                distinct_text: format!("{} distinct", thousands(distinct)),
             };
             // Two clauses to a row, and the same measured shape the range
             // row above uses: `median 859,702` and `sd 5,634,890` at fixed
@@ -1208,8 +1211,10 @@ pub fn draw_column_band(
     let mut distinct_text = None;
     let mut distinct_rect = None;
     if !frame.density.is_full() {
+        let non_null = facts.rows.saturating_sub(facts.nulls);
         if let Some(moments) = facts.moments.as_ref() {
-            let text = format!("{} distinct", thousands(moments.distinct));
+            let count = moments.distinct.min(non_null);
+            let text = format!("{} distinct", thousands(count));
             let rect = painter.text(
                 egui::pos2(inner.left(), y + DISTINCT_ROW / 2.0),
                 egui::Align2::LEFT_CENTER,
@@ -1217,7 +1222,7 @@ pub fn draw_column_band(
                 detail_font(),
                 frame.caption,
             );
-            distinct = Some(moments.distinct);
+            distinct = Some(count);
             distinct_text = Some(text);
             distinct_rect = Some(rect);
         }
@@ -1942,5 +1947,28 @@ mod tests {
         unlabelled.moments = None;
         let drawn_text = draw_column_band(&painter, cell, 2, &unlabelled, 0, &frame);
         assert_eq!(drawn_text.glyph, "letter-case");
+    }
+
+    #[test]
+    fn band_clamps_distinct_count_to_non_null_rows() {
+        let painter = painter();
+        let mut column = facts(120);
+        column.rows = 100;
+        column.nulls = 10;
+
+        let compact = column_header_frame(GridDensity::Compact, Mode::Light);
+        let compact_cell =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, compact.extent()));
+        let drawn_compact = draw_column_band(&painter, compact_cell, 0, &column, 0, &compact);
+        assert_eq!(drawn_compact.distinct, Some(90));
+        assert_eq!(drawn_compact.distinct_text.as_deref(), Some("90 distinct"));
+
+        let full = column_header_frame(GridDensity::Full, Mode::Light);
+        let full_cell =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, full.extent()));
+        let drawn_full = draw_column_band(&painter, full_cell, 0, &column, 0, &full);
+        let stats = drawn_full.stats.expect("full density draws stats");
+        assert_eq!(stats.distinct, 90);
+        assert_eq!(stats.distinct_text, "90 distinct");
     }
 }

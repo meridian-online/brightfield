@@ -2503,3 +2503,236 @@ fn a_tab_picked_during_a_foot_field_stands_after_esc() {
     win.graph_to_canvas();
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
 }
+
+/// **Column profile summaries clamp approximate distinct counts to the table's
+/// row count and mark estimates with `~` while leaving exact counts unmarked.**
+///
+/// Driven end to end through `egui_kittest::Harness` over a 5,000-row CSV whose
+/// raw DuckDB `approx_count_distinct(name)` genuinely overshoots 5,000 (held by
+/// the vacuity guard before opening the window).
+#[test]
+fn kittest_column_explorer_clamps_and_qualifies_approximate_distinct_counts() {
+    use std::fmt::Write as _;
+
+    use brightfield_shell::column_explorer::{CardParts, CategoryValue, VisualKind};
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::window::{Boot, MeridianApp};
+    use egui_kittest::kittest::Queryable as _;
+
+    const ROW_COUNT: u64 = 5_000;
+
+    let dir = tempfile::tempdir().expect("tempdir for distinct-count fixture");
+    let csv = dir.path().join("approx_distinct.csv");
+    let mut body = String::from("id,name,region,bucket\n");
+    for i in 0..ROW_COUNT {
+        let _ = writeln!(body, "{i},row_{i},grp_{},b_{}", i % 5, i % 40);
+    }
+    std::fs::write(&csv, body).expect("write approx_distinct.csv");
+
+    // Vacuity guard: confirm DuckDB's raw `approx_count_distinct(name)`
+    // genuinely overshoots ROW_COUNT on this CSV so clamping is exercised.
+    let raw_est: i64 = {
+        let conn = duckdb::Connection::open_in_memory().expect("in-memory DuckDB");
+        let quoted = csv.to_string_lossy().replace('\'', "''");
+        conn.query_row(
+            &format!(
+                "SELECT CAST(approx_count_distinct(name) AS BIGINT) \
+                 FROM read_csv_auto('{quoted}', header = true)"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .expect("raw approx_count_distinct query")
+    };
+    assert!(
+        raw_est > ROW_COUNT as i64,
+        "vacuity guard: expected raw approx_count_distinct(name) to overshoot \
+         {ROW_COUNT}, got {raw_est}"
+    );
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open approx_distinct.csv");
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.open_queue().ask_verb("show-grid");
+
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(|ui, app: &mut MeridianApp| app.draw(ui), app);
+
+    let started = std::time::Instant::now();
+    loop {
+        harness.step();
+        let ready = !harness.state().grid_rows_profile_under_way()
+            && harness
+                .state()
+                .column_explorer_drawn()
+                .is_some_and(|d| d.rows.len() == 4);
+        if ready {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "Columns tab never settled over approx_distinct.csv"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    harness.step();
+    harness.step();
+
+    assert_eq!(harness.state().right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        harness.query_by_label("name").is_some(),
+        "AccessKit exposes the Column Explorer row for name"
+    );
+
+    // Closed rows: high-cardinality approximate column carries `~` and never
+    // exceeds row count; exact low-cardinality cardinality column carries no `~`.
+    let closed = harness
+        .state()
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    let closed_row = |col: &str| {
+        closed
+            .rows
+            .iter()
+            .find(|r| r.column == col)
+            .unwrap_or_else(|| panic!("missing closed row for {col}"))
+    };
+    let name_row = closed_row("name");
+    assert_eq!(name_row.visual, VisualKind::Cardinality);
+    assert_eq!(
+        name_row.summary, "~5K",
+        "overshooting approx_count_distinct ({raw_est}) must clamp to 5,000 and carry ~"
+    );
+    let bucket_row = closed_row("bucket");
+    assert_eq!(bucket_row.visual, VisualKind::Cardinality);
+    assert_eq!(
+        bucket_row.summary, "40",
+        "exact 40-value column carries no ~"
+    );
+
+    let parse_distinct_header = |text: &str| -> (bool, u64) {
+        let count_part = text
+            .strip_suffix(" distinct")
+            .unwrap_or_else(|| panic!("expected '<count> distinct', got {text:?}"));
+        let (approx, digits) = match count_part.strip_prefix('~') {
+            Some(rest) => (true, rest),
+            None => (false, count_part),
+        };
+        let parsed: u64 = digits
+            .replace(',', "")
+            .parse()
+            .unwrap_or_else(|e| panic!("unparseable distinct count in {text:?}: {e}"));
+        (approx, parsed)
+    };
+
+    let click_row = |harness: &mut egui_kittest::Harness<'_, MeridianApp>, col: &str| {
+        let pos = harness
+            .state()
+            .column_explorer_drawn()
+            .and_then(|d| d.rows.iter().find(|r| r.column == col))
+            .unwrap_or_else(|| panic!("no row drawn for {col}"))
+            .name_rect
+            .center();
+        harness.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            crate::support::harness::button(pos, true),
+            crate::support::harness::button(pos, false),
+        ]);
+        harness.step();
+        harness.step();
+    };
+
+    // Open each card in turn and assert distinct <= ROW_COUNT and approximate
+    // qualification matches exactness.
+    for (col, expect_approx, expect_count, expect_text, expect_other) in [
+        (
+            "name",
+            true,
+            ROW_COUNT,
+            "~5,000 distinct",
+            Some("Other (~4,990 values)"),
+        ),
+        ("region", false, 5, "5 distinct", None),
+        (
+            "bucket",
+            false,
+            40,
+            "40 distinct",
+            Some("Other (30 values)"),
+        ),
+        ("id", false, ROW_COUNT, "5,000 distinct", None),
+    ] {
+        click_row(&mut harness, col);
+        let drawn = harness
+            .state()
+            .column_explorer_drawn()
+            .expect("explorer drew")
+            .clone();
+        let card = drawn
+            .cards
+            .iter()
+            .find(|c| c.column == col)
+            .unwrap_or_else(|| panic!("clicking {col} opened no card"));
+        assert_eq!(card.header.distinct, expect_text);
+        let (approx, count) = parse_distinct_header(&card.header.distinct);
+        assert_eq!(
+            approx, expect_approx,
+            "{col}: approximate qualifier mismatch"
+        );
+        assert_eq!(count, expect_count, "{col}: distinct count mismatch");
+        assert!(
+            count <= ROW_COUNT,
+            "{col}: displayed distinct count {count} exceeds row count {ROW_COUNT}"
+        );
+
+        if let Some(expected_other) = expect_other {
+            let CardParts::Categorical(rows) = &card.parts else {
+                panic!("{col} expected categorical card");
+            };
+            let other = rows
+                .iter()
+                .find(|r| matches!(r.value, CategoryValue::Other { .. }))
+                .unwrap_or_else(|| panic!("{col} expected Other row"));
+            assert_eq!(other.label, expected_other);
+            if let CategoryValue::Other { values } = other.value {
+                assert!(
+                    values <= ROW_COUNT,
+                    "{col}: Other value count {values} exceeds row count {ROW_COUNT}"
+                );
+            }
+        }
+
+        // Close the card before opening the next so every row stays on screen.
+        click_row(&mut harness, col);
+    }
+
+    // Grid header band: every displayed distinct count stays at or below ROW_COUNT.
+    let grid = harness
+        .state()
+        .chart_doc()
+        .grid_drawn()
+        .expect("grid drew its header band");
+    for cell in &grid.band {
+        if let Some(d) = cell.distinct {
+            assert!(
+                d <= ROW_COUNT,
+                "band distinct count for {} ({d}) exceeds {ROW_COUNT}",
+                cell.name
+            );
+        }
+        if let Some(stats) = &cell.stats {
+            assert!(
+                stats.distinct <= ROW_COUNT,
+                "full band distinct count for {} ({}) exceeds {ROW_COUNT}",
+                cell.name,
+                stats.distinct
+            );
+        }
+    }
+    let id_band = grid.band_named("id").expect("grid band drew id");
+    assert_eq!(id_band.distinct, Some(ROW_COUNT));
+    assert_eq!(id_band.distinct_text.as_deref(), Some("5,000 distinct"));
+}

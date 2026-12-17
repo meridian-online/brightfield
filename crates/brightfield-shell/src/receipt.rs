@@ -173,11 +173,13 @@ fn opt_stat(v: Option<f64>) -> String {
     v.map_or_else(dash, format_statistic)
 }
 
-fn distinct_text(non_null: u64, distinct: u64) -> String {
+fn distinct_text(non_null: u64, distinct: u64, approximate: bool) -> String {
     if distinct == 0 && non_null > 0 {
         dash()
     } else {
-        thousands(distinct)
+        let clamped = distinct.min(non_null);
+        let prefix = if approximate { "~" } else { "" };
+        format!("{prefix}{}", thousands(clamped))
     }
 }
 
@@ -237,7 +239,11 @@ pub fn receipt_lines(profile: &ColumnProfile) -> Vec<(&'static str, String)> {
             ("sd", opt_stat(moments.sd)),
             (
                 "distinct",
-                distinct_text(profile.non_null, moments.distinct),
+                distinct_text(
+                    profile.non_null,
+                    moments.distinct,
+                    profile.distinct_approximate,
+                ),
             ),
             ("valid", valid),
         ];
@@ -255,7 +261,11 @@ pub fn receipt_lines(profile: &ColumnProfile) -> Vec<(&'static str, String)> {
             ("median", format_temporal(&temporal.median, res)),
             (
                 "distinct",
-                distinct_text(profile.non_null, profile.distinct),
+                distinct_text(
+                    profile.non_null,
+                    profile.distinct,
+                    profile.distinct_approximate,
+                ),
             ),
             ("valid", valid),
         ];
@@ -263,7 +273,11 @@ pub fn receipt_lines(profile: &ColumnProfile) -> Vec<(&'static str, String)> {
     vec![
         (
             "distinct",
-            distinct_text(profile.non_null, profile.distinct),
+            distinct_text(
+                profile.non_null,
+                profile.distinct,
+                profile.distinct_approximate,
+            ),
         ),
         ("top", profile.top.clone().unwrap_or_else(dash)),
         ("valid", valid),
@@ -678,5 +692,59 @@ mod tests {
                 ("valid", "100%".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn approximate_distinct_count_is_clamped_and_carries_a_tilde() {
+        let mut approx_text = ColumnProfile {
+            name: "name".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 7_698,
+            nulls: 0,
+            distinct: 7_871,
+            min: None,
+            max: None,
+            semantic: SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: Some("Springfield".to_owned()),
+            example: None,
+            distinct_approximate: true,
+            top_values: Vec::new(),
+        };
+        let distinct = |p: &ColumnProfile| {
+            receipt_lines(p)
+                .into_iter()
+                .find(|(k, _)| *k == "distinct")
+                .expect("distinct line")
+                .1
+        };
+        assert_eq!(distinct(&approx_text), "~7,698");
+
+        approx_text.distinct = 5;
+        approx_text.distinct_approximate = false;
+        assert_eq!(distinct(&approx_text), "5");
+
+        approx_text.distinct = 0;
+        approx_text.distinct_approximate = true;
+        assert_eq!(distinct(&approx_text), "\u{2014}");
+
+        let mut approx_temporal = temporal_profile(
+            "2024-01-01",
+            "2024-12-31",
+            TemporalQuantiles {
+                p5: "2024-01-15".to_owned(),
+                p25: "2024-04-01".to_owned(),
+                median: "2024-07-01".to_owned(),
+                p75: "2024-10-01".to_owned(),
+                p95: "2024-12-15".to_owned(),
+                distribution: None,
+            },
+        );
+        approx_temporal.non_null = 5_000;
+        approx_temporal.nulls = 10;
+        approx_temporal.distinct = 5_120;
+        approx_temporal.distinct_approximate = true;
+        assert_eq!(distinct(&approx_temporal), "~5,000");
     }
 }

@@ -315,6 +315,7 @@ fn category_rows(column: &ExplorerColumn<'_>) -> Vec<(CategoryValue, String, u64
     if rest > 0 {
         let values = p
             .distinct
+            .min(p.non_null)
             .saturating_sub(tops.len() as u64)
             .max(1)
             .min(rest);
