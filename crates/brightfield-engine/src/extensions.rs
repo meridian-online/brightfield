@@ -301,8 +301,8 @@ pub fn strip_preloaded_query_farm_from<'a>(
 /// present in `preloaded` (lowercased), with no second statement on the line.
 ///
 /// Used by local acquisition model validation (`read-columnar`) to skip
-/// arc-emitted `LOAD` preludes only after the extension has already been
-/// verified and loaded pre-lock.
+/// arc-emitted `LOAD` preludes once the extension has already been verified and
+/// loaded pre-lock (`single_preloaded_load_line_accepts_only_preloaded_single_load_statements`).
 #[must_use]
 pub fn is_single_preloaded_load_line(line: &str, preloaded: &BTreeSet<String>) -> bool {
     if preloaded.is_empty() {
