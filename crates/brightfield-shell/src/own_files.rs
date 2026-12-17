@@ -65,7 +65,7 @@ pub struct OwnProtocol {
 ///
 /// The reason when nothing in `opened` can be read, or the folder cannot be written.
 pub fn create(opened: &Path) -> Result<OwnProtocol, String> {
-    create_in(&protocols_dir::root(), opened)
+    create_in(&protocols_dir::new_protocol_parent(), opened)
 }
 
 /// [`create`], making the Protocol folder in `parent` rather than in the Protocols folder.
@@ -103,7 +103,7 @@ pub fn create_all(
     let first = opened.first().ok_or("nothing was given to open")?;
     let mut found = sources::discover_all(opened)?;
     found.skipped.extend(refused);
-    create_of(&protocols_dir::root(), first, found)
+    create_of(&protocols_dir::new_protocol_parent(), first, found)
 }
 
 /// The Protocol folder for `sources`, in `parent`, named after `named`, recorded in the trust

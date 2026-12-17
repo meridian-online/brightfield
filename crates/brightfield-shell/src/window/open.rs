@@ -311,6 +311,7 @@ impl MeridianApp {
         preserve_chrome: bool,
     ) {
         self.adopt_opened_boot_inner(ctx, Boot::of_opened_file(opened), preserve_chrome);
+        self.note_first_file_opened();
     }
 
     /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
@@ -388,10 +389,12 @@ impl MeridianApp {
             OneSourceOpenKind::New => {
                 self.record_telemetry_file_opened(&source_path);
                 self.record_telemetry_chart_made_current();
+                self.note_first_file_opened();
             }
             OneSourceOpenKind::Reopen => {
                 self.record_telemetry_file_opened(&source_path);
                 self.front_the_last_recorded_step();
+                self.note_first_file_opened();
             }
             OneSourceOpenKind::Reload => {}
         }
@@ -600,14 +603,17 @@ impl MeridianApp {
         ) {
             return;
         }
-        // Data with no Protocol of its own has one made of it in the Protocols folder. An archive
-        // among it asks as it begins to unpack.
+        // Data with no Protocol of its own has one made of it in the Protocols folder once one is
+        // granted, or staged inside the app container on the managed edition until first Save or
+        // New Protocol. When a previously chosen Protocols folder is out of reach, ask to re-grant
+        // it first. An archive among it asks as it begins to unpack.
         if paths.iter().all(|p| {
             matches!(
                 crate::open_queue::route(p),
                 crate::open_queue::Route::New(_)
             )
-        }) && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone(), how))
+        }) && crate::protocols_dir::out_of_reach().is_some()
+            && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone(), how))
         {
             return;
         }
@@ -989,9 +995,11 @@ impl MeridianApp {
         }
     }
 
-    /// **Leave for `request`, an open that makes a Protocol in the Protocols folder**, once that
-    /// folder is granted: before then the Protocols-folder ask is taken first, before the close
-    /// question over a draft, so a cancel leaves the draft as it was.
+    /// **Leave for `request`, an open that makes a Protocol of raw data**: when a previously
+    /// chosen Protocols folder is out of reach in the managed edition, re-granting it is asked for
+    /// first before the close question over a draft, so a cancel leaves the draft as it was. When
+    /// no Protocols folder has been chosen yet, raw data stages inside the app container until
+    /// first Save or New Protocol.
     pub(super) fn leave_to_make_a_protocol(
         &mut self,
         ctx: &egui::Context,
@@ -999,6 +1007,7 @@ impl MeridianApp {
         how: crate::telemetry::events::OpenHow,
     ) {
         if !self.close_after_runs
+            && crate::protocols_dir::out_of_reach().is_some()
             && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Open(request.clone(), how))
         {
             return;
@@ -1198,6 +1207,14 @@ impl MeridianApp {
             .map(|p| p.dir.clone())
             .or_else(|| self.model.as_ref().map(|m| m.doc.protocol.dir.clone()))
             .or_else(|| self.empty_protocol.as_ref().map(|p| p.dir.clone()))
+    }
+
+    /// The folder of the open Protocol when it is staged inside the app container awaiting its
+    /// first Save into a persistent Protocols folder, or `None` otherwise.
+    #[must_use]
+    pub fn staged_protocol_dir(&self) -> Option<PathBuf> {
+        self.open_protocol_dir()
+            .filter(|dir| crate::protocols_dir::is_staged(dir))
     }
 
     /// Open the Protocol saved at `path` — the route a front door row for a
@@ -1707,6 +1724,7 @@ impl MeridianApp {
         if let ProtocolOpenTelemetry::User(how) = telemetry {
             self.telemetry_open_how = how;
             self.record_telemetry_file_opened(std::path::Path::new(path));
+            self.note_first_file_opened();
             if self.telemetry.is_recording() {
                 if let Ok(text) = std::fs::read_to_string(path) {
                     let urls = crate::starts::fetch_urls(&text);

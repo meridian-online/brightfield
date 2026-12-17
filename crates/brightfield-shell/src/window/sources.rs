@@ -296,6 +296,7 @@ impl MeridianApp {
                 if self.protocols_folder_ask.is_some() {
                     self.raise_protocols_folder_waiting();
                 } else {
+                    self.yield_default_app_for_folder_panel();
                     self.protocols_folder_ask = Some(ProtocolsFolderThen::NewProtocol);
                 }
             }
@@ -576,6 +577,7 @@ impl MeridianApp {
             self.telemetry_open_how = how;
             self.record_telemetry_file_opened(path);
         }
+        self.note_first_file_opened();
         let what = if paths.len() > 1 {
             format!("{} and {} more", display_name(first), paths.len() - 1)
         } else {

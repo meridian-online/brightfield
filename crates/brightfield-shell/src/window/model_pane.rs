@@ -625,6 +625,7 @@ impl MeridianApp {
             if let Some(src) = first_source {
                 self.record_telemetry_file_opened(&src);
             }
+            self.note_first_file_opened();
         }
         self.toasts.push(Toast::new(
             Severity::Success,

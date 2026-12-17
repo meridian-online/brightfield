@@ -998,6 +998,7 @@ impl MeridianApp {
             self.door_help = None;
             self.door_open_file = None;
             self.door_new_protocol = None;
+            self.door_telemetry_rects = None;
             // ---- the navigator rail beside the pane: the Protocol's spine, with the model's
             // step marked as the one the canvas shows. It is drawn before the canvas, under the
             // ids and sizes the dock's navigator takes, so the rail keeps its width and its
@@ -1050,6 +1051,7 @@ impl MeridianApp {
             self.door_help = None;
             self.door_open_file = None;
             self.door_new_protocol = None;
+            self.door_telemetry_rects = None;
             let said = empty_canvas_words(&name);
             let mut add = false;
             let drawn = CentralPanel::default()
@@ -1073,6 +1075,7 @@ impl MeridianApp {
             self.door_help = None;
             self.door_open_file = None;
             self.door_new_protocol = None;
+            self.door_telemetry_rects = None;
 
             // The inspector's own read of "what is selected" — the same value
             // `status_rail_ui` reads for the rail's status lines, computed here

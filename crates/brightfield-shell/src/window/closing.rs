@@ -13,7 +13,7 @@ use crate::overlays::{CloseAnswer, CloseQuestion};
 
 use super::{
     display_name, draft_chart, CanvasHolds, LandedOpen, MeridianApp, Move, OpenRead, Overlay,
-    NO_PROTOCOL_TO_KEEP_BESIDE,
+    ProtocolsFolderThen, NO_PROTOCOL_TO_KEEP_BESIDE,
 };
 
 /// **Where the window is going when it leaves the Protocol it holds**: what the
@@ -342,7 +342,7 @@ impl MeridianApp {
 
     /// Drop what an archive's open would say of the files handed over with it, when `to` is that
     /// open and it is not going ahead.
-    fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
+    pub(super) fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
         match to {
             Leaving::Open(crate::open_queue::OpenRequest::Path(asked)) => {
                 self.rest_not_opened.retain(|(dir, ..)| dir != asked);
@@ -776,18 +776,15 @@ impl MeridianApp {
             CloseAnswer::SaveAndClose => {
                 self.put_the_question_down();
                 let to = self.leaving.take().unwrap_or(Leaving::Close);
-                if self.save_for_close(ctx) {
-                    self.go(ctx, to);
-                } else {
-                    // The save failed, so the way out is dropped, as Keep editing drops it.
-                    self.forget_rest_not_opened_for(&to);
-                    if let Leaving::MoveAll { from, .. } = &to {
-                        self.say_protocols_stayed(
-                            from,
-                            "The Protocol open could not be saved, so no Protocol was moved.",
-                        );
-                    }
+                if self.staged_protocol_dir().is_some()
+                    && self.hold_for_protocols_folder(
+                        ctx,
+                        ProtocolsFolderThen::SaveAndLeave(to.clone()),
+                    )
+                {
+                    return;
                 }
+                self.finish_save_and_leave(ctx, to);
             }
         }
         ctx.request_repaint();
@@ -910,6 +907,28 @@ impl MeridianApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    /// Complete `CloseAnswer::SaveAndClose` after any deferred Protocols-folder grant finishes,
+    /// skipping an in-place reopen of a promoted staged Protocol when the destination leaves the
+    /// document anyway.
+    pub(super) fn finish_save_and_leave(&mut self, ctx: &egui::Context, to: Leaving) {
+        let reopen_promoted = !matches!(
+            to,
+            Leaving::Close | Leaving::Home | Leaving::Quit | Leaving::Open(_) | Leaving::Make(_)
+        );
+        if self.save_for_close_with_reopen(ctx, reopen_promoted) {
+            self.go(ctx, to);
+        } else {
+            // The save failed, so the way out is dropped, as Keep editing drops it.
+            self.forget_rest_not_opened_for(&to);
+            if let Leaving::MoveAll { from, .. } = &to {
+                self.say_protocols_stayed(
+                    from,
+                    "The Protocol open could not be saved, so no Protocol was moved.",
+                );
+            }
+        }
+    }
+
     /// Save for the close question, answering whether the chart is written.
     ///
     /// [`Self::save_protocol`] raises its own banner for a Protocol or a chart
@@ -918,17 +937,17 @@ impl MeridianApp {
     /// where the Save verb writes no file and this cannot write one either;
     /// that window says so in the chart banner rather than closing over an
     /// edit it did not keep.
-    fn save_for_close(&mut self, ctx: &egui::Context) -> bool {
+    fn save_for_close_with_reopen(&mut self, ctx: &egui::Context, reopen_promoted: bool) -> bool {
         // The YAML editor's buffer first, as Cmd+S saves it; a window whose
         // only unsaved work was the buffer has nothing left to write. The model pane's draft is
         // settled with it.
         if !self.save_editor_buffer() || !self.save_model_draft(ctx) {
             return false;
         }
-        if !self.has_unsaved_work() {
+        if !self.has_unsaved_work() && self.staged_protocol_dir().is_none() {
             return true;
         }
-        match self.save_protocol(ctx) {
+        match self.save_protocol_with_reopen(ctx, reopen_promoted) {
             Some(Ok(_)) => !self.has_unsaved_work(),
             Some(Err(_)) => false,
             None => {

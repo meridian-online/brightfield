@@ -1,7 +1,9 @@
-//! First-launch onboarding state-machine regression tests: in the managed edition, the initial
-//! Protocols-folder grant sheet, the default-app modal, and the front-door usage-telemetry card
-//! are sequenced so at most one onboarding prompt is presented at a time, and the default-app
-//! modal never opens while the initial folder-grant sheet is active.
+//! Cold-launch onboarding state-machine regression tests: cold launch stays completely modal-free
+//! in both Full and managed Mac App Store editions. The default-app offer waits until after the
+//! explorer opens their first file, and on the managed edition the Protocols-folder Save sheet
+//! defers until first Save or New Protocol while dropped/opened raw data files stage inside the
+//! app container. Whenever a folder-grant sheet opens while an onboarding modal is open, they
+//! never stack.
 //!
 //! Runs in both editions' builds:
 //!
@@ -17,10 +19,12 @@ use std::time::Duration;
 use brightfield_shell::ask_grant::PanelAnswer;
 use brightfield_shell::design::Mode;
 use brightfield_shell::edition::{self, Edition};
-use brightfield_shell::open_queue::OpenQueue;
+use brightfield_shell::open_queue::{OpenQueue, OpenRequest};
+use brightfield_shell::overlays::CloseAnswer;
 use brightfield_shell::protocols_dir;
+use brightfield_shell::run::Runner;
 use brightfield_shell::telemetry::{self, ConsentState, Telemetry, TelemetryConfig};
-use brightfield_shell::window::{Boot, MeridianApp, NO_PROTOCOLS_FOLDER_BANNER};
+use brightfield_shell::window::{Boot, Leaving, MeridianApp, NO_PROTOCOLS_FOLDER_BANNER};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
@@ -37,7 +41,7 @@ fn scratch() -> &'static Path {
         let root =
             std::env::temp_dir().join(format!("bf-first-launch-onboarding-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for sub in ["config", "history", "db", "chosen", "home"] {
+        for sub in ["config", "history", "db", "chosen", "home", "input"] {
             std::fs::create_dir_all(root.join(sub)).expect("a scratch folder");
         }
         let root = std::fs::canonicalize(&root).expect("the scratch folder resolves");
@@ -59,7 +63,26 @@ fn clean_first_launch() -> MutexGuard<'static, ()> {
     let config = scratch().join("config");
     let _ = std::fs::remove_file(config.join(protocols_dir::PREFERENCES_FILE));
     let _ = std::fs::remove_dir_all(config.join("telemetry"));
+    let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
     guard
+}
+
+fn make_csv(case: &str, file_name: &str) -> PathBuf {
+    let dir = scratch().join("input").join(case);
+    std::fs::create_dir_all(&dir).expect("an input folder");
+    let csv = dir.join(file_name);
+    std::fs::write(&csv, "id,value\n1,10\n2,20\n3,30\n").expect("a sample CSV");
+    // Simulate macOS granting a dropped or Open-panel-selected file.
+    if managed() {
+        brightfield_shell::grants::store()
+            .grant(&dir)
+            .expect("the dropped input folder is granted");
+    }
+    csv
+}
+
+fn runner() -> Runner {
+    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
 fn make_telemetry(config_dir: &Path) -> Telemetry {
@@ -176,7 +199,7 @@ impl FramePrompts {
         );
         assert!(
             !(self.folder_active && self.default_app_open),
-            "{stage}: default-app modal must never open while the initial folder-grant sheet is active"
+            "{stage}: default-app modal must never open while a folder-grant sheet is active"
         );
     }
 }
@@ -191,7 +214,7 @@ fn active_onboarding_prompts(
 
 /// Asserts the onboarding state-machine invariants on the current frame:
 /// - at most one onboarding prompt is presented at a time;
-/// - the default-app modal never opens while the initial folder-grant sheet is active;
+/// - the default-app modal never opens while a folder-grant sheet is active;
 /// - the AccessKit UI tree agrees with the state-machine visibility of the default-app modal and
 ///   telemetry card.
 fn assert_onboarding_invariants(
@@ -252,14 +275,17 @@ fn build_harness(
 }
 
 #[test]
-fn managed_first_launch_sequences_folder_grant_default_app_and_telemetry() {
+fn cold_launch_is_modal_free_then_first_file_open_offers_default_app_and_save_defers_folder_grant()
+{
     let _clean = clean_first_launch();
     let config = scratch().join("config");
     let panel = LateProtocolsPanel::default();
     let queue = OpenQueue::awaiting_launch();
+    let csv = make_csv("cold-launch-flow", "airports.csv");
 
     let app = MeridianApp::headless(Boot::empty(), Mode::Light)
         .opening_from(queue.clone())
+        .running_with(Some(runner()))
         .offering_default_app(true)
         .with_telemetry(make_telemetry(&config))
         .asking_protocols_folder_by_panel_with(panel.raiser());
@@ -268,64 +294,86 @@ fn managed_first_launch_sequences_folder_grant_default_app_and_telemetry() {
     assert_onboarding_invariants(&harness, Some(&panel), "frame 1 before launch finishes");
     step_checked(&mut harness, Some(&panel), 2, "before launch finishes");
 
-    if managed() {
-        assert_eq!(
-            panel.raised(),
-            vec![(protocols_dir::documents(), "Protocols".to_string())],
-            "managed first launch raises the Protocols Save sheet on Documents"
-        );
-        assert_eq!(
-            active_onboarding_prompts(&harness, Some(&panel)),
-            vec!["protocols-folder-sheet"]
-        );
-    } else {
-        assert!(panel.raised().is_empty(), "full edition asks for no folder");
-        assert!(
-            active_onboarding_prompts(&harness, Some(&panel)).is_empty(),
-            "full edition waits for launch finish before showing default-app modal"
-        );
-    }
+    // Cold launch must stay completely modal-free and sheet-free on both editions.
+    assert!(
+        panel.raised().is_empty(),
+        "cold launch must not raise the Protocols-folder sheet"
+    );
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "cold launch must open zero modals"
+    );
+    assert!(harness.state().front_door_is_live());
 
-    // macOS finishes launching while the initial folder-grant sheet is still up.
+    // macOS finishes launching: still zero modals and zero sheets; non-blocking telemetry card sits
+    // calmly on the front door.
     queue.mark_launched();
+    step_checked(&mut harness, Some(&panel), 4, "after mark_launched");
+    assert!(
+        panel.raised().is_empty(),
+        "finishing cold launch must not raise the Protocols-folder sheet"
+    );
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "cold launch must keep zero modals after launch completes"
+    );
+    assert_eq!(
+        active_onboarding_prompts(&harness, Some(&panel)),
+        vec!["telemetry-card"],
+        "non-blocking front-door telemetry card appears calmly on cold launch"
+    );
+
+    // Answer the front-door telemetry card.
+    harness.get_by_label(telemetry::ui::DONT_SEND_LABEL).click();
+    step_checked(&mut harness, Some(&panel), 3, "after declining telemetry");
+    assert!(active_onboarding_prompts(&harness, Some(&panel)).is_empty());
+    assert_eq!(
+        harness.state().telemetry().consent_state(),
+        ConsentState::Disabled
+    );
+
+    // Drop/open the explorer's first raw CSV file.
+    queue.push(OpenRequest::Path(csv));
     step_checked(
         &mut harness,
         Some(&panel),
         4,
-        "after mark_launched while folder sheet is active",
+        "after opening first raw data file",
     );
-
+    assert!(
+        !harness.state().front_door_is_live(),
+        "the opened file replaces the front door"
+    );
+    assert!(
+        panel.raised().is_empty(),
+        "opening a raw data file must not raise the Protocols-folder sheet"
+    );
     if managed() {
-        assert_eq!(
-            active_onboarding_prompts(&harness, Some(&panel)),
-            vec!["protocols-folder-sheet"],
-            "default-app modal and telemetry card must stay held while the folder sheet is active"
+        let staged = harness
+            .state()
+            .staged_protocol_dir()
+            .expect("managed edition stages raw file in app container");
+        assert!(
+            protocols_dir::is_staged(&staged),
+            "staged Protocol sits inside the container staging root: {}",
+            staged.display()
         );
-
-        // Save the Protocols folder in the native sheet.
-        let chosen = scratch()
-            .join("chosen")
-            .join("sequenced-save")
-            .join("Protocols");
-        panel.answer_last(Some(chosen.clone()));
-        step_checked(
-            &mut harness,
-            Some(&panel),
-            3,
-            "after saving Protocols folder",
-        );
-        assert_eq!(protocols_dir::granted_root(), Some(chosen));
+        assert_eq!(protocols_dir::granted_root(), None);
+    } else {
+        assert_eq!(harness.state().staged_protocol_dir(), None);
     }
 
-    // Next onboarding stage: default-app modal alone.
+    // Default-app modal now opens cleanly after the first file opens, with zero stacked sheets.
     assert_eq!(
         active_onboarding_prompts(&harness, Some(&panel)),
         vec!["default-app-modal"],
-        "default-app modal opens once the folder-grant sheet finishes"
+        "default-app modal opens cleanly after first file open"
     );
     harness.get_by_label(DEFAULT_APP_TITLE);
 
-    // Dismiss default-app modal with Not now (Esc).
+    // Dismiss default-app modal with Esc (Not now).
     harness.key_press(egui::Key::Escape);
     step_checked(
         &mut harness,
@@ -334,172 +382,191 @@ fn managed_first_launch_sequences_folder_grant_default_app_and_telemetry() {
         "after dismissing default-app modal",
     );
     assert_eq!(harness.state().default_app_asks(), 0);
+    assert!(active_onboarding_prompts(&harness, Some(&panel)).is_empty());
 
-    // Final onboarding stage: non-blocking front-door usage-telemetry card alone.
-    assert_eq!(
-        active_onboarding_prompts(&harness, Some(&panel)),
-        vec!["telemetry-card"],
-        "telemetry card appears only after the default-app modal is answered"
-    );
-    harness.get_by_label(telemetry::ui::CARD_HEADING);
+    // Edit the grid view, then trigger Save (Cmd+S).
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value >= 20".to_string()),
+            order: None,
+        });
+    step_checked(&mut harness, Some(&panel), 1, "after grid filter edit");
+    assert!(harness.state().carries_unsaved_mark());
 
-    // Answer the telemetry card so all onboarding prompts finish.
-    harness.get_by_label(telemetry::ui::DONT_SEND_LABEL).click();
-    step_checked(&mut harness, Some(&panel), 3, "after declining telemetry");
-    assert!(
-        active_onboarding_prompts(&harness, Some(&panel)).is_empty(),
-        "no onboarding prompt remains once all prompts are answered"
-    );
-    assert_eq!(
-        harness.state().telemetry().consent_state(),
-        ConsentState::Disabled
-    );
-
-    harness.state_mut().shutdown_telemetry();
-}
-
-#[test]
-fn cancelling_initial_folder_grant_with_launch_ready_never_stacks_default_app() {
-    let _clean = clean_first_launch();
-    let config = scratch().join("config");
-    let panel = LateProtocolsPanel::default();
-
-    // Headless default OpenQueue already has `has_launched() == true` on frame 1, exercising the
-    // frame-1 race where default-app is immediately eligible before front_door_ui runs.
-    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
-        .offering_default_app(true)
-        .with_telemetry(make_telemetry(&config))
-        .asking_protocols_folder_by_panel_with(panel.raiser());
-
-    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
-    assert_onboarding_invariants(&harness, Some(&panel), "frame 1 with launch already ready");
-    step_checked(
-        &mut harness,
-        Some(&panel),
-        3,
-        "while folder sheet stays open",
-    );
+    let ctx = harness.ctx.clone();
+    harness.state_mut().save_protocol(&ctx);
+    step_checked(&mut harness, Some(&panel), 3, "after first Save");
 
     if managed() {
+        let staged_before = harness
+            .state()
+            .staged_protocol_dir()
+            .expect("stays staged while Protocols-folder sheet is up");
+        assert_eq!(
+            panel.raised(),
+            vec![(protocols_dir::documents(), "Protocols".to_string())],
+            "first Save raises the Protocols Save sheet on Documents"
+        );
         assert_eq!(
             active_onboarding_prompts(&harness, Some(&panel)),
-            vec!["protocols-folder-sheet"],
-            "frame 1 must present only the folder-grant sheet, never default-app underneath it"
+            vec!["protocols-folder-sheet"]
         );
 
-        // Cancel the Protocols Save sheet.
+        // Cancelling keeps the Protocol staged with edits intact and raises the info banner.
         panel.answer_last(None);
-        step_checked(
-            &mut harness,
-            Some(&panel),
-            3,
-            "after cancelling Protocols folder",
-        );
+        step_checked(&mut harness, Some(&panel), 3, "after cancelling Save sheet");
         assert!(
             harness
                 .state()
                 .notifications()
                 .iter()
                 .any(|n| n.id == meridian_egui::NotificationId::new(NO_PROTOCOLS_FOLDER_BANNER)),
-            "cancelling still raises the no-Protocols-folder banner"
+            "cancelling Save raises the no-Protocols-folder banner"
         );
+        assert_eq!(
+            harness.state().staged_protocol_dir(),
+            Some(staged_before.clone())
+        );
+        assert!(harness.state().carries_unsaved_mark());
+
+        // Trigger Save again and grant the Protocols folder.
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_protocol(&ctx);
+        step_checked(&mut harness, Some(&panel), 2, "second Save opens sheet");
+        let chosen = scratch()
+            .join("chosen")
+            .join("deferred-save")
+            .join("Protocols");
+        panel.answer_last(Some(chosen.clone()));
+        step_checked(
+            &mut harness,
+            Some(&panel),
+            4,
+            "after granting Protocols folder on Save",
+        );
+
+        assert_eq!(protocols_dir::granted_root(), Some(chosen.clone()));
+        assert_eq!(
+            harness.state().staged_protocol_dir(),
+            None,
+            "Protocol is promoted out of staging once saved"
+        );
+        let persisted = harness
+            .state()
+            .held_protocol_dir()
+            .expect("Protocol stays open at its new persistent folder");
+        assert_eq!(persisted.parent(), Some(chosen.as_path()));
+        assert!(persisted.join("arcform.yaml").is_file());
+        assert!(!staged_before.exists(), "staged folder moved cleanly");
+        assert!(
+            !harness.state().carries_unsaved_mark(),
+            "unsaved filter edit was recorded on Save"
+        );
+        assert!(
+            !harness
+                .state()
+                .notifications()
+                .iter()
+                .any(|n| n.id == meridian_egui::NotificationId::new(NO_PROTOCOLS_FOLDER_BANNER)),
+            "no-Protocols-folder banner clears once granted"
+        );
+    } else {
+        assert!(panel.raised().is_empty(), "full edition asks for no folder");
+        assert!(!harness.state().carries_unsaved_mark());
     }
-
-    assert_eq!(
-        active_onboarding_prompts(&harness, Some(&panel)),
-        vec!["default-app-modal"],
-        "default-app modal opens after cancelling the folder sheet"
-    );
-
-    // Accept default-app modal with Enter.
-    harness.key_press(egui::Key::Enter);
-    step_checked(
-        &mut harness,
-        Some(&panel),
-        3,
-        "after accepting default-app modal",
-    );
-    assert_eq!(harness.state().default_app_asks(), 1);
-
-    assert_eq!(
-        active_onboarding_prompts(&harness, Some(&panel)),
-        vec!["telemetry-card"],
-        "telemetry card opens after default-app modal settles"
-    );
-
-    harness
-        .get_by_label(telemetry::ui::SEND_USAGE_LABEL)
-        .click();
-    step_checked(&mut harness, Some(&panel), 3, "after accepting telemetry");
-    assert!(active_onboarding_prompts(&harness, Some(&panel)).is_empty());
-    assert_eq!(
-        harness.state().telemetry().consent_state(),
-        ConsentState::Enabled
-    );
 
     harness.state_mut().shutdown_telemetry();
 }
 
 #[test]
-fn sync_folder_grant_stand_in_does_not_open_default_app_on_first_frame() {
+fn new_protocol_from_cold_launch_triggers_deferred_folder_grant_without_opening_default_app() {
     let _clean = clean_first_launch();
     let config = scratch().join("config");
-    let chosen = scratch()
-        .join("chosen")
-        .join("sync-first-frame")
-        .join("Protocols");
-    let asked = Arc::new(Mutex::new(0usize));
-    let count = asked.clone();
-    let answer = chosen.clone();
+    let panel = LateProtocolsPanel::default();
 
     let app = MeridianApp::headless(Boot::empty(), Mode::Light)
         .offering_default_app(true)
         .with_telemetry(make_telemetry(&config))
-        .asking_protocols_folder_with(Box::new(move |_on: &Path, _proposed: &str| {
-            *count.lock().expect("ask count") += 1;
-            Some(answer.clone())
-        }));
+        .asking_protocols_folder_by_panel_with(panel.raiser());
 
-    let (mut harness, frames) = build_harness(app, None);
-    assert_onboarding_invariants(
-        &harness,
-        None,
-        "initial frames with sync Protocols stand-in",
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 3, "cold launch");
+    assert!(panel.raised().is_empty());
+    assert_eq!(harness.state().open_overlay(), None);
+    assert_eq!(
+        active_onboarding_prompts(&harness, Some(&panel)),
+        vec!["telemetry-card"]
     );
 
+    // Clicking New Protocol… on the front door triggers the deferred folder grant on managed.
+    harness.get_by_label("New Protocol\u{2026}").click();
+    step_checked(&mut harness, Some(&panel), 3, "after clicking New Protocol");
+
     if managed() {
-        assert_eq!(*asked.lock().expect("ask count"), 1);
-        let trace = frames.lock().expect("frame log").clone();
-        assert!(
-            !trace.is_empty(),
-            "build_ui_state should have drawn at least frame 1"
+        assert_eq!(
+            panel.raised(),
+            vec![(protocols_dir::documents(), "Protocols".to_string())],
+            "New Protocol raises the Protocols Save sheet on Documents"
         );
-        assert!(
-            !trace[0].default_app_open,
-            "default-app modal must not open on frame 1 when the initial folder-grant ran: {:?}",
-            trace[0]
+        assert_eq!(
+            active_onboarding_prompts(&harness, Some(&panel)),
+            vec!["protocols-folder-sheet"],
+            "telemetry card yields while the folder sheet is active"
         );
-        assert!(
-            !trace[0].telemetry_shown,
-            "telemetry card must stay hidden on frame 1: {:?}",
-            trace[0]
+
+        // Cancel leaves the door open and keeps default-app deferred (no file opened yet).
+        panel.answer_last(None);
+        step_checked(
+            &mut harness,
+            Some(&panel),
+            3,
+            "after cancelling New Protocol",
         );
-        // Step once more if build_ui_state only ran frame 1, so frame 2 raises default-app.
-        if harness.state().open_overlay().is_none() {
-            step_checked(&mut harness, None, 1, "frame 2 after sync folder-grant");
-        }
+        assert_eq!(harness.state().open_overlay(), None);
+        assert!(harness
+            .state()
+            .notifications()
+            .iter()
+            .any(|n| n.id == meridian_egui::NotificationId::new(NO_PROTOCOLS_FOLDER_BANNER)));
+
+        // Click New Protocol… again and grant the folder.
+        harness.get_by_label("New Protocol\u{2026}").click();
+        step_checked(&mut harness, Some(&panel), 2, "second New Protocol");
+        let chosen = scratch()
+            .join("chosen")
+            .join("deferred-new-protocol")
+            .join("Protocols");
+        panel.answer_last(Some(chosen.clone()));
+        step_checked(
+            &mut harness,
+            Some(&panel),
+            3,
+            "after granting folder for New Protocol",
+        );
+        assert_eq!(protocols_dir::granted_root(), Some(chosen));
+    } else {
+        assert!(panel.raised().is_empty());
     }
 
     assert_eq!(
-        active_onboarding_prompts(&harness, None),
-        vec!["default-app-modal"]
+        harness.state().open_overlay(),
+        Some("new-protocol"),
+        "New Protocol sheet opens once the Protocols folder is available"
     );
-
+    // Closing the New Protocol sheet still must not trigger default-app because no file was opened.
     harness.key_press(egui::Key::Escape);
-    step_checked(&mut harness, None, 2, "after dismissing default-app modal");
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        3,
+        "after closing New Protocol sheet",
+    );
     assert_eq!(
-        active_onboarding_prompts(&harness, None),
-        vec!["telemetry-card"]
+        harness.state().open_overlay(),
+        None,
+        "default-app stays deferred until a file is opened"
     );
 
     harness.state_mut().shutdown_telemetry();
@@ -510,46 +577,44 @@ fn default_app_modal_yields_when_a_folder_grant_sheet_opens_and_returns_after() 
     let _clean = clean_first_launch();
     let config = scratch().join("config");
     let panel = LateProtocolsPanel::default();
+    let csv = make_csv("yield-flow", "quakes.csv");
 
     let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(runner()))
         .offering_default_app(true)
         .with_telemetry(make_telemetry(&config))
         .asking_protocols_folder_by_panel_with(panel.raiser());
 
     let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
-    assert_onboarding_invariants(&harness, Some(&panel), "initial launch");
-    step_checked(&mut harness, Some(&panel), 2, "initial settle");
+    step_checked(&mut harness, Some(&panel), 2, "cold launch");
+    assert_eq!(harness.state().open_overlay(), None);
+    assert!(panel.raised().is_empty());
 
-    if !managed() {
-        assert_eq!(
-            active_onboarding_prompts(&harness, Some(&panel)),
-            vec!["default-app-modal"]
-        );
-        harness.state_mut().shutdown_telemetry();
-        return;
-    }
-
-    // Cancel the initial folder-grant sheet so default-app opens.
-    panel.answer_last(None);
-    step_checked(
-        &mut harness,
-        Some(&panel),
-        3,
-        "after cancelling initial sheet",
-    );
+    // Open a first raw file so the default-app modal opens cleanly.
+    harness.state().open_queue().push(OpenRequest::Path(csv));
+    step_checked(&mut harness, Some(&panel), 4, "after first file open");
     assert_eq!(
         active_onboarding_prompts(&harness, Some(&panel)),
         vec!["default-app-modal"]
     );
 
-    // Asking for New Protocol while default-app is open requires the Protocols folder sheet:
-    // default-app must yield rather than staying underneath the native sheet.
-    harness.state_mut().ask_new_protocol();
+    if !managed() {
+        harness.key_press(egui::Key::Enter);
+        step_checked(&mut harness, Some(&panel), 3, "after accepting default-app");
+        assert_eq!(harness.state().default_app_asks(), 1);
+        harness.state_mut().shutdown_telemetry();
+        return;
+    }
+
+    // Triggering Save on the staged Protocol while default-app is open requires the Protocols
+    // folder sheet: default-app must yield rather than staying underneath the native sheet.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().save_protocol(&ctx);
     step_checked(
         &mut harness,
         Some(&panel),
         3,
-        "while second folder-grant sheet is active",
+        "while deferred Save folder-grant sheet is active",
     );
     assert_eq!(
         active_onboarding_prompts(&harness, Some(&panel)),
@@ -557,26 +622,111 @@ fn default_app_modal_yields_when_a_folder_grant_sheet_opens_and_returns_after() 
         "default-app must yield while a folder-grant sheet is active"
     );
 
-    // Once that sheet finishes, default-app resumes cleanly and telemetry still waits for it.
+    // Once that sheet closes, default-app resumes cleanly.
     panel.answer_last(None);
-    step_checked(&mut harness, Some(&panel), 3, "after second sheet cancels");
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        3,
+        "after cancelling Save folder-grant sheet",
+    );
     assert_eq!(
         active_onboarding_prompts(&harness, Some(&panel)),
         vec!["default-app-modal"],
         "default-app resumes once the folder-grant sheet closes"
     );
 
-    harness.key_press(egui::Key::Escape);
-    step_checked(
-        &mut harness,
-        Some(&panel),
-        3,
-        "after dismissing default-app",
-    );
-    assert_eq!(
-        active_onboarding_prompts(&harness, Some(&panel)),
-        vec!["telemetry-card"]
-    );
+    // Accept default-app with Enter.
+    harness.key_press(egui::Key::Enter);
+    step_checked(&mut harness, Some(&panel), 3, "after accepting default-app");
+    assert_eq!(harness.state().default_app_asks(), 1);
+    assert!(active_onboarding_prompts(&harness, Some(&panel)).is_empty());
 
     harness.state_mut().shutdown_telemetry();
+}
+
+#[test]
+fn close_question_save_and_close_on_staged_protocol_defers_folder_grant_and_persists() {
+    let _clean = clean_first_launch();
+    let panel = LateProtocolsPanel::default();
+    let csv = make_csv("save-and-close", "readings.csv");
+
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel.raiser());
+
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 2, "cold launch");
+
+    harness.state().open_queue().push(OpenRequest::Path(csv));
+    step_checked(&mut harness, Some(&panel), 4, "after opening CSV");
+
+    // Make an edit so going Home opens the close question.
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value > 10".to_string()),
+            order: None,
+        });
+    step_checked(&mut harness, Some(&panel), 1, "after grid edit");
+
+    let ctx = harness.ctx.clone();
+    harness.state_mut().leave(&ctx, Leaving::Home);
+    step_checked(&mut harness, Some(&panel), 2, "close question opens");
+    assert_eq!(harness.state().open_overlay(), Some("close-question"));
+
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    step_checked(&mut harness, Some(&panel), 3, "after Save and close");
+
+    if managed() {
+        assert_eq!(
+            active_onboarding_prompts(&harness, Some(&panel)),
+            vec!["protocols-folder-sheet"],
+            "Save and close on a staged Protocol opens the Protocols-folder sheet alone"
+        );
+        assert_eq!(
+            harness.state().open_overlay(),
+            None,
+            "close question closes before the native sheet opens"
+        );
+        let chosen = scratch()
+            .join("chosen")
+            .join("save-and-close")
+            .join("Protocols");
+        panel.answer_last(Some(chosen.clone()));
+        step_checked(
+            &mut harness,
+            Some(&panel),
+            4,
+            "after granting folder on Save and close",
+        );
+        assert!(
+            harness.state().front_door_is_live(),
+            "returns to front door once saved and promoted"
+        );
+        let persisted = chosen.join("readings");
+        assert!(
+            persisted.join("arcform.yaml").is_file(),
+            "promoted Protocol lives in the chosen Protocols folder"
+        );
+        let manifest =
+            std::fs::read_to_string(persisted.join("arcform.yaml")).expect("manifest reads");
+        assert!(
+            manifest.contains("value > 10")
+                || std::fs::read_dir(persisted.join("models"))
+                    .expect("models dir")
+                    .flatten()
+                    .any(|e| std::fs::read_to_string(e.path())
+                        .unwrap_or_default()
+                        .contains("value > 10")),
+            "the grid filter edit was saved before promotion"
+        );
+    } else {
+        assert!(panel.raised().is_empty());
+        assert!(harness.state().front_door_is_live());
+    }
 }
