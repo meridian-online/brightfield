@@ -1963,6 +1963,72 @@ mod tests {
     }
 
     #[test]
+    fn an_open_card_clamps_and_marks_approximate_distinct_counts() {
+        let mut hi = text("name", 7_698, 0, 7_871, &[("Springfield", 3)]);
+        hi.distinct_approximate = true;
+        let exact_cat = text(
+            "region",
+            7_698,
+            0,
+            12,
+            &[
+                ("a", 760),
+                ("b", 760),
+                ("c", 760),
+                ("d", 760),
+                ("e", 760),
+                ("f", 760),
+                ("g", 760),
+                ("h", 760),
+                ("i", 760),
+                ("j", 760),
+            ],
+        );
+        let mut num = numeric("id", 0.0, 7_697.0);
+        num.non_null = 7_698;
+        num.nulls = 0;
+        num.distinct = 7_698;
+        if let Some(m) = num.moments.as_mut() {
+            m.distinct = 7_698;
+        }
+
+        let profiles = vec![hi, exact_cat, num];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 1_800.0);
+        let mut state = ColumnExplorerState::default();
+        for col in ["name", "region", "id"] {
+            state.open.insert(col.to_owned());
+        }
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+
+        assert_eq!(row(&drawn, "name").summary, "~7.7K");
+        let name_card = card(&drawn, "name");
+        assert_eq!(name_card.header.distinct, "~7,698 distinct");
+        let CardParts::Categorical(name_rows) = &name_card.parts else {
+            panic!("name is categorical");
+        };
+        let other = name_rows
+            .iter()
+            .find(|r| matches!(r.value, CategoryValue::Other { .. }))
+            .expect("name has an Other row");
+        assert_eq!(other.label, "Other (~7,695 values)");
+
+        let region_card = card(&drawn, "region");
+        assert_eq!(region_card.header.distinct, "12 distinct");
+        let CardParts::Categorical(region_rows) = &region_card.parts else {
+            panic!("region is categorical");
+        };
+        let region_other = region_rows
+            .iter()
+            .find(|r| matches!(r.value, CategoryValue::Other { .. }))
+            .expect("region has an Other row");
+        assert_eq!(region_other.label, "Other (2 values)");
+
+        let id_card = card(&drawn, "id");
+        assert_eq!(id_card.header.distinct, "7,698 distinct");
+    }
+
+    #[test]
     fn a_missing_bound_or_quantile_reads_as_a_plain_dash() {
         let mut number = numeric("balance", 1.0, 9.0);
         if let Some(m) = number.moments.as_mut() {
