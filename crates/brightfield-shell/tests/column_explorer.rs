@@ -2259,6 +2259,52 @@ fn a_card_refused_under_a_shelf_preview_in_the_split_is_read_once_backed_out() {
     assert!(!win.app.explorer_rebins().refuses_any());
 }
 
+/// **With the right rail shut, the greyed sentence still points at a tab
+/// the reader can open**: the shut rail's stub is named Columns, and its key
+/// opens the rail on the Columns tab with the explorer drawn, so "pick one in
+/// the Columns tab" stays true where it is shown.
+#[test]
+fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
+    const VERB: &str = "put-column-on-colour";
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-c");
+    if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.app.open_queue().ask_verb("toggle-inspector-rail");
+        win.settle();
+    }
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    let sentence = match win.app.availability_of(VERB) {
+        Some(brightfield_keys::Availability::Missing(sentence)) => sentence,
+        other => panic!("with no column picked the command reads {other:?}"),
+    };
+    assert!(
+        sentence.contains("Columns tab"),
+        "the greyed sentence reads {sentence:?}"
+    );
+    assert!(
+        win.app.column_explorer_drawn().is_none(),
+        "fixture check: the shut rail drew the explorer"
+    );
+    assert_eq!(
+        win.app.rail_pane_title(INSPECTOR_RAIL).as_deref(),
+        Some("Columns"),
+        "the shut rail's stub does not name the tab the sentence points at"
+    );
+
+    win.press("cmd-alt-b");
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail's key did not open the rail"
+    );
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        win.app
+            .column_explorer_drawn()
+            .is_some_and(|drawn| !drawn.rows.is_empty()),
+        "the rail opened without the Columns tab's rows"
+    );
+}
+
 /// **A column picked in the Columns tab is put on colour from the ribbon**,
 /// by pointer alone. In the split the Columns tab is drawn beside the hero,
 /// and the chart's tab greys `Put column on colour` with a sentence that

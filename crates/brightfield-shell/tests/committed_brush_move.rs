@@ -1,6 +1,6 @@
 //! **A committed brush rectangle can be dragged to a new place.** A press
 //! inside it moves it with the pointer and commits the moved interval on
-//! release; a press outside it draws a new one, exactly as before this card.
+//! release; a press outside it draws a new one, as a press there always has.
 //!
 //! Every gesture below is a real pointer sweep through the whole window —
 //! press, move, release — the standing the sibling gesture tiers already
@@ -8,7 +8,7 @@
 //!
 //! # What "equal to a fresh draw" means in floating point
 //!
-//! AC1 asks that the moved interval equal the interval a fresh draw of the
+//! The moved interval is held to equal the interval a fresh draw of the
 //! moved rectangle commits. The two are not produced by the same arithmetic:
 //! a moved rectangle's pixel corners are the *committed* selection's data-space
 //! bounds mapped forward through the plot's displayed scale
@@ -96,7 +96,7 @@ fn frame(
 }
 
 /// A plain sweep: press at `from`, move to `to`, release — the draw path as
-/// it stood before this card, used both to seed a committed rectangle and to
+/// it stands for a press outside a committed rectangle, used both to seed a committed rectangle and to
 /// draw the independent "fresh" comparison rectangle.
 fn sweep(
     app: &mut MeridianApp,
@@ -242,7 +242,7 @@ fn assert_same_interval(a: &SqlPredicate, b: &SqlPredicate, where_: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 + AC2 — the hero map, at the dashboard baseline's window
+// The hero map, at the dashboard baseline's window
 // ---------------------------------------------------------------------------
 
 /// A point of the hero's own data area, at `fx`/`fy` of its width/height,
@@ -258,8 +258,8 @@ fn hero_point(app: &MeridianApp, fx: f64, fy: f64) -> egui::Pos2 {
 
 /// **The whole hero-map claim in one pass**: a press inside the committed
 /// rectangle moves it and commits the shifted interval equal to a fresh draw
-/// of the moved rectangle (AC1); a press inside with no movement leaves the
-/// selection as it was, and a press outside draws a new one (AC2).
+/// of the moved rectangle; a press inside with no movement leaves the
+/// selection as it was, and a press outside draws a new one.
 #[test]
 fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_new_one() {
     let screen = baseline_screen();
@@ -271,7 +271,7 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
     sweep(&mut app, &ctx, &raw, a, b);
     held(&app).expect("fixture check: the sweep committed a selection");
 
-    // AC1 — press inside, drag, release.
+    // A move: press inside, drag, release.
     let rect = committed_window_rect(&app, 0);
     assert!(
         rect.width() > 8.0 && rect.height() > 8.0,
@@ -289,20 +289,20 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
     assert_same_interval(
         &moved,
         &fresh_predicate,
-        "AC1: the moved rectangle's predicate vs a fresh draw of it",
+        "the moved rectangle's predicate vs a fresh draw of it",
     );
 
-    // AC2a — a press inside with no movement leaves the selection as it was.
+    // A press inside with no movement leaves the selection as it was.
     let rect_now = committed_window_rect(&app, 0);
     click_at(&mut app, &ctx, &raw, rect_now.center());
     let unmoved = held(&app).expect("fixture check: a click inside left a selection standing");
     assert_same_interval(
         &unmoved,
         &moved,
-        "AC2: a press inside with no movement changed the selection",
+        "a press inside with no movement changed the selection",
     );
 
-    // AC2b — a press outside draws a new brush, as today.
+    // A press outside draws a new brush.
     let outside_a = hero_point(&app, 0.05, 0.92);
     let outside_b = hero_point(&app, 0.16, 0.99);
     assert!(
@@ -318,7 +318,7 @@ fn a_press_inside_the_heros_committed_rectangle_moves_it_and_outside_it_draws_a_
     assert_same_interval(
         &redrawn,
         &fresh_outside,
-        "AC2: a press outside the rectangle did not draw a plain new brush there",
+        "a press outside the rectangle did not draw a plain new brush there",
     );
 }
 

@@ -1732,8 +1732,8 @@ impl MeridianApp {
         // first frame draws it.** Read here rather than in `adopt_boot`
         // because this is the path that knows the document's *id* — the
         // string the row was remembered under — and the record is keyed by
-        // it. A document this file has no row for opens on its rows, which is
-        // what `GridLayout::default()` is.
+        // it. A document this file has no row for opens with its columns in
+        // the table's own order.
         let id = remembered_id(path);
         self.restore_grid_view(&id);
         // A Protocol opens split; a standalone chart opens as one pane.
