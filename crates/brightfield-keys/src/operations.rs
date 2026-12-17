@@ -1027,9 +1027,9 @@ pub fn is_operation_verb(longname: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Packaged operators (`op:` steps)
 // ---------------------------------------------------------------------------
-// Each explorer-facing operator carries a `OP_*_BUILT` flag of its own.
-// Production slots flip on only when their reviewed window slot lands in
-// `brightfield_shell::operator_ui`.
+// Each explorer-facing operator carries an `OP_*_BUILT` flag of its own.
+// Production slots flip on when their reviewed window slot lands in
+// `brightfield_shell::operator_ui` (`default_production_operator_verbs_are_empty_and_entries_are_well_formed`).
 
 const OP_HTTP_FETCH_BUILT: bool = false;
 const OP_OPENDAL_FETCH_BUILT: bool = false;
