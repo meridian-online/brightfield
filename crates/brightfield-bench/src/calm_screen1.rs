@@ -733,7 +733,7 @@ fn methodology() -> Vec<String> {
             CALM_WINDOW_SIZE.0, CALM_WINDOW_SIZE.1
         ),
         "Vertical grid, horizontal grid, and column-list scroll passes inject distinct per-frame PointerMoved + MouseWheel events inside the drawn viewport and assert non-vacuous scroll progression and non-blank final-frame pixel readback (read back once after timed frames finish).".to_string(),
-        "The column list is the right rail's Columns tab, drawn beside the grid's rows; its pass fails when the canvas does not hold the grid, when the tab draws no rows, or when its rows do not overflow the list on a measured frame, or when the scroll does not move.".to_string(),
+        "The column list is the right rail's Columns tab, drawn beside the grid's rows; its pass fails if, on any measured frame, the canvas does not hold the grid, the tab draws no rows or its rows do not overflow the list, or if the scroll does not move.".to_string(),
         "A record from before the column list moved to the right rail's Columns tab timed different frames: that pass then drew the list in place of the rows, and the rail beside the rows in every pass held the inspector. The first record after the change is a new baseline for frames_column_list_scroll, frames_steady and both grid scrolls.".to_string(),
         "Top-level open_ms and frames_* summarise the 100,000-row workload for baseline regression tracking; workloads carries both 14k and 100k results plus optional extension fields for Column Explorer profile and crossfilter timings, empty today.".to_string(),
     ]

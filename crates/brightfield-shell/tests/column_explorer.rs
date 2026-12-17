@@ -2340,6 +2340,11 @@ fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
         !win.app.rail_is_collapsed(INSPECTOR_RAIL),
         "the rail did not open"
     );
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Inspector,
+        "fixture check: over the dashboard alone the rail did not open on Inspector"
+    );
     let columns = win
         .app
         .named_controls()
