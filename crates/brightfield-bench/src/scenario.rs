@@ -480,6 +480,11 @@ pub fn run_engine_suites(
     let t = Instant::now();
     let mut coord = Coordinator::load(spec.clone(), analysis, spec_dir)
         .map_err(|e| format!("{}: load error: {e}", scenario.name))?;
+    if let Some(dir) = spec_dir {
+        coord
+            .session_mut()
+            .set_geometry_keys(brightfield_shell::boundaries::geometry_keys_in(dir));
+    }
     let load_ms = t.elapsed().as_secs_f64() * 1000.0;
     coord.session_mut().set_preagg_enabled(preagg);
 
@@ -956,6 +961,11 @@ pub fn measure_nearest_point(
         analyse_spec(&spec).map_err(|e| format!("{}: analysis error: {e}", scenario.name))?;
     let mut coord = Coordinator::load(spec, analysis, spec_dir)
         .map_err(|e| format!("{}: load error for nearest-point: {e}", scenario.name))?;
+    if let Some(dir) = spec_dir {
+        coord
+            .session_mut()
+            .set_geometry_keys(brightfield_shell::boundaries::geometry_keys_in(dir));
+    }
 
     let base_sql = coord
         .session()
