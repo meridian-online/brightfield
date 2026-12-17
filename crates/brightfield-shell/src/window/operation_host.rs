@@ -324,6 +324,10 @@ pub(super) struct OperationHost {
     answers: u64,
     /// What the canvas held when the draft began: the grid it is made over.
     began_over: Option<CanvasHolds>,
+    /// Open chart draft canvas that `begin_making` temporarily switched to Grid
+    /// when starting a non-split operation form, restored if the form is
+    /// abandoned before moving elsewhere.
+    draft_before_grid_switch: Option<CanvasHolds>,
     /// The spine's ask for the operation's table, while one is open.
     picking: Option<Picking>,
     /// When each grid copy of a model's table was last written, or tried, for
@@ -385,6 +389,7 @@ impl OperationHost {
             in_grid: None,
             answers: 0,
             began_over: None,
+            draft_before_grid_switch: None,
             picking: None,
             copies_tried: std::cell::RefCell::new(BTreeMap::new()),
             copy_due: std::cell::Cell::new(None),
@@ -1201,6 +1206,7 @@ impl MeridianApp {
             self.charts.doc.preview_hooks().clone(),
             move || wake.request_repaint(),
         ));
+        self.operation.draft_before_grid_switch = None;
         let needs_grid_switch = !matches!(
             self.canvas_holds(),
             CanvasHolds::View {
@@ -1209,6 +1215,8 @@ impl MeridianApp {
             }
         ) && self.split_partner().is_none();
         if needs_grid_switch {
+            let switched_from_draft = matches!(self.canvas_holds(), CanvasHolds::Draft { .. })
+                .then(|| self.canvas_holds().clone());
             // Prefer the already-held table so `follow_the_canvas` does not
             // trigger a node switch or close question when another node is
             // selected on the graph or a chart is on the canvas; fall back to
@@ -1236,6 +1244,7 @@ impl MeridianApp {
                         .find(|id| self.protocol.doc.model.is_viewable(id))
                 });
             if let Some(node) = grid_node {
+                self.operation.draft_before_grid_switch = switched_from_draft;
                 self.graph_reached_from = None;
                 self.canvas_holds = CanvasHolds::View {
                     node,
@@ -1343,11 +1352,27 @@ impl MeridianApp {
                 },
             );
         }
+        let restore_draft = abandoned
+            && self.operation.began_over.as_ref() == Some(self.canvas_holds())
+            && self.charts.doc.foot_asking().is_none();
+        let draft_before = self.operation.draft_before_grid_switch.take();
         self.operation.reads = None;
         self.operation.in_grid = None;
         self.operation.began_over = None;
         self.operation.clear_patch_state();
         self.typed_in_grid = None;
+        if restore_draft {
+            if let Some(CanvasHolds::Draft { table }) = draft_before {
+                if self
+                    .charts
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.table == table)
+                {
+                    self.canvas_holds = CanvasHolds::Draft { table };
+                }
+            }
+        }
         self.restore_rail_after_ask();
         ctx.request_repaint();
     }

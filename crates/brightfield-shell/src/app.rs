@@ -1218,6 +1218,14 @@ impl ChartDoc {
         self.live.is_some()
     }
 
+    /// The `data:` source name read by this document's live presenting rows
+    /// mark (`pipeline::reads_source`), if any.
+    #[must_use]
+    pub(crate) fn presenting_source_name(&self) -> Option<String> {
+        let spec = self.live_spec()?;
+        crate::pipeline::reads_source(spec).map(|(_, source)| source)
+    }
+
     /// Whether a tile's switch, a column kept on the shelf or a step back to a
     /// saved version has changed this document's live spec since it was opened
     /// or last saved — a change the chart file does not carry, and one the

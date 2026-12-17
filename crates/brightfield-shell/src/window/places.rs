@@ -491,7 +491,9 @@ impl MeridianApp {
                             || model.table() != Some(table)
                             || self.charts.draft.is_some()
                     }
-                    Some(crate::spine::Place::Grid(table)) => model.table() != Some(table),
+                    Some(crate::spine::Place::Grid(table)) => {
+                        model.table() != Some(table) || self.grid_needs_table_session(table)
+                    }
                     _ => false,
                 };
                 if replaces {
@@ -547,11 +549,10 @@ impl MeridianApp {
         if self.places.close(at).is_none() {
             return;
         }
-        if let Some(CanvasHolds::Dashboard { node, table }) =
-            self.places.current_place().map(crate::spine::Place::holds)
-        {
-            if self.protocol.doc.model.held_chart() != Some(&node)
-                || self.protocol.doc.model.table() != Some(&table)
+        match self.places.current_place().map(crate::spine::Place::holds) {
+            Some(CanvasHolds::Dashboard { node, table })
+                if self.protocol.doc.model.held_chart() != Some(&node)
+                    || self.protocol.doc.model.table() != Some(&table) =>
             {
                 if self.open_chart_now(ctx, &node, &table) {
                     return;
@@ -561,6 +562,20 @@ impl MeridianApp {
                     return;
                 }
             }
+            Some(CanvasHolds::View {
+                node,
+                view: crate::protocol::NodeView::Grid,
+            }) if self.protocol.doc.model.table() != Some(&node)
+                || self.grid_needs_table_session(&node) =>
+            {
+                self.focus_now(ctx, &node, crate::node_activity::NodeActivity::Grid);
+                if self.protocol.doc.model.table() == Some(&node)
+                    && !self.grid_needs_table_session(&node)
+                {
+                    return;
+                }
+            }
+            _ => {}
         }
         self.show_current_place();
     }

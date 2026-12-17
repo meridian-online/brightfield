@@ -335,6 +335,37 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the grid is currently owned by an active operation form
+    /// (`making`), an operation/check/by-example grid preview
+    /// (`making_grid_step`), a table preview request, or the Statement overlay,
+    /// so `CanvasHolds::View { Grid }` does not trigger a node move or leave an
+    /// open draft.
+    pub(super) fn grid_draws_own_rows(&self) -> bool {
+        self.preview_request().is_some()
+            || self.making_grid_step().is_some()
+            || self.charts.doc.making().is_some()
+            || matches!(self.overlay, Some(Overlay::Statement(_)))
+    }
+
+    /// Whether showing `node`'s Grid requires restoring `node`'s own table
+    /// session because the chart document currently holds a saved chart whose
+    /// presenting rows mark reads a different Protocol table (such as a
+    /// choropleth reading `<table>_countries` or `countries`).
+    pub(super) fn grid_needs_table_session(&self, node: &AssetId) -> bool {
+        if self.charts.draft.is_some() || self.charts.doc.drawn_over.is_none() {
+            return false;
+        }
+        let Some(source) = self.charts.doc.presenting_source_name() else {
+            return false;
+        };
+        self.protocol
+            .doc
+            .model
+            .tables()
+            .into_iter()
+            .any(|(id, label, _)| id != *node && label.eq_ignore_ascii_case(&source))
+    }
+
     /// What the canvas was put on that the window does not hold yet: a table's
     /// or view's grid, or a chart or dashboard of the graph that the chart
     /// document does not hold (or whose table the window does not hold).
@@ -372,11 +403,10 @@ impl MeridianApp {
             CanvasHolds::View {
                 node,
                 view: NodeView::Grid,
-            } if model.table() != Some(node) && model.is_viewable(node) => {
-                let previewed = self.preview_request().is_some()
-                    || self.making_grid_step().is_some()
-                    || matches!(self.overlay, Some(Overlay::Statement(_)));
-                (!previewed).then(|| CanvasTarget::Grid(node.clone()))
+            } if (model.table() != Some(node) || self.grid_needs_table_session(node))
+                && model.is_viewable(node) =>
+            {
+                (!self.grid_draws_own_rows()).then(|| CanvasTarget::Grid(node.clone()))
             }
             CanvasHolds::Dashboard { node, table }
                 if self.tiles.is_none()
@@ -494,7 +524,9 @@ impl MeridianApp {
         node: &AssetId,
         then: NodeActivity,
     ) -> bool {
-        if self.protocol.doc.model.table() == Some(node) {
+        if self.protocol.doc.model.table() == Some(node)
+            && !(then == NodeActivity::Grid && self.grid_needs_table_session(node))
+        {
             self.show_after_move(node, then);
             return true;
         }
@@ -509,6 +541,7 @@ impl MeridianApp {
             },
         );
         self.protocol.doc.model.table() == Some(node)
+            && !(then == NodeActivity::Grid && self.grid_needs_table_session(node))
     }
 
     /// After a move that did not go ahead, put the canvas back on what the
@@ -555,7 +588,9 @@ impl MeridianApp {
     pub(super) fn canvas_is_held(&self, holds: &CanvasHolds) -> bool {
         let model = &self.protocol.doc.model;
         match holds {
-            CanvasHolds::View { node, .. } => model.table() == Some(node),
+            CanvasHolds::View { node, .. } => {
+                model.table() == Some(node) && !self.grid_needs_table_session(node)
+            }
             CanvasHolds::Dashboard { node, table } => {
                 self.charts.draft.is_none()
                     && model.held_chart() == Some(node)
@@ -579,6 +614,12 @@ impl MeridianApp {
         let banner = NotificationId::new(MOVE_BANNER);
         let moved = if self.moved.is_some() && self.opened_as() == Some(node) {
             self.move_back().map(|()| true)
+        } else if self.protocol.doc.model.table() == Some(node)
+            && !self.grid_needs_table_session(node)
+        {
+            Ok(true)
+        } else if self.moved.is_none() && self.protocol.doc.model.table() == Some(node) {
+            self.restore_opened_table_page().map(|()| true)
         } else {
             self.move_away(node)
         };
@@ -708,6 +749,7 @@ impl MeridianApp {
     pub(super) fn park_moved_session(&mut self) -> Option<crate::column_profiles::ProfileKey> {
         if self.charts.doc.drawn_over.is_some()
             || self.charts.draft.is_some()
+            || self.charts.doc.draft_text.is_some()
             || self.charts.doc.spec_path.is_some()
         {
             return None;
@@ -980,6 +1022,16 @@ impl MeridianApp {
                 self.notifications.dismiss(banner);
             }
         }
+    }
+
+    /// Restore the table the file opened as from a saved chart (such as a
+    /// choropleth) whose session does not hold that table's own rows.
+    fn restore_opened_table_page(&mut self) -> Result<(), String> {
+        self.open_the_page_again()?;
+        let page = self.protocol.doc.model.default_held_chart();
+        self.protocol.doc.model.set_held_chart(page);
+        self.wire_chart_columns();
+        Ok(())
     }
 
     /// **Open the page of the table the file opened as again** in the chart

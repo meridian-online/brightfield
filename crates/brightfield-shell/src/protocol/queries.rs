@@ -253,7 +253,7 @@ impl ProtocolModel {
             let tables = self.tables_read_by(id);
             let table = held_table
                 .filter(|t| tables.contains(t))
-                .or_else(|| tables.into_iter().next());
+                .or_else(|| self.table_read_by(id));
             if let Some(table) = table {
                 pages.push((id.clone(), table.clone()));
             }
@@ -364,11 +364,18 @@ impl ProtocolModel {
         tables_read_by_in(&self.graph_collapsed, chart)
     }
 
-    /// The first of [`Self::tables_read_by`]: the table the chart `chart`
-    /// reads. `None` for a node that is not a chart, or a chart no table feeds.
+    /// The primary table `chart` reads: the first of [`Self::tables_read_by`]
+    /// whose label is not `countries`, falling back to the first table when no
+    /// other table is present. `None` for a node that is not a chart, or a
+    /// chart no table feeds.
     #[must_use]
     pub fn table_read_by(&self, chart: &AssetId) -> Option<&AssetId> {
-        self.tables_read_by(chart).into_iter().next()
+        let tables = self.tables_read_by(chart);
+        tables
+            .iter()
+            .copied()
+            .find(|t| self.label_of(t) != Some(crate::boundaries::COUNTRIES))
+            .or_else(|| tables.into_iter().next())
     }
 
     /// Whether `node` is a node of the collapsed graph a grid can list — the
