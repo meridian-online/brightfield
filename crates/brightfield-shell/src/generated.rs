@@ -1139,6 +1139,11 @@ pub(crate) fn read_columnar_op(model: &str, dir: Option<&Path>) -> brightfield_e
                 "Brightfield previews a local file or glob for read-columnar; Run reads {spelled}."
             ));
         }
+        if !spelled.contains(['*', '?', '[']) && resolved.is_dir() {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield previews a local file or glob for read-columnar, not a folder; Run reads {spelled}."
+            ));
+        }
         return PreviewOp::ReadColumnar {
             path: resolved,
             model: rewritten,
@@ -2764,6 +2769,15 @@ mod tests {
         assert!(matches!(
             read_columnar_op(remote_col, Some(dir)),
             PreviewOp::NotPreviewed(_)
+        ));
+        let folder_dir = tempfile::tempdir().expect("temp folder");
+        let folder_model = format!(
+            "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"dir_pq\" AS\nSELECT *\nFROM read_parquet('{}');\n",
+            folder_dir.path().display()
+        );
+        assert!(matches!(
+            read_columnar_op(&folder_model, None),
+            PreviewOp::NotPreviewed(ref why) if why.contains("not a folder")
         ));
     }
 

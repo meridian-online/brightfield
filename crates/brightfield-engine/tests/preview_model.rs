@@ -672,12 +672,14 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
     ));
     assert!(!smuggled_out.exists(), "smuggled COPY must never run");
 
-    // 7. `delta_scan` and `iceberg_scan` are refused in both `ReadColumnar` and `ReadDelimited`.
+    // 7. `delta_scan` and `iceberg_scan` are refused for their scan function in
+    //    both `ReadColumnar` and `ReadDelimited`.
     let delta_dir = dir.0.join("delta_tbl");
     std::fs::create_dir_all(&delta_dir).expect("create delta dir");
-    for (func, op) in [
+    for (step_name, func, op) in [
         (
-            "delta_scan in ReadColumnar",
+            "d",
+            "delta_scan",
             PreviewOp::ReadColumnar {
                 path: delta_dir.clone(),
                 model: format!(
@@ -687,7 +689,8 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
             },
         ),
         (
-            "iceberg_scan in ReadColumnar",
+            "i",
+            "iceberg_scan",
             PreviewOp::ReadColumnar {
                 path: delta_dir.clone(),
                 model: format!(
@@ -697,7 +700,8 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
             },
         ),
         (
-            "delta_scan in ReadDelimited",
+            "m",
+            "delta_scan",
             PreviewOp::ReadDelimited {
                 path: dir.csv(),
                 model: format!(
@@ -707,12 +711,17 @@ fn read_columnar_previews_local_parquet_and_glob_and_refuses_unloaded_or_smuggle
             },
         ),
     ] {
-        assert!(
-            matches!(
-                preview_local_model_stoppable("d", &op, 10, bounds, PreviewExtensions::none()),
-                Err(PreviewRefusal::Engine(_))
-            ),
-            "{func} must be refused"
-        );
+        let err =
+            preview_local_model_stoppable(step_name, &op, 10, bounds, PreviewExtensions::none())
+                .expect_err(&format!("{func} must be refused"));
+        match err {
+            PreviewRefusal::Engine(msg) => {
+                assert!(
+                    msg.contains(func) && msg.contains("not allowed"),
+                    "expected reader-not-allowed refusal naming `{func}`, got: {msg}"
+                );
+            }
+            other => panic!("expected Engine refusal naming `{func}`, got: {other:?}"),
+        }
     }
 }
