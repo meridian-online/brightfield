@@ -508,6 +508,35 @@ fn a_live_standalone_chart_opens_as_one_pane_and_splits_on_demand() {
 }
 
 #[test]
+fn a_standalone_split_leaves_the_right_rail_on_inspector_and_columns_says_why_it_is_empty() {
+    use brightfield_shell::window::{RightRailTab, NOT_PROFILED_TITLE};
+
+    let mut win = Window::live_chart("scatter.yaml");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Inspector,
+        "a chart file's rows have no profiles for the Columns tab to list"
+    );
+
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+    assert_eq!(
+        win.app.column_explorer_said(),
+        Some(NOT_PROFILED_TITLE),
+        "the grid is on the canvas, so the tab may not say no table is"
+    );
+    win.press_split();
+    assert_eq!(
+        win.app.right_rail_tab(),
+        RightRailTab::Columns,
+        "closing the split leaves the tab the reader picked"
+    );
+}
+
+#[test]
 fn closing_a_standalone_split_from_the_grid_clears_grid_focus_and_foot_prompt() {
     use brightfield_keys::activity::SPLIT_CANVAS;
     use brightfield_shell::app::CHART;

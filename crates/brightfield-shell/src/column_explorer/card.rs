@@ -123,6 +123,8 @@ pub struct LadderDrawn {
 pub struct NumericCardDrawn {
     /// The scale switch's words, each with the scale it picks.
     pub switch: Vec<(GridScale, egui::Rect)>,
+    /// The scale the switch underlined.
+    pub marked: GridScale,
     /// The scale the reader chose.
     pub chosen: GridScale,
     /// The scale that choice resolved to for this column.
@@ -593,8 +595,7 @@ fn draw_numeric(
     let name = ctx.column.name().to_owned();
     let palette = *ctx.palette;
     let switch_row = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), SWITCH_HEIGHT));
-    let chosen = ctx.state.scale_of(&name);
-    let switch = draw_scale_switch(ctx, switch_row, chosen);
+    let (switch, marked) = draw_scale_switch(ctx, switch_row);
 
     let chosen = ctx.state.scale_of(&name);
     let resolved = resolved_scale(ctx.column, chosen);
@@ -713,6 +714,7 @@ fn draw_numeric(
 
     NumericCardDrawn {
         switch,
+        marked,
         chosen,
         resolved: resolved.scale,
         picture,
@@ -728,15 +730,18 @@ fn draw_numeric(
     }
 }
 
-/// The `auto · linear · log · symlog` switch, left to right in `row`.
+/// The `auto · linear · log · symlog` switch, left to right in `row`, and the
+/// scale it underlined.
+///
+/// Every word takes its click before any is painted, so the frame a scale is
+/// picked on underlines the scale the histogram under it is drawn at.
 fn draw_scale_switch(
     ctx: &mut NumericCtx<'_, '_, '_, '_, '_>,
     row: egui::Rect,
-    chosen: GridScale,
-) -> Vec<(GridScale, egui::Rect)> {
+) -> (Vec<(GridScale, egui::Rect)>, GridScale) {
     let palette = *ctx.palette;
     let painter = ctx.ui.painter().with_clip_rect(ctx.clip);
-    let mut out = Vec::with_capacity(GridScale::ALL.len());
+    let mut words = Vec::with_capacity(GridScale::ALL.len());
     let mut x = row.left();
     let gap = spacing::SPACE_4;
     for (i, scale) in GridScale::ALL.into_iter().enumerate() {
@@ -762,7 +767,6 @@ fn draw_scale_switch(
         if hit.width() <= 0.0 || hit.height() <= 0.0 {
             continue;
         }
-        let active = scale == chosen;
         let response = ctx
             .ui
             .interact(
@@ -771,12 +775,19 @@ fn draw_scale_switch(
                 egui::Sense::click(),
             )
             .on_hover_text(scale_hover(scale));
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, word)
-        });
         if response.clicked() {
             ctx.state.scale.insert(ctx.column.name().to_owned(), scale);
         }
+        words.push((scale, rect, hit, response));
+    }
+    let chosen = ctx.state.scale_of(ctx.column.name());
+    let mut out = Vec::with_capacity(words.len());
+    for (scale, rect, hit, response) in words {
+        let word = scale.word();
+        let active = scale == chosen;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, word)
+        });
         let ink = if active {
             palette.primary
         } else {
@@ -803,7 +814,7 @@ fn draw_scale_switch(
             .push(chrome::NamedControl::labelled(hit, word));
         out.push((scale, hit));
     }
-    out
+    (out, chosen)
 }
 
 /// Two hairlines across `plot` at a third and two thirds of its height, and

@@ -70,6 +70,10 @@ pub const NOT_PROFILED_TITLE: &str = "Columns not profiled";
 pub const MAKING_BODY: &str =
     "The grid shows the rows of the operation being made, which are not profiled.";
 
+/// Why the rows beside a chart file opened on its own have no profile.
+pub const CHART_FILE_BODY: &str =
+    "A chart file's rows are not profiled. Open its data file to see its columns here.";
+
 /// What the Columns tab says while a statement's rows are profiled.
 pub const STATEMENT_READING: &str = "Reading the statement's columns\u{2026}";
 
@@ -257,13 +261,16 @@ pub(super) struct FeedInputs<'a> {
 impl MeridianApp {
     /// What the rail's tab is chosen against now: the canvas, whether it
     /// shows a table's grid (alone or in a split), and the spine's selection.
+    ///
+    /// The rows a chart file opened on its own shows beside it in a split are
+    /// not a table's grid here: nothing profiled them, so the Columns tab
+    /// would have nothing to list.
     pub(super) fn tab_seen_now(&self) -> TabSeen {
         let grid = !self.graph_on_canvas()
             && !self.model.as_ref().is_some_and(super::ModelDoc::shown)
             && (self.canvas_holds.view() == Some(NodeView::Grid)
                 || self.model_behind_grid()
-                || self.split_partner().is_some()
-                || self.standalone_split_open());
+                || self.split_partner().is_some());
         TabSeen {
             canvas: self.canvas_holds.clone(),
             grid,
@@ -484,6 +491,12 @@ impl MeridianApp {
         }
         if let Some((headline, body)) = &inputs.unheld {
             return (ExplorerTable::Nothing, ExplorerFeed::empty(headline, *body));
+        }
+        if self.standalone_split_open() {
+            return (
+                ExplorerTable::Nothing,
+                ExplorerFeed::empty(NOT_PROFILED_TITLE, CHART_FILE_BODY),
+            );
         }
         if inputs.held.is_empty() {
             return (

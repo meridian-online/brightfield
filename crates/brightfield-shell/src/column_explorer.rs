@@ -211,6 +211,10 @@ pub fn explorer_columns<'a>(
             let leaf = label
                 .as_deref()
                 .map(|l| l.rsplit('.').next().unwrap_or(l).to_owned());
+            let title = fact.and_then(|f| f.title.clone()).or_else(|| {
+                let title = catalogue?.title(label.as_deref()?)?;
+                Some(title.to_owned())
+            });
             ExplorerColumn {
                 profile,
                 source_index: i + 1,
@@ -222,7 +226,7 @@ pub fn explorer_columns<'a>(
                 storage: profile.type_name.clone(),
                 label,
                 leaf,
-                title: fact.and_then(|f| f.title.clone()),
+                title,
                 invalid: fact
                     .map_or_else(|| crate::receipt::invalid_values(profile), |f| f.invalid)
                     .min(profile.non_null),
@@ -1104,6 +1108,29 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_example_says_the_whole_value_on_hover_and_never_the_hidden_picture() {
+        let long = "a reference number far too long for the picture's slot";
+        let mut profiles = vec![text(
+            "reference",
+            100,
+            0,
+            3,
+            &[("short", 90), ("other", 10)],
+        )];
+        for (example, said) in [(long, Some(long)), ("ok", None)] {
+            profiles[0].example = Some(example.to_owned());
+            let cols = columns(&profiles);
+            let bench = Bench::new(348.0, 600.0);
+            let mut state = ColumnExplorerState::default();
+            set_showing_examples(&bench.ctx, true);
+            let drawn = bench.settle(&cols, &mut state, Vec::new());
+            let over = row(&drawn, "reference").visual_rect.center();
+            let drawn = bench.settle(&cols, &mut state, vec![egui::Event::PointerMoved(over)]);
+            assert_eq!(row(&drawn, "reference").hover.as_deref(), said);
+        }
+    }
+
+    #[test]
     fn the_examples_switch_flips_the_window_s_choice() {
         let profiles = mixture();
         let cols = columns(&profiles);
@@ -1351,6 +1378,28 @@ mod tests {
         bench.frame(&cols, &mut state, click(symlog));
         assert_eq!(state.scale_of("price"), GridScale::Symlog);
         assert!(state.open.contains("price"), "the card stays open");
+    }
+
+    #[test]
+    fn the_frame_a_scale_is_clicked_on_marks_the_scale_it_draws() {
+        let profiles = vec![numeric("price", 1.0, 1000.0)];
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 900.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("price".to_owned());
+        state.scale.insert("price".to_owned(), GridScale::Log);
+        let drawn = bench.settle(&cols, &mut state, Vec::new());
+        let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+            panic!("numeric");
+        };
+        assert_eq!(n.marked, GridScale::Log);
+        let linear = n.switch[1].1.center();
+        let drawn = bench.frame(&cols, &mut state, click(linear));
+        let CardParts::Numeric(n) = &card(&drawn, "price").parts else {
+            panic!("numeric");
+        };
+        assert_eq!(n.picture, Picture::Linear);
+        assert_eq!(n.marked, GridScale::Linear, "the switch lags its histogram");
     }
 
     #[test]
@@ -1780,6 +1829,26 @@ mod tests {
         assert_eq!(cols[1].source_index, 2);
         assert_eq!(cols[1].invalid, 0);
         assert_eq!(cols[1].heading, "opened");
+    }
+
+    #[test]
+    fn a_column_no_fact_names_takes_its_title_from_the_catalogue() {
+        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
+            r#"[{"x-finetype-label": "finance.currency.amount", "pattern": ".+", "title": "Amount"}]"#,
+        )
+        .expect("the catalogue parses");
+        let mut labelled = numeric("revenue", 1.0, 9.0);
+        labelled.semantic = brightfield_engine::SemanticType::Labelled {
+            label: "finance.currency.amount".to_owned(),
+            confidence: 1.0,
+            check: brightfield_engine::ValueCheck::Checked {
+                checked: 10,
+                failed: 0,
+            },
+        };
+        let profiles = vec![labelled];
+        let cols = explorer_columns(&profiles, &ColumnBandFacts::default(), Some(&catalogue));
+        assert_eq!(cols[0].title.as_deref(), Some("Amount"));
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub struct RowDrawn {
     pub sentinel: bool,
     /// The example value drawn in the picture's place.
     pub example: Option<String>,
+    /// What hovering the row said, under the pointer's place this frame.
+    pub hover: Option<String>,
     /// Whether the row's card was open this frame.
     pub open: bool,
 }
@@ -539,6 +541,7 @@ fn draw_row(
         paint(palette.primary),
     );
 
+    let mut example_cut = false;
     let marks = match (&example, shape) {
         (Some(value), _) => {
             let galley = text_ink::fit(
@@ -548,6 +551,7 @@ fn draw_row(
                 s.visual.width(),
                 paint(palette.secondary),
             );
+            example_cut = galley.elided;
             painter.galley(
                 egui::pos2(s.visual.left(), s.visual.center().y - galley.size().y / 2.0),
                 galley,
@@ -631,12 +635,15 @@ fn draw_row(
         Some(column.type_hover())
     } else if in_slot(s.name) && name_cut {
         Some(column.heading.clone())
+    } else if let (Some(value), true) = (&example, in_slot(s.visual)) {
+        // The picture's own words would describe what the example hides.
+        example_cut.then(|| value_label(value))
     } else if in_slot(s.visual) || in_slot(s.summary) {
         say.hover.clone()
     } else {
         None
     };
-    let response = match hover {
+    let response = match hover.clone() {
         Some(text) => response.on_hover_text(text),
         None => response,
     };
@@ -668,6 +675,7 @@ fn draw_row(
         share,
         sentinel: say.sentinel,
         example,
+        hover,
         open,
     })
 }
