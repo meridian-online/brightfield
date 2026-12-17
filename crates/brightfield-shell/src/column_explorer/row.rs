@@ -684,6 +684,20 @@ pub(super) const fn family_fill(
     }
 }
 
+/// The ink a closed row's histogram bars take: the family's stroke, the ink
+/// the card's outline uses, since bars one to three pixels wide in the soft
+/// fill meant for a card's wide bars all but vanish on the rail's ground.
+pub(super) const fn histogram_ink(
+    palette: &Palette,
+    family: Family,
+) -> meridian_design::colour::Rgba {
+    match family {
+        Family::Numeric => palette.numeric_stroke,
+        Family::Temporal => palette.temporal_stroke,
+        Family::Text => palette.categorical_fill,
+    }
+}
+
 /// Paint a closed row's picture into `slot` and say how many marks it drew.
 fn draw_visual(
     painter: &egui::Painter,
@@ -720,7 +734,7 @@ fn draw_visual(
                 painter,
                 plot,
                 &display_bins(moments),
-                palette.numeric_fill,
+                histogram_ink(palette, Family::Numeric),
                 palette,
             );
             if moments.min < 0.0 && moments.max > 0.0 {
@@ -739,7 +753,7 @@ fn draw_visual(
                 painter,
                 plot,
                 &distribution.bins,
-                palette.temporal_fill,
+                histogram_ink(palette, Family::Temporal),
                 palette,
             )
         }

@@ -220,15 +220,111 @@ fn picking_the_dashboard_cell_makes_a_draft_dashboard_drawn_as_the_page() {
     );
     let doc = win.app.chart_doc();
     assert!(
-        doc.stacked_tiles().is_some_and(|tiles| tiles > 0),
-        "the dashboard is not drawn as a hero beside its tiles"
-    );
-    assert!(
         doc.composed.plots.len() > 1,
         "the page holds {} plots, not the dashboard's",
         doc.composed.plots.len()
     );
+    // The draft draws its whole page, as the saved dashboard file does when
+    // opened: the hero and its tiles, not the hero alone.
+    assert_eq!(
+        doc.composed_plots(),
+        doc.composed.plots.len(),
+        "the draft composed {} of its {} plots",
+        doc.composed_plots(),
+        doc.composed.plots.len()
+    );
+    let viewport = win.app.chart_viewport().expect("the chart pane drew");
+    let rects = win.app.composed_plot_rects();
+    let tile = rects
+        .iter()
+        .skip(1)
+        .find(|rect| rect.is_positive())
+        .expect("a tile beside the hero was drawn");
+    assert!(
+        viewport.intersects(*tile),
+        "the first tile {tile:?} is outside the pane {viewport:?}"
+    );
     assert!(win.app.title().contains(UNSAVED_MARK));
+}
+
+/// **A dashboard draft keeps its whole page** through a reflow, a Save and
+/// the saved file read back, and a column put on the shelf; a draft closed
+/// without saving puts back the table's generated dashboard, its hero alone.
+#[test]
+fn a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone() {
+    use brightfield_shell::overlays::CloseAnswer;
+    let mut win = scenes::data_file();
+    show_chart(&mut win);
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        1,
+        "fixture check: the generated dashboard composes its hero alone"
+    );
+    let generated = plot_paths(&win);
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(win.app.pick_suggestion(&ctx, 3), "the pick was refused");
+    win.settle();
+    let whole = |win: &scenes::Window| {
+        let doc = win.app.chart_doc();
+        (doc.composed_plots(), doc.composed.plots.len())
+    };
+    let (drawn, plots) = whole(&win);
+    assert!(plots > 1 && drawn == plots, "{drawn} of {plots}");
+    let page = plot_paths(&win);
+
+    // A reflow to another window keeps the whole page.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+    win.settle();
+    assert_eq!(
+        whole(&win),
+        (plots, plots),
+        "a reflow composed the hero alone"
+    );
+
+    // Closing without saving puts the table's dashboard back, hero alone.
+    win.press("cmd-w");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    win.settle();
+    assert!(
+        win.app.draft().is_none(),
+        "the draft stayed: {}",
+        win.said()
+    );
+    assert_eq!(
+        plot_paths(&win),
+        generated,
+        "the dashboard's page is not back"
+    );
+    assert_eq!(win.app.chart_doc().composed_plots(), 1);
+
+    // A second dashboard draft, edited on the shelf, keeps its whole page.
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(
+        win.app.pick_suggestion(&ctx, 3),
+        "the second pick was refused"
+    );
+    win.settle();
+    assert_eq!(plot_paths(&win), page, "the second draft drew another page");
+    let column = win
+        .app
+        .protocol_model()
+        .source()
+        .and_then(|s| s.profiles.first().map(|p| p.name.clone()))
+        .expect("a column");
+    put(&mut win, &column, ShelfChannel::Colour);
+    let (drawn, plots) = whole(&win);
+    assert_eq!(drawn, plots, "the shelf edit composed {drawn} of {plots}");
 }
 
 #[test]

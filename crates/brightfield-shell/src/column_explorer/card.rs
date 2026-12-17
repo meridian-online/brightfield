@@ -833,38 +833,79 @@ fn step_histogram(
     fill: Rgba,
     stroke: Rgba,
 ) -> Vec<egui::Rect> {
-    let peak = counts.iter().copied().max().unwrap_or(0).max(1);
-    #[allow(clippy::cast_precision_loss)]
-    let width = plot.width() / counts.len().max(1) as f32;
-    let mut bars = Vec::with_capacity(counts.len());
-    let mut outline = Vec::with_capacity(counts.len() * 2 + 2);
-    outline.push(plot.left_bottom());
-    for (i, n) in counts.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        let h = if *n == 0 {
-            0.0
-        } else {
-            (plot.height() * (*n as f32 / peak as f32)).max(1.0)
-        };
-        #[allow(clippy::cast_precision_loss)]
-        let left = plot.left() + width * i as f32;
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(left, plot.bottom() - h),
-            egui::pos2(left + width, plot.bottom()),
-        );
-        if h > 0.0 {
-            painter.rect_filled(rect, 0.0, paint(fill));
+    let bars = step_bars(plot, counts);
+    for rect in &bars {
+        if rect.height() > 0.0 {
+            painter.rect_filled(*rect, 0.0, paint(fill));
         }
-        outline.push(egui::pos2(rect.left(), rect.top()));
-        outline.push(egui::pos2(rect.right(), rect.top()));
-        bars.push(rect);
     }
-    outline.push(plot.right_bottom());
     painter.add(egui::Shape::line(
-        outline,
+        step_outline(plot, counts),
         egui::Stroke::new(control::HAIRLINE, paint(stroke)),
     ));
     bars
+}
+
+/// One rect per count across `plot`, each as tall as its share of the
+/// busiest, an empty one at no height and any other at least a pixel. Each
+/// bar's right edge is the next bar's left edge exactly, and the last ends on
+/// the plot's right.
+fn step_bars(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Rect> {
+    let peak = counts.iter().copied().max().unwrap_or(0).max(1);
+    let n = counts.len().max(1);
+    #[allow(clippy::cast_precision_loss)]
+    let edge = |i: usize| {
+        if i == n {
+            plot.right()
+        } else {
+            plot.left() + plot.width() * i as f32 / n as f32
+        }
+    };
+    counts
+        .iter()
+        .enumerate()
+        .map(|(i, count)| {
+            #[allow(clippy::cast_precision_loss)]
+            let h = if *count == 0 {
+                0.0
+            } else {
+                (plot.height() * (*count as f32 / peak as f32)).max(1.0)
+            };
+            egui::Rect::from_min_max(
+                egui::pos2(edge(i), plot.bottom() - h),
+                egui::pos2(edge(i + 1), plot.bottom()),
+            )
+        })
+        .collect()
+}
+
+/// The outline along the tops of [`step_bars`], from the plot's bottom left
+/// to its bottom right. It holds no point twice in a row and no point midway
+/// along a straight run, so equal neighbours, empty bars and an empty first
+/// or last bar draw one clean line: the line tessellator draws a repeated
+/// point, or a turn of no angle, as a blob.
+pub(super) fn step_outline(plot: egui::Rect, counts: &[u64]) -> Vec<egui::Pos2> {
+    let mut outline: Vec<egui::Pos2> = Vec::with_capacity(counts.len() * 2 + 2);
+    let mut push = |p: egui::Pos2| {
+        if outline.last() == Some(&p) {
+            return;
+        }
+        if let [.., a, b] = outline.as_slice() {
+            let along_x = a.y == b.y && b.y == p.y;
+            let along_y = a.x == b.x && b.x == p.x;
+            if along_x || along_y {
+                outline.pop();
+            }
+        }
+        outline.push(p);
+    };
+    push(plot.left_bottom());
+    for rect in step_bars(plot, counts) {
+        push(rect.left_top());
+        push(rect.right_top());
+    }
+    push(plot.right_bottom());
+    outline
 }
 
 /// The rug: each of the profile's fine buckets placed by `mapper`, so it

@@ -1700,6 +1700,27 @@ mod tests {
         }
     }
 
+    /// A closed row's histogram bars, one to three pixels wide, take an ink
+    /// that clears 3:1 on the rail's ground and on a hovered or focused
+    /// row's, in both modes.
+    #[test]
+    fn a_closed_rows_histogram_clears_three_to_one_at_rest_and_selected() {
+        use meridian_design::validate::contrast;
+        for mode in [Mode::Light, Mode::Dark] {
+            let p = Palette::of(mode);
+            for family in [row::Family::Numeric, row::Family::Temporal] {
+                let ink = row::histogram_ink(&p, family);
+                for (ground_name, ground) in [("ground", p.ground), ("selected", p.hover)] {
+                    let ratio = contrast(ink, ground);
+                    assert!(
+                        ratio >= 3.0,
+                        "{mode:?}: {family:?} bars on {ground_name} are {ratio:.2}:1"
+                    );
+                }
+            }
+        }
+    }
+
     // -- State --------------------------------------------------------------
 
     #[test]
@@ -1860,6 +1881,57 @@ mod tests {
         assert!(w.ends_with("to -"), "{w}");
         for text in bench.texts.borrow().iter() {
             assert!(!text.text.contains('\u{2014}'), "{}", text.text);
+        }
+    }
+
+    // -- The histogram's outline ---------------------------------------------
+
+    /// That `points` repeats no point and has no point midway along a
+    /// straight run, either of which the line tessellator draws as a blob.
+    fn assert_clean_outline(points: &[egui::Pos2]) {
+        for pair in points.windows(2) {
+            assert!(pair[0] != pair[1], "a repeated point: {points:?}");
+        }
+        for three in points.windows(3) {
+            let (a, b, c) = (three[0], three[1], three[2]);
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            assert!(
+                cross.abs() > f32::EPSILON,
+                "{b:?} is midway along a run: {points:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_outline_repeats_no_point_over_empty_neighbours() {
+        let plot = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(240.0, 60.0));
+        let points = card::step_outline(plot, &[0, 4, 0, 0, 7, 0]);
+        assert_clean_outline(&points);
+        assert_eq!(points.first(), Some(&plot.left_bottom()));
+        assert_eq!(points.last(), Some(&plot.right_bottom()));
+    }
+
+    #[test]
+    fn the_outline_repeats_no_point_over_equal_neighbours() {
+        let plot = egui::Rect::from_min_size(egui::pos2(10.3, 20.0), egui::vec2(241.7, 60.0));
+        let points = card::step_outline(plot, &[3, 5, 5, 5, 2, 2, 9]);
+        assert_clean_outline(&points);
+        // Three equal bars are one flat top: its two ends and nothing between.
+        let flat: Vec<_> = points
+            .iter()
+            .filter(|p| (p.y - points[2].y).abs() < 1e-3)
+            .collect();
+        assert_eq!(flat.len(), 2, "{points:?}");
+    }
+
+    #[test]
+    fn the_outline_repeats_no_point_when_the_first_or_last_bar_is_empty() {
+        let plot = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 50.0));
+        for counts in [&[0, 3, 4, 0][..], &[0, 0, 2], &[2, 0, 0], &[0, 0, 0], &[6]] {
+            let points = card::step_outline(plot, counts);
+            assert_clean_outline(&points);
+            assert_eq!(points.first(), Some(&plot.left_bottom()), "{counts:?}");
+            assert_eq!(points.last(), Some(&plot.right_bottom()), "{counts:?}");
         }
     }
 }
