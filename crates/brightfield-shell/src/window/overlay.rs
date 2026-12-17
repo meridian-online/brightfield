@@ -566,6 +566,15 @@ impl MeridianApp {
                     None => None,
                 }
             }
+            CanvasHolds::Chart if self.tiles.is_some() && viewable => {
+                if !self.prepare_leave_panel_for_grid() {
+                    return;
+                }
+                Some(CanvasHolds::View {
+                    node: node.clone(),
+                    view: NodeView::Grid,
+                })
+            }
             _ => None,
         };
         if let Some(holds) = holds {

@@ -97,6 +97,7 @@ mod first_launch_protocols_folder;
 mod fixed_domain;
 mod four_square;
 mod front_door_open;
+mod gallery_start_navigation;
 mod generated_any_operation;
 mod generated_reopen;
 mod generated_steps;

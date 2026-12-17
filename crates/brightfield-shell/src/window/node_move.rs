@@ -154,21 +154,20 @@ impl MeridianApp {
     }
 
     /// Whether the window can move between the nodes of its Protocol: it holds
-    /// a data file's Protocol, and neither the model pane nor a Protocol's
-    /// panel tiles, whose grids are another document's.
+    /// a data file's or run-table's Protocol, and not the model pane whose
+    /// grids are another document's.
     pub(super) fn can_move(&self) -> bool {
         !self.front_door_is_live()
             && self.model.is_none()
-            && self.tiles.is_none()
             && self.protocol.doc.model.source().is_some()
     }
 
     /// Whether the window holds a trusted Protocol Brightfield did not make
     /// and no table of it yet: one opened through arc's reading
-    /// ([`crate::protocol::load_protocol_through_arc`]), with neither panel
-    /// tiles nor the model pane over it. The grid of a table its last run made
-    /// is then taken as the table the window holds ([`Self::take_run_table`]),
-    /// and a step is added from there.
+    /// ([`crate::protocol::load_protocol_through_arc`]), without the model pane
+    /// over it. The grid of a table its last run made is then taken as the
+    /// table the window holds ([`Self::take_run_table`]), and a step is added
+    /// from there.
     ///
     /// A restricted Protocol takes none: nothing of it is opened or recorded
     /// until it is trusted.
@@ -176,7 +175,6 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         !self.front_door_is_live()
             && self.model.is_none()
-            && self.tiles.is_none()
             && self.restricted.is_none()
             && model.source().is_none()
             && model.reading().is_some()
@@ -247,7 +245,22 @@ impl MeridianApp {
         if boot.protocol.table.as_ref() != Some(node) {
             return Err("the Protocol could not be laid out with this table held".to_string());
         }
-        self.adopt_boot(boot);
+        if self.tiles.is_some() {
+            let preserved_tiles = self.tiles.take();
+            let preserved_panel_before_grid = self.panel_before_grid.take();
+            let preserved_canvas = self.canvas_holds.clone();
+            let preserved_spine = self.spine_width;
+            self.adopt_boot_reloading(boot);
+            self.tiles = preserved_tiles;
+            self.panel_before_grid = preserved_panel_before_grid;
+            self.canvas_holds = preserved_canvas;
+            self.reconcile_canvas_holds();
+            self.collapsed
+                .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+            self.set_spine_width(preserved_spine);
+        } else {
+            self.adopt_boot(boot);
+        }
         self.run_table_copy = Some(copy);
         Ok(true)
     }
@@ -387,11 +400,10 @@ impl MeridianApp {
         // and run, and otherwise why there are none.
         let model = &self.protocol.doc.model;
         let offers = self.model.is_none()
-            && self.tiles.is_none()
             && model.source().is_none()
             && model.reading().is_some()
             && model.manifest_dir().is_some();
-        let takes_charts = self.takes_run_tables();
+        let takes_charts = self.takes_run_tables() && self.tiles.is_none();
         self.protocol.doc.model.set_offers_views(offers);
         self.protocol.doc.model.set_offers_charts(takes_charts);
         match self.node_the_canvas_wants() {
@@ -506,6 +518,7 @@ impl MeridianApp {
             let table = self.protocol.doc.model.table().cloned();
             match table {
                 Some(table) => self.default_table_canvas(table),
+                None if self.tiles.is_some() => CanvasHolds::Chart,
                 None => CanvasHolds::Graph,
             }
         };

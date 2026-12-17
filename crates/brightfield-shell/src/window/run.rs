@@ -842,12 +842,13 @@ impl MeridianApp {
             return;
         }
         let mode = self.mode;
+        let on_panel_chart = matches!(self.canvas_holds, super::CanvasHolds::Chart);
         if let Some(tiles) = self.tiles.as_mut() {
             // A Protocol drawn as panel tiles: the run's tables are what they
             // draw, so they reload on a worker from it. The rails are refreshed
             // and the run log settled right below, so the worker landing does
             // not overwrite them.
-            if tiles.selected().is_none() {
+            if on_panel_chart && tiles.selected().is_none() {
                 let wake = ctx.clone();
                 tiles.begin_reload_for(mode, false, move || wake.request_repaint());
             }

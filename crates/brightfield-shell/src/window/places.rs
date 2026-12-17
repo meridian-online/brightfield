@@ -662,7 +662,8 @@ impl MeridianApp {
                         | CanvasHolds::Dashboard { .. }
                         | CanvasHolds::Draft { .. }
                         | CanvasHolds::Report { .. }
-                ) {
+                ) || (self.tiles.is_some() && matches!(self.canvas_holds, CanvasHolds::Chart))
+                {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
             }
@@ -681,6 +682,12 @@ impl MeridianApp {
             }
         }
         if matches!(holds, CanvasHolds::Report { .. }) && !self.deselect_panel_tile_cleanly() {
+            return;
+        }
+        if matches!(holds, CanvasHolds::View { .. })
+            && self.tiles.is_some()
+            && !self.prepare_leave_panel_for_grid()
+        {
             return;
         }
         self.canvas_holds = holds;
@@ -735,7 +742,7 @@ impl MeridianApp {
     /// model's own (`ModelDoc::places`).
     pub(super) fn places_shown(&self) -> bool {
         !self.front_door_is_live()
-            && (self.tiles.is_none() || matches!(self.canvas_holds, CanvasHolds::Report { .. }))
+            && (self.tiles.is_none() || !matches!(self.canvas_holds, CanvasHolds::Chart))
     }
 
     /// **Whether the window holds a table of the Protocol's own**: not on the
