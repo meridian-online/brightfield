@@ -23,6 +23,7 @@
 //! `benchmarks/specs/`, so the committed scenario and the executed scenario
 //! cannot drift apart.
 
+mod calm_screen1;
 mod cold_launch;
 mod dashboards;
 mod data;
@@ -263,6 +264,7 @@ enum Suite {
     OpenAndProfile,
     ColdLaunch,
     Dashboards,
+    CalmScreen1,
     All,
 }
 
@@ -273,10 +275,11 @@ impl Suite {
             "open-and-profile" => Ok(Self::OpenAndProfile),
             "cold-launch" => Ok(Self::ColdLaunch),
             "dashboards" => Ok(Self::Dashboards),
+            "calm-screen1" => Ok(Self::CalmScreen1),
             "all" => Ok(Self::All),
             other => Err(format!(
                 "unknown --suite value: {other} (expected cold-launch, open-and-profile, \
-                 dashboards, scale-10m, or all)"
+                 dashboards, calm-screen1, scale-10m, or all)"
             )),
         }
     }
@@ -439,6 +442,12 @@ impl Args {
         let dashboards_suite_active = matches!(args.suite, Some(Suite::Dashboards | Suite::All));
         if !args.protocol_dirs.is_empty() && !dashboards_suite_active {
             return Err("--protocol-dir requires --suite dashboards (or --suite all)".into());
+        }
+        if matches!(args.suite, Some(Suite::CalmScreen1)) && args.skip_frames {
+            return Err(
+                "--suite calm-screen1 measures UI frame timings and cannot be combined with --skip-frames"
+                    .into(),
+            );
         }
         validate_iterations(args.iterations)?;
         validate_frame_steps(args.warmup_frames, args.measured_frames)?;
@@ -703,7 +712,7 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             eprintln!(
-                "usage: brightfield-bench [--suite cold-launch|open-and-profile|dashboards|scale-10m|all] \
+                "usage: brightfield-bench [--suite cold-launch|open-and-profile|dashboards|calm-screen1|scale-10m|all] \
                  [--app Brightfield.app] [--protocol-dir DIR]... [--repeats N] [--rows N,N,..] \
                  [--iterations N] [--frames N] [--warmup-frames N] [--skip-frames] [--skip-corpus] \
                  [--quick] [--open-scan] [--dataset FILE]... [--heavy-1gib] [--out-dir D] \
@@ -837,6 +846,20 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
             })?;
             Ok(paths)
         }
+        Suite::CalmScreen1 => {
+            let (_, paths) = calm_screen1::run(&calm_screen1::CalmScreen1Opts {
+                gen_conn: &gen_conn,
+                out_dir: &args.out_dir,
+                data_dir: &args.data_dir,
+                quick: args.quick,
+                warmup_frames: args.warmup_frames,
+                measured_frames: args.measured_frames,
+                frame_scale: FRAME_SCALE,
+                machine,
+                label: args.label.as_deref(),
+            })?;
+            Ok(paths)
+        }
         Suite::All => {
             let mut written = Vec::new();
             if let Some(app_path) = args.app.as_deref() {
@@ -869,6 +892,22 @@ fn run(root: &Path, args: &Args) -> Result<Vec<PathBuf>, String> {
                 label: args.label.as_deref(),
             })?;
             written.extend(dash_paths);
+            if args.skip_frames {
+                eprintln!("note: skipping calm-screen1 suite under --skip-frames");
+            } else {
+                let (_, calm_paths) = calm_screen1::run(&calm_screen1::CalmScreen1Opts {
+                    gen_conn: &gen_conn,
+                    out_dir: &args.out_dir,
+                    data_dir: &args.data_dir,
+                    quick: args.quick,
+                    warmup_frames: args.warmup_frames,
+                    measured_frames: args.measured_frames,
+                    frame_scale: FRAME_SCALE,
+                    machine: machine.clone(),
+                    label: args.label.as_deref(),
+                })?;
+                written.extend(calm_paths);
+            }
             written.extend(run_scale_10m(root, &gen_conn, machine, args)?);
             Ok(written)
         }
@@ -3510,6 +3549,12 @@ mod tests {
         // `--protocol-dir` fails loudly when routed to an unrelated suite.
         assert!(parse(&["--suite", "scale-10m", "--protocol-dir", "starts/a"]).is_err());
         assert!(parse(&["--protocol-dir", "starts/a"]).is_err());
+
+        let calm =
+            parse(&["--suite", "calm-screen1", "--quick"]).expect("--suite calm-screen1 --quick");
+        assert_eq!(calm.suite, Some(Suite::CalmScreen1));
+        assert!(calm.quick);
+        assert!(parse(&["--suite", "calm-screen1", "--skip-frames"]).is_err());
 
         assert!(parse(&["--suite", "nonexistent"]).is_err());
     }
