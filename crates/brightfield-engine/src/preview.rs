@@ -169,6 +169,16 @@ pub enum PreviewOp {
         /// arc's SQL model with any relative path/glob resolved against the Protocol folder.
         model: String,
     },
+    /// A `read-columnar` step over a local file or glob: its path or matched
+    /// files are held to `file_limit_bytes` and its arc-generated model
+    /// (`read_parquet`, `read_avro`, `read_orc`, or `read_arrow`) runs after
+    /// pre-lock extension loading and before external access is shut.
+    ReadColumnar {
+        /// The resolved local file or glob checked before execution.
+        path: PathBuf,
+        /// arc's SQL model with any relative path resolved against the Protocol folder.
+        model: String,
+    },
     /// A `manage-ddl` step run once external access is shut. `inspect` names
     /// the table or view to read after the DDL runs, or `None` for drop/index
     /// statements that validate cleanly and leave no table to display.
@@ -523,6 +533,7 @@ fn first_page(
             | PreviewOp::Model(_)
             | PreviewOp::ReadDelimited { .. }
             | PreviewOp::ListFiles { .. }
+            | PreviewOp::ReadColumnar { .. }
             | PreviewOp::Ddl { .. },
         ) => {
             format!("{rows_sql} LIMIT {limit}")
@@ -753,12 +764,18 @@ fn size_within(file: &Path, limit: u64) -> Result<u64, PreviewRefusal> {
     Ok(bytes)
 }
 
+/// DuckDB reader table functions accepted inside a pre-shut `read-columnar`
+/// local preview model. Multi-file table formats whose metadata can reference
+/// arbitrary external paths or URLs (`delta_scan`, `iceberg_scan`) stay out of
+/// pre-shut previews and run on `Run`.
+const READ_COLUMNAR_FUNCS: &[&str] = &["read_parquet", "read_avro", "read_orc", "read_arrow"];
+
 /// Sets the connection's limits, verifies and loads declared extensions, loads
 /// `input.data` as `input.root_table`, each [`PreviewOp::ReadFile`] of
-/// `input.steps`, and each AST-validated [`PreviewOp::ReadDelimited`] or
-/// [`PreviewOp::ListFiles`] model ([`validate_local_file_model`]), then shuts
-/// the connection to what is outside it and locks it shut. Every other step's
-/// text runs after the shut.
+/// `input.steps`, and each AST-validated [`PreviewOp::ReadDelimited`],
+/// [`PreviewOp::ListFiles`], or [`PreviewOp::ReadColumnar`] model
+/// ([`validate_local_file_model`]), then shuts the connection to what is
+/// outside it and locks it shut. Every other step's text runs after the shut.
 fn load_and_shut(
     conn: &Connection,
     input: &ChainInput<'_>,
@@ -789,8 +806,14 @@ fn load_and_shut(
             }
             PreviewOp::ReadDelimited { path, model } => {
                 size_within(path, input.file_limit_bytes)?;
-                let validated =
-                    validate_local_file_model(conn, name, model, &["read_csv", "read_text"], path)?;
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    &["read_csv", "read_text"],
+                    path,
+                    &BTreeSet::new(),
+                )?;
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -798,7 +821,14 @@ fn load_and_shut(
                 })?;
             }
             PreviewOp::ListFiles { path, model } => {
-                let validated = validate_local_file_model(conn, name, model, &["read_blob"], path)?;
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    &["read_blob"],
+                    path,
+                    &BTreeSet::new(),
+                )?;
                 if validated.selects_content {
                     check_list_files_size(
                         conn,
@@ -807,6 +837,28 @@ fn load_and_shut(
                         refused,
                     )?;
                 }
+                conn.execute_batch(&validated.sql).map_err(refused)?;
+                made_its_table(conn, name).map_err(|e| match e {
+                    Some(e) => refused(e),
+                    None => PreviewRefusal::Engine(no_table_of_its_name(name)),
+                })?;
+            }
+            PreviewOp::ReadColumnar { path, model } => {
+                let validated = validate_local_file_model(
+                    conn,
+                    name,
+                    model,
+                    READ_COLUMNAR_FUNCS,
+                    path,
+                    &loaded.all,
+                )?;
+                check_columnar_path_size(
+                    conn,
+                    path,
+                    &validated.reader_arg,
+                    input.file_limit_bytes,
+                    refused,
+                )?;
                 conn.execute_batch(&validated.sql).map_err(refused)?;
                 made_its_table(conn, name).map_err(|e| match e {
                     Some(e) => refused(e),
@@ -1379,7 +1431,8 @@ fn make_step(
         }
         PreviewOp::ReadFile { .. }
         | PreviewOp::ReadDelimited { .. }
-        | PreviewOp::ListFiles { .. } => return Ok(()),
+        | PreviewOp::ListFiles { .. }
+        | PreviewOp::ReadColumnar { .. } => return Ok(()),
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
     };
     conn.execute_batch(&create).map_err(refused)?;
@@ -1865,6 +1918,7 @@ impl WarmPreview {
             PreviewOp::ReadFile { .. }
                 | PreviewOp::ReadDelimited { .. }
                 | PreviewOp::ListFiles { .. }
+                | PreviewOp::ReadColumnar { .. }
         ) {
             return Err(PreviewRefusal::Engine(
                 "a file is read when the preview opens, and not after".to_owned(),
@@ -2061,9 +2115,9 @@ pub struct DdlPreview<'a> {
     pub extensions: PreviewExtensions<'a>,
 }
 
-/// Run a local acquisition draft (`read-delimited` or `list-files`) on a
-/// bounded in-memory DuckDB connection and return its preview page, row count,
-/// and per-column missing counts.
+/// Run a local acquisition draft (`read-delimited`, `list-files`, or
+/// `read-columnar`) on a bounded in-memory DuckDB connection and return its
+/// preview page, row count, and per-column missing counts.
 ///
 /// # Errors
 ///
@@ -2080,11 +2134,12 @@ pub fn preview_local_model_stoppable(
     }
     let bytes = match op {
         PreviewOp::ReadDelimited { path, .. } => size_within(path, bounds.file_limit_bytes)?,
-        PreviewOp::ListFiles { .. } => 0,
+        PreviewOp::ListFiles { .. } | PreviewOp::ReadColumnar { .. } => 0,
         PreviewOp::NotPreviewed(why) => return Err(PreviewRefusal::Engine(why.clone())),
         _ => {
             return Err(PreviewRefusal::Engine(
-                "local model preview expects read-delimited or list-files".to_owned(),
+                "local model preview expects read-delimited, list-files, or read-columnar"
+                    .to_owned(),
             ))
         }
     };
@@ -2099,17 +2154,30 @@ pub fn preview_local_model_stoppable(
         "SET memory_limit='{PREVIEW_MEMORY_LIMIT}'; SET max_temp_directory_size='0B';"
     ))
     .map_err(&refused)?;
-    let _loaded = load_preview_extensions(&conn, extensions, &refused, || {
+    let loaded = load_preview_extensions(&conn, extensions, &refused, || {
         watch.refusal(bounds.deadline)
     })?;
     match op {
         PreviewOp::ReadDelimited { path, model } => {
-            let validated =
-                validate_local_file_model(&conn, name, model, &["read_csv", "read_text"], path)?;
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                &["read_csv", "read_text"],
+                path,
+                &BTreeSet::new(),
+            )?;
             conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
         PreviewOp::ListFiles { path, model } => {
-            let validated = validate_local_file_model(&conn, name, model, &["read_blob"], path)?;
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                &["read_blob"],
+                path,
+                &BTreeSet::new(),
+            )?;
             if validated.selects_content {
                 check_list_files_size(
                     &conn,
@@ -2118,6 +2186,24 @@ pub fn preview_local_model_stoppable(
                     &refused,
                 )?;
             }
+            conn.execute_batch(&validated.sql).map_err(&refused)?;
+        }
+        PreviewOp::ReadColumnar { path, model } => {
+            let validated = validate_local_file_model(
+                &conn,
+                name,
+                model,
+                READ_COLUMNAR_FUNCS,
+                path,
+                &loaded.all,
+            )?;
+            check_columnar_path_size(
+                &conn,
+                path,
+                &validated.reader_arg,
+                bounds.file_limit_bytes,
+                &refused,
+            )?;
             conn.execute_batch(&validated.sql).map_err(&refused)?;
         }
         _ => unreachable!(),
@@ -2344,9 +2430,38 @@ fn check_list_files_size(
     Ok(())
 }
 
-/// Verify that a pre-shut local acquisition model (`read-delimited` or
-/// `list-files`) is strictly `CREATE OR REPLACE TABLE "<name>" AS` followed by
-/// one read-only `SELECT` whose sole external table function is in
+/// Check that a local `read-columnar` target (single file or glob) fits within
+/// `file_limit_bytes` before executing the reader query.
+fn check_columnar_path_size(
+    conn: &Connection,
+    path: &Path,
+    reader_arg: &str,
+    file_limit_bytes: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<u64, PreviewRefusal> {
+    if reader_arg.contains(['*', '?', '[']) {
+        check_list_files_size(conn, reader_arg, file_limit_bytes, refused)?;
+        return Ok(0);
+    }
+    let meta = std::fs::metadata(path)
+        .map_err(|e| PreviewRefusal::Engine(format!("{}: {e}", path.display())))?;
+    if meta.is_dir() {
+        return Err(PreviewRefusal::Engine(format!(
+            "{}: read-columnar preview expects a local file or glob, not a directory; Run reads it.",
+            path.display()
+        )));
+    }
+    let bytes = meta.len();
+    if bytes > file_limit_bytes {
+        return Err(PreviewRefusal::TooLarge { bytes });
+    }
+    Ok(bytes)
+}
+
+/// Verify that a pre-shut local acquisition model (`read-delimited`,
+/// `list-files`, or `read-columnar`) opens with optional verified pre-loaded
+/// `LOAD <ext>;` lines followed strictly by `CREATE OR REPLACE TABLE "<name>" AS`
+/// and one read-only `SELECT` whose sole external table function is in
 /// `allowed_funcs` and passes the checked string literal `expected_path`, with
 /// no other base table, side-effect statement, bare carriage return, or
 /// unexpected external-access function call
@@ -2358,6 +2473,7 @@ fn validate_local_file_model(
     model: &str,
     allowed_funcs: &[&str],
     expected_path: &Path,
+    preloaded_extensions: &BTreeSet<String>,
 ) -> Result<ValidatedLocalModel, PreviewRefusal> {
     let normalised = model.replace("\r\n", "\n");
     if normalised.contains('\r') {
@@ -2368,7 +2484,9 @@ fn validate_local_file_model(
     let mut lines = normalised.lines().peekable();
     while lines.peek().is_some_and(|l| {
         let t = l.trim();
-        t.is_empty() || t.starts_with("--")
+        t.is_empty()
+            || t.starts_with("--")
+            || crate::extensions::is_single_preloaded_load_line(t, preloaded_extensions)
     }) {
         lines.next();
     }
@@ -2574,6 +2692,8 @@ fn inspect_local_ast(
                                 | "parquet_scan"
                                 | "csv_scan"
                                 | "sqlite_scan"
+                                | "delta_scan"
+                                | "iceberg_scan"
                                 | "duckdb_secrets"
                                 | "query"
                                 | "query_table"

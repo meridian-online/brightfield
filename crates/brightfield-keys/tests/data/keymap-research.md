@@ -259,6 +259,9 @@ Each of arcform's operations that reads the table in front has a key in the Grid
 | `list-files` | `ctrl-d` | 2 / 4 / 2 | `ctrl-d` = directory listing; Control avoids every bare and shifted Grid letter |
 | `generate-rows` | `ctrl-g` | 2 / 5 / 2 | `ctrl-g` = generate rows; Control avoids every bare and shifted Grid letter |
 | `manage-ddl` | `ctrl-t` | 2 / 4 / 2 | `ctrl-t` = table DDL; Control avoids every bare and shifted Grid letter |
+| `read-columnar` | `ctrl-k` | 2 / 4 / 2 | `ctrl-k` = columnar table read; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `parse-xml` | `ctrl-m` | 2 / 4 / 2 | `ctrl-m` = XML markup parse; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
+| `tokenise-text` | `ctrl-l` | 2 / 4 / 2 | `ctrl-l` = lex / language tokenise; Control avoids bare/shifted Grid letters, clipboard chords, and global cmd bindings |
 
 ### The Versions panel's cursor — a row of a chart's saved versions, in a key context of its own
 

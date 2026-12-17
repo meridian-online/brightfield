@@ -121,7 +121,9 @@ pub(crate) fn op_file_stamp(
         PreviewOp::ReadFile { path, .. } | PreviewOp::ReadDelimited { path, .. } => {
             Some(stamp_of(path))
         }
-        PreviewOp::ListFiles { path, .. } => Some(list_files_stamp(path)),
+        PreviewOp::ListFiles { path, .. } | PreviewOp::ReadColumnar { path, .. } => {
+            Some(list_files_stamp(path))
+        }
         _ => None,
     }
 }
@@ -131,14 +133,12 @@ type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
 const LIST_FILES_STAMP_TTL: std::time::Duration = std::time::Duration::from_millis(500);
 const LIST_FILES_STAMP_CACHE_CAP: usize = 64;
 
-fn list_files_stamp_cache() -> &'static std::sync::Mutex<
-    std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>,
-> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>,
-        >,
-    > = std::sync::OnceLock::new();
+type ListFilesStampCache =
+    std::collections::HashMap<std::path::PathBuf, (std::time::Instant, FileStamp)>;
+
+fn list_files_stamp_cache() -> &'static std::sync::Mutex<ListFilesStampCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<ListFilesStampCache>> =
+        std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -928,6 +928,24 @@ mod tests {
         assert_ne!(
             m1, m2,
             "editing a file matched by a multi-level glob invalidates stamp"
+        );
+
+        // `ReadColumnar` over a local file or glob invalidates when a matched
+        // file changes or is added.
+        let pq_stub = dir.join("part1.parquet");
+        std::fs::write(&pq_stub, "v1").expect("write parquet stub");
+        let columnar = PreviewOp::ReadColumnar {
+            path: dir.join("*.parquet"),
+            model: String::new(),
+        };
+        clear_list_files_stamp_cache();
+        let c1 = op_file_stamp(&columnar);
+        std::fs::write(dir.join("part2.parquet"), "v2-extra").expect("write second parquet stub");
+        clear_list_files_stamp_cache();
+        let c2 = op_file_stamp(&columnar);
+        assert_ne!(
+            c1, c2,
+            "adding a file matched by a ReadColumnar glob invalidates stamp"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

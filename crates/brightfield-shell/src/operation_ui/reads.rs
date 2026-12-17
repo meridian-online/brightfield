@@ -593,16 +593,21 @@ fn read(
         };
         return answer(empty(), 0, 0, Vec::new(), Some(why));
     }
-    // `read-delimited` and `list-files` read local paths/globs with no upstream
-    // table, so they preview on a bounded fresh in-memory connection.
+    // `read-delimited`, `list-files`, and `read-columnar` read local paths,
+    // folders, or globs with no upstream table, so they preview on a bounded
+    // fresh in-memory connection (loading declared extensions before lock).
     if matches!(
         ask.request.long_name.as_str(),
-        "read-delimited" | "list-files"
+        "read-delimited" | "list-files" | "read-columnar"
     ) {
-        let op = if ask.request.long_name == "read-delimited" {
-            crate::generated::read_delimited_op(&model.model, source.protocol_dir())
-        } else {
-            crate::generated::list_files_op(&model.model, source.protocol_dir())
+        let op = match ask.request.long_name.as_str() {
+            "read-delimited" => {
+                crate::generated::read_delimited_op(&model.model, source.protocol_dir())
+            }
+            "read-columnar" => {
+                crate::generated::read_columnar_op(&model.model, source.protocol_dir())
+            }
+            _ => crate::generated::list_files_op(&model.model, source.protocol_dir()),
         };
         if let PreviewOp::NotPreviewed(why) = op {
             return answer(empty(), 0, 0, Vec::new(), Some(why));

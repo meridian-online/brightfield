@@ -3759,12 +3759,20 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, CSV, PDF, XML) and nothing else.
             for word in v.label.split(' ').skip(1) {
                 assert!(
                     !word.starts_with(char::is_uppercase)
-                        || ["Protocol", "Brightfield", "Ossie", "Excel", "CSV", "PDF"]
-                            .contains(&word),
+                        || [
+                            "Protocol",
+                            "Brightfield",
+                            "Ossie",
+                            "Excel",
+                            "CSV",
+                            "PDF",
+                            "XML"
+                        ]
+                        .contains(&word),
                     "{}'s label {:?} is in title case",
                     v.longname,
                     v.label

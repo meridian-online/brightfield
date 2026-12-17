@@ -296,6 +296,52 @@ pub fn strip_preloaded_query_farm_from<'a>(
     Cow::Owned(String::from_utf8(bytes).expect("blanking FROM query_farm preserves UTF-8"))
 }
 
+/// Whether `line` is a single terminated `LOAD <ext>;` or
+/// `LOAD <ext> FROM <repo>;` statement naming a plain extension already
+/// present in `preloaded` (lowercased), with no second statement on the line.
+///
+/// Used by local acquisition model validation (`read-columnar`) to skip
+/// arc-emitted `LOAD` preludes once the extension has already been verified and
+/// loaded pre-lock (`single_preloaded_load_line_accepts_only_preloaded_single_load_statements`).
+#[must_use]
+pub fn is_single_preloaded_load_line(line: &str, preloaded: &BTreeSet<String>) -> bool {
+    if preloaded.is_empty() {
+        return false;
+    }
+    let trimmed = line.trim();
+    if !trimmed.ends_with(';') {
+        return false;
+    }
+    let spans = statement_spans(trimmed);
+    if spans.len() != 1 || spans[0].end != trimmed.len() {
+        return false;
+    }
+    let words = &spans[0].words;
+    let is_kw = |i: usize, kw: &str| {
+        words
+            .get(i)
+            .is_some_and(|w| !is_quoted(&w.text) && w.text.eq_ignore_ascii_case(kw))
+    };
+    let valid_shape = match words.len() {
+        2 => is_kw(0, "load") && is_name_token(&words[1].text),
+        4 => {
+            is_kw(0, "load")
+                && is_name_token(&words[1].text)
+                && is_kw(2, "from")
+                && is_name_token(&words[3].text)
+                && !words[3].text.starts_with('\'')
+        }
+        _ => false,
+    };
+    if !valid_shape {
+        return false;
+    }
+    let target = unquote(&words[1].text);
+    !target.is_empty()
+        && !target.contains(['.', '/', '\\'])
+        && preloaded.contains(&target.to_ascii_lowercase())
+}
+
 /// The statements in `sql` that install, load or update extensions, in order.
 ///
 /// Comments are not read, a `;` inside quotes or dollar-quoted strings does not
@@ -844,5 +890,27 @@ mod tests {
             strip_preloaded_query_farm_from(untouched, &preloaded),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn single_preloaded_load_line_accepts_only_preloaded_single_load_statements() {
+        let preloaded = BTreeSet::from(["avro".to_string(), "delta".to_string()]);
+        assert!(is_single_preloaded_load_line("LOAD avro;", &preloaded));
+        assert!(is_single_preloaded_load_line("  load AVRO ;  ", &preloaded));
+        assert!(is_single_preloaded_load_line(
+            "LOAD delta FROM core;",
+            &preloaded
+        ));
+        assert!(!is_single_preloaded_load_line("LOAD orc;", &preloaded));
+        assert!(!is_single_preloaded_load_line("LOAD avro", &preloaded));
+        assert!(!is_single_preloaded_load_line(
+            "LOAD avro; COPY (SELECT 1) TO '/tmp/x';",
+            &preloaded
+        ));
+        assert!(!is_single_preloaded_load_line(
+            "LOAD '/tmp/avro.duckdb_extension';",
+            &preloaded
+        ));
+        assert!(!is_single_preloaded_load_line("INSTALL avro;", &preloaded));
     }
 }

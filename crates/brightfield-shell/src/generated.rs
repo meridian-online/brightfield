@@ -1120,6 +1120,51 @@ pub(crate) fn list_files_op(model: &str, dir: Option<&Path>) -> brightfield_engi
     }
 }
 
+/// How a `read-columnar` step previews: a local file or glob for Parquet, Avro,
+/// ORC, or Arrow IPC runs arc's columnar reader (`read_parquet`, `read_avro`,
+/// `read_orc`, or `read_arrow`) after pre-lock extension loading and before
+/// external access is shut. Delta Lake and Apache Iceberg table scans (whose
+/// metadata can reference external paths or URLs), URLs, and `~` paths are left
+/// to a Run.
+pub(crate) fn read_columnar_op(model: &str, dir: Option<&Path>) -> brightfield_engine::PreviewOp {
+    use brightfield_engine::PreviewOp;
+    const FILE_FUNCS: [&str; 4] = ["read_parquet", "read_avro", "read_orc", "read_arrow"];
+    if let Some((spelled, resolved, rewritten)) = FILE_FUNCS
+        .iter()
+        .find_map(|func| resolve_sql_func_path(model, func, dir))
+    {
+        let local = !spelled.contains("://") && !spelled.starts_with('~');
+        if !local {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield previews a local file or glob for read-columnar; Run reads {spelled}."
+            ));
+        }
+        if !spelled.contains(['*', '?', '[']) && resolved.is_dir() {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield previews a local file or glob for read-columnar, not a folder; Run reads {spelled}."
+            ));
+        }
+        return PreviewOp::ReadColumnar {
+            path: resolved,
+            model: rewritten,
+        };
+    }
+    for (func, label) in [
+        ("delta_scan", "Delta Lake"),
+        ("iceberg_scan", "Apache Iceberg"),
+    ] {
+        if let Some((spelled, _, _)) = resolve_sql_func_path(model, func, dir) {
+            return PreviewOp::NotPreviewed(format!(
+                "Brightfield leaves {label} table scans to Run because their metadata can reference external paths or URLs; Run reads {spelled}."
+            ));
+        }
+    }
+    PreviewOp::NotPreviewed(
+        "Brightfield could not find the path this step reads in its model; Run reads it."
+            .to_string(),
+    )
+}
+
 /// Read a double-quoted SQL identifier at the start of `text`, unescaping `""`.
 fn parse_leading_quoted_ident(text: &str) -> Option<(String, &str)> {
     let rest = text.trim_start().strip_prefix('"')?;
@@ -1510,6 +1555,9 @@ fn chain_of(
             }
             StepEffect::Generated(long_name) if long_name == "list-files" => {
                 list_files_op(&s.argument, dir)
+            }
+            StepEffect::Generated(long_name) if long_name == "read-columnar" => {
+                read_columnar_op(&s.argument, dir)
             }
             StepEffect::Generated(long_name) if long_name == "manage-ddl" => {
                 manage_ddl_op(&s.name, &s.argument)
@@ -2698,6 +2746,38 @@ mod tests {
         assert!(matches!(
             list_files_op(remote_list, Some(dir)),
             PreviewOp::NotPreviewed(_)
+        ));
+        let avro_model = "-- generated: read-columnar\nLOAD avro;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM read_avro('data/items.avro', filename = true);\n";
+        assert_eq!(
+            read_columnar_op(avro_model, Some(dir)),
+            PreviewOp::ReadColumnar {
+                path: dir.join("data/items.avro"),
+                model: "-- generated: read-columnar\nLOAD avro;\nCREATE OR REPLACE TABLE \"a\" AS\nSELECT *\nFROM read_avro('/protocols/p/data/items.avro', filename = true);\n".to_string(),
+            }
+        );
+        let delta_model = "-- generated: read-columnar\nLOAD delta;\nCREATE OR REPLACE TABLE \"d\" AS\nSELECT *\nFROM delta_scan('warehouse/orders');\n";
+        assert!(matches!(
+            read_columnar_op(delta_model, Some(dir)),
+            PreviewOp::NotPreviewed(ref why) if why.contains("Delta Lake")
+        ));
+        let iceberg_model = "-- generated: read-columnar\nLOAD iceberg;\nCREATE OR REPLACE TABLE \"i\" AS\nSELECT *\nFROM iceberg_scan('warehouse/ice');\n";
+        assert!(matches!(
+            read_columnar_op(iceberg_model, Some(dir)),
+            PreviewOp::NotPreviewed(ref why) if why.contains("Apache Iceberg")
+        ));
+        let remote_col = "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"r\" AS\nSELECT *\nFROM read_parquet('s3://bucket/data.parquet');\n";
+        assert!(matches!(
+            read_columnar_op(remote_col, Some(dir)),
+            PreviewOp::NotPreviewed(_)
+        ));
+        let folder_dir = tempfile::tempdir().expect("temp folder");
+        let folder_model = format!(
+            "-- generated: read-columnar\nCREATE OR REPLACE TABLE \"dir_pq\" AS\nSELECT *\nFROM read_parquet('{}');\n",
+            folder_dir.path().display()
+        );
+        assert!(matches!(
+            read_columnar_op(&folder_model, None),
+            PreviewOp::NotPreviewed(ref why) if why.contains("not a folder")
         ));
     }
 

@@ -182,7 +182,8 @@ pub fn collect_preview_extensions(
             match op {
                 PreviewOp::Model(sql)
                 | PreviewOp::Statement(sql)
-                | PreviewOp::Ddl { model: sql, .. } => {
+                | PreviewOp::Ddl { model: sql, .. }
+                | PreviewOp::ReadColumnar { model: sql, .. } => {
                     for ext in sql_loaded_extensions(sql) {
                         push(&ext);
                     }
