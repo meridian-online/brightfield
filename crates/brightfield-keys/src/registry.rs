@@ -399,7 +399,8 @@ const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
     ),
     // The model holds rows of its own and shows the one chart held over them;
     // panel tiles grey Chart on the gallery or an open panel, and return to
-    // the panel when the canvas holds a Grid, Graph, or Report over them.
+    // the panel when the canvas holds a standalone Grid or a Graph with a
+    // table selected.
     Requirement::new(
         Need::Condition(Condition::ChartOpens),
         "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",

@@ -247,6 +247,7 @@ impl MeridianApp {
             return Err("the Protocol could not be laid out with this table held".to_string());
         }
         if self.tiles.is_some() {
+            let entering_from_panel = self.protocol.doc.model.source().is_none();
             let preserved_tiles = self.tiles.take();
             let preserved_panel_before_grid = self.panel_before_grid.take();
             let preserved_canvas = self.canvas_holds.clone();
@@ -256,8 +257,10 @@ impl MeridianApp {
             self.panel_before_grid = preserved_panel_before_grid;
             self.canvas_holds = preserved_canvas;
             self.reconcile_canvas_holds();
-            self.collapsed
-                .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+            if entering_from_panel {
+                self.collapsed
+                    .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+            }
             self.set_spine_width(preserved_spine);
         } else {
             self.adopt_boot(boot);

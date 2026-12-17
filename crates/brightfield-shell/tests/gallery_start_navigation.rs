@@ -270,20 +270,47 @@ fn activating_table_from_spine_graph_view_menu_and_quick_open_opens_standalone_g
     let _guard = datasets_into_scratch("standalone_grid_paths");
     let mut harness = open_epoch_ai(Mode::Light);
 
-    // 1. View -> Grid (show-grid) is enabled on the dashboard and opens the
-    //    panel's table in standalone Data Grid with Inspector populated.
+    // 1. View -> Grid (show-grid) is enabled on the dashboard while View -> Chart
+    //    stays greyed on the open panel; invoking show-grid opens the panel's
+    //    table in standalone Data Grid with Inspector populated.
     assert_eq!(
         harness.state().availability_of("show-grid"),
         Some(Availability::Available),
         "View -> Grid / show-grid must be enabled on a bundled gallery start"
     );
+    assert!(
+        matches!(
+            harness.state().availability_of("show-chart"),
+            Some(Availability::Missing(_))
+        ),
+        "View -> Chart must stay greyed while already on the open dashboard panel"
+    );
     harness.state().open_queue().ask_verb("show-grid");
     settle(&mut harness);
     assert_standalone_grid_with_inspector(&mut harness, "models");
 
-    // 2. Clicking a second table node in the SPINE switches the standalone Grid.
+    // 2. Clicking a second table node in the SPINE switches the standalone Grid
+    //    and respects the reader's Inspector rail toggle.
+    harness
+        .state()
+        .open_queue()
+        .ask_verb("toggle-inspector-rail");
+    settle(&mut harness);
+    assert!(
+        harness.state().rail_is_collapsed(INSPECTOR_RAIL),
+        "Inspector rail did not collapse"
+    );
     let raw_models_rect = spine_asset_rect(&harness, "raw_models");
     click_at(&mut harness, raw_models_rect.center());
+    assert!(
+        harness.state().rail_is_collapsed(INSPECTOR_RAIL),
+        "switching between tables in standalone Grid must not reopen a collapsed Inspector"
+    );
+    harness
+        .state()
+        .open_queue()
+        .ask_verb("toggle-inspector-rail");
+    settle(&mut harness);
     assert_standalone_grid_with_inspector(&mut harness, "raw_models");
 
     // 3. View -> Chart returns cleanly to the dashboard panel.

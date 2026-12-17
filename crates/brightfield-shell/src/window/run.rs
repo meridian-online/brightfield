@@ -843,36 +843,44 @@ impl MeridianApp {
         }
         let mode = self.mode;
         let on_panel_chart = matches!(self.canvas_holds, super::CanvasHolds::Chart);
-        if let Some(tiles) = self.tiles.as_mut() {
-            // A Protocol drawn as panel tiles: the run's tables are what they
-            // draw, so they reload on a worker from it. The rails are refreshed
-            // and the run log settled right below, so the worker landing does
-            // not overwrite them.
-            if on_panel_chart && tiles.selected().is_none() {
-                let wake = ctx.clone();
-                tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+        let holding_run_table = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|source| source.through_arc);
+        if !holding_run_table {
+            if let Some(tiles) = self.tiles.as_mut() {
+                // A Protocol drawn as panel tiles: the run's tables are what they
+                // draw, so they reload on a worker from it. The rails are refreshed
+                // and the run log settled right below, so the worker landing does
+                // not overwrite them.
+                if on_panel_chart && tiles.selected().is_none() {
+                    let wake = ctx.clone();
+                    tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+                }
+                // A run landed, so the run records the rails read have moved.
+                self.refresh_agent_protocol();
+                self.settle_console_log(pending.step_lines, &finished);
+                // The refresh read the models again, so their refusals are read again too.
+                self.say_refused(Ask::Now);
+                self.note_run_refusal(&finished);
+                let banner = NotificationId::new("run-protocol");
+                if finished.succeeded && finished.record.is_some() {
+                    self.notifications.dismiss(banner);
+                    self.toasts
+                        .push(Toast::new(Severity::Success, format!("Ran {protocol}")));
+                } else {
+                    eprintln!("the run of {protocol} did not finish:\n{}", finished.log);
+                    self.notifications.raise(
+                        Notification::new(banner, Severity::Error, "The run did not finish")
+                            .body(finished.log.trim().to_string()),
+                    );
+                }
+                self.refresh_share_dialog(&dir);
+                ctx.request_repaint();
+                return;
             }
-            // A run landed, so the run records the rails read have moved.
-            self.refresh_agent_protocol();
-            self.settle_console_log(pending.step_lines, &finished);
-            // The refresh read the models again, so their refusals are read again too.
-            self.say_refused(Ask::Now);
-            self.note_run_refusal(&finished);
-            let banner = NotificationId::new("run-protocol");
-            if finished.succeeded && finished.record.is_some() {
-                self.notifications.dismiss(banner);
-                self.toasts
-                    .push(Toast::new(Severity::Success, format!("Ran {protocol}")));
-            } else {
-                eprintln!("the run of {protocol} did not finish:\n{}", finished.log);
-                self.notifications.raise(
-                    Notification::new(banner, Severity::Error, "The run did not finish")
-                        .body(finished.log.trim().to_string()),
-                );
-            }
-            self.refresh_share_dialog(&dir);
-            ctx.request_repaint();
-            return;
         }
         let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
             // The statements kept and not yet saved stay laid out after the run.
