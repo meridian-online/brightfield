@@ -931,8 +931,8 @@ impl Scale {
         }
     }
 
-    /// Distance in pixels between adjacent band centres on a categorical band
-    /// scale (always non-negative), or `None` for non-band or empty scales.
+    /// Non-negative pixel distance between adjacent band centres on a
+    /// categorical band scale, or `None` for non-band or empty scales.
     #[must_use]
     pub fn band_step(&self) -> Option<f64> {
         match self {

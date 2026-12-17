@@ -516,7 +516,8 @@ impl MarkRenderer for BarRenderer {
 
             // The number, printed on the bar it belongs to. Horizontal bars
             // (`BarAxis::X`) plan and draw their labels together below so tight
-            // row bands scale cleanly and never collide vertically.
+            // row bands scale cleanly without colliding vertically
+            // (`eight_row_barx_count_and_fraction_labels_do_not_overlap`).
             if matches!(self.axis, BarAxis::Y) {
                 if let Some(text) =
                     label_form.and_then(|form| bar_label(form, value, selected, drawn_total))
