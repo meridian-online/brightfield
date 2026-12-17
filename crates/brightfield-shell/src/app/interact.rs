@@ -110,7 +110,17 @@ impl ChartDoc {
     /// produced, no predicate is pushed, and [`Coordinator::generation`] does
     /// not move — `a_hover_is_not_an_interaction`, and see
     /// [`LiveDashboard::nearest_row`].
-    /// [`Self::nearest_row`], returning `Err` on a query failure so callers
+    pub fn nearest_row(&mut self, mark: usize, probe: &NearestProbe) -> Option<NearestRead> {
+        match self.try_nearest_row(mark, probe)? {
+            Ok(read) => Some(read),
+            Err(e) => {
+                eprintln!("warning: hover read on mark {mark}: {e}");
+                None
+            }
+        }
+    }
+
+    /// As [`Self::nearest_row`], returning `Err` on a query failure so callers
     /// can retry with a narrower projection (for example when a hand-written
     /// `channels:` entry names a missing column).
     pub fn try_nearest_row(
@@ -124,16 +134,6 @@ impl ChartDoc {
                 .nearest_row(mark, probe)
                 .map_err(|e| e.to_string()),
         )
-    }
-
-    pub fn nearest_row(&mut self, mark: usize, probe: &NearestProbe) -> Option<NearestRead> {
-        match self.try_nearest_row(mark, probe)? {
-            Ok(read) => Some(read),
-            Err(e) => {
-                eprintln!("warning: hover read on mark {mark}: {e}");
-                None
-            }
-        }
     }
 
     /// **The histogram bin under the pointer**, through [`LiveDashboard::bin_at`].

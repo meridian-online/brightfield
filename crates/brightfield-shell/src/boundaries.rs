@@ -167,8 +167,10 @@ pub fn has_bundled_countries(dir: &Path) -> bool {
 /// - Never allowed when `table` is itself named `countries`.
 /// - When `protocol` points to a saved Protocol folder (`arcform.yaml` exists),
 ///   allowed only when that Protocol already holds the bundled `countries` step
-///   ([`has_bundled_countries`]), so saved charts neither name a table the
-///   Protocol lacks nor collide with an analyst's own `countries` table.
+///   ([`has_bundled_countries`], pinned by
+///   `backdrop_allowed_gates_saved_protocols_on_bundled_countries`), so saved
+///   charts neither name a table the Protocol lacks nor collide with an
+///   analyst's own `countries` table.
 /// - For standalone / unsaved files (no `arcform.yaml` yet, or `protocol` is
 ///   `None`), allowed so first-hour previews and drafts render with borders.
 #[must_use]
