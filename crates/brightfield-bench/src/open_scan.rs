@@ -1191,9 +1191,10 @@ fn time_first_brush(
 ///
 /// Mirrors [`measure_materialised_spill_arm`] in query sequence (same plain
 /// DuckDB profiling without semantic classification, same `Dashboard::of`,
-/// same `reload_str` + `present`, and same first brush) at DuckDB's default
-/// unbounded memory and thread settings so the comparison reflects the real
-/// trade-off between reading in place and spilling under a 512 MiB cap.
+/// same `reload_str` + `present`, and same first brush) at the session's
+/// default DuckDB `memory_limit` and thread settings (left unchanged) so the
+/// comparison reflects the trade-off between reading in place and spilling
+/// under a 512 MiB cap.
 ///
 /// # Errors
 ///
@@ -2361,7 +2362,9 @@ mod tests {
 
         // 2. Tight 64 MiB limit on the same fixture: proves temp_directory is
         //    configured, spill_threads drops to 1, and spill telemetry detects
-        //    written spill files while profile_sources() and first brush run.
+        //    written spill files under the 64 MiB cap across materialisation,
+        //    composition, and first brush while profile_sources() runs with
+        //    the cap lifted.
         let spill_tight = dir.join("spill-tight");
         let tight = measure_materialised_spill_arm(&parquet_path, &spill_tight, 64)
             .expect("tight spill arm");
