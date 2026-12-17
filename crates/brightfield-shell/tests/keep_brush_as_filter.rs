@@ -881,3 +881,87 @@ height: 200
     );
     assert!(app.chart_doc().grid_view().condition.is_none());
 }
+
+/// **Count and share, then a shelf undo, keep a generated dashboard's page.**
+/// The toggle reloads the live spec in place and keeps the brush held on the
+/// hero, narrowing the same rows. The undo rebuilds from the spec before the
+/// edit with the offsets put back, on a new session that holds no brush.
+/// Neither composes the tiles a generated dashboard skips.
+#[test]
+fn count_and_share_then_a_shelf_undo_keep_the_hero_alone() {
+    use brightfield_spec::layout::{StackOffset, STACK_OFFSET_KEY};
+    use brightfield_workbench::channel::ShelfChannel;
+    let mut win = Window::open_housing("count-share-undo");
+    win.show("show-chart");
+    let plots = win.app.chart_doc().composed_plots();
+    assert_eq!(
+        plots, 1,
+        "fixture check: a generated dashboard composes its hero alone"
+    );
+    let table = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("a data file's protocol")
+        .profiles
+        .clone();
+    assert!(win.app.chart_doc_mut().keep_shelf_column(
+        0,
+        ShelfChannel::Colour,
+        "median_income",
+        &table
+    ));
+    win.settle();
+    assert_eq!(win.app.chart_doc().composed_plots(), plots);
+
+    win.brush_hero();
+    assert!(win.app.chart_doc().selection_active());
+    let brushed = win
+        .app
+        .chart_doc()
+        .brush_filter_sql()
+        .expect("the brush on the hero gives SQL");
+
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .set_plot_stack_offset(0, StackOffset::Normalize));
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        plots,
+        "the toggle composed another page"
+    );
+    assert_eq!(
+        win.app.chart_doc().brush_filter_sql().as_deref(),
+        Some(brushed.as_str()),
+        "the toggle let the brush go"
+    );
+
+    assert!(
+        win.app.chart_doc_mut().undo_shelf_edit().is_some(),
+        "the colour is taken back"
+    );
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        plots,
+        "the undo composed another page"
+    );
+    let hero = win.app.chart_doc().composed.plots[0].path.clone();
+    let offset = brightfield_spec::layout::collect_plot_nodes(
+        win.app
+            .chart_doc()
+            .live_dashboard()
+            .expect("a live page")
+            .spec(),
+    )
+    .into_iter()
+    .find(|(path, _)| *path == hero)
+    .and_then(|(_, node)| node.attributes.get(STACK_OFFSET_KEY).cloned());
+    assert!(offset.is_some(), "the undo put the toggle back");
+    // The undo rebuilds the page on a new session, which drops a held brush
+    // as every rebuild does, so the document holds none either.
+    assert!(!win.app.chart_doc().selection_active());
+    assert_eq!(win.app.chart_doc().brush_filter_sql(), None);
+}
