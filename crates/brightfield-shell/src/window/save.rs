@@ -332,7 +332,12 @@ impl MeridianApp {
             }
         }
         let staged_dir = self.staged_protocol_dir();
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
+        let source = self.protocol.doc.model.source().cloned();
+        let Some(dir) = source
+            .as_ref()
+            .map(|s| s.dir.clone())
+            .or_else(|| self.editable_protocol_dir())
+        else {
             let staged = staged_dir?;
             let target_root = crate::protocols_dir::granted_root()?;
             let result = self
@@ -351,42 +356,53 @@ impl MeridianApp {
             return Some(result);
         };
         let will_promote = staged_dir.is_some() && crate::protocols_dir::granted_root().is_some();
-        let written = self
-            .write_source(&source)
-            .map_err(Refused::Writing)
-            .and_then(|path| {
-                let recorded = self.record_pending();
-                // The Protocol was written whether or not a view was recorded:
-                // remember it (once persistent), and write the chart, which is its own success.
-                let name = self.protocol.doc.model.protocol.clone();
-                let run = self.recorded_run_state();
-                // `path` is spelled against this process's working
-                // directory — relative when the data file was opened by a
-                // relative path — and the next launch starts in another.
-                let id = remembered_id(&path.to_string_lossy());
-                self.open_doc_id = Some(id.clone());
-                if staged_dir.is_none() {
-                    self.layout
-                        .live_mut()
-                        .remember(brightfield_workbench::Recent {
-                            id,
-                            name,
-                            run,
-                            grid_sort: self.grid_sort,
-                            opened_at: now_secs(),
-                        });
-                }
-                self.save_chart_beside_protocol(&source);
-                recorded.map(|_| path).map_err(Refused::Recording)
-            });
+        let written = match &source {
+            Some(source) => self.write_source(source).map_err(Refused::Writing),
+            None => Ok(crate::one_step::OneStepProtocol::manifest_path_in(&dir)),
+        }
+        .and_then(|path| {
+            let recorded = self.record_pending();
+            // The Protocol was written whether or not a view was recorded:
+            // remember it (once persistent), and write the chart (when holding
+            // a data-file source), which is its own success.
+            let name = self.protocol.doc.model.protocol.clone();
+            let run = self.recorded_run_state();
+            // `path` is spelled against this process's working
+            // directory — relative when the data file was opened by a
+            // relative path — and the next launch starts in another.
+            let id = remembered_id(&path.to_string_lossy());
+            self.open_doc_id = Some(id.clone());
+            if staged_dir.is_none() {
+                self.layout
+                    .live_mut()
+                    .remember(brightfield_workbench::Recent {
+                        id,
+                        name,
+                        run,
+                        grid_sort: self.grid_sort,
+                        opened_at: now_secs(),
+                    });
+            }
+            if let Some(source) = &source {
+                self.save_chart_beside_protocol(source);
+            } else {
+                let _ = self.save_the_saved_chart();
+            }
+            recorded.map(|_| path).map_err(Refused::Recording)
+        });
         // What a refusal left unrecorded leads the pending work, since what
         // was made before it was recorded and left it.
         let refused_first = self.charts.doc.pending_in_order().first().cloned();
-        // Whether that work is a step an operation made, or a check step.
+        // Whether that work is a step an operation made, an operator step, or a check step.
         let refused_operation = matches!(
             &refused_first,
             Some(crate::app::PendingWork::Typed(name))
                 if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.operation.is_some())
+        );
+        let refused_operator = matches!(
+            &refused_first,
+            Some(crate::app::PendingWork::Typed(name))
+                if self.charts.doc.typed_steps().iter().any(|s| s.name == *name && s.operator.is_some())
         );
         let refused_check = matches!(
             &refused_first,
@@ -448,6 +464,9 @@ impl MeridianApp {
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_check => {
                             ("Could not record the check step", why)
+                        }
+                        Some(crate::app::PendingWork::Typed(_)) if refused_operator => {
+                            ("Could not record the operator step", why)
                         }
                         Some(crate::app::PendingWork::Typed(_)) if refused_operation => {
                             ("Could not record the step", why)
@@ -580,8 +599,16 @@ impl MeridianApp {
         if pending.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
-            return Ok(Vec::new());
+        let source = self.protocol.doc.model.source().cloned();
+        let Some(dir) = source
+            .as_ref()
+            .map(|s| s.dir.clone())
+            .or_else(|| self.editable_protocol_dir())
+        else {
+            return Err(
+                "this Protocol cannot be edited: it is restricted, untrusted, or read-only"
+                    .to_string(),
+            );
         };
         let runner = self
             .runner
@@ -590,7 +617,14 @@ impl MeridianApp {
         let mut recorded = Vec::new();
         for work in pending {
             match work {
-                PendingWork::View => recorded.extend(self.record_view(&runner, &source)?),
+                PendingWork::View => {
+                    let Some(source) = source.as_ref() else {
+                        return Err(
+                            "recording a grid view requires a table opened in the grid".to_string()
+                        );
+                    };
+                    recorded.extend(self.record_view(&runner, source)?);
+                }
                 PendingWork::Typed(name) => {
                     let Some(step) = self
                         .charts
@@ -602,20 +636,30 @@ impl MeridianApp {
                     else {
                         continue;
                     };
-                    // A check step writes its SQL file and appends a `check:` entry through
-                    // arc; an operation step records through `arc operation record`; a SQL
-                    // statement records through `arc sql record`.
-                    if let Some(check) = &step.check {
+                    // An operator step records through `arc operator record`; a check step
+                    // writes its SQL file and appends a `check:` entry through arc; an operation
+                    // step records through `arc operation record`; a SQL statement records
+                    // through `arc sql record`.
+                    if let Some(op) = &step.operator {
+                        crate::operation::record_operator(
+                            &runner,
+                            &dir,
+                            &op.op_ref,
+                            &step.name,
+                            &op.with,
+                            op.description.as_deref(),
+                        )?;
+                    } else if let Some(check) = &step.check {
                         crate::operation::record_check(
                             &runner,
-                            &source.dir,
+                            &dir,
                             &step.name,
                             &step.statement,
                             &check.risk,
                             check.severity,
                         )?;
                     } else if let (Some(patch), Some(request)) = (&step.patch, &step.operation) {
-                        let patch_path = source.dir.join(&patch.patch_rel_path);
+                        let patch_path = dir.join(&patch.patch_rel_path);
                         brightfield_engine::write_patch_parquet(
                             &patch.setup_sql,
                             &patch.patch_table,
@@ -629,7 +673,7 @@ impl MeridianApp {
                         };
                         if let Err(err) = crate::operation::record_step(
                             &runner,
-                            &source.dir,
+                            &dir,
                             &patch.patch_table,
                             &read_request,
                         ) {
@@ -637,45 +681,56 @@ impl MeridianApp {
                             return Err(err);
                         }
                         if let Err(err) =
-                            crate::operation::record_step(&runner, &source.dir, &step.name, request)
+                            crate::operation::record_step(&runner, &dir, &step.name, request)
                         {
-                            let _ = crate::operation::remove_step(
-                                &runner,
-                                &source.dir,
-                                &patch.patch_table,
-                            );
+                            let _ =
+                                crate::operation::remove_step(&runner, &dir, &patch.patch_table);
                             let _ = std::fs::remove_file(&patch_path);
                             return Err(err);
                         }
                     } else if let Some(request) = &step.operation {
-                        crate::operation::record_step(&runner, &source.dir, &step.name, request)?;
+                        crate::operation::record_step(&runner, &dir, &step.name, request)?;
                     } else {
-                        crate::operation::record_sql(
-                            &runner,
-                            &source.dir,
-                            &step.statement,
-                            &step.name,
-                        )?;
+                        crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
-                    // A step this edition cannot run is recorded as typed, and said so as it is
+                    // A step this edition cannot run is recorded as authored, and said so as it is
                     // added: the Protocol keeps it, and runs it in the full edition.
-                    if let Some(beyond) = crate::beyond_edition::statement(
-                        &step.name,
-                        &step.statement,
-                        crate::edition::current(),
-                    ) {
+                    let beyond = if let Some(op) = &step.operator {
+                        crate::beyond_edition::operator_step(
+                            &step.name,
+                            &op.op_ref,
+                            &op.with,
+                            crate::edition::current(),
+                        )
+                    } else {
+                        crate::beyond_edition::statement(
+                            &step.name,
+                            &step.statement,
+                            crate::edition::current(),
+                        )
+                    };
+                    if let Some(beyond) = beyond {
+                        let body = if beyond.wants_newer() {
+                            format!(
+                                "{} The step is kept. {}",
+                                crate::beyond_edition::sentence(&beyond),
+                                beyond.runs_it()
+                            )
+                        } else {
+                            format!(
+                                "{} The step is kept, and the full edition runs it: {}",
+                                crate::beyond_edition::sentence(&beyond),
+                                crate::edition::full_edition_url()
+                            )
+                        };
                         self.notifications.raise(
                             Notification::new(
                                 NotificationId::new(BEYOND_EDITION_BANNER),
                                 Severity::Warning,
-                                BEYOND_EDITION_TITLE,
+                                beyond.title(),
                             )
-                            .body(format!(
-                                "{} The step is kept, and the full edition runs it: {}",
-                                crate::beyond_edition::sentence(&beyond),
-                                crate::edition::full_edition_url()
-                            )),
+                            .body(body),
                         );
                     }
                     recorded.push(name);
@@ -690,7 +745,14 @@ impl MeridianApp {
                 // reader also being removed does not count. A removal is not one of the steps
                 // this answers, which are the steps a Save added.
                 PendingWork::Remove(name) => {
-                    let inputs = source.inputs_with_typed(self.charts.doc.typed_steps())?;
+                    let inputs = match &source {
+                        Some(source) => source.inputs_with_typed(self.charts.doc.typed_steps())?,
+                        None => crate::protocol::load_protocol_through_arc_with_typed(
+                            &dir,
+                            crate::run::reading_duckdb().as_deref(),
+                            self.charts.doc.typed_steps(),
+                        )?,
+                    };
                     let readers: Vec<String> =
                         crate::protocol::readers_in(&inputs.graph_full, &name)
                             .into_iter()
@@ -700,7 +762,7 @@ impl MeridianApp {
                         return Err(readers_sentence(&name, &readers));
                     }
                     use crate::operation::StepRemoval;
-                    match crate::operation::remove_step(&runner, &source.dir, &name)? {
+                    match crate::operation::remove_step(&runner, &dir, &name)? {
                         // The manifest changed meanwhile and could not be put back, so the draft
                         // stays and nothing is marked recorded; the banner says only what is known.
                         StepRemoval::NotPutBack { missing } => {
@@ -865,8 +927,13 @@ impl MeridianApp {
     pub(super) fn adopt_saved_protocol(&mut self) {
         self.step_sql_read = None;
         let view_recorded_as = self.view_recorded_as.take();
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
-            return;
+        let source = self.protocol.doc.model.source().cloned();
+        let dir = match &source {
+            Some(source) => source.dir.clone(),
+            None => match self.editable_protocol_dir() {
+                Some(dir) => dir,
+                None => return,
+            },
         };
         // Through the call opening the folder makes, so what the window shows
         // after a Save is what reopening the folder would show, with what is
@@ -883,7 +950,15 @@ impl MeridianApp {
             _ => None,
         };
         let typed = self.charts.doc.typed_steps();
-        match source.inputs_with_typed(typed) {
+        let reloaded = match &source {
+            Some(source) => source.inputs_with_typed(typed),
+            None => crate::protocol::load_protocol_through_arc_with_typed(
+                &dir,
+                crate::run::reading_duckdb().as_deref(),
+                typed,
+            ),
+        };
+        match reloaded {
             Ok(inputs) => {
                 let newest = inputs
                     .generated
@@ -901,11 +976,7 @@ impl MeridianApp {
                         )
                     });
                 self.protocol.doc.open(inputs);
-                if let Some(model) = self
-                    .model
-                    .as_mut()
-                    .filter(|m| m.doc.protocol.dir == source.dir)
-                {
+                if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
                     model.invalidate_spine();
                 }
                 self.bump_step_values_revision();

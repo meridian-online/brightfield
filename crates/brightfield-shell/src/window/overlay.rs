@@ -681,7 +681,7 @@ impl MeridianApp {
                 // in `tests/typed_sql_keep.rs`).
                 if !close
                     && picker.delegate.altitude() == Altitude::View
-                    && self.has_protocol_to_save()
+                    && self.protocol.doc.model.source().is_some()
                     && crate::overlays::is_statement(picker.query())
                 {
                     becomes = Some(Overlay::Statement(StatementCard::new(

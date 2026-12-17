@@ -477,7 +477,11 @@ impl MeridianApp {
         let mut from_the_table = vec![generated.root_table.to_lowercase()];
         let mut last: Option<(String, String)> = None;
         for step in &generated.steps {
-            if matches!(step.effect, crate::generated::StepEffect::Check { .. }) {
+            if matches!(
+                step.effect,
+                crate::generated::StepEffect::Check { .. }
+                    | crate::generated::StepEffect::Operator { .. }
+            ) {
                 continue;
             }
             if step

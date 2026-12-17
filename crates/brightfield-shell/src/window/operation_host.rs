@@ -3164,6 +3164,7 @@ impl MeridianApp {
             operation: None,
             check: Some(crate::typed_sql::CheckStep { risk, severity }),
             patch: None,
+            operator: None,
             extensions: Vec::new(),
         });
         self.drop_check_form(ctx);

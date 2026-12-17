@@ -484,6 +484,7 @@ impl MeridianApp {
                 operation: None,
                 check: None,
                 patch: None,
+                operator: None,
                 extensions: Vec::new(),
             });
         }
@@ -606,10 +607,119 @@ impl MeridianApp {
                 operation: Some(request),
                 check: None,
                 patch,
+                operator: None,
                 extensions,
             });
         }
         self.bring_kept_to_front(ctx, &name);
+        true
+    }
+
+    /// **Keep an `op:` operator step as the unsaved step `name`**: overlays
+    /// its typed `reads`/`produces` assets on the Protocol graph and spine
+    /// (without writing `arcform.yaml` or executing the operator) so Save
+    /// (`⌘S`) or Run records it through `arc operator record`.
+    ///
+    /// Replaces an existing unsaved operator step of the same `name` in place.
+    /// Returns `false` (leaving state untouched) on an untrusted, read-only,
+    /// or non-editable Protocol, on a name collision with an existing step, or
+    /// when a table the operator reads is marked for removal.
+    pub fn keep_operator_step(
+        &mut self,
+        name: String,
+        operator: crate::typed_sql::OperatorStep,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.editable_protocol_dir().is_none() {
+            return false;
+        }
+        let lower = name.to_lowercase();
+        let replacing_kept = self
+            .charts
+            .doc
+            .typed_steps()
+            .iter()
+            .any(|s| s.name == name && s.operator.is_some());
+        let taken = !replacing_kept && {
+            let model = &self.protocol.doc.model;
+            self.charts
+                .doc
+                .typed_steps()
+                .iter()
+                .any(|s| s.name.to_lowercase() == lower)
+                || model
+                    .source()
+                    .is_some_and(|source| source.name.to_lowercase() == lower)
+                || model
+                    .generated()
+                    .is_some_and(|g| g.steps.iter().any(|s| s.name.to_lowercase() == lower))
+                || model.has_step(&name)
+        };
+        if taken {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("remove-step"),
+                    Severity::Warning,
+                    "This step was not kept",
+                )
+                .body(format!("The Protocol already has a step named {name}.")),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        let reads_removed: Vec<String> = {
+            let model = &self.protocol.doc.model;
+            let read_tables: Vec<String> = operator
+                .reads
+                .iter()
+                .filter(|a| a.kind.eq_ignore_ascii_case("table"))
+                .map(|a| a.name.to_lowercase())
+                .collect();
+            self.charts
+                .doc
+                .removing_steps()
+                .into_iter()
+                .filter(|step| {
+                    model
+                        .tables_of_step(step)
+                        .iter()
+                        .any(|t| read_tables.contains(t))
+                })
+                .collect()
+        };
+        if !reads_removed.is_empty() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new("remove-step"),
+                    Severity::Warning,
+                    "This step was not kept",
+                )
+                .body(reads_removed_sentence(&reads_removed)),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        if replacing_kept {
+            if !self.charts.doc.replace_operator(&name, operator) {
+                return false;
+            }
+        } else {
+            let reads = operator.reads.iter().map(|a| a.name.clone()).collect();
+            self.charts.doc.keep_typed(TypedStep {
+                name: name.clone(),
+                statement: String::new(),
+                reads,
+                rows: None,
+                operation: None,
+                check: None,
+                patch: None,
+                operator: Some(operator),
+                extensions: Vec::new(),
+            });
+        }
+        self.lay_out_typed_steps();
+        self.protocol.doc.model.select_step_output(&name);
+        ctx.request_repaint();
         true
     }
 
@@ -644,12 +754,21 @@ impl MeridianApp {
     /// one step takes the rails a Protocol of several opens with, as a Save
     /// that adds a step does.
     pub(super) fn lay_out_typed_steps(&mut self) {
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
-            return;
-        };
         let was_one_step = self.ledger_opens_collapsed();
         self.step_sql_read = None;
-        match source.inputs_with_typed(self.charts.doc.typed_steps()) {
+        let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
+            source.inputs_with_typed(self.charts.doc.typed_steps())
+        } else if let Some(dir) = self.editable_protocol_dir() {
+            let duckdb = crate::run::reading_duckdb();
+            crate::protocol::load_protocol_through_arc_with_typed(
+                &dir,
+                duckdb.as_deref(),
+                self.charts.doc.typed_steps(),
+            )
+        } else {
+            return;
+        };
+        match reloaded {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
@@ -681,7 +800,7 @@ impl MeridianApp {
             .doc
             .typed_steps()
             .iter()
-            .filter(|s| s.rows.is_none() && s.check.is_none())
+            .filter(|s| s.rows.is_none() && s.check.is_none() && s.operator.is_none())
         {
             let Some(chain) = crate::generated::preview_chain(generated, &step.name) else {
                 continue;

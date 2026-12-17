@@ -1249,10 +1249,12 @@ impl ProtocolModel {
                 rows,
             });
         }
-        // On a Protocol opened through arc's reading, every non-gate step appears
-        // in the spine in manifest run order, including steps that change an
-        // existing asset (upsert/update) or earlier creators of a shared asset
-        // that own no asset node of their own.
+        // On a Protocol opened through arc's reading, manifest steps (including
+        // write-nothing and gate steps such as `finetype_validate`, steps that
+        // change an existing asset via upsert/update, and earlier creators of a
+        // shared asset that own no asset node of their own) appear in the spine
+        // in manifest run order
+        // (`write_nothing_operator_step_overlays_step_only_row_without_bogus_table_node`).
         if self.reading.is_some() {
             let family_nodes: BTreeSet<&AssetId> = graph
                 .nodes
@@ -1261,10 +1263,7 @@ impl ProtocolModel {
                 .map(|(id, _)| id)
                 .collect();
             for seam in graph.seams.values() {
-                if seam.gate
-                    || listed_steps.contains(&seam.step)
-                    || family_nodes.contains(&seam.step)
-                {
+                if listed_steps.contains(&seam.step) || family_nodes.contains(&seam.step) {
                     continue;
                 }
                 let status = self
@@ -1329,19 +1328,25 @@ impl ProtocolModel {
             indexed.sort_by_key(|(pos, unit)| unit_key(unit, *pos));
             units = indexed.into_iter().map(|(_, unit)| unit).collect();
         } else {
-            // A `check:` step makes no table, so it is not among the outline's
-            // asset rows; list it as a step-only row in manifest order so the
-            // spine shows kept and recorded checks on a data-file Protocol too.
-            let mut checks: Vec<_> = graph
+            // A `check:` step or a write-nothing `op:` step (such as
+            // `finetype_validate`) makes no asset node, so it is not among the
+            // outline's asset rows; list it as a step-only row in manifest
+            // order so the spine shows kept and recorded checks and operator
+            // steps on a data-file Protocol too (without altering offline
+            // manifest baselines where `self.source` is absent and nothing is
+            // typed).
+            let mut step_only: Vec<_> = graph
                 .seams
                 .values()
                 .filter(|seam| {
-                    matches!(seam.kind, SeamKind::Check { .. })
-                        && !listed_steps.contains(&seam.step)
+                    !listed_steps.contains(&seam.step)
+                        && (matches!(seam.kind, SeamKind::Check { .. })
+                            || (matches!(seam.kind, SeamKind::Op { .. })
+                                && (self.typed.contains_key(&seam.step) || self.source.is_some())))
                 })
                 .collect();
-            checks.sort_by_key(|seam| seam.index);
-            for seam in checks {
+            step_only.sort_by_key(|seam| seam.index);
+            for seam in step_only {
                 let status = self
                     .statuses
                     .get(&seam.step)

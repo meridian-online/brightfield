@@ -662,6 +662,9 @@ impl MeridianApp {
                 || file.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
+            (None, None) if self.editable_protocol_dir().is_some() => {
+                brightfield_protocol::MANIFEST_FILENAME.to_string()
+            }
             (None, _) => "This chart".to_string(),
         };
         let tiles = self.charts.doc.tile_names();
@@ -904,15 +907,24 @@ impl MeridianApp {
                 return Err(why);
             }
         }
-        let Some(source) = self.protocol.doc.model.source() else {
+        let file = if let Some(source) = self.protocol.doc.model.source() {
+            // A draft is kept as a version of the file its Save would write, and a
+            // saved chart as one of its own file.
+            self.draft_target()
+                .or_else(|| self.saved_chart_file())
+                .unwrap_or_else(|| source.chart_file())
+        } else if let Some(dir) = self.editable_protocol_dir() {
+            // Never key unsaved pending steps against `arcform.yaml`: a
+            // comment-only version recorded under the manifest path would count
+            // against the manifest's retention bound and overwrite
+            // `arcform.yaml` if restored. Key them under a dedicated
+            // non-manifest companion path in the Protocol folder instead.
+            self.draft_target()
+                .or_else(|| self.saved_chart_file())
+                .unwrap_or_else(|| dir.join(".brightfield-unsaved-steps.yaml"))
+        } else {
             return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
         };
-        // A draft is kept as a version of the file its Save would write, and a
-        // saved chart as one of its own file.
-        let file = self
-            .draft_target()
-            .or_else(|| self.saved_chart_file())
-            .unwrap_or_else(|| source.chart_file());
         let kept = self
             .charts
             .doc

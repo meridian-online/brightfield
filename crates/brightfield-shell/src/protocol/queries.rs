@@ -627,6 +627,39 @@ impl ProtocolModel {
         }
     }
 
+    /// Select the first non-source asset node produced by `step` (table, file,
+    /// or dataset), when one exists on the collapsed graph.
+    pub fn select_step_output(&mut self, step: &str) {
+        if let Some(id) = self
+            .graph_collapsed
+            .nodes
+            .iter()
+            .find(|(_, node)| node.kind != AssetKind::Source && node.step.as_deref() == Some(step))
+            .map(|(id, _)| id.clone())
+        {
+            self.select_id(id);
+        }
+    }
+
+    /// The step that produces `id` (excluding external `Source` nodes), if any.
+    #[must_use]
+    pub fn node_step(&self, id: &AssetId) -> Option<&str> {
+        let node = self.graph_collapsed.nodes.get(id)?;
+        (node.kind != AssetKind::Source)
+            .then_some(node.step.as_deref())
+            .flatten()
+    }
+
+    /// Whether the unfolded Protocol graph already contains a step named `name`
+    /// (compared ASCII case-insensitively).
+    #[must_use]
+    pub fn has_step(&self, name: &str) -> bool {
+        self.graph_full
+            .seams
+            .keys()
+            .any(|s| s.eq_ignore_ascii_case(name))
+    }
+
     /// **The step that makes the selected asset**: the step whose row stands
     /// above the selected row on the spine, and the one `remove-step` acts on.
     /// `None` with no asset selected, and on an input the Protocol reads off
@@ -653,11 +686,15 @@ impl ProtocolModel {
     /// ([`Self::readers_of`]).
     #[must_use]
     pub fn removable_step(&self) -> Option<&StepId> {
+        let step = self.selected_step()?;
+        if self.fixed_steps.contains(step) {
+            return None;
+        }
+        if self.typed.contains_key(step) {
+            return Some(step);
+        }
         self.source.as_ref()?;
-        self.selected_step().filter(|step| {
-            !self.fixed_steps.contains(*step)
-                && (self.typed.contains_key(*step) || self.graph_full.seams.contains_key(*step))
-        })
+        self.graph_full.seams.contains_key(step).then_some(step)
     }
 
     /// **The later steps that read what the step `step` makes**, in the order

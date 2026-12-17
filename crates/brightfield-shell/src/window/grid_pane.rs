@@ -517,7 +517,8 @@ pub(super) fn draw_unheld_pane(
         | UnheldGrid::BeyondEdition
         | UnheldGrid::NewerBrightfield
         | UnheldGrid::Running
-        | UnheldGrid::Unread(_) => empty,
+        | UnheldGrid::Unread(_)
+        | UnheldGrid::UnsavedOperator => empty,
         // The preview waits for the analyst's Run, which the pane offers: the window's own run
         // of the folder as it stands, asking for the missing secrets first.
         UnheldGrid::NeedsSecrets => empty.with_next(
@@ -579,6 +580,9 @@ pub(super) enum UnheldGrid {
     NewerBrightfield,
     /// The node's rows could not be read from the last run, for this reason.
     Unread(String),
+    /// The node is produced by a kept, unsaved operator step: operators do not
+    /// execute in preview, so Save and Run materialise it.
+    UnsavedOperator,
 }
 
 /// What the grid of a table says in a trusted Protocol Brightfield did not
@@ -614,7 +618,8 @@ impl UnheldGrid {
             | Self::BeyondEdition
             | Self::NewerBrightfield
             | Self::Failed(_)
-            | Self::Unread(_) => unheld_grid_headline(label),
+            | Self::Unread(_)
+            | Self::UnsavedOperator => unheld_grid_headline(label),
         }
     }
 
@@ -636,6 +641,9 @@ impl UnheldGrid {
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,
             Self::NewerBrightfield => UNHELD_NEWER_BRIGHTFIELD,
             Self::Unread(why) => why,
+            Self::UnsavedOperator => {
+                "Unsaved operator step - Save (\u{2318}S) and click Run to execute."
+            }
         }
     }
 }
@@ -928,6 +936,9 @@ impl MeridianApp {
         let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
             model.is_typed(&s.name)
         })?;
+        if matches!(step.effect, StepEffect::Operator { .. }) {
+            return None;
+        }
         let relation =
             crate::generated::step_produced_table(step).unwrap_or_else(|| step.name.clone());
         if !model.is_typed(&step.name) {
@@ -961,9 +972,10 @@ impl MeridianApp {
             }
             // Another operation's step shows no field: the foot row writes a
             // condition or an order, and this step is neither.
-            StepEffect::Sql | StepEffect::Generated(_) | StepEffect::Check { .. } => {
-                [String::new(), String::new()]
-            }
+            StepEffect::Sql
+            | StepEffect::Generated(_)
+            | StepEffect::Check { .. }
+            | StepEffect::Operator { .. } => [String::new(), String::new()],
         };
         let declared = crate::generated::declared_extensions_for_chain(
             &generated.load_extensions,

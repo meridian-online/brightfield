@@ -475,6 +475,8 @@ impl OneStepProtocol {
                         check.severity,
                     )?);
                     sources.insert(step.name.clone(), Ok(step.statement.clone()));
+                } else if let Some(op) = &step.operator {
+                    manifest.steps.push(operator_manifest_step(&step.name, op)?);
                 } else {
                     manifest.steps.push(typed_manifest_step(&step.name)?);
                     sources.insert(step.name.clone(), Ok(crate::typed_sql::lineage_model(step)));
@@ -774,6 +776,31 @@ pub(crate) fn check_manifest_step(
         .map_err(|e| format!("the check step {name:?} will not make a manifest step: {e}"))
 }
 
+/// The manifest step for a kept `op:` operator step: carries `op:`, `with:`,
+/// and any `description:` so the lineage graph derives real typed reads,
+/// writes, and remote sources before Save writes `arcform.yaml`.
+pub(crate) fn operator_manifest_step(
+    name: &str,
+    operator: &crate::typed_sql::OperatorStep,
+) -> Result<brightfield_protocol::Step, String> {
+    let mut step = serde_yaml::Mapping::new();
+    step.insert("name".into(), name.into());
+    step.insert("op".into(), operator.op_ref.as_str().into());
+    let with_yaml = serde_yaml::to_value(&operator.with)
+        .map_err(|e| format!("the operator step {name:?} has an invalid with: block: {e}"))?;
+    step.insert("with".into(), with_yaml);
+    if let Some(desc) = operator
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        step.insert("description".into(), desc.into());
+    }
+    serde_yaml::from_value(serde_yaml::Value::Mapping(step))
+        .map_err(|e| format!("the operator step {name:?} will not make a manifest step: {e}"))
+}
+
 /// The manifest step for a step made from typed SQL: a `sql:` step whose
 /// model is at `models/typed/<name>.sql`, a path no file is written at, since
 /// the graph is handed the model's text. Built through YAML because arc's
@@ -790,11 +817,12 @@ pub(crate) fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::St
 /// manifest it may write beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaveWrites {
-    /// The manifest and the load's model: the folder has no manifest, or one
-    /// of at most one step.
+    /// The manifest and the load's model: the folder has no manifest yet.
     Both,
-    /// Nothing: the manifest holds steps arc generated after this file's own
-    /// load, and the load's model on disk is the one brightfield writes.
+    /// Nothing: the manifest holds this file's own load (alone or followed by
+    /// steps arc generated), and the load's model on disk is the one
+    /// brightfield writes. Leaving an existing valid manifest untouched
+    /// preserves any comments or formatting already in it.
     Nothing,
     /// The load's model alone: as [`Self::Nothing`], with the model missing
     /// from the folder, so it is written back for the manifest to load.
@@ -804,12 +832,15 @@ enum SaveWrites {
 impl OneStepProtocol {
     /// What [`Self::save_to`] may write for the manifest at `path` in `dir`.
     ///
-    /// A manifest of several steps is this file's when its first step is
-    /// brightfield's load of this file — the file named by its one
-    /// `depends_on:` entry, its model at [`MODEL_PATH`] and that model making
-    /// this file's table — and the steps after it are ones arc generated.
+    /// A manifest is this file's when its first step is brightfield's load of
+    /// this file — the file named by its one `depends_on:` entry, its model at
+    /// [`MODEL_PATH`] and that model making this file's table — and any steps
+    /// after it are ones arc generated. An existing one-step or multi-step
+    /// manifest matching that check is left as written (keeping user comments),
+    /// returning [`SaveWrites::Nothing`] when the model is on disk or
+    /// [`SaveWrites::LoadModel`] when the model needs writing back.
     /// **A load model missing from the folder is written back** when the
-    /// manifest names this file at [`MODEL_PATH`] and the steps read as
+    /// manifest names this file at [`MODEL_PATH`] and any later steps read as
     /// generated over the model brightfield would write: the manifest still
     /// says what the model was, and writing it is what makes the folder run
     /// again. That is decided before anything is written, so a folder refused
@@ -836,12 +867,36 @@ impl OneStepProtocol {
         };
         let text = std::fs::read_to_string(path).map_err(|e| refuse(&e))?;
         let manifest = brightfield_protocol::parse_manifest_str(&text).map_err(|e| refuse(&e))?;
-        let Some(load) = manifest.steps.first().filter(|_| manifest.steps.len() > 1) else {
-            return Ok(SaveWrites::Both);
-        };
         let same_file = |d: &Path| match (d.canonicalize(), self.data.canonicalize()) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
+        };
+        if manifest.steps.len() == 1 {
+            let load = &manifest.steps[0];
+            let same_load = data_file_of_load(load, dir)
+                .as_deref()
+                .is_some_and(same_file)
+                && load
+                    .sql
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p) == Path::new(MODEL_PATH));
+            if same_load {
+                let model = dir.join(MODEL_PATH);
+                if !model.exists() {
+                    return Ok(SaveWrites::LoadModel);
+                }
+                let makes_ours = std::fs::read_to_string(&model)
+                    .ok()
+                    .and_then(|m| crate::generated::load_table(&m))
+                    .is_some_and(|t| t.eq_ignore_ascii_case(&self.name));
+                if makes_ours {
+                    return Ok(SaveWrites::Nothing);
+                }
+            }
+            return Ok(SaveWrites::Both);
+        }
+        let Some(load) = manifest.steps.first().filter(|_| manifest.steps.len() > 1) else {
+            return Ok(SaveWrites::Both);
         };
         match data_file_of_load(load, dir) {
             None => {

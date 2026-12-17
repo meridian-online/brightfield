@@ -310,6 +310,62 @@ pub fn statement(name: &str, sql: &str, edition: Edition) -> Option<BeyondEditio
     })
 }
 
+/// Whether an `op:` operator step recorded as `name` with `op_ref` and `with`
+/// is beyond `edition`: an operator this Brightfield does not know, one that
+/// starts an outside program the managed edition cannot run, or one whose
+/// `with:` loads an extension file.
+#[must_use]
+pub fn operator_step(
+    name: &str,
+    op_ref: &str,
+    with: &serde_json::Value,
+    edition: Edition,
+) -> Option<BeyondEdition> {
+    operator_beyond(
+        op_ref,
+        |key| {
+            with.as_object()
+                .and_then(|obj| obj.get(key))
+                .and_then(serde_json::Value::as_str)
+        },
+        edition,
+    )
+    .map(|reason| BeyondEdition {
+        step: name.to_string(),
+        reason,
+    })
+}
+
+/// Why `edition` cannot run an `op:` operator step with `op_ref` and string
+/// lookup `with_str` over its `with:` mapping, if it cannot.
+fn operator_beyond<'a>(
+    op_ref: &str,
+    with_str: impl Fn(&str) -> Option<&'a str>,
+    edition: Edition,
+) -> Option<Reason> {
+    if !crate::unknown_operator::is_known(op_ref) {
+        return Some(Reason::UnknownOperator(op_ref.trim().to_string()));
+    }
+    if !edition.allows(Capability::OutsidePrograms) {
+        let name = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
+        match OPERATORS.iter().find(|(n, _)| *n == name) {
+            Some((_, Some(program))) if *program != FINETYPE => {
+                return Some(Reason::OutsideProgram((*program).to_string()));
+            }
+            Some(_) => {}
+            None => return Some(Reason::OutsideProgram(name.to_string())),
+        }
+    }
+    if !edition.allows(Capability::ExtensionInstall) {
+        for key in EXTENSION_KEYS {
+            if let Some(file) = with_str(key) {
+                return Some(Reason::Extension(file.to_string()));
+            }
+        }
+    }
+    None
+}
+
 /// The sentence that says why `b`'s step does not run, for the band and the banners.
 #[must_use]
 pub fn sentence(b: &BeyondEdition) -> String {
@@ -351,8 +407,16 @@ pub fn sentence(b: &BeyondEdition) -> String {
 /// Why `edition` cannot run `step`, if it cannot.
 fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -> Option<Reason> {
     if let Some(op) = &step.op {
-        if !crate::unknown_operator::is_known(op) {
-            return Some(Reason::UnknownOperator(op.trim().to_string()));
+        let with = step.with.as_ref().and_then(serde_yaml::Value::as_mapping);
+        if let Some(reason) = operator_beyond(
+            op,
+            |key| {
+                with.and_then(|m| m.get(key))
+                    .and_then(serde_yaml::Value::as_str)
+            },
+            edition,
+        ) {
+            return Some(reason);
         }
     }
     if !edition.allows(Capability::CommandSteps) {
@@ -363,26 +427,7 @@ fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -
             return Some(Reason::Precondition);
         }
     }
-    if !edition.allows(Capability::OutsidePrograms) {
-        if let Some(op) = &step.op {
-            let name = op.split_once('@').map_or(op.as_str(), |(n, _)| n).trim();
-            match OPERATORS.iter().find(|(n, _)| *n == name) {
-                Some((_, Some(program))) if *program != FINETYPE => {
-                    return Some(Reason::OutsideProgram((*program).to_string()));
-                }
-                Some(_) => {}
-                None => return Some(Reason::OutsideProgram(name.to_string())),
-            }
-        }
-    }
     if !edition.allows(Capability::ExtensionInstall) {
-        if let Some(with) = step.with.as_ref().and_then(serde_yaml::Value::as_mapping) {
-            for key in EXTENSION_KEYS {
-                if let Some(file) = with.get(*key).and_then(serde_yaml::Value::as_str) {
-                    return Some(Reason::Extension(file.to_string()));
-                }
-            }
-        }
         if let Some(sql) = &step.sql {
             if let Ok(text) = std::fs::read_to_string(dir.join(sql)) {
                 if let Some(reason) = sql_extension_beyond(&text) {
@@ -659,5 +704,45 @@ mod tests {
                 "hook {hook} with extensions: [fts] should be allowed in Full"
             );
         }
+    }
+
+    #[test]
+    fn operator_step_checks_edition_and_unknown_operators() {
+        let empty = serde_json::json!({});
+        assert_eq!(
+            operator_step("export", "parquet_export@1", &empty, Edition::Managed),
+            None
+        );
+        assert_eq!(
+            operator_step("ingest", "dlt@1", &empty, Edition::Managed),
+            Some(BeyondEdition {
+                step: "ingest".to_string(),
+                reason: Reason::OutsideProgram("uv".to_string()),
+            })
+        );
+        assert_eq!(
+            operator_step("ingest", "dlt@1", &empty, Edition::Full),
+            None
+        );
+        assert_eq!(
+            operator_step("future", "future_op@1", &empty, Edition::Full),
+            Some(BeyondEdition {
+                step: "future".to_string(),
+                reason: Reason::UnknownOperator("future_op@1".to_string()),
+            })
+        );
+        let with_ext = serde_json::json!({ "extension": "vendor/custom.duckdb_extension" });
+        assert_eq!(
+            operator_step(
+                "validate",
+                "finetype_validate@1",
+                &with_ext,
+                Edition::Managed
+            ),
+            Some(BeyondEdition {
+                step: "validate".to_string(),
+                reason: Reason::Extension("vendor/custom.duckdb_extension".to_string()),
+            })
+        );
     }
 }

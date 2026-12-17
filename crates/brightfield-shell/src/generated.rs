@@ -164,7 +164,7 @@ impl CheckSeverity {
 }
 
 /// What a step does to make its table: an operation arc generated, a SQL
-/// statement, or a `check:` step returning failing rows.
+/// statement, a `check:` step returning failing rows, or an `op:` operator step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepEffect {
     /// A `filter-rows` or `sort-rows` arc generated, on the one table it reads.
@@ -180,6 +180,13 @@ pub enum StepEffect {
         risk: String,
         /// `error` or `warn`.
         severity: CheckSeverity,
+    },
+    /// An `op:` operator step: executes on Run rather than in a live DuckDB preview.
+    Operator {
+        /// Operator reference as written in `op:` (for example `"parquet_export@1"`).
+        op_ref: String,
+        /// Table name produced by the operator, when it writes a table relation.
+        produces_table: Option<String>,
     },
 }
 
@@ -666,6 +673,39 @@ pub fn parse_check_step(
     })
 }
 
+/// Read an `op:` operator step from a manifest into a [`GeneratedStep`],
+/// extracting any table reads and produced table from arc's operator roles.
+///
+/// # Errors
+///
+/// A message naming the step if it carries no `op:` field.
+pub fn parse_operator_step(step: &brightfield_protocol::Step) -> Result<GeneratedStep, String> {
+    let op_ref = step
+        .op
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("step {:?} is not an operator step", step.name))?;
+    let assets = brightfield_protocol::graph::operator_step_assets(op_ref, step.with.as_ref());
+    let reads = assets
+        .as_ref()
+        .map(|a| a.read_tables.clone())
+        .unwrap_or_default();
+    let produces_table = assets.and_then(|a| a.write_tables.into_iter().next());
+    let on = reads.first().cloned().unwrap_or_default();
+    Ok(GeneratedStep {
+        name: step.name.clone(),
+        effect: StepEffect::Operator {
+            op_ref: op_ref.to_string(),
+            produces_table,
+        },
+        on,
+        reads,
+        argument: op_ref.to_string(),
+        extensions: step.extensions.clone(),
+    })
+}
+
 /// Declared `step.extensions` across `load_extensions` and the steps in
 /// `steps` whose name appears in `chain` (matched ASCII case-insensitively),
 /// deduplicated in order.
@@ -780,10 +820,16 @@ pub fn preview_chain_for_display(
     }
     let idx = steps
         .iter()
-        .rposition(|s| step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower))
+        .rposition(|s| {
+            !matches!(s.effect, StepEffect::Operator { .. })
+                && step_produced_table(s).is_some_and(|t| t.to_lowercase() == lower)
+        })
         .or_else(|| {
             steps.iter().rposition(|s| {
-                !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+                !matches!(
+                    s.effect,
+                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                ) && s.name.to_lowercase() == lower
             })
         });
     let Some(idx) = idx else {
@@ -803,7 +849,10 @@ pub fn preview_chain_for_exact_step(
 ) -> Vec<(String, brightfield_engine::PreviewOp)> {
     let lower = step_name.to_lowercase();
     let Some(idx) = steps.iter().rposition(|s| {
-        !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+        !matches!(
+            s.effect,
+            StepEffect::Check { .. } | StepEffect::Operator { .. }
+        ) && s.name.to_lowercase() == lower
     }) else {
         return Vec::new();
     };
@@ -831,6 +880,7 @@ pub(crate) fn operation_record_args(
 pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
         StepEffect::Check { .. } => None,
+        StepEffect::Operator { produces_table, .. } => produces_table.clone(),
         StepEffect::Generated(long) if long == "manage-ddl" => {
             manage_ddl_produced_table(&step.name, &step.argument)
         }
@@ -841,11 +891,12 @@ pub fn step_produced_table(step: &GeneratedStep) -> Option<String> {
 /// Table or view whose rows `step`'s grid displays: `inspect` for `manage-ddl`
 /// (the created, renamed, altered, or truncated relation, or `None` for
 /// `drop_*` and `*_index` steps that display a calm Run summary), `None` for
-/// checks, and `Some(step.name)` otherwise.
+/// checks and operator steps (which execute on Run rather than in preview),
+/// and `Some(step.name)` otherwise.
 #[must_use]
 pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     match &step.effect {
-        StepEffect::Check { .. } => None,
+        StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
         StepEffect::Generated(long) if long == "manage-ddl" => {
             match manage_ddl_op(&step.name, &step.argument) {
                 brightfield_engine::PreviewOp::Ddl { inspect, .. } => inspect,
@@ -856,12 +907,12 @@ pub fn step_display_table(step: &GeneratedStep) -> Option<String> {
     }
 }
 
-/// Find the latest non-check step in `steps` owning a lowercased graph node
-/// `label`. Recorded steps (`!is_typed(s)`) are matched by
+/// Find the latest non-check, non-operator step in `steps` owning a lowercased
+/// graph node `label`. Recorded steps (`!is_typed(s)`) are matched by
 /// [`step_produced_table`] first (so a later recorded DDL step that replaces a
-/// table wins, matching [`preview_chain_reading`]), then any non-check step is
-/// matched by `step.name` (pre-save kept steps whose spine node is named after
-/// `step.name`, and non-producing DDL steps).
+/// table wins, matching [`preview_chain_reading`]), then any non-check,
+/// non-operator step is matched by `step.name` (pre-save kept steps whose spine
+/// node is named after `step.name`, and non-producing DDL steps).
 #[must_use]
 pub fn find_step_for_label<'a>(
     steps: &'a [GeneratedStep],
@@ -871,12 +922,16 @@ pub fn find_step_for_label<'a>(
     steps
         .iter()
         .rfind(|s| {
-            !is_typed(s) && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
+            !is_typed(s)
+                && !matches!(s.effect, StepEffect::Operator { .. })
+                && step_produced_table(s).is_some_and(|t| t.to_lowercase() == label_lower)
         })
         .or_else(|| {
             steps.iter().rfind(|s| {
-                !matches!(s.effect, StepEffect::Check { .. })
-                    && s.name.to_lowercase() == label_lower
+                !matches!(
+                    s.effect,
+                    StepEffect::Check { .. } | StepEffect::Operator { .. }
+                ) && s.name.to_lowercase() == label_lower
             })
         })
 }
@@ -1443,7 +1498,10 @@ pub(crate) fn with_file_roots(
 
 /// Whether `step` makes or mutates `name_lower` (compared case-insensitively).
 fn step_makes_or_mutates(step: &GeneratedStep, name_lower: &str) -> bool {
-    if matches!(step.effect, StepEffect::Check { .. }) {
+    if matches!(
+        step.effect,
+        StepEffect::Check { .. } | StepEffect::Operator { .. }
+    ) {
         return false;
     }
     if matches!(&step.effect, StepEffect::Generated(long) if long == "manage-ddl") {
@@ -1476,7 +1534,10 @@ fn index_of(steps: &[GeneratedStep], name: &str) -> Option<usize> {
     steps
         .iter()
         .rposition(|s| {
-            !matches!(s.effect, StepEffect::Check { .. }) && s.name.to_lowercase() == lower
+            !matches!(
+                s.effect,
+                StepEffect::Check { .. } | StepEffect::Operator { .. }
+            ) && s.name.to_lowercase() == lower
         })
         .or_else(|| last_writer_before(steps, steps.len(), name))
 }
@@ -1563,7 +1624,7 @@ fn chain_of(
                 manage_ddl_op(&s.name, &s.argument)
             }
             StepEffect::Generated(_) => PreviewOp::Model(s.argument.clone()),
-            StepEffect::Check { .. } => continue,
+            StepEffect::Check { .. } | StepEffect::Operator { .. } => continue,
         };
         chain.push((s.name.clone(), op));
         previous = &s.name;
@@ -1685,6 +1746,15 @@ fn read_generated(
     let mut sql_parsed: Vec<Option<Result<GeneratedStep, String>>> = vec![None; rest.len()];
     let mut of_a_shape = false;
     for ((step, model), parsed) in rest.iter().zip(&models).zip(&mut sql_parsed) {
+        if step.op.is_some() {
+            let op = parse_operator_step(step);
+            of_a_shape = op.is_ok();
+            *parsed = Some(op);
+            if of_a_shape {
+                break;
+            }
+            continue;
+        }
         let Some(model) = model.as_deref() else {
             continue;
         };
@@ -1771,18 +1841,22 @@ fn read_steps<'a>(
 ) -> Result<Vec<GeneratedStep>, String> {
     let mut read = Vec::new();
     for ((step, model), sql) in steps {
-        let Some(model) = model else {
-            return Err(format!(
-                "step {:?} has no model file to read beside the generated steps",
-                step.name
-            ));
-        };
-        let mut parsed = if step.check.is_some() {
-            sql.unwrap_or_else(|| parse_check_step(step, &model))?
-        } else if has_header(&model) {
-            parse_generated(&step.name, &model)?
+        let mut parsed = if step.op.is_some() {
+            sql.unwrap_or_else(|| parse_operator_step(step))?
         } else {
-            sql.unwrap_or_else(|| parse_sql_step(&step.name, &model))?
+            let Some(model) = model else {
+                return Err(format!(
+                    "step {:?} has no model file to read beside the generated steps",
+                    step.name
+                ));
+            };
+            if step.check.is_some() {
+                sql.unwrap_or_else(|| parse_check_step(step, &model))?
+            } else if has_header(&model) {
+                parse_generated(&step.name, &model)?
+            } else {
+                sql.unwrap_or_else(|| parse_sql_step(&step.name, &model))?
+            }
         };
         parsed.extensions.clone_from(&step.extensions);
         // arc writes a header's tables bare, a comma and a space between them,
@@ -1814,7 +1888,11 @@ fn read_steps<'a>(
             ));
         }
         if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
-            if let Some(produced) = manage_ddl_produced_table(&step.name, &model) {
+            if let Some(produced) = manage_ddl_produced_table(&step.name, &parsed.argument) {
+                made.insert(produced.to_lowercase());
+            }
+        } else if let StepEffect::Operator { produces_table, .. } = &parsed.effect {
+            if let Some(produced) = produces_table {
                 made.insert(produced.to_lowercase());
             }
         } else if !is_check {
@@ -1918,20 +1996,24 @@ pub fn generated_protocol_of_folder_table(
         .iter()
         .filter(|step| !made_with.contains(&step.name))
     {
-        let Some(model) = step
-            .sql
-            .as_ref()
-            .or(step.check.as_ref())
-            .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
-        else {
-            continue;
-        };
-        let parsed = if step.check.is_some() {
-            parse_check_step(step, &model)
-        } else if has_header(&model) {
-            parse_generated(&step.name, &model)
+        let parsed = if step.op.is_some() {
+            parse_operator_step(step)
         } else {
-            parse_sql_step(&step.name, &model)
+            let Some(model) = step
+                .sql
+                .as_ref()
+                .or(step.check.as_ref())
+                .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
+            else {
+                continue;
+            };
+            if step.check.is_some() {
+                parse_check_step(step, &model)
+            } else if has_header(&model) {
+                parse_generated(&step.name, &model)
+            } else {
+                parse_sql_step(&step.name, &model)
+            }
         };
         let Ok(mut parsed) = parsed else {
             continue;
@@ -1943,7 +2025,11 @@ pub fn generated_protocol_of_folder_table(
             .any(|table| chain.contains(&table.to_lowercase()))
         {
             if matches!(&parsed.effect, StepEffect::Generated(long) if long == "manage-ddl") {
-                if let Some(produced) = manage_ddl_produced_table(&step.name, &model) {
+                if let Some(produced) = manage_ddl_produced_table(&step.name, &parsed.argument) {
+                    chain.insert(produced.to_lowercase());
+                }
+            } else if let StepEffect::Operator { produces_table, .. } = &parsed.effect {
+                if let Some(produced) = produces_table {
                     chain.insert(produced.to_lowercase());
                 }
             } else if !matches!(parsed.effect, StepEffect::Check { .. }) {
