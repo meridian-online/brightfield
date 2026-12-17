@@ -2226,9 +2226,9 @@ impl MeridianApp {
         self.operation.copy_due.set(None);
     }
 
-    /// Ensure every model table read by `table`'s preview chain has a current grid copy before a
+    /// Ensure the model tables read by `table`'s preview chain have current grid copies before a
     /// preview-backed read (such as the inspector's column profile) runs against
-    /// [`Self::typed_source`]. Returns `true` when all needed copies are current and ready (or
+    /// [`Self::typed_source`]. Returns `true` when the needed copies are current and ready (or
     /// when `table` reads no model table).
     pub(super) fn ensure_model_copies_for_table(&self, table: &str) -> bool {
         let model = &self.protocol.doc.model;

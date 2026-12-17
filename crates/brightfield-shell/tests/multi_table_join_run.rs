@@ -471,8 +471,8 @@ fn running_a_multi_table_protocol_after_adding_a_join_materialises_and_displays_
     );
     win.assert_no_catalog_error("after reopening from Home and clicking joined table in Spine");
 
-    // Also verify a fresh database (no pre-existing tables) materialises all upstream steps
-    // before the join runs when `Run` is triggered.
+    // Also verify a fresh database (no pre-existing tables) materialises the upstream load and
+    // silver steps before the join runs when `Run` is triggered.
     let db = arc::spec::protocol_db_path(&protocol_dir).expect("protocol db path");
     std::fs::remove_file(&db).expect("remove working db to verify fresh materialisation");
     assert_eq!(db_table_rows(&protocol_dir, "countries"), None);

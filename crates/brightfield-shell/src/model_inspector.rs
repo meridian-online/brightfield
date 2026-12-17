@@ -777,7 +777,7 @@ pub fn silver_rows_sql(dataset: &str) -> String {
     )
 }
 
-/// What the grid shows for a derived step table in the Protocol's database: all columns as
+/// What the grid shows for a derived step table in the Protocol's database: the columns as
 /// materialised by the step, matching [`crate::node_rows::rows_from_run`].
 #[must_use]
 pub fn table_rows_sql(table: &str) -> String {
