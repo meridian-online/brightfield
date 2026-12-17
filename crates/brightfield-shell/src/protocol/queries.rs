@@ -365,9 +365,9 @@ impl ProtocolModel {
     }
 
     /// The primary table `chart` reads: the first of [`Self::tables_read_by`]
-    /// that is not the bundled `countries` backdrop table, falling back to the
-    /// first table when `countries` is the only table the chart reads.
-    /// `None` for a node that is not a chart, or a chart no table feeds.
+    /// whose label is not `countries`, falling back to the first table when no
+    /// other table is present. `None` for a node that is not a chart, or a
+    /// chart no table feeds.
     #[must_use]
     pub fn table_read_by(&self, chart: &AssetId) -> Option<&AssetId> {
         let tables = self.tables_read_by(chart);

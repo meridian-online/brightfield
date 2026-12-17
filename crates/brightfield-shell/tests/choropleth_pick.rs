@@ -570,8 +570,9 @@ fn write_filtered_orders_protocol(dir: &Path) -> PathBuf {
 }
 
 /// Creating, saving, closing, and reopening a choropleth over a 25-row
-/// filtered orders table must never leave the 176-row `countries` geometry
-/// table stuck in Inspector `READS` or in the filtered table's Grid.
+/// filtered orders table keeps the filtered table's rows and columns in Grid
+/// and its row count in Inspector `READS`, rather than the 176-row `countries`
+/// geometry table.
 #[test]
 fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     use brightfield_engine::RowsAudience;
