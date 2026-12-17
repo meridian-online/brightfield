@@ -335,6 +335,18 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the grid is currently owned by an operation form, preview, or
+    /// the Statement overlay, so `CanvasHolds::View { Grid }` must not trigger
+    /// a node move or leave an open draft.
+    pub(super) fn grid_draws_own_rows(&self) -> bool {
+        self.preview_request().is_some()
+            || self.making_grid_step().is_some()
+            || self.charts.doc.making().is_some()
+            || self.charts.doc.making_check().is_some()
+            || self.charts.doc.making_by_example().is_some()
+            || matches!(self.overlay, Some(Overlay::Statement(_)))
+    }
+
     /// Whether showing `node`'s Grid requires restoring `node`'s own table
     /// session because the chart document currently holds a saved chart whose
     /// presenting rows mark reads a different Protocol table (such as a
@@ -394,10 +406,7 @@ impl MeridianApp {
             } if (model.table() != Some(node) || self.grid_needs_table_session(node))
                 && model.is_viewable(node) =>
             {
-                let previewed = self.preview_request().is_some()
-                    || self.making_grid_step().is_some()
-                    || matches!(self.overlay, Some(Overlay::Statement(_)));
-                (!previewed).then(|| CanvasTarget::Grid(node.clone()))
+                (!self.grid_draws_own_rows()).then(|| CanvasTarget::Grid(node.clone()))
             }
             CanvasHolds::Dashboard { node, table }
                 if self.tiles.is_none()

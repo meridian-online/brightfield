@@ -672,8 +672,13 @@ impl MeridianApp {
     /// over the draft's table or another one, is opened through
     /// [`Leaving::OpenChart`], with the canvas kept on the draft until the
     /// question is answered; a grid of another node is left to the move, which
-    /// asks ([`Leaving::Focus`]). The graph, and the grid of the draft's own
-    /// table, keep the draft: they show the same rows.
+    /// asks ([`Leaving::Focus`]). The graph keeps the draft; the grid of the
+    /// draft's own table keeps it while the grid is drawing its own operation
+    /// form or preview (`grid_draws_own_rows`), or while the draft reads that
+    /// table (`draft_reads_table`: directly, through [`crate::data_file::SOURCE`],
+    /// or through `<table>_derived`). A draft whose presenting mark reads
+    /// another table (such as a choropleth reading `<table>_countries`) asks
+    /// first through [`Leaving::Focus`] before showing its table's grid.
     pub(super) fn follow_the_draft(&mut self, ctx: &egui::Context) {
         if let Some(cell) = self.charts.cell_picked.take() {
             self.pick_suggestion(ctx, cell);
@@ -690,7 +695,8 @@ impl MeridianApp {
         let keeps = match &self.canvas_holds {
             CanvasHolds::Draft { table } => *table == draft.table,
             CanvasHolds::View { node: table, .. } => {
-                *table == draft.table && self.draft_reads_table(table)
+                *table == draft.table
+                    && (self.grid_draws_own_rows() || self.draft_reads_table(table))
             }
             CanvasHolds::Graph => true,
             CanvasHolds::Dashboard { .. } | CanvasHolds::Report { .. } | CanvasHolds::Chart => {

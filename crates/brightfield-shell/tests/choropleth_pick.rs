@@ -1049,12 +1049,62 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         "KeepEditing must stay on the choropleth draft"
     );
 
-    // Pressing ⌘⌥G again and choosing Save saves the choropleth and lands on
-    // `Grid · root_orders` with all 6 rows and 3 columns (not the 5 joined rows).
-    harness_press_chord(
-        &mut harness,
-        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-        egui::Key::G,
+    // Starting a grid operation form over the picked choropleth draft switches
+    // the canvas to Grid (`needs_grid_switch`) without opening the close
+    // question or dropping the draft.
+    if harness.state().split_is_open() {
+        harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::Backslash);
+    }
+    let generate_spec = brightfield_shell::operation_ui::generate_rows::ui()
+        .expect("generate-rows operation spec exists");
+    let ctx = harness.ctx.clone();
+    for _ in 0..300 {
+        let started = harness.state_mut().start_operation_spec(
+            &ctx,
+            generate_spec,
+            brightfield_shell::operation_ui::Start::Cell,
+            None,
+        );
+        let pending = harness
+            .state()
+            .operation_said()
+            .is_some_and(|said| said.starts_with("Reading arc's description"));
+        if started || !pending {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        harness.step();
+    }
+    harness_settle(&mut harness);
+    assert!(
+        harness.state().chart_doc().making().is_some(),
+        "generate-rows operation form did not start over the choropleth draft: {:?}",
+        harness.state().operation_said()
+    );
+    assert_eq!(
+        harness.state().canvas_holds(),
+        &CanvasHolds::View {
+            node: root_node.clone(),
+            view: NodeView::Grid,
+        },
+        "starting an operation form over a non-split draft switches canvas to Grid"
+    );
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "starting a grid operation over a picked choropleth draft must not open the close question"
+    );
+    assert!(
+        harness.state().draft().is_some(),
+        "starting a grid operation over a picked choropleth draft must keep the draft"
+    );
+    // Cancelling the operation form leaves the canvas on Grid over the unsaved
+    // choropleth draft, which asks the close question; choosing Save saves the
+    // choropleth and lands on `Grid · root_orders` with all 6 rows and 3 columns.
+    harness_press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::Escape);
+    assert!(
+        harness.state().chart_doc().making().is_none(),
+        "Esc must cancel the operation form"
     );
     assert_eq!(harness.state().open_overlay(), Some("close-question"));
     let ctx = harness.ctx.clone();
