@@ -350,3 +350,86 @@ fn the_window_a_data_file_opens_at_does_not_grow_with_the_tile_count() {
     assert_eq!(few.window_size(), many.window_size());
     assert_eq!(few.window_size().0, housing_boot.window_size().0);
 }
+
+/// **A shown version with more plots than the table has tiles still composes
+/// its hero alone.** A version saved before a column was dropped holds a tile
+/// the table no longer has; the placements are counted on the page's own
+/// plots, so the plot past the table's tiles is skipped with the rest rather
+/// than composed at full size past the pane's edge.
+#[test]
+fn a_shown_version_with_a_plot_the_table_lacks_composes_its_hero_alone() {
+    use brightfield_protocol::chart_history::LocalHistory;
+    use brightfield_protocol::HistoryStore;
+    use brightfield_workbench::arrangement::LEDGER_RAIL;
+
+    hermetic_home();
+    let dir = TempDir::new("version-more-plots");
+    let folder = dir.0.join("wide-versions");
+    std::fs::create_dir_all(&folder).expect("wide folder");
+    let wide_csv = write_wide_csv(&folder, 12);
+    let history_root = dir.0.join(".arcform").join("history");
+    let wide_boot = Boot::data_file(&wide_csv.to_string_lossy()).expect("wide data opens");
+    let mut versioned = Live {
+        app: MeridianApp::headless(wide_boot, Mode::Light)
+            .keeping_history(Some(HistoryStore::At(history_root.clone()))),
+        ctx: egui::Context::default(),
+        screen: SCREEN,
+    };
+    versioned.settle();
+    versioned.show_chart();
+    let tiles = versioned.doc().tile_columns().len();
+    assert_eq!(versioned.doc().composed.plots.len(), tiles);
+
+    let manifest = versioned
+        .app
+        .save_protocol(&versioned.ctx)
+        .expect("protocol saves")
+        .expect("manifest path");
+    let chart_file = manifest
+        .parent()
+        .expect("protocol folder")
+        .join("dashboards")
+        .join("wide_12.yaml");
+    let saved_yaml = std::fs::read_to_string(&chart_file).expect("saved dashboard reads");
+    // The column of tiles is the page's last item, and its last tile the
+    // file's last item at this depth: a copy of it is one plot more.
+    let last_tile = saved_yaml
+        .rfind("\n    - ")
+        .expect("fixture check: the saved dashboard lists its tiles");
+    let mut previous_yaml = saved_yaml.clone();
+    if !previous_yaml.ends_with('\n') {
+        previous_yaml.push('\n');
+    }
+    previous_yaml.push_str(saved_yaml[last_tile + 1..].trim_end_matches('\n'));
+    previous_yaml.push('\n');
+    LocalHistory::at_root(&history_root)
+        .record_checkpoint_for_file(&chart_file, &previous_yaml)
+        .expect("version records");
+    versioned.app.chart_doc_mut().versions_mut().invalidate();
+
+    let versions_tab = versioned
+        .app
+        .rail_name_rect(LEDGER_RAIL, 2)
+        .expect("Versions tab rect")
+        .center();
+    versioned.click(versions_tab);
+    let versions_panel = versioned
+        .app
+        .region_rect(LEDGER_RAIL)
+        .expect("ledger rail rect")
+        .center();
+    versioned.click(versions_panel);
+    assert!(versioned.app.chart_doc_mut().move_version_cursor(true));
+    versioned.settle();
+    assert!(versioned.doc().shown_version().is_some());
+    assert_eq!(
+        versioned.doc().composed.plots.len(),
+        tiles + 1,
+        "fixture check: the version on show holds one plot more than the table has tiles"
+    );
+    assert_eq!(
+        versioned.doc().composed_plots(),
+        1,
+        "the version's plot past the table's tiles was composed beside its hero"
+    );
+}

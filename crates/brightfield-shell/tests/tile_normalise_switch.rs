@@ -27,8 +27,8 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::{StackOffset, STACK_OFFSET_KEY};
 
-/// The authored grouped fixture, opened as a document — the shape the card's
-/// claim is about, and the one no generated dashboard has: the generator gives
+/// The authored grouped fixture, opened as a document — the shape these
+/// tests' claim is about, and the one no generated dashboard has: the generator gives
 /// each tile a single column, so no tile it composes carries a colour group.
 fn grouped_fixture() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -225,7 +225,7 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
 }
 
 // ---------------------------------------------------------------------------
-// AC3 — offered on a grouped plot, in its box, at the switch's own place; and
+// Where it is offered: on a grouped plot, in its box, at the switch's own place; and
 // nowhere on a page whose tiles carry no group.
 // ---------------------------------------------------------------------------
 
@@ -388,7 +388,7 @@ fn a_histogram_hero_with_no_colour_group_draws_no_normalise_control() {
 }
 
 // ---------------------------------------------------------------------------
-// AC4 — a click writes the plot's own spec, and the choice survives a brush.
+// What a click does: it writes the plot's own spec, and the choice survives a brush.
 // ---------------------------------------------------------------------------
 
 /// **A click writes one key onto the clicked plot and leaves the rest alone.**
@@ -627,10 +627,12 @@ fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
     assert_eq!(control.plot, 1, "the grouped histogram is plot 1");
     assert_eq!(control.active, StackOffset::Normalize);
     // The first plot's column selected first, so a press the canvas heard,
-    // which selects the plot under it, shows as the selection moving.
+    // which selects the plot under it and so drops a selection by name, shows
+    // as the selection moving. Selected by name, with no tile columns, so
+    // the authored page still composes both its plots.
     live.app
         .chart_doc_mut()
-        .set_tile_columns(vec![tile_facts("hour")]);
+        .set_column_facts(&[tile_facts("hour")]);
     live.settle();
     assert_eq!(
         live.control().plot,

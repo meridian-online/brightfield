@@ -437,12 +437,24 @@ pub(super) fn draw_canvas_grid_pane(
 /// The placements that compose the page's hero alone, when `has_hero`, and no
 /// column tile: no surface draws a tile. `None` for a document whose page is
 /// not a generated tile grid.
+///
+/// Counted on the live page's own plots, as a page's opening placements are,
+/// and not on the table's tiles: a version on show saved when the table had
+/// another column count holds another number of plots, and a plot past the
+/// end of the placements would be composed whole
+/// (`a_shown_version_with_a_plot_the_table_lacks_composes_its_hero_alone`).
 pub(super) fn hero_placements_for(
     doc: &ChartDoc,
     has_hero: bool,
 ) -> Option<Vec<crate::pipeline::PlotPlacement>> {
-    doc.supports_plot_placements()
-        .then(|| crate::pipeline::hero_placements(doc.tile_columns().len(), has_hero))
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    let plots = doc.live_dashboard().map_or_else(
+        || doc.tile_columns().len(),
+        |live| brightfield_spec::layout::collect_plot_nodes(live.spec()).len(),
+    );
+    Some(crate::pipeline::hero_placements(plots, has_hero))
 }
 
 /// A node the engine does not hold, as the canvas shows it.
