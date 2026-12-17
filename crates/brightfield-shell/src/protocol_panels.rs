@@ -1215,6 +1215,68 @@ pub fn strip_protocol_tables(text: &str, injected: &[String]) -> String {
     serde_yaml::to_string(&doc).unwrap_or_else(|_| text.to_string())
 }
 
+/// Remove automatic countries backdrop `geo` layers (`from: countries`, literal
+/// or absent `fill`) from `text`, so a saved chart never names a `countries`
+/// table the Protocol does not hold. Returns `text` unchanged when no backdrop
+/// layer is present or when `text` is not YAML.
+#[must_use]
+pub fn strip_countries_backdrop_layers(text: &str) -> String {
+    fn is_yaml_countries_backdrop(item: &Value) -> bool {
+        let Some(map) = item.as_mapping() else {
+            return false;
+        };
+        if map.get("mark").and_then(Value::as_str) != Some("geo") {
+            return false;
+        }
+        let reads_countries = map
+            .get("data")
+            .and_then(Value::as_mapping)
+            .and_then(|d| d.get("from"))
+            .and_then(Value::as_str)
+            == Some(crate::boundaries::COUNTRIES);
+        if !reads_countries {
+            return false;
+        }
+        match map.get("fill") {
+            None => true,
+            Some(Value::String(fill)) => brightfield_spec::vocab::is_colour_literal(fill),
+            Some(_) => false,
+        }
+    }
+
+    fn strip_in_value(value: &mut Value) -> bool {
+        let Some(map) = value.as_mapping_mut() else {
+            return false;
+        };
+        let mut removed = false;
+        if let Some(plot) = map.get_mut("plot").and_then(Value::as_sequence_mut) {
+            let before = plot.len();
+            plot.retain(|item| !is_yaml_countries_backdrop(item));
+            if plot.len() != before {
+                removed = true;
+            }
+        }
+        for key in ["hconcat", "vconcat"] {
+            if let Some(items) = map.get_mut(key).and_then(Value::as_sequence_mut) {
+                for item in items {
+                    if strip_in_value(item) {
+                        removed = true;
+                    }
+                }
+            }
+        }
+        removed
+    }
+
+    let Ok(mut doc) = serde_yaml::from_str::<Value>(text) else {
+        return text.to_string();
+    };
+    if !strip_in_value(&mut doc) {
+        return text.to_string();
+    }
+    serde_yaml::to_string(&doc).unwrap_or_else(|_| text.to_string())
+}
+
 /// The height a tile gives each line of its notes above the chart (that its
 /// colours repeat, that a mark sets an option nothing draws): two rows of the
 /// interface text, so a note that wraps in a narrow tile still fits its line.

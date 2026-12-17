@@ -797,6 +797,27 @@ pub fn is_colour_literal(value: &str) -> bool {
         .is_ok()
 }
 
+/// Whether `mark` is the automatic countries backdrop layer behind a geographic
+/// map: a `geo` layer reading `countries` filled in a literal colour, or
+/// unfilled. A `geo` mark whose fill reads a column, an aggregate, or a
+/// `$param` is a data map of its own and not a backdrop.
+#[must_use]
+pub fn is_countries_backdrop(mark: &crate::ast::Mark) -> bool {
+    let literal_fill = match mark.options.get("fill") {
+        None => true,
+        Some(crate::ast::ValueOrParamRef::Value(crate::ast::SpecValue::String(fill))) => {
+            is_colour_literal(fill)
+        }
+        Some(_) => false,
+    };
+    mark.kind == MarkKind::Geo
+        && literal_fill
+        && matches!(
+            &mark.data,
+            Some(crate::ast::MarkData::From { source, .. }) if source == "countries"
+        )
+}
+
 /// What a colour-slot **keyword** paints, as straight-alpha sRGB bytes.
 ///
 /// - A named colour → its sRGB triple, opaque.

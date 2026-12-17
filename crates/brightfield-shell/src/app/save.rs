@@ -233,15 +233,35 @@ impl ChartDoc {
         panel: &std::path::Path,
         history: Option<&HistoryStore>,
     ) -> Result<Option<NotRecorded>, ChartSaveError> {
+        self.save_chart_at_with_backdrop(panel, history, true)
+    }
+
+    /// As [`Self::save_chart_at`], stripping any automatic countries backdrop
+    /// layer from the saved YAML when `keep_countries_backdrop` is `false` (so
+    /// a draft saved into a Protocol without a `countries` step never leaves a
+    /// dangling `from: countries` reference).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save_chart_at`].
+    pub fn save_chart_at_with_backdrop(
+        &mut self,
+        panel: &std::path::Path,
+        history: Option<&HistoryStore>,
+        keep_countries_backdrop: bool,
+    ) -> Result<Option<NotRecorded>, ChartSaveError> {
         self.settle_shelf_keep();
         let Some(SaveText {
             target,
             replaced,
-            text: placed,
+            text: mut placed,
         }) = self.save_text(panel)?
         else {
             return Ok(None);
         };
+        if !keep_countries_backdrop {
+            placed = crate::protocol_panels::strip_countries_backdrop_layers(&placed);
+        }
         // Begun after every edit has gone in, so a Save that places nothing
         // records nothing; the text recorded as replaced is the file's, and a
         // chart file that is not there yet replaces none.

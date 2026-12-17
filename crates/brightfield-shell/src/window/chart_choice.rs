@@ -97,16 +97,46 @@ pub(super) fn compose_chart_file(
         mine = remaining_mine;
     }
     // A name a query reads that no table or view of the graph has is the
-    // query's own business, not a table to copy rows of.
-    let wants_bundled_countries = others
-        .iter()
-        .find(|name| name.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
-        .filter(|name| {
-            !known_tables
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(name))
-        })
-        .cloned();
+    // query's own business, not a table to copy rows of. The one exception is
+    // an automatic countries backdrop layer in a Protocol whose manifest
+    // already holds the bundled `countries` step (`has_bundled_countries`),
+    // before the first Run has materialised `countries` into DuckDB.
+    let uses_countries_only_as_backdrop =
+        brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
+            .ok()
+            .is_some_and(|parsed| {
+                let marks = brightfield_sql::emit::collect_marks(&parsed.spec);
+                let mut saw_backdrop = false;
+                for mark in marks {
+                    let reads_countries = matches!(
+                        &mark.data,
+                        Some(brightfield_spec::ast::MarkData::From { source, .. })
+                            if source.eq_ignore_ascii_case(crate::boundaries::COUNTRIES)
+                    );
+                    if reads_countries {
+                        if crate::pipeline::is_countries_backdrop(mark) {
+                            saw_backdrop = true;
+                        } else {
+                            return false;
+                        }
+                    }
+                }
+                saw_backdrop
+            });
+    let wants_bundled_countries = (uses_countries_only_as_backdrop
+        && crate::boundaries::has_bundled_countries(dir))
+    .then(|| {
+        others
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(crate::boundaries::COUNTRIES))
+            .filter(|name| {
+                !known_tables
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+    })
+    .flatten();
     others.retain(|name| {
         known_tables
             .iter()
