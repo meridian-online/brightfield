@@ -321,39 +321,45 @@ pub fn operator_step(
     with: &serde_json::Value,
     edition: Edition,
 ) -> Option<BeyondEdition> {
+    operator_beyond(
+        op_ref,
+        |key| {
+            with.as_object()
+                .and_then(|obj| obj.get(key))
+                .and_then(serde_json::Value::as_str)
+        },
+        edition,
+    )
+    .map(|reason| BeyondEdition {
+        step: name.to_string(),
+        reason,
+    })
+}
+
+/// Why `edition` cannot run an `op:` operator step with `op_ref` and string
+/// lookup `with_str` over its `with:` mapping, if it cannot.
+fn operator_beyond<'a>(
+    op_ref: &str,
+    with_str: impl Fn(&str) -> Option<&'a str>,
+    edition: Edition,
+) -> Option<Reason> {
     if !crate::unknown_operator::is_known(op_ref) {
-        return Some(BeyondEdition {
-            step: name.to_string(),
-            reason: Reason::UnknownOperator(op_ref.trim().to_string()),
-        });
+        return Some(Reason::UnknownOperator(op_ref.trim().to_string()));
     }
     if !edition.allows(Capability::OutsidePrograms) {
-        let bare = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
-        match OPERATORS.iter().find(|(n, _)| *n == bare) {
+        let name = op_ref.split_once('@').map_or(op_ref, |(n, _)| n).trim();
+        match OPERATORS.iter().find(|(n, _)| *n == name) {
             Some((_, Some(program))) if *program != FINETYPE => {
-                return Some(BeyondEdition {
-                    step: name.to_string(),
-                    reason: Reason::OutsideProgram((*program).to_string()),
-                });
+                return Some(Reason::OutsideProgram((*program).to_string()));
             }
             Some(_) => {}
-            None => {
-                return Some(BeyondEdition {
-                    step: name.to_string(),
-                    reason: Reason::OutsideProgram(bare.to_string()),
-                });
-            }
+            None => return Some(Reason::OutsideProgram(name.to_string())),
         }
     }
     if !edition.allows(Capability::ExtensionInstall) {
-        if let Some(obj) = with.as_object() {
-            for key in EXTENSION_KEYS {
-                if let Some(file) = obj.get(*key).and_then(serde_json::Value::as_str) {
-                    return Some(BeyondEdition {
-                        step: name.to_string(),
-                        reason: Reason::Extension(file.to_string()),
-                    });
-                }
+        for key in EXTENSION_KEYS {
+            if let Some(file) = with_str(key) {
+                return Some(Reason::Extension(file.to_string()));
             }
         }
     }
@@ -401,8 +407,16 @@ pub fn sentence(b: &BeyondEdition) -> String {
 /// Why `edition` cannot run `step`, if it cannot.
 fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -> Option<Reason> {
     if let Some(op) = &step.op {
-        if !crate::unknown_operator::is_known(op) {
-            return Some(Reason::UnknownOperator(op.trim().to_string()));
+        let with = step.with.as_ref().and_then(serde_yaml::Value::as_mapping);
+        if let Some(reason) = operator_beyond(
+            op,
+            |key| {
+                with.and_then(|m| m.get(key))
+                    .and_then(serde_yaml::Value::as_str)
+            },
+            edition,
+        ) {
+            return Some(reason);
         }
     }
     if !edition.allows(Capability::CommandSteps) {
@@ -413,26 +427,7 @@ fn step_beyond(dir: &Path, manifest: &Manifest, step: &Step, edition: Edition) -
             return Some(Reason::Precondition);
         }
     }
-    if !edition.allows(Capability::OutsidePrograms) {
-        if let Some(op) = &step.op {
-            let name = op.split_once('@').map_or(op.as_str(), |(n, _)| n).trim();
-            match OPERATORS.iter().find(|(n, _)| *n == name) {
-                Some((_, Some(program))) if *program != FINETYPE => {
-                    return Some(Reason::OutsideProgram((*program).to_string()));
-                }
-                Some(_) => {}
-                None => return Some(Reason::OutsideProgram(name.to_string())),
-            }
-        }
-    }
     if !edition.allows(Capability::ExtensionInstall) {
-        if let Some(with) = step.with.as_ref().and_then(serde_yaml::Value::as_mapping) {
-            for key in EXTENSION_KEYS {
-                if let Some(file) = with.get(*key).and_then(serde_yaml::Value::as_str) {
-                    return Some(Reason::Extension(file.to_string()));
-                }
-            }
-        }
         if let Some(sql) = &step.sql {
             if let Ok(text) = std::fs::read_to_string(dir.join(sql)) {
                 if let Some(reason) = sql_extension_beyond(&text) {
