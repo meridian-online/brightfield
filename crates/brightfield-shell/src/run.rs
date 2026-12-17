@@ -832,6 +832,16 @@ where
     command
 }
 
+/// Build the `arc run --no-download-assets` command for `brightfield-bench`
+/// using the exact `arc_command` construction `run_to_completion` uses, so
+/// offline asset-download refusal and runner environment variables stay in
+/// lockstep with the shell.
+#[cfg(feature = "bench-hooks")]
+#[must_use]
+pub fn bench_arc_run_command(program: &Path, dir: &Path) -> Command {
+    arc_command(program, dir, ["run", "--no-download-assets"])
+}
+
 /// The DuckDB CLI that [`crate::protocol::load_protocol_through_arc`] gives arc
 /// to read a Protocol's SQL: the same executable `arc_command` passes under
 /// [`ENGINE_ENV`] when staged beside this binary, or an explicit [`ENGINE_ENV`]

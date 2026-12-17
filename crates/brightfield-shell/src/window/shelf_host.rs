@@ -771,8 +771,15 @@ impl MeridianApp {
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.leave();
         }
-        // A column the list drew and nobody kept goes with the list.
-        self.charts.doc.drop_shelf_preview();
+        // A column the list drew and nobody kept goes with the list, unless
+        // a benchmark installed it and is waiting for its worker to settle.
+        #[cfg(feature = "bench-hooks")]
+        let pinned_by_bench = self.charts.doc.bench_preview_pinned();
+        #[cfg(not(feature = "bench-hooks"))]
+        let pinned_by_bench = false;
+        if !pinned_by_bench {
+            self.charts.doc.drop_shelf_preview();
+        }
         if self.charts.shelf.holds {
             self.charts.shelf.holds = false;
             self.protocol.doc.model.close_column_list();

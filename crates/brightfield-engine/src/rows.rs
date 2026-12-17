@@ -336,7 +336,7 @@ impl Session {
             .map_err(|e| EngineError::EmitFailed { cause: e })?;
 
         let mark_kind = self.mark_kind_at(index);
-        self.execute_emitted(index, &mark_kind, &emitted)
+        self.execute_emitted_unrecorded(index, &mark_kind, &emitted)
     }
 
     /// The emitted rows SQL for a mark's step under the CURRENT

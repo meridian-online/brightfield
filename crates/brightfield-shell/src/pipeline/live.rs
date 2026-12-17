@@ -214,6 +214,7 @@ pub(crate) fn opening_placements(plot_len: usize) -> Vec<PlotPlacement> {
 type ExecutedMarks = (
     Vec<Result<Vec<RecordBatch>, EngineError>>,
     Vec<Option<MarkFacts>>,
+    Vec<f64>,
 );
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -660,8 +661,12 @@ impl LiveDashboard {
         let mark_count = collect_marks(&self.spec).len();
         let Some(placements) = self.plot_placements.as_deref() else {
             let results = self.coordinator.session_mut().execute_all();
+            let mark_query_ms = self
+                .coordinator
+                .session_mut()
+                .take_mark_query_timings(mark_count);
             let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
-            return (results, facts);
+            return (results, facts, mark_query_ms);
         };
 
         let active_marks = active_marks_for_placements(&self.spec, placements);
@@ -712,7 +717,11 @@ impl LiveDashboard {
             };
             facts.push(fact);
         }
-        (results, facts)
+        let mark_query_ms = self
+            .coordinator
+            .session_mut()
+            .take_mark_query_timings(mark_count);
+        (results, facts, mark_query_ms)
     }
 
     /// Composite the CURRENT materialisation into a dashboard scene — the first
@@ -732,8 +741,13 @@ impl LiveDashboard {
     ///
     /// As [`compose_spec`](super::compose_spec) (returns `Err` when composition fails).
     pub fn present(&mut self) -> Result<Composed, String> {
+        self.present_inner(0.0)
+    }
+
+    fn present_inner(&mut self, pre_query_ms: f64) -> Result<Composed, String> {
         self.composes += 1;
-        let (results, facts) = self.execute_for_present();
+        let query_started = std::time::Instant::now();
+        let (results, facts, mark_query_ms) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -745,6 +759,8 @@ impl LiveDashboard {
         // drives a brush through exactly this second call and reads a moved
         // count back.
         let rows = compute_row_count(self.coordinator.session(), &self.spec);
+        let duckdb_query_ms = pre_query_ms + query_started.elapsed().as_secs_f64() * 1000.0;
+        let compose_started = std::time::Instant::now();
         let mut composed = compose_from_results(
             &self.spec,
             results,
@@ -756,6 +772,7 @@ impl LiveDashboard {
                 mode: self.mode,
                 session: Some(self.coordinator.session()),
                 plot_placements: self.plot_placements.as_deref(),
+                mark_query_ms: &mark_query_ms,
             },
             &mut self.pins,
             &mut self.right_legends,
@@ -773,6 +790,8 @@ impl LiveDashboard {
             .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
         composed.bare = Some(composed.scene.clone());
         self.ink_overlays(&mut composed);
+        composed.timings.duckdb_query_ms = duckdb_query_ms;
+        composed.timings.compose_ms = compose_started.elapsed().as_secs_f64() * 1000.0;
         Ok(composed)
     }
 
@@ -939,6 +958,8 @@ impl LiveDashboard {
             }
             _ => None,
         };
+        let pre_query_started = std::time::Instant::now();
+        self.coordinator.session_mut().clear_mark_query_timings();
         if let Some(placements) = &self.plot_placements {
             let active = active_marks_for_placements(&self.spec, placements);
             self.coordinator.apply_state_for(interaction, &active);
@@ -969,7 +990,8 @@ impl LiveDashboard {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
         }
-        let composed = self.present();
+        let pre_query_ms = pre_query_started.elapsed().as_secs_f64() * 1000.0;
+        let composed = self.present_inner(pre_query_ms);
 
         // A gesture onto empty space composes nothing ("no marks rendered
         // successfully"), and the caller keeps the picture it already had. The
