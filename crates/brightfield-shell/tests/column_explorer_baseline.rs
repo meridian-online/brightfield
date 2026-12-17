@@ -5,8 +5,9 @@
 //!
 //! Each picture is of the rail alone, cropped from the whole window at
 //! [`WINDOW`] with the grid of `tests/data/column_explorer_baseline.csv` on
-//! the canvas. The fixture holds a date, twelve regions (two rows with none,
-//! so the region card draws ten values, an `Other` row and a `NULL` row), a
+//! the canvas. The fixture holds a date, twelve regions (two rows without
+//! one, so the region card draws ten values, an `Other` row and a `NULL` row,
+//! as [`a_categorical_card_light_baseline`] asserts), a
 //! reading whose range spans zero, a constant sensor id, and `notes`, which
 //! is empty on every row.
 //!
