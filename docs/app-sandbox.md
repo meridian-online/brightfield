@@ -131,6 +131,31 @@ What follows from the rows:
 
 The managed edition's binary was not in the 2026-12-09 run: the probe gave arc the store path that binary would hand it, and `managed_assets_dir_override` is unit-tested for that edition. On 2026-12-14, `scripts/sandbox-measure.sh assets --package dist/store/Brightfield.app` ran against the ad-hoc Store package's own binary (FineType v0.6.69, DuckDB v2.0.1) and passed every non-run row (`pull`, `backup-excluded`, `verify`, `verify-tampered`, `remove`, `outside-container`), skipping the two debug-only `pack_probe` rows (exit 3) as expected for a release binary.
 
+## Local secrets and Keychain in the sandbox
+
+`scripts/sandbox-measure.sh secrets` wraps a Brightfield binary in a throwaway bundle (`online.meridian.sandlab.secrets`) signed inside out with verbatim Store entitlements: `Contents/Helpers/brightfield-helper` with `packaging/store/Helper.entitlements` (`app-sandbox` and `inherit`, zero `keychain-access-groups`), and `Contents/MacOS/brightfield` with `packaging/store/Brightfield.entitlements` (zero `keychain-access-groups`). It starts a local HTTP server on `127.0.0.1` outside the sandbox and runs the main binary under `BRIGHTFIELD_SECRETS_SANDBOX_PROBE=1` (`crates/brightfield-shell/src/secrets_probe.rs`), passing an ephemeral random token on stdin (never in argv or environment variables) and targeting an isolated throwaway Keychain service (`online.meridian.sandlab.secrets.probe`) that is cleaned up on exit via a drop guard.
+
+Measured on 2026-12-17, macOS 27.2.1, arm64, against `main` at `f2ec2f2c` with both the default debug build and the managed-edition debug build (`--features managed-edition`) of `brightfield-shell`. Both builds passed all ten rows with exit 0 and left zero items under `online.meridian.sandlab.secrets.probe` in the login Keychain.
+
+| Row | What ran | Result |
+| --- | --- | --- |
+| sandbox-control | read an ungranted file outside the container | exit 0, `refused: Operation not permitted (os error 1)` |
+| keychain-set | `CredentialsVault::add_single` backed by `MacKeychainStore` inside the sandboxed app | exit 0, stored opaque Keychain item; `credentials.json` mode `0600` with 0 secret bytes |
+| keychain-get | `MacKeychainStore::get` on the opaque item ID | exit 0, read exact value back from Keychain |
+| explicit-unbound | `CredentialsVault::resolve_bound_secrets_for_run` before explicit binding (matching `suggested_env`) | exit 0, 0 secrets resolved without explicit per-Protocol binding |
+| helper-runner | `Runner::this_binary()` inside `Contents/MacOS/brightfield` | exit 0, resolved `Contents/Helpers/brightfield-helper` |
+| stdin-handoff | bind variable, resolve, and call `Run::begin_with_secrets` running `http_fetch@1` with `headers_env` | exit 0, helper authenticated via `--secrets-stdin` and wrote `build/fetched.txt` |
+| no-temp-files | inspect every file in the Protocol folder and `credentials.json` after the run | exit 0, 0 temp secret files (5 expected files checked); 0 raw secret bytes on disk |
+| scrub-logs | `http_fetch@1` redirected to a `400` URL echoing the token | exit 0, scrubbed to `***REDACTED***` in run log and `run.json` (0 raw bytes across 2 artefacts) |
+| keychain-delete | `CredentialsVault::delete` followed by `MacKeychainStore::get` | exit 0, deleted Keychain item and pruned bindings; follow-up get returned `None` |
+| server-verified | local HTTP server audit outside the sandbox | exit 0, exact Bearer token received on `/secret-check` and `/scrub-check`, and `Authorization` stripped on redirect hop |
+
+What follows from the rows:
+
+- **The Store's existing entitlements are enough for macOS Keychain storage.** `MacKeychainStore` (via `keyring` `apple-native` / Security.framework) sets, reads, and deletes opaque Keychain items inside the sandboxed main app with zero `keychain-access-groups` added to `Brightfield.entitlements` or `Helper.entitlements`.
+- **Only the main app touches Keychain; the inherit-signed helper receives bound values over stdin.** `Runner::this_binary()` routes `Run::begin_with_secrets` to `Contents/Helpers/brightfield-helper`, which receives the resolved JSON payload over `--secrets-stdin` with zero temp secret files on disk and scrubs sensitive values before writing run logs and `run.json`.
+- **Both editions run authenticated `http_fetch@1` steps identically.** The managed-edition build passed every row identically to the full edition, while `beyond_edition.rs` continues to allow `httpfs`-backed DuckDB secrets and restrict unbundled extension secrets (`ai`, `azure`).
+
 ## Hand cases
 
 These need the open panel, Finder or the Run control, which a script cannot drive. Each is to be done on a managed build:

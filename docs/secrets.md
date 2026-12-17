@@ -1,6 +1,32 @@
-# Secrets in a run
+# Local secrets and credentials
 
-A Protocol names the secrets its steps read in `arcform.yaml`, by environment-variable name only: a step's `secrets:` list, a top-level `secrets:` service secret's `env:` map, or an operator's typed `with:` keys. Brightfield keeps the values in the macOS Keychain behind `SecretStore` (`crates/brightfield-shell/src/secrets.rs`) and binds a name to a saved value only when the analyst says so, per Protocol, in `credentials.json`. Read this before changing what the window says on open about missing secrets, how a Run asks for them, which previews run, or how an operation's form picks a secret.
+A Protocol names the secrets its steps read in `arcform.yaml`, by logical environment-variable name only: a step's `secrets:` list, a top-level `secrets:` service secret's `env:` map, a top-level `connections:` credential map, or an operator's typed `with:` keys. Brightfield's main app process alone owns macOS Keychain storage behind `SecretStore` (`crates/brightfield-shell/src/secrets.rs`), keeps non-secret metadata and explicit per-Protocol bindings in `credentials.json`, and pipes resolved values into `arc run` over stdin (`--secrets-stdin`). `arc` itself stays vault-agnostic with no OS keychain crates and resolves Process env > `--secrets-stdin` / `--secrets-file` > `dotenv:`. Read this before changing the Keychain vault, the Credentials sheet, what the window says on open about missing secrets, how a Run asks for or injects secrets, which previews run, how an operation's form picks a secret, or the Store sandbox secrets probe.
+
+## Keychain storage and explicit bindings
+
+`CredentialsVault` (`crates/brightfield-shell/src/secrets.rs`) separates secret bytes from index metadata:
+
+- **Secret values (`SecretStore`).** Production builds use `MacKeychainStore` (`keyring` with `apple-native` over macOS Security.framework) under the service name `online.meridian.brightfield.secrets`. Unit and integration tests use `MemorySecretStore` so test runs never touch the developer's macOS Keychain.
+- **Single secrets and grouped credential sets.** A saved entry is either a single secret (`CredentialKind::Single`, with an optional `suggested_env` hint) or a grouped credential set (`CredentialKind::Group`) over one of eight templates (`S3 / R2`, `Postgres`, `MySQL`, `Snowflake`, `BigQuery`, `HTTP Basic`, `OAuth2 Client Credentials`, and `Custom`). Each single secret or group slot is stored in Keychain under its own opaque UUID item ID rather than its label or environment-variable name.
+- **Non-secret index (`credentials.json`).** Stored atomically with mode `0600` inside Brightfield's config directory (`CREDENTIALS_FILE`), holding schema version `1`, `entries`, and `protocol_bindings` keyed by canonical Protocol directory path. Secret values never enter `credentials.json` or `arcform.yaml`.
+- **Zero-disk-residue handoff.** Right before spawning `arc run`, `CredentialsVault::resolve_bound_secrets_for_run` reads only the secrets explicitly bound to that Protocol and declared by its manifest, merges any one-time values from the Run sheet, and hands them to `Run::begin_with_secrets` (`crates/brightfield-shell/src/run.rs`). When non-empty, `Run::begin_with_secrets` spawns `arc run --no-download-assets --secrets-stdin`, writes the JSON object to child stdin, closes stdin immediately, and wipes all in-memory secret buffers with `zeroize`. When empty, it spawns `arc run --no-download-assets` with `Stdio::null()`.
+
+## Credentials sheet
+
+The Credentials sheet (`crates/brightfield-shell/src/credentials_sheet.rs`, `window/credentials_state.rs`) is reached from **Preferences -> Credentials**, the command palette (**Credentials**, `open-credentials`), the missing-secrets canvas banner (**Manage credentials**), the **Secrets for this run** sheet, and form secret pickers.
+
+- **This Protocol** (shown whenever the open Protocol declares secrets): lists each declared variable, its consumers, and its live status (`Keychain: <label>`, `Keychain: <label> (<slot>)`, with `Environment overrides` when the process environment also defines it, `Environment`, `.env`, or `Missing`), with explicit **Bind**, **Change**, and **Unbind** controls. Opening or drawing this section reads `credentials.json`, environment existence, and declared `.env` key names without reading Keychain values.
+- **Saved credentials**: lists saved single secrets and expandable grouped credential sets (slot names only, never values), with **Add secret**, **Add credential set**, **Edit** (masked by default, with explicit per-field **Reveal** reading Keychain only on demand), **Rename**, and **Delete** (asking inline confirmation naming bound Protocols before removing an entry and pruning its bindings). Mutating credentials or bindings updates Keychain and `credentials.json` only and never edits `arcform.yaml`.
+
+## Managed edition (Mac App Store) parity
+
+Only Brightfield's main app executable accesses macOS Keychain; `Contents/Helpers/brightfield-helper` runs `arc` under `packaging/store/Helper.entitlements` (`app-sandbox` and `inherit`, with zero `keychain-access-groups`) and receives explicitly bound values over `--secrets-stdin`. No extra entitlement is added to `packaging/store/Brightfield.entitlements`. `docs/app-sandbox.md` records the measured probe (`scripts/sandbox-measure.sh secrets`, driven by `crates/brightfield-shell/src/secrets_probe.rs`).
+
+`beyond_edition.rs` mirrors `arc`'s prelude extension requirements: `httpfs`-backed top-level DuckDB secrets (`s3`, `r2`, `gcs`, `http`, `huggingface`, `bearer`) run in the managed edition because `httpfs` is compiled in, while unbundled extension secrets (`ai`, `azure`) open the Protocol restricted before runtime.
+
+## Share confirmation
+
+Beside excluding `.env` files (`stays here: credentials`), `share_protocol::plan` collects declared secret variable names and `share_dialog.rs` lists each as `stays here: stored in your Keychain (names only travel in arcform.yaml)` (`docs/share.md`).
 
 ## On open
 
@@ -38,8 +64,11 @@ A table an earlier run made is read from the database as before, and a Protocol 
 
 ## Rulings
 
-- **Explicit bindings only.** A saved secret whose suggested name matches a declared variable is offered first in a chooser, but never injected without a binding.
+- **Brightfield owns macOS Keychain; `arc` stays vault-agnostic.** Only Brightfield's main app process accesses Keychain behind `SecretStore`, piping bound values to `arc run --secrets-stdin`. That keeps `arc` free of OS keychain crates, leaves zero temp secret files on disk, and gives full and Mac App Store editions identical behaviour with zero `keychain-access-groups` on `brightfield-helper`.
+- **Logical environment-variable names only in `arcform.yaml`.** Manifests carry neither secret values nor provider URIs; per-step opt-in strips undeclared secrets from child environments, and `arc` scrubs resolved sensitive values centrally across run logs, `run.json`, and published records.
+- **Explicit bindings only.** A saved secret whose suggested name matches a declared variable is offered first in a chooser, but never injected into a Protocol without an explicit per-Protocol binding in `credentials.json`.
 - **The open check stays in-process; the Run check asks `arc`.** Only `arc` knows which steps a run will skip, and asking it on open would start a subprocess for every Protocol shown.
-- **A preview defers even when the secret is bound or in `.env`.** A preview is a run nobody asked for, and an authenticated call or a Keychain prompt should follow a press of Run.
+- **A preview defers even when the secret is bound or in `.env`.** A preview is a run nobody asked for, and an authenticated call or a Keychain prompt should follow a press of Run. Viewing tables already built by an earlier local or hosted run reads the database directly.
 - **The model window's Run refuses rather than asking.** It runs outside the gate, and own-files Protocols rarely declare secrets; its Protocol window's Run asks.
 - **A one-time value is not kept across a failed or cancelled hold.** It travels with the held run and is wiped when that run is let go, so a later Run asks again.
+- **No secret values or hashes in `_arcform_state`.** Secret values are never stored or hashed into `.duckdb`; rotating a value while keeping its name uses `arc run --force` for deterministic transforms.

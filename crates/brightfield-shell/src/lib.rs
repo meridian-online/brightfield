@@ -228,6 +228,7 @@ pub mod run;
 pub mod secret_check;
 pub mod secrets;
 pub mod secrets_picker;
+pub mod secrets_probe;
 pub mod secrets_run_sheet;
 pub mod share_dialog;
 pub mod share_door;
