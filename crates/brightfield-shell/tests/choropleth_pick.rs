@@ -781,12 +781,12 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     settle(&mut harness);
     open_inspector(&mut harness);
 
-    // While the choropleth draft is open, Inspector READS must report the
-    // filtered table's 25 rows (never countries' 176 rows).
+    // While the choropleth draft is open, Inspector READS must name the joined
+    // data step and report its 25 rows (never countries' 176 rows).
     assert_eq!(
         harness.state().inspector_reads().as_deref(),
-        Some("ecommerce_orders_filtered_by_status \u{b7} 25 rows"),
-        "Inspector READS reported the wrong row count after picking choropleth"
+        Some("ecommerce_orders_filtered_by_status_countries \u{b7} 25 rows"),
+        "Inspector READS reported the wrong table or row count after picking choropleth"
     );
     assert_ne!(
         harness
@@ -804,8 +804,8 @@ fn choropleth_over_filtered_table_keeps_grid_and_inspector_on_filtered_rows() {
     open_inspector(&mut harness);
     assert_eq!(
         harness.state().inspector_reads().as_deref(),
-        Some("ecommerce_orders_filtered_by_status \u{b7} 25 rows"),
-        "Inspector READS must stay at 25 rows after saving choropleth"
+        Some("ecommerce_orders_filtered_by_status_countries \u{b7} 25 rows"),
+        "Inspector READS must stay on the joined step's 25 rows after saving choropleth"
     );
 
     // Close the saved choropleth tab (`⌘W`).
@@ -1061,6 +1061,15 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
     let ctx = harness.ctx.clone();
     assert!(harness.state_mut().pick_suggestion(&ctx, at));
     settle(&mut harness);
+    open_inspector(&mut harness);
+    // While the choropleth draft is open over the 6-row table with 1 unmatched
+    // country, READS names the joined step and counts its 5 matched rows
+    // rather than misattributing 5 rows to `root_orders` or showing 176 rows.
+    assert_eq!(
+        harness.state().inspector_reads().as_deref(),
+        Some("root_orders_countries \u{b7} 5 rows"),
+        "Inspector READS on choropleth draft must name the joined step and its 5 drawn rows"
+    );
     press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
 
     // Edit the saved choropleth, then press ⌘W to close it onto the root

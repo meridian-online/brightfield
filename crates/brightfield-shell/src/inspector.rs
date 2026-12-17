@@ -1147,8 +1147,11 @@ impl InspectorPane {
     /// What the Reads section says, or `None` for a chart with no live
     /// session or no mark that reads a table.
     ///
-    /// The table is named as the Protocol names it where the chart's columns
-    /// belong to one, and by the spec's `data:` name otherwise.
+    /// A generated page reads its table under [`crate::data_file::SOURCE`],
+    /// which is replaced by the Protocol's own name for the held table so it
+    /// agrees with the Columns section. A chart whose presenting mark reads a
+    /// named table directly (such as a choropleth reading `<table>_countries`)
+    /// keeps that table's own name so the label matches the rows counted.
     ///
     /// The rows are the presenting mark's, as the grid reads them, or the
     /// first mark's that reads a table where the presenting mark's rows are
@@ -1160,10 +1163,15 @@ impl InspectorPane {
         use crate::column_header::thousands;
         let spec = doc.live_spec()?;
         let (mark, source) = crate::pipeline::reads_source(spec)?;
-        // A data file's chart reads its table under the source name the
-        // window loaded it as; the Protocol's own name for that table is the
-        // one the reader knows it by, and the one the Column section names.
-        let table = self.table.get().map_or(source, |t| t.table);
+        // A generated page reads its table under the synthetic `opened` source
+        // name; substitute the Protocol's own table name there, while keeping
+        // the presenting mark's real source name when a chart reads another
+        // step (such as a choropleth reading `<table>_countries`).
+        let table = if source == crate::data_file::SOURCE {
+            self.table.get().map_or(source, |t| t.table)
+        } else {
+            source
+        };
         if let Some(rows) = doc.composed.rows {
             return Some(format!(
                 "{table} \u{b7} {} of {} rows",
