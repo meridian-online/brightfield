@@ -562,8 +562,10 @@ impl MeridianApp {
             &self.charts.inspector_table,
         );
         // A draft's plots are no tiles of the table's dashboard: with no tile
-        // column the page is no generated tile grid, so it composes every plot
-        // (`ChartDoc::supports_plot_placements`), as the saved file does.
+        // column the page is no generated tile grid
+        // (`ChartDoc::supports_plot_placements`), so it composes its whole
+        // page as the saved file does
+        // (`a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone`).
         self.charts.doc.set_tile_columns(Vec::new());
         Ok(())
     }
