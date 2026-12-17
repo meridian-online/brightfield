@@ -1797,8 +1797,7 @@ impl MeridianApp {
     /// its own sources into this window (the private `fetching` field) —
     /// that fetch ends by adopting its own boot, and running this at the same time
     /// would leave whichever finished last as the only one that happened.
-    /// It is also a no-op when the window holds nothing reloadable
-    /// ([`Self::has_data_to_reload`]).
+    /// It is also a no-op when [`Self::has_data_to_reload`] returns `false`.
     ///
     /// A reload opens the Protocol afresh, which replaces the chart, the grid
     /// view, the statements and the removals the window holds, so it goes

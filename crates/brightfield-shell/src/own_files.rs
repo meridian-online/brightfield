@@ -1866,10 +1866,10 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
 }
 
 /// Reload a multi-table own-files Protocol in `dir` from its source files on disk:
-/// re-run every source's load step and profile the refreshed raw tables
+/// re-run the source load steps and profile the refreshed raw tables
 /// ([`reload_one_source`]), rewrite the data packages, sync any added or removed
 /// columns and updated row counts into the written model while keeping roles,
-/// joins, and analyst decisions intact, rewrite the silver steps (keeping all
+/// joins, and analyst decisions intact, rewrite the silver steps (keeping
 /// downstream steps after them), and re-run the Protocol over the refreshed raw
 /// tables.
 ///
