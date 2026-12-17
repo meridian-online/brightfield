@@ -463,10 +463,14 @@ secrets() {
     local proto_dir="$secrets_data/tmp/bf-secrets-proto"
     local scrub_dir="$secrets_data/tmp/bf-secrets-scrub"
     local creds_dir="$secrets_data/tmp/bf-secrets-config"
+    local probe_tmpdir="$secrets_data/tmp/bf-secrets-tmp"
+    local probe_db="$secrets_data/tmp/bf-secrets-db"
+    local probe_cache="$secrets_data/tmp/bf-secrets-cache"
+    local probe_history="$secrets_data/tmp/bf-secrets-history"
     local outside_control="$work/secrets-outside-control.txt"
     local server_report="$work/secrets-server-report.json"
-    rm -rf "$proto_dir" "$scrub_dir" "$creds_dir" "$server_report"
-    mkdir -p "$proto_dir" "$scrub_dir" "$creds_dir"
+    rm -rf "$proto_dir" "$scrub_dir" "$creds_dir" "$probe_tmpdir" "$probe_db" "$probe_cache" "$probe_history" "$server_report"
+    mkdir -p "$proto_dir" "$scrub_dir" "$creds_dir" "$probe_tmpdir" "$probe_db" "$probe_cache" "$probe_history"
     printf 'never-granted\n' > "$outside_control"
 
     # Ephemeral high-entropy token for this measurement only.
@@ -580,11 +584,12 @@ YAML
     set +e
     printf '%s\n' "$token" | env -u PROBE_API_TOKEN -u BRIGHTFIELD_RUN_AS_ARC -u BRIGHTFIELD_RUN_AS_DOVETAIL \
         HOME="$secrets_data" \
+        TMPDIR="$probe_tmpdir" \
         BRIGHTFIELD_SECRETS_SANDBOX_PROBE=1 \
         NO_COLOR=1 \
-        ARCFORM_DB_DIR="$secrets_data/tmp/bf-secrets-db" \
-        ARCFORM_FETCH_CACHE="$secrets_data/tmp/bf-secrets-cache" \
-        ARCFORM_HISTORY_DIR="$secrets_data/tmp/bf-secrets-history" \
+        ARCFORM_DB_DIR="$probe_db" \
+        ARCFORM_FETCH_CACHE="$probe_cache" \
+        ARCFORM_HISTORY_DIR="$probe_history" \
         "$app/Contents/MacOS/brightfield" \
         "$proto_dir" "$scrub_dir" "$creds_dir/credentials.json" "$outside_control" \
         >"$probe_out" 2>"$probe_err"
@@ -619,6 +624,36 @@ sys.exit(1)
         printf 'server-verified\t1\t%s\n' "$server_msg"
     fi
 
+    local container_ok=0
+    local container_msg=""
+    container_msg="$(BF_PROBE_TOKEN="$token" python3 -I -c '
+import os, pathlib, sys
+needle = os.environ["BF_PROBE_TOKEN"].encode()
+root = pathlib.Path(sys.argv[1])
+scanned = 0
+hits = []
+for p in sorted(root.rglob("*")):
+    if not p.is_file() or p.is_symlink():
+        continue
+    try:
+        data = p.read_bytes()
+    except OSError:
+        continue
+    scanned += 1
+    if needle in data:
+        hits.append(str(p.relative_to(root)))
+if hits:
+    print(f"raw secret bytes found in container: {hits}")
+    sys.exit(1)
+print(f"0 raw secret bytes across {scanned} file(s) in sandbox container")
+' "$secrets_data" 2>&1)" && container_ok=1 || container_ok=0
+
+    if [ "$container_ok" = 1 ]; then
+        printf 'container-clean\t0\t%s\n' "$container_msg"
+    else
+        printf 'container-clean\t1\t%s\n' "$container_msg"
+    fi
+
     local missing_rows=""
     for expected_row in sandbox-control keychain-set keychain-get explicit-unbound helper-runner stdin-handoff no-temp-files scrub-logs keychain-delete; do
         if ! grep -q "^${expected_row}	0	" "$probe_out"; then
@@ -626,8 +661,8 @@ sys.exit(1)
         fi
     done
 
-    if [ "$probe_status" -ne 0 ] || [ "$server_ok" -ne 1 ] || [ -n "$missing_rows" ]; then
-        echo "secrets sandbox probe failed (probe_exit=$probe_status, server_ok=$server_ok, missing_or_failed:${missing_rows:- none}); logs in $work/secrets-probe.{out,err}" >&2
+    if [ "$probe_status" -ne 0 ] || [ "$server_ok" -ne 1 ] || [ "$container_ok" -ne 1 ] || [ -n "$missing_rows" ]; then
+        echo "secrets sandbox probe failed (probe_exit=$probe_status, server_ok=$server_ok, container_ok=$container_ok, missing_or_failed:${missing_rows:- none}); logs in $work/secrets-probe.{out,err}" >&2
         exit 1
     fi
 }

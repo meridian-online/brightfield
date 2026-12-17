@@ -167,7 +167,7 @@ pub fn serve_if_asked() {
     let store: Arc<dyn SecretStore> =
         Arc::new(MacKeychainStore::with_service(PROBE_KEYCHAIN_SERVICE));
     let runner = Runner::this_binary();
-    let rows = run_probe(&args, &token, store, runner.as_ref(), true);
+    let rows = run_probe(&args, &token, store, runner.as_ref());
 
     let mut failed = 0usize;
     for row in &rows {
@@ -221,40 +221,35 @@ fn collect_all_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Core probe sequence, parameterised by [`SecretStore`] and `require_sandbox_and_helper` so
-/// unit tests can run against `MemorySecretStore`, while `scripts/sandbox-measure.sh secrets`
-/// runs the same sequence against `MacKeychainStore` inside a Store-entitled sandbox bundle.
+/// Core sandbox probe sequence executed inside the Store-entitled throwaway bundle.
 fn run_probe(
     args: &ProbeArgs,
     token: &Zeroizing<String>,
     store: Arc<dyn SecretStore>,
     runner: Option<&Runner>,
-    require_sandbox_and_helper: bool,
 ) -> Vec<ProbeRow> {
     let mut rows = Vec::new();
     let mut cleanup = KeychainCleanupGuard::new(store.clone());
 
     // 1. Sandbox control: reading an ungranted file outside the container must be refused.
-    if require_sandbox_and_helper {
-        match std::fs::read_to_string(&args.outside_control_path) {
-            Ok(_) => rows.push(ProbeRow::fail(
-                "sandbox-control",
-                format!(
-                    "read {} succeeded: App Sandbox did not block ungranted outside path",
-                    args.outside_control_path.display()
-                ),
-            )),
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-                rows.push(ProbeRow::pass("sandbox-control", format!("refused: {err}")));
-            }
-            Err(err) => rows.push(ProbeRow::fail(
-                "sandbox-control",
-                format!(
-                    "unexpected error reading {} (expected PermissionDenied): {err}",
-                    args.outside_control_path.display()
-                ),
-            )),
+    match std::fs::read_to_string(&args.outside_control_path) {
+        Ok(_) => rows.push(ProbeRow::fail(
+            "sandbox-control",
+            format!(
+                "read {} succeeded: App Sandbox did not block ungranted outside path",
+                args.outside_control_path.display()
+            ),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            rows.push(ProbeRow::pass("sandbox-control", format!("refused: {err}")));
         }
+        Err(err) => rows.push(ProbeRow::fail(
+            "sandbox-control",
+            format!(
+                "unexpected error reading {} (expected PermissionDenied): {err}",
+                args.outside_control_path.display()
+            ),
+        )),
     }
 
     // 2. Keychain set + mode-0600 credentials.json with zero secret bytes.
@@ -363,13 +358,11 @@ fn run_probe(
     let canonical_runner =
         std::fs::canonicalize(runner.program()).unwrap_or_else(|_| runner.program().to_path_buf());
     let helper_suffix = Path::new("Contents").join("Helpers").join(HELPER_NAME);
-    if !require_sandbox_and_helper || is_bundle_helper_path(&canonical_runner) {
-        let label = if is_bundle_helper_path(&canonical_runner) {
-            format!("resolved {}", helper_suffix.display())
-        } else {
-            format!("resolved {}", canonical_runner.display())
-        };
-        rows.push(ProbeRow::pass("helper-runner", label));
+    if is_bundle_helper_path(&canonical_runner) {
+        rows.push(ProbeRow::pass(
+            "helper-runner",
+            format!("resolved {}", helper_suffix.display()),
+        ));
     } else {
         rows.push(ProbeRow::fail(
             "helper-runner",
@@ -433,9 +426,24 @@ fn run_probe(
         ));
     }
 
-    // 7. Zero temp secret files and zero raw secret bytes anywhere in the Protocol directory or
-    // credentials.json.
-    match verify_no_temp_secret_files(&args.proto_dir, &args.credentials_path, token.as_str()) {
+    // 7. Zero temp secret files and zero raw secret bytes anywhere in the Protocol directory,
+    // credentials.json, TMPDIR, or arc's DB/cache/history directories.
+    let mut scan_dirs = vec![std::env::temp_dir()];
+    for env_key in [
+        "ARCFORM_DB_DIR",
+        "ARCFORM_FETCH_CACHE",
+        "ARCFORM_HISTORY_DIR",
+    ] {
+        if let Some(dir) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+            scan_dirs.push(PathBuf::from(dir));
+        }
+    }
+    match verify_no_temp_secret_files(
+        &args.proto_dir,
+        &args.credentials_path,
+        &scan_dirs,
+        token.as_str(),
+    ) {
         Ok(detail) => rows.push(ProbeRow::pass("no-temp-files", detail)),
         Err(err) => rows.push(ProbeRow::fail("no-temp-files", err)),
     }
@@ -531,6 +539,7 @@ fn verify_credentials_json_hygiene(
 fn verify_no_temp_secret_files(
     proto_dir: &Path,
     credentials_path: &Path,
+    extra_dirs: &[PathBuf],
     secret: &str,
 ) -> Result<String, String> {
     let files: BTreeSet<PathBuf> = collect_all_files(proto_dir)
@@ -563,9 +572,24 @@ fn verify_no_temp_secret_files(
     {
         return Err("raw secret bytes found in credentials.json".to_string());
     }
+    let mut extra_files_checked = 0usize;
+    for dir in extra_dirs {
+        if !dir.exists() {
+            continue;
+        }
+        for file in collect_all_files(dir) {
+            let bytes = std::fs::read(&file)
+                .map_err(|e| format!("could not read {}: {e}", file.display()))?;
+            if bytes.windows(secret.len()).any(|w| w == secret.as_bytes()) {
+                return Err(format!("raw secret bytes found in {}", file.display()));
+            }
+            extra_files_checked += 1;
+        }
+    }
     Ok(format!(
-        "0 temp secret files ({} expected files checked); 0 raw secret bytes on disk",
-        files.len()
+        "0 temp secret files ({} Protocol files + {} TMPDIR/db/cache/history files checked); 0 raw secret bytes on disk",
+        files.len(),
+        extra_files_checked
     ))
 }
 
@@ -724,5 +748,58 @@ mod tests {
         assert!(!is_bundle_helper_path(Path::new(
             "/Applications/Brightfield.app/Contents/MacOS/brightfield"
         )));
+    }
+
+    #[test]
+    fn no_temp_secret_files_detects_secret_bytes_written_to_tmpdir_or_cache() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let proto_dir = root.path().join("proto");
+        let creds_path = root.path().join("credentials.json");
+        let tmp_dir = root.path().join("tmp");
+        let cache_dir = root.path().join("cache");
+        std::fs::create_dir_all(&proto_dir).expect("proto dir");
+        std::fs::create_dir_all(&tmp_dir).expect("tmp dir");
+        std::fs::create_dir_all(&cache_dir).expect("cache dir");
+        std::fs::write(proto_dir.join("arcform.yaml"), "name: p\nengine: duckdb\n")
+            .expect("manifest");
+        std::fs::write(&creds_path, "{}").expect("credentials");
+
+        let secret = "bf-test-probe-secret-value-998877";
+        assert!(
+            verify_no_temp_secret_files(
+                &proto_dir,
+                &creds_path,
+                &[tmp_dir.clone(), cache_dir.clone()],
+                secret,
+            )
+            .is_ok(),
+            "clean proto, credentials, tmp, and cache directories must pass"
+        );
+
+        let leaked_tmp = tmp_dir.join("secret.txt");
+        std::fs::write(&leaked_tmp, format!("token={secret}\n")).expect("write leaked tmp");
+        let err = verify_no_temp_secret_files(
+            &proto_dir,
+            &creds_path,
+            &[tmp_dir.clone(), cache_dir.clone()],
+            secret,
+        )
+        .expect_err("secret written into TMPDIR must fail no-temp-files");
+        assert!(
+            err.contains("raw secret bytes found"),
+            "unexpected error message: {err}"
+        );
+
+        std::fs::remove_file(&leaked_tmp).expect("remove leaked tmp");
+        let leaked_cache = cache_dir.join("entry.json");
+        std::fs::write(&leaked_cache, format!("{{\"t\":\"{secret}\"}}"))
+            .expect("write leaked cache");
+        let err =
+            verify_no_temp_secret_files(&proto_dir, &creds_path, &[tmp_dir, cache_dir], secret)
+                .expect_err("secret written into cache dir must fail no-temp-files");
+        assert!(
+            err.contains("raw secret bytes found"),
+            "unexpected error message: {err}"
+        );
     }
 }

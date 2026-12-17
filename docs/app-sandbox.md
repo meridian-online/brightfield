@@ -135,7 +135,7 @@ The managed edition's binary was not in the 2026-12-09 run: the probe gave arc t
 
 `scripts/sandbox-measure.sh secrets` wraps a Brightfield binary in a throwaway bundle (`online.meridian.sandlab.secrets`) signed inside out with verbatim Store entitlements: `Contents/Helpers/brightfield-helper` with `packaging/store/Helper.entitlements` (`app-sandbox` and `inherit`, zero `keychain-access-groups`), and `Contents/MacOS/brightfield` with `packaging/store/Brightfield.entitlements` (zero `keychain-access-groups`). It starts a local HTTP server on `127.0.0.1` outside the sandbox and runs the main binary under `BRIGHTFIELD_SECRETS_SANDBOX_PROBE=1` (`crates/brightfield-shell/src/secrets_probe.rs`), passing an ephemeral random token on stdin (never in argv or environment variables) and targeting an isolated throwaway Keychain service (`online.meridian.sandlab.secrets.probe`) that is cleaned up on exit via a drop guard.
 
-Measured on 2026-12-17, macOS 27.2.1, arm64, against `main` at `f2ec2f2c` with both the default debug build and the managed-edition debug build (`--features managed-edition`) of `brightfield-shell`. Both builds passed all ten rows with exit 0 and left zero items under `online.meridian.sandlab.secrets.probe` in the login Keychain.
+Measured on 2026-12-17, macOS 27.2.1, arm64, from this change's tree (`main` at `f2ec2f2c` plus `secrets_probe.rs` and `scripts/sandbox-measure.sh secrets`) with both the default debug build and the managed-edition debug build (`--features managed-edition`) of `brightfield-shell`. Both builds passed all eleven rows with exit 0 and left zero items under `online.meridian.sandlab.secrets.probe` in the login Keychain.
 
 | Row | What ran | Result |
 | --- | --- | --- |
@@ -145,10 +145,11 @@ Measured on 2026-12-17, macOS 27.2.1, arm64, against `main` at `f2ec2f2c` with b
 | explicit-unbound | `CredentialsVault::resolve_bound_secrets_for_run` before explicit binding (matching `suggested_env`) | exit 0, 0 secrets resolved without explicit per-Protocol binding |
 | helper-runner | `Runner::this_binary()` inside `Contents/MacOS/brightfield` | exit 0, resolved `Contents/Helpers/brightfield-helper` |
 | stdin-handoff | bind variable, resolve, and call `Run::begin_with_secrets` running `http_fetch@1` with `headers_env` | exit 0, helper authenticated via `--secrets-stdin` and wrote `build/fetched.txt` |
-| no-temp-files | inspect every file in the Protocol folder and `credentials.json` after the run | exit 0, 0 temp secret files (5 expected files checked); 0 raw secret bytes on disk |
+| no-temp-files | inspect every file in the Protocol folder, `credentials.json`, `TMPDIR`, and arc's DB/cache/history dirs after the run | exit 0, 0 temp secret files; 0 raw secret bytes on disk |
 | scrub-logs | `http_fetch@1` redirected to a `400` URL echoing the token | exit 0, scrubbed to `***REDACTED***` in run log and `run.json` (0 raw bytes across 2 artefacts) |
 | keychain-delete | `CredentialsVault::delete` followed by `MacKeychainStore::get` | exit 0, deleted Keychain item and pruned bindings; follow-up get returned `None` |
 | server-verified | local HTTP server audit outside the sandbox | exit 0, exact Bearer token received on `/secret-check` and `/scrub-check`, and `Authorization` stripped on redirect hop |
+| container-clean | full-container byte scan over `Data/` outside the sandbox after probe exit | exit 0, 0 raw secret bytes across every file in the sandbox container |
 
 What follows from the rows:
 
