@@ -54,9 +54,9 @@ pub fn rows_from_run(
     rows_from_run_with(dir, tables, into, confined, false)
 }
 
-/// As [`rows_from_run`], keeping all columns verbatim (including internal
-/// staging lineage columns) for saved charts and dashboards whose specs may
-/// reference them directly.
+/// As [`rows_from_run`], keeping columns verbatim (including internal staging
+/// lineage columns) for saved charts and dashboards whose specs may reference
+/// them directly (`derived_step_snapshots_omit_internal_lineage_while_quarantine_and_raw_keep_them`).
 ///
 /// # Errors
 ///
@@ -312,9 +312,9 @@ mod tests {
              SELECT 'orders.csv' AS __source_file, 1::BIGINT AS __source_row;",
         ));
         // Declare `load_raw_orders` producing `raw_raw_orders`, matching what
-        // opening `raw_orders.csv` writes: only `raw_raw_orders` is a raw load
+        // opening `raw_orders.csv` writes: `raw_raw_orders` is a raw load
         // table, while the silver table `raw_orders` and its filtered step
-        // `raw_orders_filtered_by_status` must omit internal lineage columns.
+        // `raw_orders_filtered_by_status` omit internal lineage columns.
         std::fs::create_dir_all(dir.path().join("models")).unwrap();
         std::fs::write(
             dir.path().join("models/01_load_raw_orders.sql"),
