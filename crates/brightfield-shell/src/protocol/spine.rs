@@ -509,8 +509,8 @@ pub(crate) fn with_pending_step(
     spine
 }
 
-/// Splice every pending exploratory draft step into `spine` in chronological
-/// order.
+/// Splice the listed pending exploratory draft steps into `spine` in
+/// chronological order.
 pub(crate) fn with_pending_steps(
     mut spine: Spine,
     pending: &[crate::spine::PendingSpineStep],

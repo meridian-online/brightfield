@@ -989,8 +989,8 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         .cloned()
         .expect("raw_metrics node exists");
 
-    // Internal navigation (`Leaving::Focus`) over an unsaved grid filter never
-    // raises a blocking modal, while `Leaving::Reload` prompts the close
+    // Internal navigation (`Leaving::Focus`) over an unsaved grid filter does
+    // not raise a blocking modal, while `Leaving::Reload` prompts the close
     // question and promotes the staged Protocol synchronously in place.
     harness_b
         .state_mut()

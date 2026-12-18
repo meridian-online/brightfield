@@ -164,7 +164,7 @@ fn internal_view_and_node_switches_never_block_and_keep_evicted_tweaks_in_versio
 #[test]
 fn close_prompts_skip_unsaved_dropped_files_and_apply_to_saved_protocols_and_charts() {
     // 1. Raw single-file drop (`Boot::data_file`, no `arcform.yaml` on disk):
-    //    close without prompting and write nothing to the folder.
+    //    close without prompting and leave no `arcform.yaml` in the folder.
     let drop_dir = scenes::scratch().join(format!("casual-boot-drop-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&drop_dir);
     std::fs::create_dir_all(&drop_dir).expect("drop dir");

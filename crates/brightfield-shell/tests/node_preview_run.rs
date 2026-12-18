@@ -574,8 +574,8 @@ fn clicking_a_saved_chart_over_an_unrun_table_after_unsaved_work_opens_it_when_p
     assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
     assert!(win.app.has_unsaved_work());
 
-    // Click saved chart `b` over unrun `price_bands`: internal navigation never
-    // blocks, so preview runs immediately and lands directly on `b`.
+    // Click saved chart `b` over unrun `price_bands`: internal navigation does
+    // not block, so preview runs immediately and lands directly on `b`.
     let rect_b = win
         .app
         .spine_rows()
