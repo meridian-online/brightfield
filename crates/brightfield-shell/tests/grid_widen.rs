@@ -451,7 +451,7 @@ AlphaFold,Google DeepMind,Biology,2020,93000000,1.4e23,open,UK,Jumper et al.,htt
         .expect("10-column grid drew");
     let visible = count_visible_columns(&drawn);
     assert!(
-        visible >= 1 && visible < 10,
+        (1..10).contains(&visible),
         "expected partial view of 10 columns, got {visible}"
     );
     assert_eq!(drawn.on_screen(), visible);
