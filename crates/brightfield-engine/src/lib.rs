@@ -55,7 +55,8 @@ pub use preview::{
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
     preview_first_page_with_limit, preview_first_page_within, preview_local_model_stoppable,
     preview_profile_stoppable, preview_row_count_stoppable, preview_standalone_model_stoppable,
-    write_patch_parquet, DdlPreview, FileReader, PreviewBounds, PreviewExtensionRequest,
+    write_patch_parquet, DdlPreview, FileReader, JoinColumnStats, JoinPairOverlap,
+    JoinSampleRequest, JoinSampleStats, JoinStorageFamily, PreviewBounds, PreviewExtensionRequest,
     PreviewExtensions, PreviewOp, PreviewRefusal, PreviewStop, VettedPolicy, VettedSource,
     WarmPage, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };

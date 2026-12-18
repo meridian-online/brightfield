@@ -134,6 +134,19 @@ impl OpWindow {
         Self::open_in(std::rc::Rc::new(tmp), fixture)
     }
 
+    /// Write an inline CSV `fixture` into a temp folder, run `prepare` on the
+    /// folder (for example to write a sibling CSV, `model.ossie.yaml`, or
+    /// recorded steps), and open it in a headless window.
+    pub fn on_inline_csv_prepared(fixture: &str, csv: &str, prepare: impl FnOnce(&Path)) -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("bf-operation-")
+            .tempdir()
+            .expect("a temp folder for the inline CSV");
+        std::fs::write(tmp.path().join(fixture), csv).expect("the inline CSV writes");
+        prepare(tmp.path());
+        Self::open_in(std::rc::Rc::new(tmp), fixture)
+    }
+
     /// A window over the chart spec `examples/<fixture>`, with a live session
     /// behind it and no Protocol of its own: its Save has no spec to write.
     pub fn on_live_chart(fixture: &str) -> Self {

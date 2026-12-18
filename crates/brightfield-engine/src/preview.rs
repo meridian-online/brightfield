@@ -2091,6 +2091,474 @@ impl WarmPreview {
         }
         Ok(out)
     }
+
+    /// Sample bounded per-column uniqueness and pairwise distinct-value overlap
+    /// between `req.left_table` and `req.right_table` on this warm connection.
+    ///
+    /// Both tables must already exist on the connection; when either is absent
+    /// this returns [`PreviewRefusal::Engine`] so callers can distinguish
+    /// unavailable sampling from measured zero overlap. All scans and distinct
+    /// samples are bounded and deterministic so default join-key ranking never
+    /// stalls on wide or large tables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PreviewRefusal::Superseded`] when `stop` fires,
+    /// [`PreviewRefusal::Engine`] when either table is missing from the warm
+    /// connection, or [`PreviewRefusal::TookTooLong`] if the initial schema or
+    /// uniqueness scan exceeds the 5-second sampling deadline (if the deadline
+    /// fires during the pair loop, the highest-priority pairs already measured
+    /// are returned).
+    pub fn sample_join_candidates(
+        &self,
+        req: &JoinSampleRequest<'_>,
+        stop: &PreviewStop,
+    ) -> Result<JoinSampleStats, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if !self.has_table(req.left_table) || !self.has_table(req.right_table) {
+            return Err(PreviewRefusal::Engine(
+                "join candidate tables are not both loaded on the warm preview connection"
+                    .to_owned(),
+            ));
+        }
+        let bytes = self.bytes;
+        let (out, stopped) = {
+            let watch = Watchdog::start(&self.conn, JOIN_SAMPLE_DEADLINE, stop.clone());
+            let refused = |e: duckdb::Error| {
+                watch
+                    .refusal(JOIN_SAMPLE_DEADLINE)
+                    .unwrap_or_else(|| refusal(&e.to_string(), bytes))
+            };
+            let out = sample_join_candidates_watched(&self.conn, req, stop, &watch, &refused);
+            (out, stop.is_stopped())
+        };
+        if stopped {
+            return Err(PreviewRefusal::Superseded);
+        }
+        out
+    }
+}
+
+/// Wall-clock budget for default join-key candidate sampling on a warm preview
+/// connection.
+const JOIN_SAMPLE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Maximum rows scanned per table when estimating column uniqueness and
+/// distinct-value overlap for default join-key selection.
+const JOIN_SAMPLE_ROW_LIMIT: u64 = 50_000;
+
+/// Maximum distinct non-null values sampled per column when probing overlap.
+const JOIN_SAMPLE_DISTINCT_LIMIT: u64 = 500;
+
+/// Maximum eligible columns inspected per table so very wide tables stay fast.
+const MAX_JOIN_SAMPLE_COLUMNS: usize = 48;
+
+/// Maximum compatible column pairs probed for distinct-value overlap.
+const MAX_JOIN_OVERLAP_PAIRS: usize = 96;
+
+/// Coarse DuckDB storage family for deciding whether two columns can be
+/// compared directly in a default equality join key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinStorageFamily {
+    /// Character / string / enum storage (`VARCHAR`, `TEXT`, `ENUM`, etc.).
+    Text,
+    /// Signed or unsigned integer storage (`TINYINT`..`UHUGEINT`).
+    Integer,
+    /// Floating-point or fixed-point numeric storage (`FLOAT`, `DOUBLE`, `DECIMAL`).
+    Numeric,
+    /// Calendar date (`DATE`).
+    Date,
+    /// Timestamp without time zone (`TIMESTAMP`, `TIMESTAMP_S/MS/NS`).
+    Timestamp,
+    /// Timestamp with time zone (`TIMESTAMPTZ`).
+    TimestampTz,
+    /// Wall-clock time without time zone (`TIME`).
+    Time,
+    /// Wall-clock time with time zone (`TIMETZ`).
+    TimeTz,
+    /// Universally unique identifier (`UUID`).
+    Uuid,
+    /// Types unsuitable for default equality joins (`BOOLEAN`, `BLOB`, nested types, etc.).
+    Unsupported,
+}
+
+impl JoinStorageFamily {
+    /// Classify a DuckDB type name (as reported by `DESCRIBE`) into its join
+    /// compatibility family.
+    #[must_use]
+    pub fn from_duckdb_type(ty: &str) -> Self {
+        let upper = ty.trim().to_ascii_uppercase();
+        if upper.is_empty()
+            || upper.ends_with("[]")
+            || upper.starts_with("STRUCT")
+            || upper.starts_with("LIST")
+            || upper.starts_with("MAP")
+            || upper.starts_with("ARRAY")
+            || upper.starts_with("UNION")
+        {
+            return Self::Unsupported;
+        }
+        let base = upper.split('(').next().unwrap_or(&upper).trim();
+        match base {
+            "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR" | "NVARCHAR" | "ENUM" => Self::Text,
+            "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT1" | "INT2" | "INT4" | "INT8"
+            | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UINT" | "UBIGINT"
+            | "UHUGEINT" | "SIGNED" | "SHORT" | "LONG" | "INT128" | "UINT128" => Self::Integer,
+            "FLOAT" | "FLOAT4" | "REAL" | "DOUBLE" | "FLOAT8" | "DECIMAL" | "NUMERIC" | "DEC" => {
+                Self::Numeric
+            }
+            "DATE" => Self::Date,
+            "TIMESTAMPTZ" | "TIMESTAMP WITH TIME ZONE" => Self::TimestampTz,
+            "TIMESTAMP"
+            | "TIMESTAMP_S"
+            | "TIMESTAMP_MS"
+            | "TIMESTAMP_NS"
+            | "DATETIME"
+            | "TIMESTAMP WITHOUT TIME ZONE" => Self::Timestamp,
+            "TIMETZ" | "TIME WITH TIME ZONE" => Self::TimeTz,
+            "TIME" | "TIME WITHOUT TIME ZONE" => Self::Time,
+            "UUID" => Self::Uuid,
+            _ if base.starts_with("ENUM") => Self::Text,
+            _ => Self::Unsupported,
+        }
+    }
+
+    /// Whether two storage families can be compared directly in a default
+    /// equality join without unsafe implicit casts.
+    #[must_use]
+    pub const fn compatible_with(self, other: Self) -> bool {
+        if matches!(self, Self::Unsupported) || matches!(other, Self::Unsupported) {
+            return false;
+        }
+        matches!(
+            (self, other),
+            (Self::Text, Self::Text)
+                | (Self::Uuid, Self::Uuid)
+                | (Self::Integer, Self::Integer)
+                | (Self::Numeric, Self::Numeric)
+                | (Self::Date, Self::Date)
+                | (Self::Timestamp, Self::Timestamp)
+                | (Self::TimestampTz, Self::TimestampTz)
+                | (Self::Time, Self::Time)
+                | (Self::TimeTz, Self::TimeTz)
+        )
+    }
+}
+
+/// Bounded per-column summary sampled from one table on a warm preview connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinColumnStats {
+    /// Column name as DuckDB reports it.
+    pub name: String,
+    /// DuckDB storage type name.
+    pub storage_type: String,
+    /// Coarse storage family used for join-key compatibility.
+    pub family: JoinStorageFamily,
+    /// Count of non-null rows in the bounded sample.
+    pub non_null_rows: u64,
+    /// Count of distinct non-null values in the bounded sample.
+    pub distinct_count: u64,
+}
+
+/// Sampled distinct-value overlap measured for one compatible column pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinPairOverlap {
+    /// Column name on the left table.
+    pub left_column: String,
+    /// Column name on the right table.
+    pub right_column: String,
+    /// Distinct non-null values sampled from the left column (up to the sample cap).
+    pub left_sampled: u64,
+    /// How many of `left_sampled` appear in the right column's bounded scan.
+    pub left_in_right: u64,
+    /// Distinct non-null values sampled from the right column (up to the sample cap).
+    pub right_sampled: u64,
+    /// How many of `right_sampled` appear in the left column's bounded scan.
+    pub right_in_left: u64,
+}
+
+/// Per-column stats and pairwise sampled distinct-value overlaps between two tables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JoinSampleStats {
+    /// Eligible non-empty columns of the left table.
+    pub left_columns: Vec<JoinColumnStats>,
+    /// Eligible non-empty columns of the right table.
+    pub right_columns: Vec<JoinColumnStats>,
+    /// Sampled distinct-value overlaps for probed compatible pairs.
+    pub pairs: Vec<JoinPairOverlap>,
+}
+
+/// Inputs to [`WarmPreview::sample_join_candidates`].
+#[derive(Clone, Debug, Default)]
+pub struct JoinSampleRequest<'a> {
+    /// Name of the left table (the table in front).
+    pub left_table: &'a str,
+    /// Name of the right table (the table being joined).
+    pub right_table: &'a str,
+    /// Visible columns on the left table, in table order.
+    pub left_columns: &'a [String],
+    /// Visible columns on the right table, in table order.
+    pub right_columns: &'a [String],
+    /// Left columns to prioritise if the table exceeds the column scan cap.
+    pub left_priority: &'a [String],
+    /// Right columns to prioritise if the table exceeds the column scan cap.
+    pub right_priority: &'a [String],
+    /// Column pairs `(left, right)` sharing a specific semantic type, prioritised
+    /// when capping pairwise probes on very wide tables.
+    pub semantic_pairs: &'a [(String, String)],
+    /// Cursor column on the left table, if any.
+    pub cursor_column: Option<&'a str>,
+}
+
+fn describe_join_columns(
+    conn: &Connection,
+    table: &str,
+    visible: &[String],
+    priority: &[String],
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<(String, String, JoinStorageFamily)>, PreviewRefusal> {
+    let sql = format!("DESCRIBE SELECT * FROM {}", quote(table));
+    let mut stmt = conn.prepare(&sql).map_err(refused)?;
+    let mut rows = stmt.query([]).map_err(refused)?;
+    let mut described: Vec<(String, String, JoinStorageFamily)> = Vec::new();
+    while let Some(row) = rows.next().map_err(refused)? {
+        let name: String = row.get(0).map_err(refused)?;
+        let ty: String = row.get(1).map_err(refused)?;
+        let family = JoinStorageFamily::from_duckdb_type(&ty);
+        if family == JoinStorageFamily::Unsupported {
+            continue;
+        }
+        if !visible.is_empty() && !visible.iter().any(|v| v.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        described.push((name, ty, family));
+    }
+    if described.len() > MAX_JOIN_SAMPLE_COLUMNS {
+        let is_priority = |name: &str| priority.iter().any(|p| p.eq_ignore_ascii_case(name));
+        let mut prioritized = Vec::with_capacity(MAX_JOIN_SAMPLE_COLUMNS);
+        for item in &described {
+            if is_priority(&item.0) && prioritized.len() < MAX_JOIN_SAMPLE_COLUMNS {
+                prioritized.push(item.clone());
+            }
+        }
+        for item in described {
+            if prioritized.len() >= MAX_JOIN_SAMPLE_COLUMNS {
+                break;
+            }
+            if !prioritized
+                .iter()
+                .any(|p| p.0.eq_ignore_ascii_case(&item.0))
+            {
+                prioritized.push(item);
+            }
+        }
+        return Ok(prioritized);
+    }
+    Ok(described)
+}
+
+fn sample_table_uniqueness(
+    conn: &Connection,
+    table: &str,
+    columns: &[(String, String, JoinStorageFamily)],
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<JoinColumnStats>, PreviewRefusal> {
+    if columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let inner_cols: Vec<String> = columns.iter().map(|(name, _, _)| quote(name)).collect();
+    let agg_cols: Vec<String> = columns
+        .iter()
+        .map(|(name, _, family)| {
+            let q = quote(name);
+            if *family == JoinStorageFamily::Text {
+                let trimmed = format!("NULLIF(trim(CAST({q} AS VARCHAR)), '')");
+                format!("count({trimmed}), count(DISTINCT {trimmed})")
+            } else {
+                format!("count({q}), count(DISTINCT {q})")
+            }
+        })
+        .collect();
+    let sql = format!(
+        "SELECT {} FROM (SELECT {} FROM {} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) AS __bf_u",
+        agg_cols.join(", "),
+        inner_cols.join(", "),
+        quote(table),
+    );
+    let mut stmt = conn.prepare(&sql).map_err(refused)?;
+    let mut rows = stmt.query([]).map_err(refused)?;
+    let Some(row) = rows.next().map_err(refused)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(columns.len());
+    for (idx, (name, storage_type, family)) in columns.iter().enumerate() {
+        let non_null: i64 = row.get(idx * 2).map_err(refused)?;
+        let distinct: i64 = row.get(idx * 2 + 1).map_err(refused)?;
+        let non_null_rows = u64::try_from(non_null).unwrap_or(0);
+        let distinct_count = u64::try_from(distinct).unwrap_or(0);
+        if non_null_rows == 0 || distinct_count == 0 {
+            continue;
+        }
+        out.push(JoinColumnStats {
+            name: name.clone(),
+            storage_type: storage_type.clone(),
+            family: *family,
+            non_null_rows,
+            distinct_count,
+        });
+    }
+    Ok(out)
+}
+
+fn sample_join_candidates_watched(
+    conn: &Connection,
+    req: &JoinSampleRequest<'_>,
+    stop: &PreviewStop,
+    watch: &Watchdog,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<JoinSampleStats, PreviewRefusal> {
+    let left_described = describe_join_columns(
+        conn,
+        req.left_table,
+        req.left_columns,
+        req.left_priority,
+        refused,
+    )?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+    let right_described = describe_join_columns(
+        conn,
+        req.right_table,
+        req.right_columns,
+        req.right_priority,
+        refused,
+    )?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+    let left_columns = sample_table_uniqueness(conn, req.left_table, &left_described, refused)?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+    let right_columns = sample_table_uniqueness(conn, req.right_table, &right_described, refused)?;
+    if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
+        return Err(why);
+    }
+
+    let mut candidate_pairs: Vec<(u8, usize, usize)> = Vec::new();
+    for (li, left) in left_columns.iter().enumerate() {
+        let left_u = (left.distinct_count as f64 / left.non_null_rows as f64).min(1.0);
+        for (ri, right) in right_columns.iter().enumerate() {
+            if !left.family.compatible_with(right.family) {
+                continue;
+            }
+            let right_u = (right.distinct_count as f64 / right.non_null_rows as f64).min(1.0);
+            let is_semantic = req.semantic_pairs.iter().any(|(l, r)| {
+                l.eq_ignore_ascii_case(&left.name) && r.eq_ignore_ascii_case(&right.name)
+            });
+            let same_name = left.name.eq_ignore_ascii_case(&right.name);
+            let on_cursor = req
+                .cursor_column
+                .is_some_and(|c| c.eq_ignore_ascii_case(&left.name));
+            let priority = if is_semantic {
+                0
+            } else if same_name {
+                1
+            } else if on_cursor && right_u >= 0.95 {
+                2
+            } else if left_u.max(right_u) >= 0.95 {
+                3
+            } else {
+                4
+            };
+            candidate_pairs.push((priority, li, ri));
+        }
+    }
+    candidate_pairs.sort_unstable();
+    candidate_pairs.truncate(MAX_JOIN_OVERLAP_PAIRS);
+
+    let left_q = quote(req.left_table);
+    let right_q = quote(req.right_table);
+    let mut pairs = Vec::with_capacity(candidate_pairs.len());
+    for (_, li, ri) in candidate_pairs {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if watch.refusal(JOIN_SAMPLE_DEADLINE).is_some() {
+            // Preserve the highest-priority pairs already measured if the
+            // sampling deadline expires partway through a wide table.
+            break;
+        }
+        let left = &left_columns[li];
+        let right = &right_columns[ri];
+        let l_col = quote(&left.name);
+        let r_col = quote(&right.name);
+        let cast_text = left.family == JoinStorageFamily::Text;
+        let (l_expr, l_filter) = if cast_text {
+            let expr = format!("CAST({l_col} AS VARCHAR)");
+            let filter = format!("{l_col} IS NOT NULL AND length(trim({expr})) > 0");
+            (expr, filter)
+        } else {
+            (l_col.clone(), format!("{l_col} IS NOT NULL"))
+        };
+        let (r_expr, r_filter) = if cast_text {
+            let expr = format!("CAST({r_col} AS VARCHAR)");
+            let filter = format!("{r_col} IS NOT NULL AND length(trim({expr})) > 0");
+            (expr, filter)
+        } else {
+            (r_col.clone(), format!("{r_col} IS NOT NULL"))
+        };
+        let sql = format!(
+            "WITH \
+             __l_all AS (SELECT DISTINCT {l_expr} AS v FROM (SELECT {l_col} FROM {left_q} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) WHERE {l_filter}), \
+             __l AS (SELECT v FROM __l_all ORDER BY hash(v), v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}), \
+             __r_all AS (SELECT DISTINCT {r_expr} AS v FROM (SELECT {r_col} FROM {right_q} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) WHERE {r_filter}), \
+             __r AS (SELECT v FROM __r_all ORDER BY hash(v), v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}) \
+             SELECT \
+               (SELECT count(*) FROM __l), \
+               (SELECT count(*) FROM __l WHERE v IN (SELECT v FROM __r_all)), \
+               (SELECT count(*) FROM __r), \
+               (SELECT count(*) FROM __r WHERE v IN (SELECT v FROM __l_all))"
+        );
+        let row = conn.query_row(&sql, [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        });
+        match row {
+            Ok((ls, lir, rs, ril)) => {
+                pairs.push(JoinPairOverlap {
+                    left_column: left.name.clone(),
+                    right_column: right.name.clone(),
+                    left_sampled: u64::try_from(ls).unwrap_or(0),
+                    left_in_right: u64::try_from(lir).unwrap_or(0),
+                    right_sampled: u64::try_from(rs).unwrap_or(0),
+                    right_in_left: u64::try_from(ril).unwrap_or(0),
+                });
+            }
+            Err(_) => {
+                if stop.is_stopped() {
+                    return Err(PreviewRefusal::Superseded);
+                }
+                if watch.refusal(JOIN_SAMPLE_DEADLINE).is_some() {
+                    break;
+                }
+                // Skip an individual pair that DuckDB cannot compare directly
+                // while keeping all remaining candidate pairs.
+            }
+        }
+    }
+    Ok(JoinSampleStats {
+        left_columns,
+        right_columns,
+        pairs,
+    })
 }
 
 /// Parameters for [`preview_ddl_stoppable`].
@@ -3113,5 +3581,182 @@ mod tests {
             classify_extension_name("rogue_local", &vetted, &catalog),
             Err(PreviewRefusal::ExtensionRefused(_))
         ));
+    }
+
+    #[test]
+    fn sample_join_candidates_measures_uniqueness_and_overlap_while_skipping_booleans() {
+        let dir = std::env::temp_dir().join(format!("bf-join-sample-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cities = dir.join("cities.csv");
+        let countries = dir.join("countries.csv");
+        std::fs::write(
+            &cities,
+            "name,country,is_capital,population\n\
+             Sydney,Australia,false,5312000\n\
+             Melbourne,Australia,false,5078000\n\
+             Tokyo,Japan,true,13960000\n\
+             Singapore,Singapore,true,5686000\n\
+             Paris,France,true,2161000\n",
+        )
+        .expect("write cities");
+        std::fs::write(
+            &countries,
+            "name,iso2,is_active,code\n\
+             Australia,AU,true,36\n\
+             Japan,JP,true,392\n\
+             Singapore,SG,true,702\n\
+             France,FR,true,250\n\
+             Brazil,BR,false,76\n",
+        )
+        .expect("write countries");
+
+        let warm = WarmPreview::open(
+            &cities,
+            FileReader::Csv,
+            "cities",
+            &[(
+                "countries".to_string(),
+                PreviewOp::ReadFile {
+                    path: countries,
+                    reader: FileReader::Csv,
+                },
+            )],
+            PREVIEW_FILE_LIMIT_BYTES,
+        )
+        .expect("warm preview opens");
+
+        let stats = warm
+            .sample_join_candidates(
+                &JoinSampleRequest {
+                    left_table: "cities",
+                    right_table: "countries",
+                    left_columns: &[
+                        "name".into(),
+                        "country".into(),
+                        "is_capital".into(),
+                        "population".into(),
+                    ],
+                    right_columns: &[
+                        "name".into(),
+                        "iso2".into(),
+                        "is_active".into(),
+                        "code".into(),
+                    ],
+                    ..JoinSampleRequest::default()
+                },
+                &PreviewStop::default(),
+            )
+            .expect("join candidate sampling succeeds");
+
+        // Booleans are excluded from candidate columns.
+        assert!(!stats.left_columns.iter().any(|c| c.name == "is_capital"));
+        assert!(!stats.right_columns.iter().any(|c| c.name == "is_active"));
+
+        let country_name = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "country" && p.right_column == "name")
+            .expect("country -> name pair sampled");
+        assert_eq!(country_name.left_sampled, 4);
+        assert_eq!(country_name.left_in_right, 4);
+        assert_eq!(country_name.right_sampled, 5);
+        assert_eq!(country_name.right_in_left, 4);
+
+        let name_trap = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "name" && p.right_column == "name")
+            .expect("name -> name pair sampled");
+        assert_eq!(name_trap.left_sampled, 5);
+        assert_eq!(name_trap.left_in_right, 1);
+
+        let countries_name = stats
+            .right_columns
+            .iter()
+            .find(|c| c.name == "name")
+            .expect("countries.name stats");
+        assert_eq!(countries_name.non_null_rows, 5);
+        assert_eq!(countries_name.distinct_count, 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_join_candidates_hash_sampling_distinguishes_sequential_ids_above_sample_cap() {
+        use std::fmt::Write as _;
+        let dir = std::env::temp_dir().join(format!("bf-join-sample-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let orders = dir.join("orders.csv");
+        let customers = dir.join("customers.csv");
+
+        let mut orders_csv = String::from("id,customer_id,amount\n");
+        for id in 1..=2_000 {
+            let customer_id = ((id - 1) % 500) + 1;
+            let _ = writeln!(orders_csv, "{id},{customer_id},{}", id * 10);
+        }
+        std::fs::write(&orders, orders_csv).expect("write orders");
+
+        let mut customers_csv = String::from("id,tier\n");
+        for id in 1..=500 {
+            let _ = writeln!(customers_csv, "{id},tier_{}", id % 4);
+        }
+        std::fs::write(&customers, customers_csv).expect("write customers");
+
+        let warm = WarmPreview::open(
+            &orders,
+            FileReader::Csv,
+            "orders",
+            &[(
+                "customers".to_string(),
+                PreviewOp::ReadFile {
+                    path: customers,
+                    reader: FileReader::Csv,
+                },
+            )],
+            PREVIEW_FILE_LIMIT_BYTES,
+        )
+        .expect("warm preview opens");
+
+        let stats = warm
+            .sample_join_candidates(
+                &JoinSampleRequest {
+                    left_table: "orders",
+                    right_table: "customers",
+                    left_columns: &["id".into(), "customer_id".into(), "amount".into()],
+                    right_columns: &["id".into(), "tier".into()],
+                    ..JoinSampleRequest::default()
+                },
+                &PreviewStop::default(),
+            )
+            .expect("join candidate sampling succeeds");
+
+        let fk_pair = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "customer_id" && p.right_column == "id")
+            .expect("customer_id -> id sampled");
+        assert_eq!(fk_pair.left_sampled, 500);
+        assert_eq!(fk_pair.left_in_right, 500);
+        assert_eq!(fk_pair.right_sampled, 500);
+        assert_eq!(fk_pair.right_in_left, 500);
+
+        let id_pair = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "id" && p.right_column == "id")
+            .expect("id -> id sampled");
+        assert_eq!(id_pair.left_sampled, 500);
+        // Hash-ordered sampling spreads across 1..2000 (~25% in 1..500), never
+        // degenerating to the 500 smallest IDs (which would look like 500/500).
+        assert!(
+            id_pair.left_in_right < 250,
+            "expected spread-out hash sample of orders.id to have partial overlap with customers.id, got {}/{}",
+            id_pair.left_in_right,
+            id_pair.left_sampled
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
