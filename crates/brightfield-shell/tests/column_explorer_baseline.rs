@@ -358,6 +358,14 @@ fn mixed_explorer_fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, csv)
 }
 
+/// Alpha-composite `fg` over opaque `bg` into 8-bit RGB, matching what the
+/// shell paints for translucent design tokens over the rail ground.
+fn blend_over(fg: meridian_design::colour::Rgba, bg: meridian_design::colour::Rgba) -> [u8; 3] {
+    let a = fg.a.clamp(0.0, 1.0);
+    let mix = |f: f32, b: f32| ((f * a + b * (1.0 - a)).clamp(0.0, 1.0) * 255.0).round() as u8;
+    [mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b)]
+}
+
 /// Count pixels in `rect` (in logical points at `scale == 1.0`) whose RGB
 /// differs noticeably from `ground`, confirming real visual marks or glyphs
 /// were rasterised rather than a blank box.
@@ -385,6 +393,33 @@ fn non_ground_pixels(image: &image::RgbaImage, rect: egui::Rect, ground: [u8; 3]
     count
 }
 
+/// Count pixels in `rect` (in logical points at `scale == 1.0`) whose RGB
+/// matches `target` within a small anti-aliasing tolerance, confirming the
+/// expected semantic bar or histogram ink rather than a hairline or border.
+fn matching_pixels(image: &image::RgbaImage, rect: egui::Rect, target: [u8; 3]) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let x0 = (rect.min.x.floor().max(0.0) as u32).min(image.width());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let y0 = (rect.min.y.floor().max(0.0) as u32).min(image.height());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let x1 = (rect.max.x.ceil().max(0.0) as u32).min(image.width());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let y1 = (rect.max.y.ceil().max(0.0) as u32).min(image.height());
+    let mut count = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = image.get_pixel(x, y);
+            let diff = u16::from(p[0].abs_diff(target[0]))
+                + u16::from(p[1].abs_diff(target[1]))
+                + u16::from(p[2].abs_diff(target[2]));
+            if diff <= 18 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 /// Verify through both the real `brightfield-shot` binary and a `1440x900` GPU
 /// capture that numeric columns (including untiled `id`) paint histogram ink,
 /// constant and high-cardinality text columns paint compact single-line
@@ -402,17 +437,13 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
     std::fs::create_dir_all(&config).expect("config dir");
     std::fs::create_dir_all(&protocols).expect("protocols dir");
 
-    let ground_rgb = [
-        (INK_LIGHT.page.r * 255.0).round() as u8,
-        (INK_LIGHT.page.g * 255.0).round() as u8,
-        (INK_LIGHT.page.b * 255.0).round() as u8,
-    ];
-    let header_bg = semantic(false).surfaces.header;
-    let header_rgb = [
-        (header_bg.r * 255.0).round() as u8,
-        (header_bg.g * 255.0).round() as u8,
-        (header_bg.b * 255.0).round() as u8,
-    ];
+    let sem = semantic(false);
+    let shade = sem.column_shading;
+    let ground_rgb = blend_over(INK_LIGHT.page, INK_LIGHT.page);
+    let header_rgb = blend_over(sem.surfaces.header, sem.surfaces.header);
+    let numeric_hist_rgb = blend_over(shade.numeric_bar_stroke, INK_LIGHT.page);
+    let numeric_fill_rgb = blend_over(shade.numeric_bar_fill, INK_LIGHT.page);
+    let categorical_fill_rgb = blend_over(shade.categorical_bar_fill, INK_LIGHT.page);
 
     let measure = |size: (f32, f32)| {
         let boot = Boot::data_file(&csv.to_string_lossy()).expect("open fixture");
@@ -462,10 +493,19 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
                 "{label}: active table title must paint ink across its full width, not collapse to '...'"
             );
 
-            // Inset inside each row's visual slot, excluding the row's bottom
-            // hairline, the histogram/bar baseline, and any outer border of a
-            // blank box so only genuine bar or histogram fill ink is counted.
-            let visual_interior = |rect: egui::Rect| rect.shrink2(egui::vec2(2.0, 6.0));
+            // Inset inside a histogram slot, excluding both the row's bottom
+            // hairline (`rect.bottom()`) and the histogram's own baseline
+            // (`rect.bottom() - 5.0`).
+            let hist_interior = |rect: egui::Rect| rect.shrink2(egui::vec2(2.0, 6.0));
+            // Inset inside an 8 pt centred bar (`BAR_HEIGHT`, spanning
+            // `center.y ± 4.0`), staying strictly above `Cardinality`'s bottom
+            // hairline at `center.y + 4.0` so only bar fill ink falls inside.
+            let bar_interior = |rect: egui::Rect| {
+                egui::Rect::from_center_size(
+                    rect.center(),
+                    egui::vec2((rect.width() - 4.0).max(1.0), 5.0),
+                )
+            };
 
             // Vacuity guard: the all-null row paints no marks inside its visual
             // slot, so its inset interior must have zero non-ground pixels.
@@ -476,7 +516,7 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
                 .unwrap_or_else(|| panic!("{label}: missing row for unused_notes"));
             assert_eq!(null_row.visual, VisualKind::Words);
             let null_interior_ink =
-                non_ground_pixels(image, visual_interior(null_row.visual_rect), ground_rgb);
+                non_ground_pixels(image, hist_interior(null_row.visual_rect), ground_rgb);
             assert_eq!(
                 null_interior_ink, 0,
                 "{label}: vacuity guard failed - unpainted visual interior had {null_interior_ink} non-ground pixels"
@@ -486,12 +526,27 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
                 "{label}: all-null summary must paint legible text ink"
             );
 
-            for (col, kind) in [
-                ("id", VisualKind::NumericHistogram),
-                ("elevation_ft", VisualKind::NumericHistogram),
-                ("const_region", VisualKind::Constant),
-                ("const_flag", VisualKind::Constant),
-                ("airport_name", VisualKind::Cardinality),
+            for (col, kind, expected_rgb, use_bar_interior) in [
+                ("id", VisualKind::NumericHistogram, numeric_hist_rgb, false),
+                (
+                    "elevation_ft",
+                    VisualKind::NumericHistogram,
+                    numeric_hist_rgb,
+                    false,
+                ),
+                (
+                    "const_region",
+                    VisualKind::Constant,
+                    categorical_fill_rgb,
+                    true,
+                ),
+                ("const_flag", VisualKind::Constant, numeric_fill_rgb, true),
+                (
+                    "airport_name",
+                    VisualKind::Cardinality,
+                    categorical_fill_rgb,
+                    true,
+                ),
             ] {
                 let row = explorer
                     .rows
@@ -503,11 +558,15 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
                     (row.rect.height() - ROW_HEIGHT).abs() < 0.5,
                     "{label}: {col} must render at compact ROW_HEIGHT"
                 );
-                let interior = visual_interior(row.visual_rect);
-                let ink = non_ground_pixels(image, interior, ground_rgb);
+                let interior = if use_bar_interior {
+                    bar_interior(row.visual_rect)
+                } else {
+                    hist_interior(row.visual_rect)
+                };
+                let ink = matching_pixels(image, interior, expected_rgb);
                 assert!(
                     ink > 20,
-                    "{label}: {col} visual interior {interior:?} rendered only {ink} non-ground pixels (blank box)"
+                    "{label}: {col} visual interior {interior:?} rendered only {ink} pixels matching expected fill {expected_rgb:?} (blank box)"
                 );
             }
         };
