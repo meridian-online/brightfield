@@ -539,7 +539,7 @@ fn internal_switch_refuses_with_warning_when_versions_store_is_unavailable() {
 
 /// Plot-level edits (`edit_plot`: axis scale, attribute, regions switches) stay
 /// on the Step back stack alongside earlier shelf tweaks, and editing a chart
-/// over a moved table never traps internal navigation when moving away.
+/// over a moved table does not trap internal navigation when moving away.
 #[test]
 fn moved_table_plot_edit_switches_without_trapping_and_steps_back() {
     use brightfield_spec::layout::{PlotAxis, ScaleType};

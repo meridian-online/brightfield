@@ -736,8 +736,8 @@ impl MeridianApp {
     }
 
     /// Carry out an internal `Leaving::Focus`, preserving unsaved edits in
-    /// Versions and dropping the editor buffer only when the target node
-    /// actually replaces the chart document.
+    /// Versions and dropping the editor buffer when the target node replaces
+    /// the chart document.
     pub(super) fn focus_now_internal(
         &mut self,
         ctx: &egui::Context,

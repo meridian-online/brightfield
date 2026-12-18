@@ -940,8 +940,9 @@ impl MeridianApp {
                 // the user has since made new unsaved edits while the run was
                 // in flight, hold off so the landing run does not spontaneously
                 // jump away and evict those edits. Explicit user clicks on an
-                // unrun node are never in `save_parked_node`, so they proceed
-                // and preserve edits in Versions via `follow_the_canvas`.
+                // unrun node are not stored in `save_parked_node`, so they
+                // proceed and preserve edits in Versions via
+                // `follow_the_canvas`.
                 let parked = self.save_parked_node.take();
                 let hold_for_unsaved = self
                     .charts

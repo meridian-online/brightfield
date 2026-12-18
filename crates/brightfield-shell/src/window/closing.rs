@@ -356,14 +356,14 @@ impl MeridianApp {
         if to.is_internal_navigation() {
             match to {
                 // `Focus` keeps unsaved work and drops the editor buffer inside
-                // `focus_now_internal` only when the target node actually
-                // replaces the chart document, leaving unrun-node previews
-                // untouched and avoiding duplicate Versions entries.
+                // `focus_now_internal` when the target node replaces the chart
+                // document, leaving unrun-node previews untouched and avoiding
+                // duplicate Versions entries.
                 Leaving::Focus { node, then } => {
                     self.focus_now_internal(ctx, &node, then);
                 }
                 // `OpenReport` leaves `charts.doc` and any YAML editor buffer
-                // in place, only dismissing an open picked draft.
+                // in place, dismissing an open picked draft if present.
                 Leaving::OpenReport { node } => {
                     let banner = NotificationId::new("internal-move-unsaved");
                     if self.charts.draft.as_ref().is_some_and(|d| d.picked) {
