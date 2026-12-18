@@ -1825,33 +1825,39 @@ impl ChartDoc {
         self.undo_shelf_edit_inner(false)
     }
 
+    /// Copy each plot's current view-only `stackOffset` from `self.live` into
+    /// `restored` so taking back a shelf or plot edit does not silently flip
+    /// `count · share`.
+    fn preserve_stack_offsets(&self, restored: &mut brightfield_spec::ast::Spec) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let current_offsets: Vec<(String, Option<SpecValue>)> =
+            brightfield_spec::layout::collect_plot_nodes(live.spec())
+                .into_iter()
+                .map(|(path, node)| (path, node.attributes.get(STACK_OFFSET_KEY).cloned()))
+                .collect();
+        for (path, current_offset) in current_offsets {
+            if let Some(plot) = edit::plot_at_path_mut(restored, &path) {
+                match current_offset {
+                    Some(val) => {
+                        plot.attributes.insert(STACK_OFFSET_KEY.to_string(), val);
+                    }
+                    None => {
+                        plot.attributes.shift_remove(STACK_OFFSET_KEY);
+                    }
+                }
+            }
+        }
+    }
+
     fn undo_shelf_edit_inner(&mut self, sync_moves: bool) -> Option<String> {
         self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
         let mut restored = before.clone();
-        // Preserve each plot's current view-only `stackOffset` across a shelf
-        // undo so taking back a shelf edit does not silently flip `count · share`.
-        if let Some(live) = self.live.as_ref() {
-            let current_offsets: Vec<(String, Option<SpecValue>)> =
-                brightfield_spec::layout::collect_plot_nodes(live.spec())
-                    .into_iter()
-                    .map(|(path, node)| (path, node.attributes.get(STACK_OFFSET_KEY).cloned()))
-                    .collect();
-            for (path, current_offset) in current_offsets {
-                if let Some(plot) = edit::plot_at_path_mut(&mut restored, &path) {
-                    match current_offset {
-                        Some(val) => {
-                            plot.attributes.insert(STACK_OFFSET_KEY.to_string(), val);
-                        }
-                        None => {
-                            plot.attributes.shift_remove(STACK_OFFSET_KEY);
-                        }
-                    }
-                }
-            }
-        }
+        self.preserve_stack_offsets(&mut restored);
         match self.rebuild(restored) {
             Ok((live, composed)) => {
                 self.live = Some(live);
@@ -1900,7 +1906,9 @@ impl ChartDoc {
         self.drop_shelf_preview();
         self.return_to_now();
         let snapshot = self.plot_edit_undo.pop()?;
-        match self.rebuild(snapshot.previous_spec.clone()) {
+        let mut restored = snapshot.previous_spec.clone();
+        self.preserve_stack_offsets(&mut restored);
+        match self.rebuild(restored) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;

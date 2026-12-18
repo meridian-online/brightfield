@@ -96,7 +96,23 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let focused = doc.model.selection_site();
-                let pending = doc.pending_steps.last().cloned();
+                let pending = match doc.pending_steps.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    many => {
+                        let last = &many[many.len() - 1];
+                        let summary = many
+                            .iter()
+                            .map(|p| p.summary.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" \u{b7} ");
+                        Some(crate::spine::PendingSpineStep {
+                            kind: last.kind,
+                            summary,
+                            parent_table: last.parent_table.clone(),
+                        })
+                    }
+                };
                 let input = RailGraphInput {
                     graph: &graph,
                     statuses: &statuses,

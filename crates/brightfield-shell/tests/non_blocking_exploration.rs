@@ -690,6 +690,26 @@ fn moved_table_plot_edit_switches_without_trapping_and_steps_back() {
         entries.iter().any(|e| e.kind == HistoryKind::Unsaved),
         "moved table edit was not kept in Versions at {moved_version_path:?}: {entries:?}"
     );
+
+    // Returning to `price_bands` reloads cleanly from `entry.spec` rather than
+    // reusing a dirty parked live dashboard whose log scale has no unsaved mark.
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert!(!win.app.has_unsaved_work());
+    let has_log_scale = win.app.chart_doc().live_spec().is_some_and(|spec| {
+        brightfield_spec::layout::collect_plot_nodes(spec)
+            .into_iter()
+            .any(|(_, node)| {
+                node.attributes
+                    .values()
+                    .any(|v| format!("{v:?}").to_lowercase().contains("log"))
+            })
+    });
+    assert!(
+        !has_log_scale,
+        "revisiting a moved table after leaving unsaved edits must not show a stale parked log scale"
+    );
 }
 
 /// Explicitly clicking an unrun node while holding unsaved chart edits and a

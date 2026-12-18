@@ -924,6 +924,7 @@ impl MeridianApp {
             || self.charts.draft.is_some()
             || self.charts.doc.draft_text.is_some()
             || self.charts.doc.spec_path.is_some()
+            || self.charts.doc.has_unsaved_edit()
         {
             return None;
         }

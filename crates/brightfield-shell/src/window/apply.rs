@@ -856,7 +856,7 @@ impl MeridianApp {
                     }
                 }
             }
-            crate::app::ExploratoryMove::ChartTweak { summary: _ } => {
+            crate::app::ExploratoryMove::ChartTweak { summary } => {
                 if let Some(words) = self.charts.doc.undo_shelf_edit_from_step_back() {
                     self.rebind_shelf();
                     self.toasts
@@ -864,11 +864,14 @@ impl MeridianApp {
                     ctx.request_repaint();
                     true
                 } else {
+                    self.charts
+                        .doc
+                        .push_exploratory_move(crate::app::ExploratoryMove::ChartTweak { summary });
                     ctx.request_repaint();
                     false
                 }
             }
-            crate::app::ExploratoryMove::PlotEdit { summary: _ } => {
+            crate::app::ExploratoryMove::PlotEdit { summary } => {
                 if let Some(words) = self.charts.doc.undo_plot_edit_from_step_back() {
                     self.rebind_shelf();
                     self.toasts
@@ -876,6 +879,9 @@ impl MeridianApp {
                     ctx.request_repaint();
                     true
                 } else {
+                    self.charts
+                        .doc
+                        .push_exploratory_move(crate::app::ExploratoryMove::PlotEdit { summary });
                     ctx.request_repaint();
                     false
                 }
