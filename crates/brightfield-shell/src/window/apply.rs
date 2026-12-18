@@ -293,6 +293,10 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::NEW_CHART => {
                     taken = self.new_chart(ctx);
                 }
+                // Step back peels off the last uncommitted exploratory move.
+                Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::STEP_BACK => {
+                    taken = self.step_back(ctx);
+                }
                 // Rename chart is the window's for the same reason.
                 Request::Verb(verb) if verb.as_str() == chart_rename_sheet::RENAME_CHART => {
                     taken = matches!(
@@ -760,6 +764,160 @@ impl MeridianApp {
                 Notification::new(banner, Severity::Warning, REMOVE_STEP_REFUSED)
                     .body(readers_sentence(step, &readers)),
             );
+        }
+    }
+
+    /// Whether the window currently holds at least one uncommitted exploratory
+    /// move (filter, sort, kept summary/step, chart tweak, or picked draft)
+    /// that [`Self::step_back`] can peel off without modifying the saved
+    /// Protocol.
+    pub(super) fn can_step_back(&self) -> bool {
+        !self.front_door_is_live()
+            && (self.charts.doc.top_exploratory_move().is_some()
+                || self.charts.doc.has_shelf_keep_in_flight())
+    }
+
+    /// **Step back**: peel off the most recent uncommitted exploratory move
+    /// (popping the top dashed pending draft mark on the thin spine for
+    /// filters, sorts, summaries/kept steps, or chart tweaks) without
+    /// modifying the saved Protocol.
+    pub fn step_back(&mut self, ctx: &egui::Context) -> bool {
+        if self.front_door_is_live() {
+            return false;
+        }
+        self.charts.doc.settle_shelf_keep();
+        let Some(mv) = self.charts.doc.pop_exploratory_move() else {
+            return false;
+        };
+        match mv {
+            crate::app::ExploratoryMove::GridFilter { previous, summary } => {
+                self.charts.doc.restore_grid_filter(previous);
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!("Stepped back: {summary}"),
+                ));
+                ctx.request_repaint();
+                true
+            }
+            crate::app::ExploratoryMove::GridSort { previous, summary } => {
+                self.charts.doc.restore_grid_order(previous);
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!("Stepped back: {summary}"),
+                ));
+                ctx.request_repaint();
+                true
+            }
+            crate::app::ExploratoryMove::KeptStep { name, summary } => {
+                let banner = NotificationId::new("remove-step");
+                match self.charts.doc.discard_kept(&name) {
+                    Ok(()) => {
+                        self.notifications.dismiss(banner);
+                        self.typed_in_grid = None;
+                        let viewing_discarded = match &self.canvas_holds {
+                            super::CanvasHolds::View { node, .. } => self
+                                .protocol
+                                .doc
+                                .model
+                                .node_step(node)
+                                .is_some_and(|s| s == name),
+                            _ => false,
+                        };
+                        self.lay_out_typed_steps();
+                        if viewing_discarded {
+                            if let Some(table) = self.protocol.doc.model.table().cloned() {
+                                self.canvas_holds = super::CanvasHolds::View {
+                                    node: table,
+                                    view: crate::protocol::NodeView::Grid,
+                                };
+                                self.settled_canvas = self.canvas_holds.clone();
+                            }
+                        }
+                        self.toasts.push(Toast::new(
+                            Severity::Info,
+                            format!("Stepped back: {summary}"),
+                        ));
+                        ctx.request_repaint();
+                        true
+                    }
+                    Err(readers) => {
+                        self.charts.doc.push_exploratory_move(
+                            crate::app::ExploratoryMove::KeptStep {
+                                name: name.clone(),
+                                summary,
+                            },
+                        );
+                        self.notifications.raise(
+                            Notification::new(banner, Severity::Warning, REMOVE_STEP_REFUSED)
+                                .body(readers_sentence(&name, &readers)),
+                        );
+                        ctx.request_repaint();
+                        false
+                    }
+                }
+            }
+            crate::app::ExploratoryMove::ChartTweak { summary } => {
+                if let Some(words) = self.charts.doc.undo_shelf_edit_from_step_back() {
+                    self.rebind_shelf();
+                    self.toasts
+                        .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    self.charts
+                        .doc
+                        .push_exploratory_move(crate::app::ExploratoryMove::ChartTweak { summary });
+                    ctx.request_repaint();
+                    false
+                }
+            }
+            crate::app::ExploratoryMove::PlotEdit { summary } => {
+                if let Some(words) = self.charts.doc.undo_plot_edit_from_step_back() {
+                    self.rebind_shelf();
+                    self.toasts
+                        .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    self.charts
+                        .doc
+                        .push_exploratory_move(crate::app::ExploratoryMove::PlotEdit { summary });
+                    ctx.request_repaint();
+                    false
+                }
+            }
+            crate::app::ExploratoryMove::DraftPicked { summary } => {
+                if self.charts.draft.is_some() {
+                    self.drop_the_draft();
+                    self.restore_settled_canvas();
+                    self.toasts.push(Toast::new(
+                        Severity::Info,
+                        format!("Stepped back: {summary}"),
+                    ));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Perform `step-back` if the registry's `step-back` keystroke (`⌥⌘Z`) is
+    /// down this frame. Gated like `new_chart_key`; refuses with its sentence
+    /// when no pending exploratory move exists.
+    pub(super) fn step_back_key(&mut self, ctx: &egui::Context) {
+        use brightfield_keys::activity::STEP_BACK;
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self
+            .step_back_binding
+            .is_some_and(|t| super::consume_token(ctx, t))
+            && !self.refuse_key(ctx, STEP_BACK)
+        {
+            self.answered(STEP_BACK);
+            self.step_back(ctx);
         }
     }
 }

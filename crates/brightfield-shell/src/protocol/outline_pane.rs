@@ -13,7 +13,7 @@ use crate::text_ink;
 
 use super::spine::{Spine, SpineMarker, SpineRole, SpineRow};
 use super::{
-    hash_graph, ui_font, with_pending_step, GraphChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
+    hash_graph, ui_font, with_pending_steps, GraphChipDrawn, ProtocolDoc, RailGraphInput, SpineAsk,
     SpineRowDrawn, SpineTables, ThinMarkDrawn, ThinMarkKind, ICON_OUTLINE, OUTLINE,
 };
 
@@ -96,7 +96,23 @@ impl Item<ProtocolDoc> for OutlinePane {
                 let statuses = doc.model.statuses.clone();
                 let marks = doc.model.step_marks();
                 let focused = doc.model.selection_site();
-                let pending = doc.pending_step.clone();
+                let pending = match doc.pending_steps.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    many => {
+                        let last = &many[many.len() - 1];
+                        let summary = many
+                            .iter()
+                            .map(|p| p.summary.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" \u{b7} ");
+                        Some(crate::spine::PendingSpineStep {
+                            kind: last.kind,
+                            summary,
+                            parent_table: last.parent_table.clone(),
+                        })
+                    }
+                };
                 let input = RailGraphInput {
                     graph: &graph,
                     statuses: &statuses,
@@ -165,9 +181,10 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             None => {
                 let spine = doc.model.spine_with_joins();
-                match (picking.is_none(), doc.pending_step.as_ref()) {
-                    (true, Some(pending)) => with_pending_step(spine, pending),
-                    _ => spine,
+                if picking.is_none() && !doc.pending_steps.is_empty() {
+                    with_pending_steps(spine, &doc.pending_steps)
+                } else {
+                    spine
                 }
             }
         };
@@ -1178,12 +1195,12 @@ pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
     focused_row: Option<usize>,
-    pending: Option<&crate::spine::PendingSpineStep>,
+    pending: &[crate::spine::PendingSpineStep],
     mode: Mode,
 ) -> (Vec<ThinMarkDrawn>, Option<usize>) {
     let mut drawn = Vec::new();
     let mut clicked = None;
-    let mut pending_drawn = false;
+    let mut pending_drawn = vec![false; pending.len()];
     let mut last_rect: Option<egui::Rect> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -1210,53 +1227,63 @@ pub fn spine_thin_ui(
                     .map_or_else(|| marker_mark(row.marker), spine_state_mark);
                 let state_word = meridian_design::marks::word(mark);
                 let focused = focused_row == Some(idx);
-                let (resp, kind, shown, tooltip) = match quarantine {
-                    // Draw the warning diamond only when the step itself is Ok, so a
-                    // stale, failed, running, or unrun quarantine step always keeps its
-                    // real run-state mark visible in the Thin column.
-                    Some(q) if mark == meridian_egui::StepMark::Ok => {
-                        let tip = format!("{} ({state_word})", q.thin_tooltip());
-                        let resp = ui
-                            .horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.add_space(spacing::SPACE_2);
-                                thin_quarantine_diamond(ui, focused, mode)
-                            })
-                            .inner
-                            .on_hover_text(tip.clone());
-                        (resp, ThinMarkKind::Quarantine, q.table_name, tip)
-                    }
-                    Some(q) => {
-                        let tip = format!("{} ({state_word})", q.thin_tooltip());
-                        let resp = ui
-                            .horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.add_space(spacing::SPACE_2);
-                                meridian_egui::step_mark(ui, mark, focused)
-                            })
-                            .inner
-                            .on_hover_text(tip.clone());
-                        (resp, ThinMarkKind::Step, q.table_name, tip)
-                    }
-                    None => {
-                        let tip = match asset_row {
-                            Some(asset) if asset.output.is_some() => format!(
-                                "{} \u{b7} {} \u{b7} {} ({state_word})",
-                                row.shown(),
-                                asset.shown(),
-                                asset.output.as_deref().unwrap_or_default()
-                            ),
-                            _ => format!("{} ({state_word})", row.shown()),
-                        };
-                        let resp = ui
-                            .horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.add_space(spacing::SPACE_2);
-                                meridian_egui::step_mark(ui, mark, focused)
-                            })
-                            .inner
-                            .on_hover_text(tip.clone());
-                        (resp, ThinMarkKind::Step, row.shown().to_string(), tip)
+                let (resp, kind, shown, tooltip) = if row.marker == SpineMarker::Unrecorded {
+                    let tip = format!(
+                        "Pending: {} \u{b7} Press \u{2318}S to save step",
+                        row.shown()
+                    );
+                    let resp = draw_thin_pending_cell(ui, last_rect, focused, true, mode)
+                        .on_hover_text(tip.clone());
+                    (resp, ThinMarkKind::Pending, row.shown().to_string(), tip)
+                } else {
+                    match quarantine {
+                        // Draw the warning diamond only when the step itself is Ok, so a
+                        // stale, failed, running, or unrun quarantine step always keeps its
+                        // real run-state mark visible in the Thin column.
+                        Some(q) if mark == meridian_egui::StepMark::Ok => {
+                            let tip = format!("{} ({state_word})", q.thin_tooltip());
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(spacing::SPACE_2);
+                                    thin_quarantine_diamond(ui, focused, mode)
+                                })
+                                .inner
+                                .on_hover_text(tip.clone());
+                            (resp, ThinMarkKind::Quarantine, q.table_name, tip)
+                        }
+                        Some(q) => {
+                            let tip = format!("{} ({state_word})", q.thin_tooltip());
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(spacing::SPACE_2);
+                                    meridian_egui::step_mark(ui, mark, focused)
+                                })
+                                .inner
+                                .on_hover_text(tip.clone());
+                            (resp, ThinMarkKind::Step, q.table_name, tip)
+                        }
+                        None => {
+                            let tip = match asset_row {
+                                Some(asset) if asset.output.is_some() => format!(
+                                    "{} \u{b7} {} \u{b7} {} ({state_word})",
+                                    row.shown(),
+                                    asset.shown(),
+                                    asset.output.as_deref().unwrap_or_default()
+                                ),
+                                _ => format!("{} ({state_word})", row.shown()),
+                            };
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(spacing::SPACE_2);
+                                    meridian_egui::step_mark(ui, mark, focused)
+                                })
+                                .inner
+                                .on_hover_text(tip.clone());
+                            (resp, ThinMarkKind::Step, row.shown().to_string(), tip)
+                        }
                     }
                 };
                 if resp.clicked() {
@@ -1273,23 +1300,25 @@ pub fn spine_thin_ui(
                     focused,
                     rect: resp.rect,
                     visible,
+                    clickable: true,
                 });
 
-                if !pending_drawn {
-                    if let Some(p) = pending {
-                        if asset_row.is_some_and(|a| a.label.eq_ignore_ascii_case(&p.parent_table))
-                        {
-                            let mark_drawn = draw_thin_pending_mark(ui, last_rect, p, mode);
-                            last_rect = Some(mark_drawn.rect);
-                            drawn.push(mark_drawn);
-                            pending_drawn = true;
-                        }
+                for (p_idx, p) in pending.iter().enumerate() {
+                    if !pending_drawn[p_idx]
+                        && asset_row.is_some_and(|a| a.label.eq_ignore_ascii_case(&p.parent_table))
+                    {
+                        let mark_drawn = draw_thin_pending_mark(ui, last_rect, p, mode);
+                        last_rect = Some(mark_drawn.rect);
+                        drawn.push(mark_drawn);
+                        pending_drawn[p_idx] = true;
                     }
                 }
             }
-            if !pending_drawn {
-                if let Some(p) = pending {
-                    drawn.push(draw_thin_pending_mark(ui, last_rect, p, mode));
+            for (p_idx, p) in pending.iter().enumerate() {
+                if !pending_drawn[p_idx] {
+                    let mark_drawn = draw_thin_pending_mark(ui, last_rect, p, mode);
+                    last_rect = Some(mark_drawn.rect);
+                    drawn.push(mark_drawn);
                 }
             }
         });
@@ -1385,6 +1414,61 @@ fn thin_quarantine_diamond(ui: &mut egui::Ui, focused: bool, mode: Mode) -> egui
     response
 }
 
+/// Paint the dashed pending draft mark cell (with optional click sense and
+/// focus treatment) and its dashed connector beneath the preceding mark in
+/// [`crate::spine::SpineWidth::Thin`].
+fn draw_thin_pending_cell(
+    ui: &mut egui::Ui,
+    prev_rect: Option<egui::Rect>,
+    focused: bool,
+    clickable: bool,
+    mode: Mode,
+) -> egui::Response {
+    use meridian_egui::MeridianUi;
+    let t = ui.tokens();
+    let sense = if clickable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(spacing::SPACE_2);
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(t.step_mark_cell), sense);
+        if ui.is_rect_visible(rect) {
+            let sem = semantic(mode.is_dark());
+            let painter = ui.painter();
+            if focused {
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.selected_background));
+                painter.rect_filled(row_bar(rect), 0.0, chrome::colour(sem.rows.cursor_bar));
+            } else if response.hovered() {
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+            }
+            let accent = chrome::colour(sem.borders.focus);
+            let r = t.step_mark / 2.0;
+            let centre = rect.center();
+            let connector_top =
+                prev_rect.map_or(rect.top(), |prev| prev.center().y + r + t.step_mark_stroke);
+            let connector_bottom = centre.y - r - t.step_mark_stroke;
+            paint_dashed_vertical(
+                painter,
+                centre.x,
+                connector_top,
+                connector_bottom,
+                egui::Stroke::new(1.25, accent),
+            );
+            paint_dashed_circle(
+                painter,
+                centre,
+                r,
+                egui::Stroke::new(t.step_mark_stroke, accent),
+            );
+        }
+        response
+    })
+    .inner
+}
+
 /// Paint the dashed pending draft mark and its dashed connector beneath the
 /// preceding mark in [`crate::spine::SpineWidth::Thin`].
 fn draw_thin_pending_mark(
@@ -1393,45 +1477,8 @@ fn draw_thin_pending_mark(
     pending: &crate::spine::PendingSpineStep,
     mode: Mode,
 ) -> ThinMarkDrawn {
-    use meridian_egui::MeridianUi;
-    let t = ui.tokens();
     let tip = pending.tooltip();
-    let resp = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(spacing::SPACE_2);
-            let (rect, response) =
-                ui.allocate_exact_size(egui::Vec2::splat(t.step_mark_cell), egui::Sense::hover());
-            if ui.is_rect_visible(rect) {
-                let sem = semantic(mode.is_dark());
-                let painter = ui.painter();
-                if response.hovered() {
-                    painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
-                }
-                let accent = chrome::colour(sem.borders.focus);
-                let r = t.step_mark / 2.0;
-                let centre = rect.center();
-                let connector_top =
-                    prev_rect.map_or(rect.top(), |prev| prev.center().y + r + t.step_mark_stroke);
-                let connector_bottom = centre.y - r - t.step_mark_stroke;
-                paint_dashed_vertical(
-                    painter,
-                    centre.x,
-                    connector_top,
-                    connector_bottom,
-                    egui::Stroke::new(1.25, accent),
-                );
-                paint_dashed_circle(
-                    painter,
-                    centre,
-                    r,
-                    egui::Stroke::new(t.step_mark_stroke, accent),
-                );
-            }
-            response
-        })
-        .inner
-        .on_hover_text(tip.clone());
+    let resp = draw_thin_pending_cell(ui, prev_rect, false, false, mode).on_hover_text(tip.clone());
     let visible = ui.clip_rect().intersects(resp.rect);
     ThinMarkDrawn {
         step: "pending".to_string(),
@@ -1442,6 +1489,7 @@ fn draw_thin_pending_mark(
         focused: false,
         rect: resp.rect,
         visible,
+        clickable: false,
     }
 }
 

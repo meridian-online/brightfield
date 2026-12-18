@@ -95,7 +95,7 @@ pub use panes::{
 pub use save::{ChartSaveError, NO_STORE, VERSION_REFUSED};
 use save::{SteppedBack, VersionShown};
 pub use shelf_edit::NAMED_CHARTS_REFUSAL;
-use shelf_edit::{ShelfLoad, ShelfPreview, ShelfUndo, ShelfWorker};
+use shelf_edit::{PlotEditSnapshot, ShelfLoad, ShelfPreview, ShelfUndo, ShelfWorker};
 
 // ---------------------------------------------------------------------------
 // ChartDoc — the state every pane in this view shares.
@@ -217,6 +217,67 @@ pub struct Authored {
     /// frame and what [`ChartDoc::draw_module`] compares against, so it is the
     /// kind's block rather than the document's whole source.
     pub block: String,
+}
+
+/// One uncommitted exploratory move held in memory that `Step back` peels off
+/// in reverse order without touching the saved Protocol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExploratoryMove {
+    /// An unrecorded grid-footer `where` filter, carrying the previous
+    /// unrecorded condition (`None` if no filter was active before).
+    GridFilter {
+        /// Previous unrecorded `where` condition before this move.
+        previous: Option<String>,
+        /// Short summary shown on pending spine marks and the `Step back` tooltip.
+        summary: String,
+    },
+    /// An unrecorded grid-footer `order by` sort, carrying the previous
+    /// unrecorded order (`None` if no sort was active before).
+    GridSort {
+        /// Previous unrecorded `order by` clause before this move.
+        previous: Option<String>,
+        /// Short summary shown on pending spine marks and the `Step back` tooltip.
+        summary: String,
+    },
+    /// An uncommitted kept step (such as `Summarise rows` or typed SQL) in
+    /// `ChartDoc::typed`.
+    KeptStep {
+        /// The kept step's name in `ChartDoc::typed`.
+        name: String,
+        /// Short summary shown in the `Step back` tooltip and status notice.
+        summary: String,
+    },
+    /// An uncommitted chart tweak recorded on `ChartDoc::shelf_undo`.
+    ChartTweak {
+        /// Short summary of the tweak in the shelf's words.
+        summary: String,
+    },
+    /// An uncommitted plot-level chart edit (axis scale, attribute, or regions
+    /// switch) backed by `ChartDoc::plot_edit_undo`.
+    PlotEdit {
+        /// Short summary of the edit in the chart's words.
+        summary: String,
+    },
+    /// A picked draft chart from the suggestion four-square before Save.
+    DraftPicked {
+        /// Short summary naming the picked draft.
+        summary: String,
+    },
+}
+
+impl ExploratoryMove {
+    /// Short human-readable summary of this exploratory move.
+    #[must_use]
+    pub fn summary(&self) -> &str {
+        match self {
+            Self::GridFilter { summary, .. }
+            | Self::GridSort { summary, .. }
+            | Self::KeptStep { summary, .. }
+            | Self::ChartTweak { summary }
+            | Self::PlotEdit { summary }
+            | Self::DraftPicked { summary } => summary,
+        }
+    }
 }
 
 /// A chart document's chart, taken out while a draft is drawn in its place:
@@ -384,6 +445,10 @@ pub struct ChartDoc {
     removing: Vec<(String, u64)>,
     /// The order stamp the grid view was last applied with.
     grid_view_stamp: u64,
+    /// Uncommitted exploratory moves (filters, sorts, kept steps, chart tweaks,
+    /// picked drafts) in chronological order so `Step back` peels off the
+    /// newest move first without touching the saved Protocol.
+    exploratory_moves: Vec<ExploratoryMove>,
     /// **The YAML editor's buffer, while it holds edits its file does not**:
     /// the file it edits and its text. The editor holds its buffer as pane
     /// state, which the window cannot reach, so the editor leaves it here
@@ -614,6 +679,10 @@ pub struct ChartDoc {
     /// the first Save of it places its edits into. Set by the window as it
     /// loads a draft; cleared by [`ChartDoc::open`].
     pub draft_text: Option<String>,
+    /// Generated dashboard YAML for a moved-to ran table session checked out
+    /// from `TableSessions`, kept separate from [`Self::draft_text`] so
+    /// `park_moved_session` still caches and reuses the live session.
+    pub(crate) moved_spec_text: Option<String>,
     /// Whether this document is a draft chart a cell was picked on, which no
     /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window
     /// through [`Self::mark_draft_edited`]; cleared by [`ChartDoc::open`].
@@ -698,6 +767,10 @@ pub struct ChartDoc {
     /// The columns the shelf kept since the last Save, which `u` takes back one
     /// at a time. See [`ShelfUndo`].
     shelf_undo: ShelfUndo,
+    /// Pre-edit snapshots for plot-level chart tweaks (`edit_plot`: axis scale,
+    /// attribute, or regions switches) so `Step back` peels them cleanly and
+    /// restores any shelf undo stack they sealed.
+    plot_edit_undo: Vec<PlotEditSnapshot>,
     /// The pan/zoom gesture in progress and the settle rule that decides when
     /// it becomes a query. Public because a headless test drives it through the
     /// same entry points the chart pane uses.
@@ -808,6 +881,7 @@ impl ChartDoc {
             typed_stamps: Vec::new(),
             removing: Vec::new(),
             grid_view_stamp: 0,
+            exploratory_moves: Vec::new(),
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
@@ -859,6 +933,7 @@ impl ChartDoc {
             protocol_tables: Vec::new(),
             drawn_over: None,
             draft_text: None,
+            moved_spec_text: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -878,6 +953,7 @@ impl ChartDoc {
             shelf_pages_on_a_worker: false,
             shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
+            plot_edit_undo: Vec::new(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
             nav_plot: 0,
@@ -915,6 +991,7 @@ impl ChartDoc {
             typed_stamps: Vec::new(),
             removing: Vec::new(),
             grid_view_stamp: 0,
+            exploratory_moves: Vec::new(),
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
@@ -966,6 +1043,7 @@ impl ChartDoc {
             protocol_tables: Vec::new(),
             drawn_over: None,
             draft_text: None,
+            moved_spec_text: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -985,6 +1063,7 @@ impl ChartDoc {
             shelf_pages_on_a_worker: false,
             shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
+            plot_edit_undo: Vec::new(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
             nav_plot: 0,
@@ -1048,6 +1127,7 @@ impl ChartDoc {
         self.forget_shelf_load();
         self.shelf_keep_landed = false;
         self.shelf_undo = ShelfUndo::default();
+        self.plot_edit_undo.clear();
         // …and the extent described the replaced document's plots.
         self.nav.clear();
         self.nav_notice = None;
@@ -1057,6 +1137,7 @@ impl ChartDoc {
         self.protocol_tables.clear();
         self.drawn_over = None;
         self.draft_text = None;
+        self.moved_spec_text = None;
         self.draft_edited = false;
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
@@ -1092,6 +1173,7 @@ impl ChartDoc {
         self.typed.clear();
         self.typed_stamps.clear();
         self.removing.clear();
+        self.exploratory_moves.clear();
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.gesture_ink = None;
@@ -1141,6 +1223,44 @@ impl ChartDoc {
     /// it, so it is unsaved work until a document replaces it.
     pub fn mark_draft_edited(&mut self) {
         self.draft_edited = true;
+    }
+
+    /// Record a picked draft on the exploratory move stack when no shelf edit
+    /// is already on top of it.
+    pub(crate) fn push_draft_picked_move(&mut self, summary: String) {
+        self.exploratory_moves
+            .push(ExploratoryMove::DraftPicked { summary });
+    }
+
+    /// The uncommitted exploratory moves held by this document, oldest first.
+    #[must_use]
+    pub fn exploratory_moves(&self) -> &[ExploratoryMove] {
+        &self.exploratory_moves
+    }
+
+    /// The most recent uncommitted exploratory move that `Step back` would peel
+    /// off next, if any.
+    #[must_use]
+    pub fn top_exploratory_move(&self) -> Option<&ExploratoryMove> {
+        self.exploratory_moves.last()
+    }
+
+    /// Pop the most recent uncommitted exploratory move from the stack.
+    pub(crate) fn pop_exploratory_move(&mut self) -> Option<ExploratoryMove> {
+        self.exploratory_moves.pop()
+    }
+
+    /// Whether a shelf column keep is currently loading on the background
+    /// worker and has not landed on the document yet.
+    #[must_use]
+    pub fn has_shelf_keep_in_flight(&self) -> bool {
+        self.shelf_load.as_ref().is_some_and(|l| l.keep.is_some())
+    }
+
+    /// Re-push an exploratory move onto the top of the stack (for example when
+    /// popping a kept step was refused because a later kept step reads it).
+    pub(crate) fn push_exploratory_move(&mut self, mv: ExploratoryMove) {
+        self.exploratory_moves.push(mv);
     }
 
     /// **Take this document's chart out**, so a draft can be drawn in its place

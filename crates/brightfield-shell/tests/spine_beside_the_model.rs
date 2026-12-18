@@ -451,14 +451,109 @@ fn another_tables_row_opens_that_table_instead() {
 fn unsaved_grid_edits_hold_the_spine_click() {
     let mut win = dirty_customers_grid();
     let model = win.drawn_row(MODEL_STEP);
+    // Without a Versions store, switching back to the model refuses and keeps the dirty grid.
     win.click(model.rect.center());
     assert!(win.app.is_model_behind_grid(), "the grid let go");
     assert!(
         win.app
             .notifications()
             .iter()
-            .any(|n| n.title == "These rows have unsaved edits"),
-        "no notice of the unsaved edits"
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "no notice of the Versions refusal"
+    );
+
+    // With a Versions store configured, clicking the model row succeeds without blocking.
+    let history_root = std::env::temp_dir().join(format!(
+        "bf-spine-model-click-versions-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&history_root);
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(history_root)));
+    let model = win.drawn_row(MODEL_STEP);
+    win.click(model.rect.center());
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "model row click with a Versions store must return to the model"
+    );
+}
+
+#[test]
+fn returning_to_model_over_clean_grid_ignores_models_own_unsaved_draft() {
+    let mut win = Window::over_fixture();
+    let model_file = win
+        .app
+        .model_pane()
+        .expect("model pane open")
+        .protocol
+        .dir
+        .join("model.ossie.yaml");
+
+    // Create a refused file edit on the model pane itself so file_edit_unsaved()
+    // stays true across frames.
+    win.app.set_history(None);
+    let pane = win.app.model_pane_mut().expect("model pane open");
+    let broken = pane.file_text().replace("\ndatasets:\n", "\ndatasets: :\n");
+    assert_ne!(broken, pane.file_text(), "the model YAML should be broken");
+    pane.set_file_draft(broken);
+    let _ = pane.tick_file_edit(0);
+    let _ = pane.tick_file_edit(brightfield_shell::model_pane::FILE_PAUSE_MS);
+    assert!(
+        pane.file_error().is_some(),
+        "broken model YAML should be refused"
+    );
+    assert!(
+        win.app.model_pane().unwrap().file_edit_unsaved(),
+        "refused model draft should remain unsaved"
+    );
+    win.frame(Vec::new());
+
+    // Without a Versions store, opening a clean grid and returning to the model
+    // must succeed and leave the model's own draft intact.
+    let row = win.drawn_row("customers");
+    win.click(row.rect.center());
+    assert!(win.app.is_model_behind_grid());
+    assert!(!win.app.chart_doc().has_unsaved_work());
+
+    let model = win.drawn_row(MODEL_STEP);
+    win.click(model.rect.center());
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "returning over a clean grid must not be blocked by the model's own draft"
+    );
+    assert!(
+        win.app.model_pane().unwrap().file_edit_unsaved(),
+        "the model's own unsaved draft must return intact"
+    );
+
+    // With a Versions store attached, a clean grid round-trip must also record
+    // no new Unsaved version of model.ossie.yaml.
+    let history_dir = scratch().join("model-roundtrip-history");
+    let _ = std::fs::remove_dir_all(&history_dir);
+    std::fs::create_dir_all(&history_dir).expect("history dir");
+    let store = brightfield_protocol::HistoryStore::At(history_dir);
+    win.app.set_history(Some(store.clone()));
+
+    let row = win.drawn_row("customers");
+    win.click(row.rect.center());
+    assert!(win.app.is_model_behind_grid());
+    let model = win.drawn_row(MODEL_STEP);
+    win.click(model.rect.center());
+    assert!(!win.app.is_model_behind_grid());
+    assert!(win.app.model_pane().unwrap().file_edit_unsaved());
+
+    let unsaved_model_versions = store
+        .versions(&model_file)
+        .map(|list| {
+            list.versions
+                .into_iter()
+                .filter(|v| v.kind == brightfield_protocol::chart_history::HistoryKind::Unsaved)
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        unsaved_model_versions, 0,
+        "returning to the model over a clean grid must not write a model.yaml version"
     );
 }
 
@@ -544,6 +639,7 @@ fn dirty_customers_grid() -> Window {
 fn unsaved_grid_edits_hold_a_click_on_another_tables_row() {
     let mut win = dirty_customers_grid();
     let other = win.drawn_row("loyalty_visits");
+    // Without a Versions store, switching to another table refuses and keeps customers held.
     win.click(other.rect.center());
     assert!(win.app.is_model_behind_grid());
     assert_eq!(win.app.model_grid_table(), Some("customers"));
@@ -551,15 +647,28 @@ fn unsaved_grid_edits_hold_a_click_on_another_tables_row() {
         win.app
             .notifications()
             .iter()
-            .any(|n| n.title == "These rows have unsaved edits"),
-        "no notice of the unsaved edits"
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "no notice of the Versions refusal"
     );
+
+    // With a Versions store configured, clicking another table switches without blocking.
+    let history_root = std::env::temp_dir().join(format!(
+        "bf-spine-model-other-table-versions-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&history_root);
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(history_root)));
+    let other = win.drawn_row("loyalty_visits");
+    win.click(other.rect.center());
+    assert!(win.app.is_model_behind_grid());
+    assert_eq!(win.app.model_grid_table(), Some("loyalty_visits"));
 }
 
 #[test]
 fn a_click_on_the_row_of_the_table_in_the_grid_does_nothing() {
-    // With a dirty dashboard: a reopen would raise the unsaved-edits notice and let go of the
-    // edits, and neither happens.
+    // With a dirty dashboard and no Versions store: a reopen would raise the
+    // Versions refusal notice and let go of the edits, and neither happens.
     let mut win = dirty_customers_grid();
     let own = win.drawn_row("customers");
     assert!(!own.control, "the grid's own table is drawn as a control");
@@ -574,7 +683,7 @@ fn a_click_on_the_row_of_the_table_in_the_grid_does_nothing() {
         !win.app
             .notifications()
             .iter()
-            .any(|n| n.title == "These rows have unsaved edits"),
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
         "the click tried to go back"
     );
 }
@@ -1273,6 +1382,7 @@ fn unsaved_grid_edits_hold_a_place_and_its_close() {
         win.app.open_model_places().is_some(),
         "the model holds no places"
     );
+    // Without a Versions store, clicking the model place or closing via ⌘W refuses cleanly.
     click_place(&mut win, 0);
     assert!(win.app.is_model_behind_grid(), "the grid let go");
     close_key(&mut win);
@@ -1282,8 +1392,22 @@ fn unsaved_grid_edits_hold_a_place_and_its_close() {
         win.app
             .notifications()
             .iter()
-            .any(|n| n.title == "These rows have unsaved edits"),
-        "no notice of the unsaved edits"
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "no notice of the Versions refusal"
+    );
+
+    // With a Versions store configured, ⌘W closes the place back to the model without blocking.
+    let history_root = std::env::temp_dir().join(format!(
+        "bf-spine-model-place-versions-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&history_root);
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(history_root)));
+    close_key(&mut win);
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "⌘W with a Versions store must close back to the model"
     );
 }
 

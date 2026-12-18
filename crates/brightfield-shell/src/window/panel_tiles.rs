@@ -13,6 +13,18 @@ use crate::protocol_panels::{OpenProblem, ProtocolPanels};
 
 use super::{boot_tile_body, MeridianApp};
 
+/// Outcome of attempting to open a panel tile beside its grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelOpenOutcome {
+    /// The tile loaded live and replaced the canvas.
+    Opened,
+    /// Uncommitted edits could not be preserved in Versions, so the transition
+    /// stayed put.
+    RefusedUnsaved,
+    /// The requested tile did not exist or failed to load live.
+    Failed,
+}
+
 /// The Protocol in `dir` as its rails read it: its steps and the tables they
 /// make, read through arc ([`crate::protocol::load_protocol_through_arc`]),
 /// with its newest run record adopted so its steps read as run. When arc
@@ -75,21 +87,41 @@ impl MeridianApp {
         Some(said)
     }
 
-    /// Deselect an open panel tile when it has no unsaved edits; raises the
-    /// unsaved-edits banner and returns `false` otherwise.
+    /// Keep uncommitted edits in Versions history before a panel-tile
+    /// transition; refuses with a warning banner and returns `false` only if
+    /// Versions cannot record them.
+    fn keep_unsaved_for_panel_transition(&mut self, action: &str) -> bool {
+        let banner = NotificationId::new("panel-unsaved");
+        if self.has_evictable_chart_or_editor_work() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not keep unsaved edits in Versions",
+                    )
+                    .body(format!(
+                        "{why} Save with Cmd+S or Step back before {action}."
+                    )),
+                );
+                return false;
+            }
+            self.drop_editor_buffer();
+        }
+        self.notifications.dismiss(banner);
+        true
+    }
+
+    /// Deselect an open panel tile, keeping any uncommitted edits in Versions
+    /// history; raises a warning banner and returns `false` only if Versions
+    /// cannot record them.
     pub(super) fn deselect_panel_tile_cleanly(&mut self) -> bool {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return true;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
-                    .body("Save the panel, or undo its edits, before leaving the panel."),
-            );
+        if !self.keep_unsaved_for_panel_transition("leaving the panel") {
             return false;
         }
-        self.notifications.dismiss(banner);
         self.open_chart(Composed::empty());
         self.landing_reload = None;
         if let Some(tiles) = self.tiles.as_mut() {
@@ -126,32 +158,55 @@ impl MeridianApp {
         {
             return true;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This table has unsaved edits")
-                    .body("Save the Protocol, or undo its edits, before returning to the panel."),
-            );
-            return false;
-        }
-        self.notifications.dismiss(banner);
         if self.protocol.doc.model.source().is_some() {
+            if !self.keep_unsaved_for_panel_transition("returning to the panel") {
+                return false;
+            }
             self.run_table_copy = None;
             self.moved = None;
             self.table_sessions.drop_all();
             self.refresh_agent_protocol();
             self.open_chart(Composed::empty());
-        }
-        self.graph_reached_from = None;
-        self.canvas_holds = super::CanvasHolds::Chart;
-        if let Some(index) = self.panel_before_grid.take() {
-            if self.open_panel_with_grid(index) {
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
+            self.graph_reached_from = None;
+            self.canvas_holds = super::CanvasHolds::Chart;
+            if let Some(index) = self.panel_before_grid.take() {
+                if self.open_panel_with_grid(index) {
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                    return true;
                 }
-                return true;
+            }
+            self.documents_changed_within();
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+            return true;
+        }
+        // When no standalone table source is held (`source()` is `None`), a
+        // remembered panel opens directly so `open_panel_with_grid_outcome`
+        // validates the tile and preserves any unsaved work once before
+        // mutating `panel_before_grid` or `canvas_holds`. If the remembered
+        // tile can no longer open, clear `panel_before_grid` and fall back to
+        // the panel gallery; stay put only when Versions refuses.
+        if let Some(index) = self.panel_before_grid {
+            match self.open_panel_with_grid_outcome(index) {
+                PanelOpenOutcome::Opened => {
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
+                PanelOpenOutcome::RefusedUnsaved => return false,
+                PanelOpenOutcome::Failed => {
+                    self.panel_before_grid = None;
+                }
             }
         }
+        self.notifications
+            .dismiss(NotificationId::new("panel-unsaved"));
+        self.graph_reached_from = None;
+        self.canvas_holds = super::CanvasHolds::Chart;
         self.documents_changed_within();
         if let Some(ctx) = ctx {
             ctx.request_repaint();
@@ -261,20 +316,16 @@ impl MeridianApp {
     /// Answers whether the tile opened. A panel that will not load live says
     /// why in a banner, and the tiles stay.
     pub fn open_panel_with_grid(&mut self, index: usize) -> bool {
-        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_unsaved_work() {
-            let banner = NotificationId::new("panel-unsaved");
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This table has unsaved edits")
-                    .body("Save the Protocol, or undo its edits, before opening a panel."),
-            );
-            return false;
-        }
+        self.open_panel_with_grid_outcome(index) == PanelOpenOutcome::Opened
+    }
+
+    fn open_panel_with_grid_outcome(&mut self, index: usize) -> PanelOpenOutcome {
         let opened = {
             let Some(panels) = self.tiles.as_ref().and_then(PanelTiles::panels) else {
-                return false;
+                return PanelOpenOutcome::Failed;
             };
             let Some(tile) = panels.tiles.get(index).filter(|t| t.outcome.is_ok()) else {
-                return false;
+                return PanelOpenOutcome::Failed;
             };
             let file = panels.dir.join(&tile.file);
             let file = std::path::absolute(&file).unwrap_or(file);
@@ -286,6 +337,9 @@ impl MeridianApp {
         let banner = NotificationId::new("open-panel");
         match opened {
             Ok((file, tables, live, composed)) => {
+                if !self.keep_unsaved_for_panel_transition("opening a panel") {
+                    return PanelOpenOutcome::RefusedUnsaved;
+                }
                 self.notifications.dismiss(banner);
                 if self.protocol.doc.model.source().is_some() {
                     self.run_table_copy = None;
@@ -312,7 +366,7 @@ impl MeridianApp {
                 // landing so returning to all panels does not re-open panel 0.
                 self.landing_reload = None;
                 self.documents_changed_within();
-                true
+                PanelOpenOutcome::Opened
             }
             Err(e) => {
                 eprintln!("could not open the panel: {e}");
@@ -320,16 +374,16 @@ impl MeridianApp {
                     Notification::new(banner, Severity::Error, "Could not open this panel")
                         .body(crate::app::banner_error(&e)),
                 );
-                false
+                PanelOpenOutcome::Failed
             }
         }
     }
 
     /// **Go back from a tile open as the chart to every tile**, starting a
     /// background reload from the Protocol's newest run so a panel saved
-    /// meanwhile shows as saved without freezing the window. Held while the
-    /// open panel has edits no file holds, with a banner saying so: going back
-    /// would drop them unsaid.
+    /// meanwhile shows as saved without freezing the window. Uncommitted edits
+    /// on the open panel are preserved in Versions history; going back is
+    /// refused with a warning banner only if Versions cannot record them.
     pub fn back_to_panel_tiles(&mut self) -> bool {
         self.back_to_panel_tiles_with(None)
     }
@@ -338,15 +392,9 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return false;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
-                    .body("Save the panel, or undo its edits, before going back to every panel."),
-            );
+        if !self.keep_unsaved_for_panel_transition("going back to all panels") {
             return false;
         }
-        self.notifications.dismiss(banner);
         self.panel_before_grid = None;
         self.graph_reached_from = None;
         self.canvas_holds = super::CanvasHolds::Chart;

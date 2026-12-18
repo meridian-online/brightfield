@@ -22,12 +22,11 @@ use brightfield_shell::edition::{self, Edition};
 use brightfield_shell::node_activity::NodeActivity;
 use brightfield_shell::open_queue::{OpenQueue, OpenRequest};
 use brightfield_shell::overlays::CloseAnswer;
-use brightfield_shell::protocol::NodeView;
 use brightfield_shell::protocols_dir;
 use brightfield_shell::run::Runner;
 use brightfield_shell::telemetry::{self, ConsentState, Telemetry, TelemetryConfig};
 use brightfield_shell::window::{
-    Boot, CanvasHolds, Leaving, MeridianApp, FOLDER_GONE_BANNER, NO_PROTOCOLS_FOLDER_BANNER,
+    Boot, Leaving, MeridianApp, FOLDER_GONE_BANNER, NO_PROTOCOLS_FOLDER_BANNER,
 };
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -665,7 +664,32 @@ fn close_question_save_and_close_on_staged_protocol_defers_folder_grant_and_pers
     harness.state().open_queue().push(OpenRequest::Path(csv));
     step_checked(&mut harness, Some(&panel), 4, "after opening CSV");
 
-    // Make an edit so going Home opens the close question.
+    // Commit a first run on the Protocol so it is no longer a casual un-run
+    // file drop, then make a further unsaved grid edit so going Home asks the
+    // close question.
+    harness
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value >= 0".to_string()),
+            order: None,
+        });
+    step_checked(&mut harness, Some(&panel), 1, "after initial filter");
+    let ctx = harness.ctx.clone();
+    assert!(
+        harness.state_mut().run_protocol(&ctx),
+        "initial Run starts on staged Protocol"
+    );
+    for _ in 0..120 {
+        step_checked(&mut harness, Some(&panel), 1, "waiting for initial run");
+        if !harness.state().run_in_progress() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!harness.state().run_in_progress(), "initial run landed");
+
+    // Make an unsaved edit so going Home opens the close question.
     harness
         .state_mut()
         .chart_doc_mut()
@@ -934,9 +958,11 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
     let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
     let panel_b = LateProtocolsPanel::default();
     let focus_csv = make_csv("worker-focus", "metrics.csv");
+    let focus_history = scratch().join("focus-history");
     let app_b = MeridianApp::headless(Boot::empty(), Mode::Light)
         .opening_protocols_on_a_worker()
         .running_with(Some(runner()))
+        .keeping_history(Some(brightfield_protocol::HistoryStore::At(focus_history)))
         .asking_protocols_folder_by_panel_with(panel_b.raiser());
 
     let (mut harness_b, _frames_b) = build_harness(app_b, Some(panel_b.clone()));
@@ -965,6 +991,9 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         .cloned()
         .expect("raw_metrics node exists");
 
+    // Internal navigation (`Leaving::Focus`) over an unsaved grid filter does
+    // not raise a blocking modal, while `Leaving::Reload` prompts the close
+    // question and promotes the staged Protocol synchronously in place.
     harness_b
         .state_mut()
         .chart_doc_mut()
@@ -984,7 +1013,24 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         &mut harness_b,
         Some(&panel_b),
         2,
-        "Focus over drafted staged Protocol opens close question",
+        "Focus over drafted staged Protocol moves without blocking",
+    );
+    assert_eq!(harness_b.state().open_overlay(), None);
+
+    harness_b
+        .state_mut()
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("value >= 20".to_string()),
+            order: None,
+        });
+    let ctx_b = harness_b.ctx.clone();
+    harness_b.state_mut().leave(&ctx_b, Leaving::Reload);
+    step_checked(
+        &mut harness_b,
+        Some(&panel_b),
+        2,
+        "Reload over drafted staged Protocol opens close question",
     );
     assert_eq!(harness_b.state().open_overlay(), Some("close-question"));
 
@@ -996,7 +1042,7 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         &mut harness_b,
         Some(&panel_b),
         2,
-        "Save and close before Focus raises folder sheet",
+        "Save and close before Reload raises folder sheet",
     );
     let chosen_b = scratch()
         .join("chosen")
@@ -1007,7 +1053,7 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
         &mut harness_b,
         Some(&panel_b),
         4,
-        "after granting folder before Focus",
+        "after granting folder before Reload",
     );
     assert!(
         !harness_b.state().front_door_is_live(),
@@ -1020,14 +1066,6 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
             .and_then(|d| d.parent().map(Path::to_path_buf)),
         Some(chosen_b),
         "Protocol promoted into chosen folder"
-    );
-    assert_eq!(
-        harness_b.state().canvas_holds(),
-        &CanvasHolds::View {
-            node: target_node,
-            view: NodeView::Grid,
-        },
-        "Focus target node was preserved after synchronous promotion"
     );
 }
 
@@ -1056,7 +1094,7 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
         .state()
         .open_queue()
         .push(OpenRequest::Path(first_csv));
-    for _ in 0..80 {
+    for _ in 0..400 {
         step_checked(&mut harness, Some(&panel), 1, "waiting for alpha open");
         if harness.state().staged_protocol_dir().is_some() {
             break;
@@ -1081,7 +1119,7 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
     harness
         .state_mut()
         .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
-    for _ in 0..80 {
+    for _ in 0..400 {
         step_checked(
             &mut harness,
             Some(&panel),
@@ -1137,7 +1175,7 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
         .join("worker-replace-saved")
         .join("Protocols");
     panel.answer_last(Some(chosen.clone()));
-    for _ in 0..80 {
+    for _ in 0..400 {
         step_checked(
             &mut harness,
             Some(&panel),

@@ -244,6 +244,7 @@ impl MeridianApp {
         let recorded = self.record_pending();
         self.refusal_title = None;
         if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
             self.adopt_saved_protocol();
         }
         if let Err(e) = recorded {
@@ -460,6 +461,7 @@ impl MeridianApp {
         self.refusal_title = None;
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
             self.adopt_saved_protocol();
         }
         if let Err(e) = recorded {
@@ -934,7 +936,30 @@ impl MeridianApp {
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
                 self.rows_unread = None;
+                // If `Cmd+S` parked the canvas on a newly saved unrun step and
+                // the user has since made new unsaved edits while the run was
+                // in flight, hold off so the landing run does not spontaneously
+                // jump away and evict those edits. Explicit user clicks on an
+                // unrun node are not stored in `save_parked_node`, so they
+                // proceed and preserve edits in Versions via
+                // `follow_the_canvas`.
+                let parked = self.save_parked_node.take();
+                let hold_for_unsaved = self
+                    .charts
+                    .doc
+                    .has_unsaved_work()
+                    .then(|| {
+                        let wanted = self.unreached.clone().or_else(|| {
+                            self.node_the_canvas_wants()
+                                .map(|target| target.table().clone())
+                        })?;
+                        (parked.as_ref() == Some(&wanted)).then_some(wanted)
+                    })
+                    .flatten();
                 self.hold_moved_node(true);
+                if let Some(node) = hold_for_unsaved {
+                    self.put_the_canvas_back(&node);
+                }
                 self.read_run_table_again();
                 self.say_folder_refused();
                 self.say_reading_refused();

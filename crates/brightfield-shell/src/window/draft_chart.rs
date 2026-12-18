@@ -490,12 +490,20 @@ impl MeridianApp {
     /// four-square gives way to the chart, and the draft is unsaved.
     fn mark_draft_edited(&mut self) {
         let newly_made = self.charts.draft.as_ref().is_some_and(|d| !d.picked);
+        let draft_name = self.charts.draft.as_ref().map(|d| d.name.clone());
         if let Some(draft) = self.charts.draft.as_mut() {
             draft.picked = true;
         }
         self.charts.four_square = None;
         self.charts.four_square_worker.withdraw();
         self.charts.doc.mark_draft_edited();
+        if newly_made && !self.charts.doc.has_unsaved_edit() {
+            if let Some(name) = draft_name {
+                self.charts
+                    .doc
+                    .push_draft_picked_move(format!("draft \u{b7} {name}"));
+            }
+        }
         if newly_made {
             self.record_telemetry_chart_made_current();
         }
@@ -644,11 +652,13 @@ impl MeridianApp {
         true
     }
 
-    /// Whether the draft holds work no file does, or stands over work that
-    /// leaving it would drop: a cell was picked or a column put on it, or the
-    /// window holds other unsaved work. Leaving such a draft asks first.
+    /// Whether the draft holds work no file does, or stands over evictable
+    /// chart or YAML-editor work that leaving it would drop: a cell was picked
+    /// or a column put on it, or the chart document or editor holds unsaved
+    /// work. Leaving such a draft routes through [`MeridianApp::leave`] so
+    /// uncommitted edits are kept in Versions before the draft is dropped.
     pub(super) fn draft_holds_work(&self) -> bool {
-        self.charts.draft.is_some() && self.has_unsaved_work()
+        self.charts.draft.is_some() && self.has_evictable_chart_or_editor_work()
     }
 
     /// **Drop the draft**, as a way out of it goes once the close question is
@@ -689,17 +699,19 @@ impl MeridianApp {
     /// A column kept on the draft's shelf edits it. A cell the last frame's
     /// four-square picked is picked. A canvas that has gone to another chart or
     /// another node leaves the draft: one that holds no work goes at once, and
-    /// otherwise the way out asks first. A chart or dashboard on the canvas,
-    /// over the draft's table or another one, is opened through
-    /// [`Leaving::OpenChart`], with the canvas kept on the draft until the
-    /// question is answered; a grid of another node is left to the move, which
-    /// asks ([`Leaving::Focus`]). The graph keeps the draft; the grid of the
-    /// draft's own table keeps it while the grid is drawing its own operation
-    /// form or preview (`grid_draws_own_rows`), or while the draft reads that
-    /// table (`draft_reads_table`: directly, through [`crate::data_file::SOURCE`],
-    /// or through `<table>_derived`). A draft whose presenting mark reads
-    /// another table (such as a choropleth reading `<table>_countries`) asks
-    /// first through [`Leaving::Focus`] before showing its table's grid.
+    /// otherwise the way out routes through [`MeridianApp::leave`] to keep
+    /// evicted edits in Versions (raising a warning banner and putting the
+    /// canvas back if Versions cannot record them). A chart or dashboard on the
+    /// canvas, over the draft's table or another one, is opened through
+    /// [`Leaving::OpenChart`]; a report goes through [`Leaving::OpenReport`];
+    /// and a grid of another node is left to the move, which goes through
+    /// [`Leaving::Focus`]. The graph keeps the draft; the grid of the draft's
+    /// own table keeps it while the grid is drawing its own operation form or
+    /// preview (`grid_draws_own_rows`), or while the draft reads that table
+    /// (`draft_reads_table`: directly, through [`crate::data_file::SOURCE`], or
+    /// through `<table>_derived`). A draft whose presenting mark reads another
+    /// table (such as a choropleth reading `<table>_countries`) routes through
+    /// [`Leaving::Focus`] before showing its table's grid.
     pub(super) fn follow_the_draft(&mut self, ctx: &egui::Context) {
         if let Some(cell) = self.charts.cell_picked.take() {
             self.pick_suggestion(ctx, cell);

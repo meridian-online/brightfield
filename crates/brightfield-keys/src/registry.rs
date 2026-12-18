@@ -453,6 +453,8 @@ const NEEDS_SAVE_ROWS_EXCEL: &[Requirement] = &[
 ];
 const NEEDS_EXPORT_REPORT_PDF: &[Requirement] =
     &[Requirement::of(Need::Condition(Condition::ReportToExport))];
+const NEEDS_STEP_BACK: &[Requirement] =
+    &[Requirement::of(Need::Condition(Condition::ExploratoryMove))];
 
 /// Build the v1 command registry: each verb, built or reserved, as data.
 ///
@@ -1224,6 +1226,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Undo the last uncommitted edit (cannot cross a commit)",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 5, motor_note: "u = undo (vim); snapshot-stack pop, stops at a commit barrier; in the shelf u works from any state and cmd-z from the query, where a letter is typed" }),
+        },
+        VerbEntry {
+            longname: "step-back",
+            label: "Step back",
+            needs: NEEDS_STEP_BACK,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-alt-z")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Peel off the last uncommitted exploratory move without changing the saved Protocol",
+            scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 4, motor_note: "cmd-alt-z = step back over uncommitted exploratory moves (filters, sorts, kept steps, chart tweaks) without stealing cmd-z from text fields or the shelf" }),
         },
         // ---- protocol altitude: the asset-graph grammar. All the
         //      motion/fold/drill verbs are View-tier (never logged); the object
@@ -3019,6 +3034,7 @@ mod tests {
             "set-channel",
             "remove-mark",
             "undo",
+            "step-back",
             "protocol-producer",
             "protocol-consumer",
             "protocol-sibling-next",

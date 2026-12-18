@@ -346,9 +346,11 @@ impl MeridianApp {
     /// document holds, brings the table's own page back, or reads the chart's
     /// file. Answers whether the canvas holds it.
     ///
-    /// An open that would replace work no file holds, a draft's included, is
-    /// a way out of it: the close question asks first ([`Leaving::OpenChart`]),
-    /// and the chart opens once it is answered.
+    /// An open that replaces work no file holds, a draft's included, goes
+    /// through [`Self::leave`] as [`Leaving::OpenChart`], which preserves
+    /// unsaved edits in Versions history and opens the chart at once without a
+    /// blocking Save modal (refusing with a warning banner if Versions cannot
+    /// record them).
     pub(super) fn open_chart_node(
         &mut self,
         ctx: &egui::Context,
@@ -374,7 +376,9 @@ impl MeridianApp {
                 },
             );
             ctx.request_repaint();
-            return false;
+            return self.charts.draft.is_none()
+                && self.protocol.doc.model.held_chart() == Some(chart)
+                && self.protocol.doc.model.table() == Some(table);
         }
         self.open_chart_now(ctx, chart, table)
     }

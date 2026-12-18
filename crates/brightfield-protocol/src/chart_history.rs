@@ -288,24 +288,36 @@ pub fn record_unsaved(
     let folder = file
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty());
-    let made = match folder {
-        Some(folder) if !folder.exists() => {
-            std::fs::create_dir(folder).map_err(|e| {
-                NotRecorded::new(format!(
-                    "the folder {} cannot be made: {e}",
-                    folder.display()
-                ))
-            })?;
-            Some(folder)
+    let mut made: Vec<&Path> = Vec::new();
+    if let Some(folder) = folder {
+        let mut missing = Vec::new();
+        let mut cur = Some(folder);
+        while let Some(dir) = cur {
+            if dir.as_os_str().is_empty() || dir.exists() {
+                break;
+            }
+            missing.push(dir);
+            cur = dir.parent();
         }
-        _ => None,
-    };
+        for dir in missing.into_iter().rev() {
+            if let Err(e) = std::fs::create_dir(dir) {
+                for created in made.into_iter().rev() {
+                    let _ = std::fs::remove_dir(created);
+                }
+                return Err(NotRecorded::new(format!(
+                    "the folder {} cannot be made: {e}",
+                    dir.display()
+                )));
+            }
+            made.push(dir);
+        }
+    }
     match history.record_unsaved_for_file(file, &text) {
         Ok(_) => Ok(()),
         Err(e) => {
-            if let Some(folder) = made {
-                // Only the folder made here, and only while it is empty.
-                let _ = std::fs::remove_dir(folder);
+            for created in made.into_iter().rev() {
+                // Only the folders made here, and only while each is empty.
+                let _ = std::fs::remove_dir(created);
             }
             Err(NotRecorded::new(e.to_string()))
         }

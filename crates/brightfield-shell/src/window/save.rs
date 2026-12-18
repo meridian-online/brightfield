@@ -411,10 +411,12 @@ impl MeridianApp {
         );
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
             self.adopt_saved_protocol();
         }
         let written = match written {
             Ok(path) => {
+                self.casual_file_drop = false;
                 self.report_view_revision = self.report_view_revision.wrapping_add(1);
                 // A picked draft goes to its own file once the Protocol it is a
                 // chart of is on disk.
@@ -542,6 +544,7 @@ impl MeridianApp {
                     layout.repoint(&canonical, &new);
                 }
                 self.remember_own_protocol(&new, false);
+                self.casual_file_drop = false;
                 self.forget_door_listing();
                 match reopen {
                     PromoteReopen::None => {
@@ -1020,6 +1023,7 @@ impl MeridianApp {
                                     .cloned()
                             });
                         if let Some(node) = rebound {
+                            self.save_parked_node = Some(node.clone());
                             self.canvas_holds = CanvasHolds::View { node, view };
                         }
                     }
@@ -1030,6 +1034,7 @@ impl MeridianApp {
                     .filter(|step| newest.as_ref().map(|(n, _)| n) == Some(step))
                     .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
                 {
+                    self.save_parked_node = Some(node.clone());
                     self.canvas_holds = CanvasHolds::View {
                         node,
                         view: NodeView::Grid,

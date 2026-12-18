@@ -187,6 +187,34 @@ impl Session {
         Self::open_as(name, Store::Kept)
     }
 
+    /// Open the housing fixture inside an already-saved Protocol folder (with
+    /// `arcform.yaml` present so closing over unsaved edits prompts, while
+    /// `dashboards/` and the history store start clean).
+    fn open_saved_protocol(name: &str) -> Self {
+        Self::open_saved_protocol_as(name, Store::Kept)
+    }
+
+    fn open_saved_protocol_as(name: &str, store: Store) -> Self {
+        let root = std::rc::Rc::new(TempDir::new(name));
+        let folder = root.0.join("data");
+        std::fs::create_dir_all(&folder).expect("the data file's folder");
+        std::fs::copy(housing(), folder.join(HOUSING_FILE)).expect("the housing fixture copies");
+        std::fs::write(
+            folder.join("arcform.yaml"),
+            "name: california_housing_sample\ndb: local.duckdb\n",
+        )
+        .expect("seed saved Protocol manifest");
+        let history_root = match store {
+            Store::Unopenable => {
+                std::fs::write(root.0.join("blocked"), "a file, not a folder")
+                    .expect("the file that blocks the store");
+                root.0.join("blocked").join("history")
+            }
+            Store::Kept | Store::None => root.0.join(".arcform").join("history"),
+        };
+        Self::over(root, folder, history_root, store != Store::None)
+    }
+
     fn open_as(name: &str, store: Store) -> Self {
         let root = std::rc::Rc::new(TempDir::new(name));
         let folder = root.0.join("data");
@@ -522,7 +550,7 @@ fn bullet_rows(s: &Session) -> Vec<String> {
 /// column put on x, and says what closing without saving keeps.
 #[test]
 fn the_question_names_the_file_counts_and_lists_the_edits_and_says_what_closing_keeps() {
-    let mut s = Session::open("ac1");
+    let mut s = Session::open_saved_protocol("ac1");
     s.put("median_income", ShelfChannel::X);
     s.request_close();
 
@@ -553,7 +581,7 @@ fn the_question_names_the_file_counts_and_lists_the_edits_and_says_what_closing_
 /// beside it, and the card has no footer stating a key a second time.
 #[test]
 fn the_answers_read_in_order_each_with_its_key_beside_it_and_no_footer() {
-    let mut s = Session::open("ac2-words");
+    let mut s = Session::open_saved_protocol("ac2-words");
     s.put("median_income", ShelfChannel::X);
     s.request_close();
 
@@ -596,7 +624,7 @@ fn the_answers_read_in_order_each_with_its_key_beside_it_and_no_footer() {
 #[test]
 fn enter_saves_and_closes_with_nothing_focused_and_with_save_focused() {
     for later in [false, true] {
-        let mut s = Session::open(&format!("ac2-enter-{later}"));
+        let mut s = Session::open_saved_protocol(&format!("ac2-enter-{later}"));
         s.put("median_income", ShelfChannel::X);
         s.forget_sent();
         if later {
@@ -622,7 +650,7 @@ fn enter_saves_and_closes_with_nothing_focused_and_with_save_focused() {
 /// editing, with the question down and the edit still held.
 #[test]
 fn d_closes_without_saving_and_esc_keeps_editing() {
-    let mut d = Session::open("ac2-d");
+    let mut d = Session::open_saved_protocol("ac2-d");
     d.put("median_income", ShelfChannel::X);
     d.request_close();
     d.forget_sent();
@@ -635,7 +663,7 @@ fn d_closes_without_saving_and_esc_keeps_editing() {
         "D kept no unsaved version"
     );
 
-    let mut esc = Session::open("ac2-esc");
+    let mut esc = Session::open_saved_protocol("ac2-esc");
     esc.put("median_income", ShelfChannel::X);
     esc.request_close();
     esc.forget_sent();
@@ -706,17 +734,18 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
     assert_eq!(kept, saved, "the version kept is not what Save writes");
 }
 
-/// **AC3, before any Save.** With no chart file and no `arcform.yaml`, a close
-/// without saving creates neither and writes no file in the data folder; the
-/// version is recorded against the chart file the first Save would write.
+/// **AC3, before any Save.** Casual exploration of an unsaved dropped file
+/// (no chart file and no `arcform.yaml`) closes straight to the front door
+/// without prompting, writes no file in the data folder, and still records a
+/// Versions entry against the chart file the first Save would write.
 #[test]
 fn close_without_saving_before_any_save_writes_no_file_and_records_a_version() {
     let mut s = Session::open("ac3-first");
     s.put("median_income", ShelfChannel::X);
     let on_disk = files(&s.folder);
     s.request_close();
-    s.answer("Close without saving");
 
+    assert_eq!(s.app.open_overlay(), None);
     assert!(s.app.front_door_is_live());
     assert_eq!(files(&s.folder), on_disk, "a file was written");
     assert!(!s.chart_file().exists() && !s.arcform_file().exists());
@@ -811,7 +840,7 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
         } else {
             "unopenable"
         };
-        let mut s = Session::open_as(&format!("ac5-{tag}"), store);
+        let mut s = Session::open_saved_protocol_as(&format!("ac5-{tag}"), store);
         s.put("median_income", ShelfChannel::X);
         let on_disk = files(&s.folder);
         s.request_close();
@@ -868,13 +897,13 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
 /// the accepted frame draws.
 #[test]
 fn more_edits_than_the_card_lists_end_in_a_count_and_the_card_is_no_taller() {
-    let mut two = Session::open("ac6-two");
+    let mut two = Session::open_saved_protocol("ac6-two");
     two.put("median_income", ShelfChannel::X);
     two.request_close();
     assert_eq!(bullet_rows(&two), X_PUT, "the two-edit card lists both");
     let framed = two.card();
 
-    let mut many = Session::open("ac6-many");
+    let mut many = Session::open_saved_protocol("ac6-many");
     many.put("median_income", ShelfChannel::X);
     many.put("median_house_value", ShelfChannel::Colour);
     many.throw("population", ScaleType::Log);
@@ -919,7 +948,7 @@ fn more_edits_than_the_card_lists_end_in_a_count_and_the_card_is_no_taller() {
 /// the question lists the view beside the shelf's edits.
 #[test]
 fn a_view_alone_makes_the_close_ask_and_the_question_names_it() {
-    let mut s = Session::open("view-only");
+    let mut s = Session::open_saved_protocol("view-only");
     assert!(!s.marked());
     s.app
         .chart_doc_mut()

@@ -80,7 +80,7 @@ pub enum SpineState {
     Stale,
 }
 
-/// Which unrecorded grid-footer transformation a [`PendingSpineStep`] stands for.
+/// Which unrecorded exploratory move a [`PendingSpineStep`] stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingStepKind {
     /// An unrecorded `where` filter in the grid footer.
@@ -89,6 +89,10 @@ pub enum PendingStepKind {
     Sort,
     /// Both an unrecorded `where` filter and an unrecorded `order by` sort.
     FilterAndSort,
+    /// An uncommitted kept step (such as `Summarise rows` or typed SQL).
+    Step,
+    /// An uncommitted chart tweak or picked draft chart.
+    ChartTweak,
 }
 
 /// An unrecorded grid-footer transformation (`where` and/or `order by`)
@@ -139,16 +143,23 @@ impl PendingSpineStep {
             PendingStepKind::Filter => "filter",
             PendingStepKind::Sort => "sort",
             PendingStepKind::FilterAndSort => "filter \u{b7} sort",
+            PendingStepKind::Step => "step",
+            PendingStepKind::ChartTweak => "chart",
         }
     }
 
-    /// Hover tooltip naming the pending transformation and the Save shortcut.
+    /// Hover tooltip naming the pending move and the Save shortcut.
     #[must_use]
     pub fn tooltip(&self) -> String {
-        format!(
-            "Pending: {} \u{b7} Press \u{2318}S to save step",
-            self.summary
-        )
+        match self.kind {
+            PendingStepKind::ChartTweak => {
+                format!("Pending: {} \u{b7} Press \u{2318}S to save", self.summary)
+            }
+            _ => format!(
+                "Pending: {} \u{b7} Press \u{2318}S to save step",
+                self.summary
+            ),
+        }
     }
 }
 

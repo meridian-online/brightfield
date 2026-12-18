@@ -26,11 +26,11 @@ use super::canvas_panes::{
     canvas_head, drag_canvas_split, draw_canvas_chart_pane, draw_canvas_pane_group,
     draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas, draw_protocol_pane,
     empty_canvas_words, with_canvas_banner, CanvasGroup, CanvasHeader, PaneChromeContext,
-    PaneContext,
+    PaneContext, StandaloneSplit,
 };
 use super::grid_pane::{
     draw_sample_band, draw_unheld_pane, hero_placements_for, QuarantineBadgeDrawn,
-    QuarantineHeaderControl, UnheldGrid, UnheldNode,
+    QuarantineHeaderControl, StepBackDrawn, StepBackHeaderControl, UnheldGrid, UnheldNode,
 };
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
@@ -428,7 +428,7 @@ impl MeridianApp {
         self.protocol.doc.rail_graph_rect = None;
         self.protocol.doc.graph_pending_strip = None;
         self.protocol.doc.spine_width = self.spine_width;
-        self.protocol.doc.pending_step = self.pending_spine_step();
+        self.protocol.doc.pending_steps = self.pending_spine_steps();
         // …and the canvas's record of the chips it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
         // …and the chart pane's record of its controls and the grid pane's two
@@ -440,6 +440,7 @@ impl MeridianApp {
         self.pane_header = None;
         self.crumb_link_rect = None;
         self.quarantine_badge = None;
+        self.step_back_drawn = None;
 
         // The plot under the pointer, recorded before any key handler can open
         // an overlay over it: what a picture verb is about.
@@ -530,6 +531,7 @@ impl MeridianApp {
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
         self.new_chart_key(&ctx);
+        self.step_back_key(&ctx);
         self.rename_chart_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
@@ -1477,6 +1479,8 @@ impl MeridianApp {
             let mut report_action = crate::report_view::ReportViewAction::None;
             let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
             let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
+            let step_back_control = self.step_back_header_control();
+            let mut step_back_drawn: Option<StepBackDrawn> = None;
             // What the rail's Columns tab describes, by the reads the grid's
             // header band is drawn from, worked out before the rail draws.
             let (explorer_table, explorer_feed) = self.explorer_feed(
@@ -1970,6 +1974,7 @@ impl MeridianApp {
                                     GridContent {
                                         has_preview,
                                         quarantine: quarantine_control.as_ref(),
+                                        step_back: step_back_control.as_ref(),
                                     },
                                     PaneContext {
                                         ws,
@@ -1982,6 +1987,7 @@ impl MeridianApp {
                                 canvas_panes = outcome.panes;
                                 quarantine_drawn = outcome.quarantine_badge;
                                 quarantine_clicked = outcome.quarantine_clicked;
+                                step_back_drawn = outcome.step_back;
                             } else {
                                 let mut body = ui.max_rect();
                                 // A tile open as the chart: the way back to every tile,
@@ -2090,7 +2096,7 @@ impl MeridianApp {
                                         Some((chart, grid)) => (chart, Some(grid)),
                                         None => (&mut head, None),
                                     };
-                                    let mut drawn = draw_canvas_pane_group(
+                                    let (mut drawn, sb_drawn) = draw_canvas_pane_group(
                                         ui,
                                         CanvasGroup {
                                             body,
@@ -2099,6 +2105,7 @@ impl MeridianApp {
                                             split,
                                             head: hero_head,
                                             grid_head,
+                                            step_back: step_back_control.as_ref(),
                                         },
                                         charts,
                                         PaneContext {
@@ -2110,6 +2117,7 @@ impl MeridianApp {
                                         },
                                         grid_here,
                                     );
+                                    step_back_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
@@ -2157,9 +2165,15 @@ impl MeridianApp {
                                     charts.doc.hero_pane = None;
                                     charts.doc.grid_density = Some(GridDensity::Compact);
                                     let split = canvas_split;
-                                    canvas_panes = draw_canvas_standalone_split(
+                                    let (panes, sb_drawn) = draw_canvas_standalone_split(
                                         ui,
-                                        body,
+                                        StandaloneSplit {
+                                            body,
+                                            item,
+                                            split,
+                                            head: &mut head,
+                                            step_back: step_back_control.as_ref(),
+                                        },
                                         charts,
                                         PaneChromeContext {
                                             pane: PaneContext {
@@ -2171,10 +2185,9 @@ impl MeridianApp {
                                             },
                                             headed: &headed,
                                         },
-                                        item,
-                                        split,
-                                        &mut head,
                                     );
+                                    canvas_panes = panes;
+                                    step_back_drawn = sb_drawn;
                                     canvas_split = drag_canvas_split(ui, body, split);
                                 } else {
                                     charts.doc.set_plot_placements(hero_placements_for(
@@ -2182,7 +2195,7 @@ impl MeridianApp {
                                         true,
                                     ));
                                     charts.doc.hero_pane = None;
-                                    draw_canvas_chart_pane(
+                                    step_back_drawn = draw_canvas_chart_pane(
                                         ui,
                                         body,
                                         charts,
@@ -2198,6 +2211,7 @@ impl MeridianApp {
                                         },
                                         item,
                                         &mut head,
+                                        step_back_control.as_ref(),
                                     );
                                 }
                             }
@@ -2219,6 +2233,7 @@ impl MeridianApp {
             }
             self.pane_header = header_drawn;
             self.quarantine_badge = quarantine_drawn;
+            self.step_back_drawn = step_back_drawn;
             if let Some(target_node) = quarantine_clicked {
                 self.protocol.doc.model.select_id(target_node.clone());
                 self.canvas_holds = CanvasHolds::View {
@@ -2739,14 +2754,14 @@ impl MeridianApp {
 }
 
 impl MeridianApp {
-    /// Derive the pending draft spine step from unrecorded grid-footer `where`
-    /// and/or `order by` clauses, or `None` when the grid view is clean.
-    fn pending_spine_step(&self) -> Option<crate::spine::PendingSpineStep> {
-        if self.front_door_is_live() || !self.charts.doc.grid_view_unrecorded() {
-            return None;
+    /// Derive the pending draft spine steps from uncommitted exploratory moves
+    /// (grid-footer filters, sorts, and chart tweaks; kept steps already carry
+    /// `SpineMarker::Unrecorded` rows on the spine and render as dashed pending
+    /// marks in Thin width).
+    fn pending_spine_steps(&self) -> Vec<crate::spine::PendingSpineStep> {
+        if self.front_door_is_live() {
+            return Vec::new();
         }
-        let condition = self.charts.doc.grid_condition_unrecorded();
-        let order = self.charts.doc.grid_view().order.as_deref();
         let parent_table = self
             .charts
             .doc
@@ -2755,7 +2770,47 @@ impl MeridianApp {
             .or_else(|| self.charts.doc.operation_table().map(str::to_owned))
             .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned))
             .unwrap_or_default();
-        crate::spine::PendingSpineStep::from_grid_view(condition, order, parent_table)
+        let moves = self.charts.doc.exploratory_moves();
+        let last_filter = moves
+            .iter()
+            .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridFilter { .. }));
+        let last_sort = moves
+            .iter()
+            .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridSort { .. }));
+        moves
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, mv)| match mv {
+                crate::app::ExploratoryMove::GridFilter { summary, .. }
+                    if last_filter == Some(idx) =>
+                {
+                    Some(crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::Filter,
+                        summary: summary.clone(),
+                        parent_table: parent_table.clone(),
+                    })
+                }
+                crate::app::ExploratoryMove::GridSort { summary, .. } if last_sort == Some(idx) => {
+                    Some(crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::Sort,
+                        summary: summary.clone(),
+                        parent_table: parent_table.clone(),
+                    })
+                }
+                crate::app::ExploratoryMove::GridFilter { .. }
+                | crate::app::ExploratoryMove::GridSort { .. } => None,
+                crate::app::ExploratoryMove::ChartTweak { summary }
+                | crate::app::ExploratoryMove::PlotEdit { summary }
+                | crate::app::ExploratoryMove::DraftPicked { summary } => {
+                    Some(crate::spine::PendingSpineStep {
+                        kind: crate::spine::PendingStepKind::ChartTweak,
+                        summary: summary.clone(),
+                        parent_table: parent_table.clone(),
+                    })
+                }
+                crate::app::ExploratoryMove::KeptStep { .. } => None,
+            })
+            .collect()
     }
 
     /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
@@ -2786,6 +2841,32 @@ impl MeridianApp {
             });
         }
         None
+    }
+
+    /// Derive the visible `Step back` pane-header control whenever at least
+    /// one uncommitted exploratory move can be peeled off.
+    fn step_back_header_control(&self) -> Option<StepBackHeaderControl> {
+        if self.front_door_is_live() {
+            return None;
+        }
+        let top_summary = self
+            .charts
+            .doc
+            .top_exploratory_move()
+            .map(|mv| mv.summary().to_owned())
+            .or_else(|| {
+                self.charts
+                    .doc
+                    .has_shelf_keep_in_flight()
+                    .then(|| "chart edit".to_string())
+            })?;
+        let key_label = self.step_back_binding.map(|token| {
+            brightfield_keys::keys_label(token, brightfield_keys::KeyPlatform::host())
+        });
+        Some(StepBackHeaderControl {
+            key_label,
+            top_summary,
+        })
     }
 
     /// Poll the Report preview background worker and schedule a new render when

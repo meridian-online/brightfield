@@ -276,11 +276,181 @@ pub(super) fn draw_quarantine_header_control(
     (rest, Some(drawn), clicked)
 }
 
+/// Label rendered on the visible exploratory `Step back` button.
+pub const STEP_BACK_LABEL: &str = "Step back";
+
+/// Visible `Step back` button drawn in the pane header while at least one
+/// uncommitted exploratory move sits on the stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StepBackHeaderControl {
+    /// Platform-formatted keycap from the key registry (for example `⌥⌘Z`).
+    pub(super) key_label: Option<String>,
+    /// Short summary of the top exploratory move that `Step back` will peel off.
+    pub(super) top_summary: String,
+}
+
+impl StepBackHeaderControl {
+    fn tooltip(&self) -> String {
+        match self.key_label.as_deref() {
+            Some(key) => format!("{STEP_BACK_LABEL}: {} ({key})", self.top_summary),
+            None => format!("{STEP_BACK_LABEL}: {}", self.top_summary),
+        }
+    }
+}
+
+/// Where the visible `Step back` button drew in the pane header on the last
+/// frame (test hook and named-control registration).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepBackDrawn {
+    /// Exact button label (`"Step back"`).
+    pub label: String,
+    /// Hover tooltip naming the move to peel off and shortcut.
+    pub tooltip: String,
+    /// Screen rect where the button was painted.
+    pub rect: egui::Rect,
+}
+
+/// Width required by the visible `Step back` header button (including its
+/// leading gap), or `0.0` when `control` is `None`.
+pub(super) fn step_back_header_width(
+    ui: &egui::Ui,
+    control: Option<&StepBackHeaderControl>,
+) -> f32 {
+    let Some(control) = control else {
+        return 0.0;
+    };
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(
+            format!("\u{21a9} {STEP_BACK_LABEL}"),
+            ui_font(),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+    let key_w = control.key_label.as_deref().map_or(0.0, |key| {
+        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+        spacing::SPACE_2
+            + ui.painter()
+                .layout_no_wrap(key.to_owned(), mono, egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+    });
+    (spacing::SPACE_2 * 2.0 + text_w + key_w + spacing::SPACE_3).ceil()
+}
+
+/// Draw the clickable exploratory `Step back` button at the leading end of
+/// `room`, right beside the `[Grid | Chart]` switcher (and after any
+/// quarantine badge). Returns the remaining room, the drawn record, and
+/// whether the button was clicked this frame.
+pub(super) fn draw_step_back_header_control(
+    ui: &mut egui::Ui,
+    room: egui::Rect,
+    control: Option<&StepBackHeaderControl>,
+    mode: Mode,
+) -> (egui::Rect, Option<StepBackDrawn>, bool) {
+    let Some(control) = control else {
+        return (room, None, false);
+    };
+    let font = ui_font();
+    let label_text = format!("\u{21a9} {STEP_BACK_LABEL}");
+    let label_size = ui
+        .painter()
+        .layout_no_wrap(label_text.clone(), font.clone(), egui::Color32::PLACEHOLDER)
+        .size();
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let key_size = control.key_label.as_deref().map(|key| {
+        ui.painter()
+            .layout_no_wrap(key.to_owned(), mono.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+    });
+    let compact_w = (spacing::SPACE_2 * 2.0 + label_size.x).ceil();
+    let full_w = key_size.map_or(compact_w, |s| (compact_w + spacing::SPACE_2 + s.x).ceil());
+    let (pill_w, show_key) = if full_w <= room.width() {
+        (full_w, key_size.is_some())
+    } else if compact_w <= room.width() {
+        (compact_w, false)
+    } else {
+        return (room, None, false);
+    };
+    let pill_h = control::HEIGHT_XS.min(room.height());
+    if pill_h <= 0.0 {
+        return (room, None, false);
+    }
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(room.left(), room.center().y - pill_h / 2.0),
+        egui::vec2(pill_w, pill_h),
+    );
+    if !ui.clip_rect().contains_rect(rect) {
+        return (room, None, false);
+    }
+    let tooltip = control.tooltip();
+    let response = ui
+        .interact(
+            rect,
+            egui::Id::new("pane-header-step-back"),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip.clone());
+    let sem = semantic(mode.is_dark());
+    let neutral = sem.role(meridian_design::Role::Neutral);
+    let bg = if response.hovered() {
+        neutral.background.hover
+    } else {
+        neutral.background.base
+    };
+    let fg_colour = chrome::colour(neutral.foreground.base);
+    let key_colour = chrome::colour(sem.text.muted);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        radius::CONTROL,
+        chrome::colour(bg),
+        egui::Stroke::new(1.0, chrome::colour(neutral.border.base)),
+        egui::StrokeKind::Inside,
+    );
+    let x = rect.left() + spacing::SPACE_2;
+    let label_galley = painter.layout_no_wrap(label_text, font, fg_colour);
+    painter.galley(
+        egui::pos2(x, rect.center().y - label_galley.size().y / 2.0),
+        label_galley,
+        fg_colour,
+    );
+    if show_key {
+        if let (Some(key), Some(ks)) = (control.key_label.as_deref(), key_size) {
+            let key_galley = painter.layout_no_wrap(key.to_owned(), mono, key_colour);
+            painter.galley(
+                egui::pos2(
+                    x + label_size.x + spacing::SPACE_2,
+                    rect.center().y - ks.y / 2.0,
+                ),
+                key_galley,
+                key_colour,
+            );
+        }
+    }
+    let rest = egui::Rect::from_min_max(
+        egui::pos2(
+            (rect.right() + spacing::SPACE_3).min(room.max.x),
+            room.top(),
+        ),
+        room.max,
+    );
+    let drawn = StepBackDrawn {
+        label: STEP_BACK_LABEL.to_string(),
+        tooltip,
+        rect,
+    };
+    (rest, Some(drawn), response.clicked())
+}
+
 /// Outcomes reported by [`draw_canvas_grid_pane`] alongside the laid-out panes.
 pub(super) struct GridPaneOutcome {
     pub(super) panes: CanvasPanes,
     pub(super) quarantine_badge: Option<QuarantineBadgeDrawn>,
     pub(super) quarantine_clicked: Option<AssetId>,
+    pub(super) step_back: Option<StepBackDrawn>,
 }
 
 /// Span of `header` between the leading header content and the trailing
@@ -318,6 +488,8 @@ pub(super) struct GridContent<'a> {
     pub(super) has_preview: bool,
     /// Optional failed-rows quarantine badge or back link for the Grid header.
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
+    /// Optional exploratory `Step back` button for the Grid header.
+    pub(super) step_back: Option<&'a StepBackHeaderControl>,
 }
 
 /// Draw the canvas as **one pane holding the table's grid**: the view a reader
@@ -359,6 +531,7 @@ pub(super) fn draw_canvas_grid_pane(
     let GridContent {
         has_preview,
         quarantine,
+        step_back,
     } = content;
     let PaneContext {
         ws,
@@ -372,7 +545,8 @@ pub(super) fn draw_canvas_grid_pane(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let badge_reserve = quarantine_header_width(ui, quarantine);
+    let badge_reserve =
+        quarantine_header_width(ui, quarantine) + step_back_header_width(ui, step_back);
     if badge_reserve > 0.0 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = badge_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
@@ -404,6 +578,13 @@ pub(super) fn draw_canvas_grid_pane(
     let room = grid_trailing_room(header, header_drawn_right, size_note);
     let (room, quarantine_badge, quarantine_clicked) =
         draw_quarantine_header_control(ui, room, quarantine, mode);
+    let (room, step_back_drawn, step_back_clicked) =
+        draw_step_back_header_control(ui, room, step_back, mode);
+    if step_back_clicked {
+        requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
+            brightfield_keys::activity::STEP_BACK,
+        )));
+    }
     // …and what the grid could not fit, inside what the node's size note
     // leaves of the band. Read off the cells the table drew this frame,
     // matching the dashboard's grid pane.
@@ -431,6 +612,7 @@ pub(super) fn draw_canvas_grid_pane(
         },
         quarantine_badge,
         quarantine_clicked,
+        step_back: step_back_drawn,
     }
 }
 

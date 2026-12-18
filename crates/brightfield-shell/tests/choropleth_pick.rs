@@ -167,12 +167,14 @@ fn a_map_closed_without_saving_takes_its_countries_back() {
     assert!(steps(&dir).iter().any(|s| s == &join), "nothing was joined");
 
     win.press("cmd-w");
-    let ctx = win.ctx.clone();
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
     for _ in 0..3 {
         win.settle();
     }
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "closing a draft place is internal navigation and never blocks"
+    );
     assert!(win.app.draft().is_none(), "the draft stayed");
     let left = steps(&dir);
     assert!(
@@ -393,10 +395,13 @@ fn left_during_a_run(held: &HeldRunner, name: &str) -> (scenes::Window, PathBuf,
         win.said()
     );
     win.press("cmd-w");
-    let ctx = win.ctx.clone();
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
     win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "closing a draft place is internal navigation and never blocks"
+    );
+    assert!(win.app.draft().is_none(), "the draft stayed");
     assert!(
         steps(&dir).iter().any(|s| s == &join),
         "the folder was changed while a run wrote into it"
@@ -1023,32 +1028,6 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         "Inspector READS on choropleth draft must name the joined step and its 5 drawn rows"
     );
 
-    // Pressing ⌘⌥G before saving leaves the choropleth draft (asking first
-    // because the draft reads `root_orders_countries`, not `root_orders`), so
-    // `Grid · root_orders` does not display the joined 5-row table.
-    harness_press_chord(
-        &mut harness,
-        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-        egui::Key::G,
-    );
-    assert_eq!(
-        harness.state().open_overlay(),
-        Some("close-question"),
-        "switching to Grid from an unsaved choropleth draft must ask before leaving it"
-    );
-    let ctx = harness.ctx.clone();
-    harness
-        .state_mut()
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
-    harness_settle(&mut harness);
-    assert_eq!(
-        harness.state().canvas_holds(),
-        &CanvasHolds::Draft {
-            table: root_node.clone(),
-        },
-        "KeepEditing must stay on the choropleth draft"
-    );
-
     // Starting a grid operation form over the picked choropleth draft switches
     // the canvas to Grid (`needs_grid_switch`) without opening the close
     // question or dropping the draft.
@@ -1099,9 +1078,8 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         "starting a grid operation over a picked choropleth draft must keep the draft"
     );
     // Cancelling the operation form puts the canvas back on the choropleth
-    // draft without popping the close question; then pressing ⌘⌥G asks the
-    // close question, and choosing Save lands on `Grid · root_orders` with all
-    // 6 rows and 3 columns.
+    // draft without popping the close question; saving with ⌘S then pressing
+    // ⌘⌥G lands directly on `Grid · root_orders` with all 6 rows and 3 columns.
     harness_press_chord(&mut harness, egui::Modifiers::NONE, egui::Key::Escape);
     assert!(
         harness.state().chart_doc().making().is_none(),
@@ -1119,16 +1097,9 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
         },
         "cancelling the operation form must restore the choropleth draft canvas"
     );
-    harness_press_chord(
-        &mut harness,
-        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-        egui::Key::G,
-    );
-    assert_eq!(harness.state().open_overlay(), Some("close-question"));
-    let ctx = harness.ctx.clone();
-    harness
-        .state_mut()
-        .answer_close_question(&ctx, CloseAnswer::SaveAndClose);
+    harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+    harness_settle(&mut harness);
+    harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
     harness_settle(&mut harness);
     assert_eq!(harness.state().open_overlay(), None);
     assert_eq!(
@@ -1148,8 +1119,8 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
     assert_eq!(harness_live_grid_columns(&mut harness), expected_columns);
 
     // Reopen the saved choropleth from the spine, edit it, then press ⌘W to
-    // close it onto the root table's Grid: it must ask the close question once
-    // and restore the full 6-row root table without re-asking.
+    // close it onto the root table's Grid: internal navigation never raises a
+    // blocking modal and restores the full 6-row root table directly.
     if harness.state().spine_width() == brightfield_shell::spine::SpineWidth::Thin {
         harness_press_chord(
             &mut harness,
@@ -1192,17 +1163,12 @@ fn closing_a_saved_choropleth_on_root_table_restores_all_rows_and_asks_once_when
     assert!(harness.state().has_unsaved_work());
 
     harness_press_chord(&mut harness, egui::Modifiers::COMMAND, egui::Key::W);
+    harness_settle(&mut harness);
     assert_eq!(
         harness.state().open_overlay(),
-        Some("close-question"),
-        "closing an edited saved choropleth onto Grid must ask before replacing it"
+        None,
+        "closing an edited saved choropleth onto Grid must not raise a blocking modal"
     );
-
-    let ctx = harness.ctx.clone();
-    harness
-        .state_mut()
-        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
-    harness_settle(&mut harness);
     assert_eq!(
         harness.state().open_overlay(),
         None,

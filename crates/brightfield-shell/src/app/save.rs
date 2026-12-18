@@ -282,6 +282,15 @@ impl ChartDoc {
         self.unread_chart = None;
         // What the Save wrote is in the file: `u` takes back no edit before it.
         self.shelf_undo.seal();
+        self.plot_edit_undo.clear();
+        self.exploratory_moves.retain(|m| {
+            !matches!(
+                m,
+                super::ExploratoryMove::ChartTweak { .. }
+                    | super::ExploratoryMove::PlotEdit { .. }
+                    | super::ExploratoryMove::DraftPicked { .. }
+            )
+        });
         if self.spec_path.as_deref() == Some(path.as_path()) {
             // The watch already holds this file; the write was ours.
             self.watch.note_own_write(&path);
@@ -314,6 +323,8 @@ impl ChartDoc {
                 } else if let Some(draft) = &self.draft_text {
                     // A draft's first Save writes the text it was loaded from.
                     (draft.clone(), false)
+                } else if let Some(moved_spec) = &self.moved_spec_text {
+                    (moved_spec.clone(), false)
                 } else {
                     let Some(from) = self.spec_path.clone() else {
                         // Nothing to write when nothing was edited; an edit
@@ -598,7 +609,7 @@ impl ChartDoc {
     /// What `edit` is about, in words a reader who never saw a plot path can
     /// follow: the edit and the tile it was made on, by the column the tile
     /// draws, or by the plot's path for a plot no tile is recorded for.
-    fn describe_edit(&self, edit: &ChartEdit) -> String {
+    pub(super) fn describe_edit(&self, edit: &ChartEdit) -> String {
         let plot = edit.plot_path();
         let tile = self
             .composed
@@ -762,11 +773,13 @@ impl ChartDoc {
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words,
+                words: words.clone(),
                 added: 0,
                 unstep: Some(unstep),
             },
         );
+        self.exploratory_moves
+            .push(super::ExploratoryMove::ChartTweak { summary: words });
         self.stepped_back = Some(SteppedBack { id, text });
         self.versions.clear_cursor();
         // The version's page, drawn from a fresh session, is now the kept one.

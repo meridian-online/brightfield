@@ -265,6 +265,7 @@ impl MeridianApp {
             self.charts.doc.last_shelf_edit().is_some(),
             Condition::EditToTakeBack,
         );
+        when(self.can_step_back(), Condition::ExploratoryMove);
         when(self.anything_to_save(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
         // panels the window holds as tiles, the model pane's, or a trusted one

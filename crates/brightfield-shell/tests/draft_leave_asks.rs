@@ -1,9 +1,10 @@
-//! **Leaving an edited draft asks first.** A draft a cell was picked on, or a
-//! column put on, is unsaved work, and every way out of it asks the close
-//! question: moving to another node, opening another chart and closing the
-//! window. Save writes the draft to its own file and then goes; not saving
-//! keeps it as a version, drops it, and goes; Keep editing stays on it. A draft
-//! nothing was done to is not unsaved work, and is left without asking.
+//! **Internal navigation from an edited draft is non-blocking; closing a
+//! saved Protocol asks.** Moving to another node, opening another chart, or
+//! closing a draft's open place moves quietly without raising a blocking Save
+//! modal, keeping evicted uncommitted edits in Versions history. Closing the
+//! window over an already-saved Protocol still asks the close question, where
+//! Keep editing stays on the draft. A draft nothing was done to is not unsaved
+//! work, and is left without asking.
 
 use crate::support::scenes;
 
@@ -64,16 +65,17 @@ fn move_to_bands(win: &mut scenes::Window) {
 }
 
 #[test]
-fn moving_to_another_node_with_an_edited_draft_asks() {
+fn moving_to_another_node_with_an_edited_draft_moves_without_blocking() {
     let (mut win, name) = edited_draft("moveasks", &[]);
+    let dir = folder(&win);
     move_to_bands(&mut win);
-    assert_eq!(win.app.open_overlay(), Some(QUESTION), "{}", win.said());
-    let question = win.app.close_question().expect("the question");
-    assert_eq!(question.before, AskedBefore::MovingNode);
-    assert_eq!(question.chart_edits, 1, "{:?}", question.edits);
-    assert!(question.file.contains(&name), "{}", question.file);
-    assert_eq!(win.app.protocol_model().table(), Some(&opened()));
-    assert!(win.app.draft().is_some_and(|d| d.picked));
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert_eq!(win.app.protocol_model().table(), Some(&bands()));
+    assert!(win.app.draft().is_none(), "the draft stayed");
+    assert!(
+        !dir.join("charts").join(format!("{name}.yaml")).exists(),
+        "moving without saving wrote the draft file"
+    );
 }
 
 /// The folder of the two tables as a Save leaves it once a SQL step was
@@ -108,11 +110,11 @@ const RECORDED: [(&str, &str); 3] = [
 ];
 
 #[test]
-fn save_and_move_writes_the_draft_then_moves() {
+fn save_then_move_writes_the_draft_then_moves() {
     let (mut win, name) = edited_draft("saveandmove", &RECORDED);
     let dir = folder(&win);
+    win.press("cmd-s");
     move_to_bands(&mut win);
-    answer(&mut win, CloseAnswer::SaveAndClose);
     assert!(
         dir.join("charts").join(format!("{name}.yaml")).is_file(),
         "the draft was not written: {}",
@@ -135,7 +137,7 @@ fn move_without_saving_discards_the_draft_and_writes_nothing() {
     let (mut win, name) = edited_draft("movenosave", &[]);
     let dir = folder(&win);
     move_to_bands(&mut win);
-    answer(&mut win, CloseAnswer::CloseWithoutSaving);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(
         !dir.join("charts").join(format!("{name}.yaml")).exists(),
         "the draft was written"
@@ -160,7 +162,9 @@ fn move_without_saving_discards_the_draft_and_writes_nothing() {
 #[test]
 fn keep_editing_stays_on_the_draft() {
     let (mut win, _) = edited_draft("keepediting", &[]);
-    move_to_bands(&mut win);
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Close);
+    win.settle();
     assert_eq!(win.app.open_overlay(), Some(QUESTION));
     answer(&mut win, CloseAnswer::KeepEditing);
     assert_eq!(win.app.open_overlay(), None, "the question asked again");
@@ -173,7 +177,7 @@ fn keep_editing_stays_on_the_draft() {
 }
 
 #[test]
-fn opening_another_chart_with_an_edited_draft_asks() {
+fn opening_another_chart_with_an_edited_draft_moves_without_blocking() {
     let (mut win, _) = edited_draft("openasks", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
     let proto = win.app.protocol_model().protocol.clone();
     let chart = format!("chart.{proto}.a");
@@ -192,10 +196,7 @@ fn opening_another_chart_with_an_edited_draft_asks() {
     }
     win.key(egui::Key::Enter);
     win.settle();
-    assert_eq!(win.app.open_overlay(), Some(QUESTION), "{}", win.said());
-    assert!(win.app.draft().is_some_and(|d| d.picked));
-
-    answer(&mut win, CloseAnswer::CloseWithoutSaving);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert_eq!(
         win.app.canvas_holds(),
         &CanvasHolds::Dashboard {
@@ -210,7 +211,7 @@ fn opening_another_chart_with_an_edited_draft_asks() {
 }
 
 #[test]
-fn opening_the_tables_own_dashboard_over_an_edited_draft_asks() {
+fn opening_the_tables_own_dashboard_over_an_edited_draft_moves_without_blocking() {
     let (mut win, _) = edited_draft("pageasks", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
     win.press("cmd-alt-g");
     win.press("cmd-alt-c");
@@ -223,10 +224,7 @@ fn opening_the_tables_own_dashboard_over_an_edited_draft_asks() {
     );
     win.key(egui::Key::Enter);
     win.settle();
-    assert_eq!(win.app.open_overlay(), Some(QUESTION), "{}", win.said());
-    assert!(win.app.draft().is_some_and(|d| d.picked));
-
-    answer(&mut win, CloseAnswer::CloseWithoutSaving);
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     let page = brightfield_protocol::graph::generated_dashboard_id(&opened());
     assert_eq!(
         win.app.canvas_holds(),
@@ -269,20 +267,21 @@ fn an_untouched_draft_moves_without_asking() {
     assert!(win.app.draft().is_none());
 }
 
-/// Closing an edited draft's place asks first, and Save writes the draft and
-/// closes the place.
+/// Closing an edited draft's place closes it quietly without a blocking modal
+/// and returns to the table's dashboard; saving with ⌘S first writes the draft
+/// file before closing the place.
 #[test]
-fn saving_from_a_closed_drafts_place_writes_it_and_closes_the_place() {
+fn closing_an_edited_drafts_place_closes_without_blocking() {
     let (mut win, name) = edited_draft("closeplace", &[]);
     let dir = folder(&win);
-    win.press("cmd-w");
-    assert_eq!(win.app.open_overlay(), Some(QUESTION), "{}", win.said());
-    answer(&mut win, CloseAnswer::SaveAndClose);
+    win.press("cmd-s");
     assert!(
         dir.join("charts").join(format!("{name}.yaml")).is_file(),
         "the draft was not written: {}",
         win.said()
     );
+    win.press("cmd-w");
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(win.app.draft().is_none(), "the draft stayed");
     assert_eq!(
         win.app.canvas_holds(),

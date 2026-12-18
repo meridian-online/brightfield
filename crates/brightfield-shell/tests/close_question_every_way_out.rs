@@ -92,6 +92,26 @@ impl Window {
         Self::opened_with(name, Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))
     }
 
+    /// The window holding an already-saved Protocol named `name` (reopened from
+    /// its Protocol folder so closing, quitting, or going Home over unsaved
+    /// work prompts the close question rather than treating it as a casual raw
+    /// file drop).
+    fn opened_saved(name: &str) -> Self {
+        Self::opened_saved_with(name, Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))
+    }
+
+    /// [`Self::opened_saved`], handing the window `runner` to open and run with.
+    fn opened_saved_with(name: &str, runner: Runner) -> Self {
+        let mut win = Self::opened_with(name, runner);
+        let dir = win.dir();
+        win.home();
+        win.app.open_queue().push(OpenRequest::Path(dir));
+        win.settle();
+        win.assert_holds(name);
+        win.forget_sent();
+        win
+    }
+
     /// [`Self::opened`], handing the window `runner` to open and run with.
     fn opened_with(name: &str, runner: Runner) -> Self {
         scratch();
@@ -335,7 +355,7 @@ impl Window {
 
 #[test]
 fn home_with_a_draft_asks() {
-    let mut win = Window::opened("home_asks");
+    let mut win = Window::opened_saved("home_asks");
     win.keep_filter();
 
     win.home();
@@ -515,7 +535,7 @@ fn keep_editing_after_untrusting_refuses_a_run() {
 
 #[test]
 fn quit_with_a_draft_asks_and_waits() {
-    let mut win = Window::opened("quit_asks");
+    let mut win = Window::opened_saved("quit_asks");
     win.keep_filter();
 
     win.cmd_q();
@@ -541,7 +561,7 @@ fn quit_with_a_draft_asks_and_waits() {
 
 #[test]
 fn the_macs_quit_asks_too() {
-    let mut win = Window::opened("quit_menu");
+    let mut win = Window::opened_saved("quit_menu");
     win.keep_filter();
 
     // What the app menu's Quit and the Dock's do: ask on the window's queue.
@@ -1024,7 +1044,7 @@ fn a_run_landing_over_work_that_cannot_be_kept_asks_again() {
 #[test]
 fn a_loss_chosen_going_home_is_not_carried_into_a_later_quit() {
     let held = HeldRunner::new("stale_loss");
-    let mut win = Window::opened_with("stale_loss", held.runner.clone());
+    let mut win = Window::opened_saved_with("stale_loss", held.runner.clone());
     // No store, so no work can be kept as a version.
     win.app.set_history(None);
     win.keep_filter();
@@ -1161,7 +1181,7 @@ fn a_close_on_the_door_waits_for_a_run_as_a_quit_does() {
 
 #[test]
 fn closing_the_window_without_saving_records_the_kept_filter_and_typed_sql() {
-    let mut win = Window::opened("close_discard_keeps");
+    let mut win = Window::opened_saved("close_discard_keeps");
     win.keep_filter();
     let step = win.keep_statement(
         "select house_age, count(*) as n from close_discard_keeps group by house_age",
@@ -1205,7 +1225,7 @@ fn closing_the_window_without_saving_records_the_kept_filter_and_typed_sql() {
 /// asks to save the Protocol, names it, and calls the edit a Protocol edit, never a chart edit.
 #[test]
 fn a_sql_step_draft_is_asked_about_as_a_protocol_edit() {
-    let mut win = Window::opened("step_is_protocol");
+    let mut win = Window::opened_saved("step_is_protocol");
     let step = win
         .keep_statement("select house_age, count(*) as n from step_is_protocol group by house_age");
     win.cmd_q();
@@ -1235,7 +1255,7 @@ fn a_sql_step_draft_is_asked_about_as_a_protocol_edit() {
 
 #[test]
 fn discard_records_the_kept_filter_and_typed_sql() {
-    let mut win = Window::opened("discard_keeps");
+    let mut win = Window::opened_saved("discard_keeps");
     win.keep_filter();
     let step =
         win.keep_statement("select house_age, count(*) as n from discard_keeps group by house_age");
@@ -1290,7 +1310,7 @@ fn discard_records_the_kept_filter_and_typed_sql() {
 
 #[test]
 fn enter_saves_and_leaves() {
-    let mut win = Window::opened("enter_saves");
+    let mut win = Window::opened_saved("enter_saves");
     win.keep_filter();
 
     win.home();
@@ -1307,7 +1327,7 @@ fn enter_saves_and_leaves() {
 
 #[test]
 fn an_edited_yaml_buffer_is_unsaved_work_and_a_discard_keeps_it() {
-    let mut win = Window::opened("yaml_unsaved");
+    let mut win = Window::opened_saved("yaml_unsaved");
     assert!(!win.marked());
     let spec = win
         .app
@@ -1403,7 +1423,7 @@ impl Window {
 
 #[test]
 fn save_on_the_question_over_a_buffer_changed_on_disk_stays() {
-    let mut win = Window::opened("yaml_conflict_close");
+    let mut win = Window::opened_saved("yaml_conflict_close");
     let spec = win
         .app
         .chart_doc()
@@ -1448,7 +1468,7 @@ fn save_on_the_question_over_a_buffer_changed_on_disk_stays() {
 
 #[test]
 fn a_stepped_back_unsaved_version_saves_as_the_chart_alone() {
-    let mut win = Window::opened("step_back_kept");
+    let mut win = Window::opened_saved("step_back_kept");
     let dir = win.dir();
     let chart = dir.join("dashboards").join("step_back_kept.yaml");
     win.keep_filter();
