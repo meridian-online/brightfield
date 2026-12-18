@@ -1751,14 +1751,32 @@ impl MeridianApp {
             && !self.model_behind_grid()
     }
 
+    /// Whether the canvas holds an open panel tile (e.g. a bundled gallery
+    /// start or an agent Protocol's `panels/*.yaml` tile) whose live rows
+    /// Split (`⌘\`) can toggle beside it.
+    fn panel_tile_can_split(&self) -> bool {
+        matches!(self.canvas_holds, CanvasHolds::Chart)
+            && self
+                .tiles
+                .as_ref()
+                .is_some_and(|tiles| tiles.selected().is_some())
+            && self.charts.doc.is_live()
+            && self.charts.doc.stacked_tiles().is_some()
+            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model_behind_grid()
+    }
+
     /// **Whether Split would change the canvas**: a split pair to close, a
-    /// live standalone chart to show its rows beside, a table's grid with a
-    /// chart that reads it, or a chart whose rows the split would open. What
-    /// [`Self::split_canvas`] does, asked without doing it, so Split is greyed
-    /// with its sentence over the graph
+    /// live standalone chart or open panel tile to show its rows beside, a
+    /// table's grid with a chart that reads it, or a chart whose rows the
+    /// split would open. What [`Self::split_canvas`] does, asked without doing
+    /// it, so Split is greyed with its sentence over the graph
     /// (`the_protocol_palette_greys_split_over_the_graph_with_its_sentence`).
     pub(super) fn canvas_splits(&self) -> bool {
-        if self.standalone_chart_can_split() || self.split_partner().is_some() {
+        if self.standalone_chart_can_split()
+            || self.panel_tile_can_split()
+            || self.split_partner().is_some()
+        {
             return true;
         }
         let opened = match &self.canvas_holds {
@@ -1821,10 +1839,12 @@ impl MeridianApp {
             return false;
         }
         use crate::node_activity::NodeActivity;
-        // A live standalone chart has no Protocol table node for a lone grid,
-        // so Split toggles its live rows beside the chart and back to one pane.
-        if self.standalone_split_open() {
+        // A live standalone chart or an open panel tile has no paired table
+        // split partner, so Split toggles its live rows beside the chart and
+        // back to full width.
+        if self.standalone_split_open() || (self.split_open && self.panel_tile_can_split()) {
             self.split_open = false;
+            self.split_user_choice = Some(false);
             self.split_focus = NodeActivity::Chart;
             let _ = self.charts.doc.foot_cancel();
             if self.ws().focus() == Some(PaneKey::new(DATA)) {
@@ -1833,8 +1853,9 @@ impl MeridianApp {
             ctx.request_repaint();
             return true;
         }
-        if self.standalone_chart_can_split() {
+        if self.standalone_chart_can_split() || self.panel_tile_can_split() {
             self.split_open = true;
+            self.split_user_choice = Some(true);
             self.split_focus = NodeActivity::Chart;
             ctx.request_repaint();
             return true;
@@ -1845,12 +1866,20 @@ impl MeridianApp {
             // it: the chart closes, and the grid is the table's, alone.
             match self.split_focus {
                 NodeActivity::Grid => self.canvas_holds = grid,
-                _ => self.split_open = false,
+                _ => {
+                    self.split_open = false;
+                    self.split_user_choice = Some(false);
+                }
             }
             ctx.request_repaint();
             return true;
         }
-        let before = (self.split_open, self.canvas_holds.clone(), self.split_focus);
+        let before = (
+            self.split_open,
+            self.split_user_choice,
+            self.canvas_holds.clone(),
+            self.split_focus,
+        );
         // From a table's grid, its chart opens beside it and the grid keeps
         // focus; from a chart, its rows open beside it.
         if let CanvasHolds::View {
@@ -1869,8 +1898,14 @@ impl MeridianApp {
             self.split_focus = NodeActivity::Chart;
         }
         self.split_open = true;
+        self.split_user_choice = Some(true);
         if self.split_partner().is_none() {
-            (self.split_open, self.canvas_holds, self.split_focus) = before;
+            (
+                self.split_open,
+                self.split_user_choice,
+                self.canvas_holds,
+                self.split_focus,
+            ) = before;
             return false;
         }
         ctx.request_repaint();

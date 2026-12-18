@@ -1248,11 +1248,11 @@ fn grid_drew(win: &Window) -> (u64, usize) {
     (drawn.rows, drawn.columns)
 }
 
-/// A Protocol's panel opens as the chart document with the Data pane beside
-/// it, as a data file's dashboard does, and the grid lists the table the
-/// panel's marks read: the bar panel reads the one-row-per-country change
-/// table (nine countries, nine columns), not the per-year table it is built
-/// from (hundreds of rows, seven columns).
+/// A Protocol's panel opens full-width as the chart document by default, and
+/// Split (`⌘\`) toggles the Data pane beside it listing the table the panel's
+/// marks read: the bar panel reads the one-row-per-country change table (nine
+/// countries, nine columns), not the per-year table it is built from (hundreds
+/// of rows, seven columns).
 #[test]
 fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
     let ran = ran_fixture(CO2);
@@ -1267,8 +1267,17 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
 
     let panes = win.app.canvas_panes();
     assert!(
+        panes.pane("map").is_some() && panes.pane("grid").is_none(),
+        "an open protocol panel should start full-width without the split grid"
+    );
+    assert!(!win.app.split_is_open());
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let panes = win.app.canvas_panes();
+    assert!(
         panes.pane("map").is_some() && panes.pane("grid").is_some(),
-        "the canvas did not draw the panel beside its grid"
+        "Split did not open the panel beside its grid"
     );
     assert_eq!(
         grid_drew(&win),
@@ -1329,6 +1338,8 @@ fn a_typed_grid_filter_narrows_a_protocol_panels_charts() {
     .unwrap();
     let mut win = Window::over(open(&ran.dir));
     assert!(win.app.open_panel_with_grid(0), "the panel opens");
+    win.settle();
+    win.app.open_queue().ask_verb("split-canvas");
     win.settle();
     let bars = |win: &Window| match win.app.chart_doc().composed.plots[0].scales.get(Channel::Y) {
         Some(Scale::Band { categories, .. }) => categories.len(),
@@ -1620,6 +1631,8 @@ fn opening_a_tile_while_a_reload_is_in_flight_cancels_the_reload_and_keeps_the_s
         snapshot_dir.is_dir(),
         "the open tile's snapshot folder was removed"
     );
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
     assert_eq!(grid_drew(&win).0, 10, "the open panel's grid still draws");
 
     assert!(win.app.back_to_panel_tiles());

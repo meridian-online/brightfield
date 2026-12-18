@@ -94,7 +94,7 @@ impl MeridianApp {
         if restore {
             self.grid_sort = grid_sort;
             self.open_doc_id = Some(id.clone());
-            self.split_open = true;
+            self.split_open = self.default_split_open();
         }
         // Container-staged Protocols stay out of Recents and launch-restore until first Save
         // promotes them into the explorer's Protocols folder.

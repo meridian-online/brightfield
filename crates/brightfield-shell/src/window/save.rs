@@ -949,6 +949,7 @@ impl MeridianApp {
                 .map(|l| (l.to_lowercase(), *view)),
             _ => None,
         };
+        let was_one_step = self.ledger_opens_collapsed();
         let typed = self.charts.doc.typed_steps();
         let reloaded = match &source {
             Some(source) => source.inputs_with_typed(typed),
@@ -1034,7 +1035,9 @@ impl MeridianApp {
                         view: NodeView::Grid,
                     };
                 }
-                self.apply_rail_defaults_for_growth();
+                if was_one_step && !self.ledger_opens_collapsed() {
+                    self.apply_rail_defaults_for_growth();
+                }
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Not);

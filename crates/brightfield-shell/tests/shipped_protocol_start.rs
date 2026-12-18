@@ -260,8 +260,17 @@ fn a_shipped_protocol_start_runs_and_lands_on_its_panel_beside_its_grid() {
     );
     let panes = win.app.canvas_panes();
     assert!(
+        panes.pane("map").is_some() && panes.pane("grid").is_none(),
+        "a shipped start should open full-width without the split grid"
+    );
+    assert!(!win.app.split_is_open());
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let panes = win.app.canvas_panes();
+    assert!(
         panes.pane("map").is_some() && panes.pane("grid").is_some(),
-        "the canvas did not draw the panel beside its grid"
+        "Split did not open the panel beside its grid"
     );
     let drawn = win
         .app
@@ -288,17 +297,17 @@ fn a_shipped_protocol_start_runs_and_lands_on_its_panel_beside_its_grid() {
     assert_eq!(again.app.panel_tiles().and_then(|t| t.selected()), Some(0));
 }
 
-/// **A boot of a shipped Protocol start opens on its panel beside its grid**,
+/// **A boot of a shipped Protocol start opens full-width on its panel**,
 /// where a click on its card lands, rather than on the tiles: the route a
 /// relaunch that remembers the start takes, and the one its card's
-/// thumbnail is drawn through.
+/// thumbnail is drawn through. Split (`⌘\`) opens its grid beside it.
 #[test]
 fn a_boot_of_a_shipped_protocol_start_opens_on_its_panel_beside_its_grid() {
     let _config = datasets_into_scratch("boot_panel");
     let protocol = shipped_protocol::fixture("shipped-sample", 1);
     let boot = Boot::shipped_protocol(ID, protocol, Flow::Vertical, Some(&runner()))
         .expect("the start boots");
-    let win = Window::over(boot, runner());
+    let mut win = Window::over(boot, runner());
     assert_eq!(
         win.app.panel_tiles().and_then(|t| t.selected()),
         Some(0),
@@ -306,8 +315,17 @@ fn a_boot_of_a_shipped_protocol_start_opens_on_its_panel_beside_its_grid() {
     );
     let panes = win.app.canvas_panes();
     assert!(
+        panes.pane("map").is_some() && panes.pane("grid").is_none(),
+        "the boot should open the panel full-width without the split grid"
+    );
+    assert!(!win.app.split_is_open());
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let panes = win.app.canvas_panes();
+    assert!(
         panes.pane("map").is_some() && panes.pane("grid").is_some(),
-        "the canvas did not draw the panel beside its grid"
+        "Split did not open the panel beside its grid"
     );
     let drawn = win
         .app
@@ -1881,7 +1899,17 @@ fn half_width_gallery_dashboards_fit_inside_chart_pane_without_right_clipping() 
         let start = starts::find(id).unwrap_or_else(|| panic!("missing gallery start {id}"));
         let boot = shipped_protocol::boot_start(start)
             .unwrap_or_else(|e| panic!("{id} failed to boot offline: {e}"));
-        let win = Window::over(boot, runner());
+        let mut win = Window::over(boot, runner());
+        assert!(
+            !win.app.split_is_open(),
+            "{id}: gallery start should open full-width by default"
+        );
+        assert!(
+            win.app.canvas_panes().pane("grid").is_none(),
+            "{id}: gallery start should not draw a split grid before Split is asked for"
+        );
+        win.app.open_queue().ask_verb("split-canvas");
+        win.settle();
         let panes = win.app.canvas_panes();
         let map_body = panes
             .pane("map")
@@ -1889,7 +1917,7 @@ fn half_width_gallery_dashboards_fit_inside_chart_pane_without_right_clipping() 
             .body;
         assert!(
             panes.pane("grid").is_some(),
-            "{id}: grid pane did not draw beside the dashboard"
+            "{id}: grid pane did not draw beside the dashboard after Split"
         );
         let doc = win.app.chart_doc();
         assert!(

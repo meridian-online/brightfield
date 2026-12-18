@@ -498,12 +498,23 @@ pub struct MeridianApp {
     /// **Whether a chart's page is split in two**: the chart in one pane and
     /// the rows it reads in the pane beside it.
     ///
-    /// Open on each document, because that pair is the page a data file opens
-    /// as, and the dashboard comes back as that page wherever it is reached
-    /// from. `split-canvas` closes it, closing the pane without focus, and
-    /// opens it again (`split_again_closes_the_pane_without_focus`). The pair
-    /// is drawn where [`MeridianApp::split_partner`] finds the other half.
+    /// Defaults to `false` (full-width) for standalone charts, bundled gallery
+    /// starts, open panel tiles, authored dashboards (`dashboards/*.yaml`), and
+    /// saved charts (`charts/*.yaml`), and to `true` for raw single-file drops
+    /// and standard Protocols so switching to the generated auto-chart pairs it
+    /// with rows. `split-canvas` toggles it (`split_again_closes_the_pane_without_focus`).
+    /// The pair is drawn where [`MeridianApp::split_partner`] finds the other
+    /// half, or beside an open panel tile or live standalone chart.
     split_open: bool,
+    /// Explicit split toggle chosen by the user via Split (`⌘\`) in the current
+    /// document (`Some(true)` opened, `Some(false)` closed, `None` untouched).
+    /// Reset wherever `split_open` resets to [`Self::default_split_open`], so
+    /// switching between a saved chart and a generated dashboard uses each
+    /// surface's default unless the user explicitly toggled Split.
+    split_user_choice: Option<bool>,
+    /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
+    /// the current document, reset when a new document opens.
+    ledger_closed_by_user: bool,
     /// **Which pane of the split has focus**: the chart's or the grid's. The
     /// canvas's latch holds the dashboard either way, so that what reads the
     /// latch (the spine's mark, the Outline's chips, the inspector) reads the
@@ -1321,8 +1332,9 @@ enum RailUpdate {
     /// Fresh document open: apply full rail and spine defaults.
     Defaults,
     /// Transition within the same document (such as panel gallery <-> tile):
-    /// refresh ledger/inspector defaults while keeping the reader's spine width.
-    Growth,
+    /// refresh inspector defaults while keeping the reader's spine width and
+    /// never auto-reopening a collapsed console.
+    Within,
     /// In-place reload of the open document: keep the reader's rails, spine
     /// width, and split state as they are.
     Preserve,
@@ -1644,6 +1656,8 @@ impl MeridianApp {
             inspector_drawn: Vec::new(),
             canvas_panes: CanvasPanes::default(),
             split_open: true,
+            split_user_choice: None,
+            ledger_closed_by_user: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
             grid_sort,
@@ -1973,8 +1987,10 @@ impl MeridianApp {
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
-        // A standalone chart opens as one pane; a Protocol opens split.
-        app.split_open = !app.is_standalone_chart();
+        // Standalone charts, bundled gallery starts, authored dashboards, and
+        // saved charts open full-width; raw single-file drops and standard
+        // Protocols keep split ready.
+        app.split_open = app.default_split_open();
         // The two rails' state before the first frame, from the document this
         // window was built over — the same derivation `documents_changed`
         // runs on a later document swap.
@@ -2329,11 +2345,16 @@ impl MeridianApp {
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
-        // Each new document opens on its own page: a Protocol starts split, and
-        // a standalone chart starts as one pane until Split is asked for. An
+        // Each new document opens on its own page: standalone charts, bundled
+        // gallery starts, authored dashboards, and saved charts start full-width
+        // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
+        if matches!(rails, RailUpdate::Defaults) {
+            self.ledger_closed_by_user = false;
+        }
         if !matches!(rails, RailUpdate::Preserve) {
-            self.split_open = !self.is_standalone_chart();
+            self.split_open = self.default_split_open();
+            self.split_user_choice = None;
             self.split_focus = crate::node_activity::NodeActivity::Chart;
         }
         // The ledger and inspector rails' collapsed default, and which
@@ -2346,7 +2367,7 @@ impl MeridianApp {
         // step to summarise.
         match rails {
             RailUpdate::Defaults => self.apply_rail_defaults(),
-            RailUpdate::Growth => self.apply_rail_defaults_for_growth(),
+            RailUpdate::Within => self.apply_rail_defaults_within(),
             RailUpdate::Preserve => {}
         }
         self.say_folder_refused();
@@ -2885,7 +2906,7 @@ impl MeridianApp {
     fn documents_changed_within(&mut self) {
         let opening = self.opening.take();
         let landed = self.landed.take();
-        self.documents_changed_inner(false, RailUpdate::Growth);
+        self.documents_changed_inner(false, RailUpdate::Within);
         self.opening = opening;
         self.landed = landed;
     }
