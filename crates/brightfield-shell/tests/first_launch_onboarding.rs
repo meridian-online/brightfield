@@ -350,6 +350,14 @@ fn cold_launch_is_modal_free_then_first_file_open_offers_default_app_and_save_de
         "the opened file replaces the front door"
     );
     assert!(
+        harness.query_by_label("Opened airports.csv").is_some(),
+        "opening airports.csv from the welcome screen should toast the source CSV filename"
+    );
+    assert!(
+        harness.query_by_label("Opened airports.parquet").is_none(),
+        "opening airports.csv must not toast the internal .parquet staging copy"
+    );
+    assert!(
         panel.raised().is_empty(),
         "opening a raw data file must not raise the Protocols-folder sheet"
     );
