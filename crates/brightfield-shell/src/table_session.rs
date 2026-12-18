@@ -75,6 +75,7 @@ pub(crate) struct SessionEntry {
 /// Everything the window checks out when moving the canvas onto a ran step's
 /// table.
 pub(crate) struct CheckedOutSession {
+    pub(crate) spec: String,
     pub(crate) live: LiveDashboard,
     pub(crate) composed: Composed,
     pub(crate) profiles: Vec<ColumnProfile>,
@@ -290,6 +291,7 @@ impl TableSessions {
         };
         let active_selections = std::mem::take(&mut entry.active_selections);
         Ok(CheckedOutSession {
+            spec: entry.spec.clone(),
             live,
             composed,
             profiles: entry.profiles.clone(),

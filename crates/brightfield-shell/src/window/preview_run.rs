@@ -407,11 +407,18 @@ impl MeridianApp {
             .is_some_and(|target| target.table() == &job.node);
         match result {
             Ok(landed) if wanted => {
-                if let Some(urls) = job.sample {
-                    self.node_preview.landed = Some((job.node.clone(), landed, urls));
+                if self.charts.doc.has_unsaved_work()
+                    && self.save_parked_node.as_ref() == Some(&job.node)
+                {
+                    self.save_parked_node = None;
+                    self.put_the_canvas_back(&job.node);
+                } else {
+                    if let Some(urls) = job.sample {
+                        self.node_preview.landed = Some((job.node.clone(), landed, urls));
+                    }
+                    self.node_preview.ran_for = Some(job.node);
+                    self.unreached = None;
                 }
-                self.node_preview.ran_for = Some(job.node);
-                self.unreached = None;
             }
             Err(Stopped::Failed(reason)) if wanted => {
                 eprintln!("the preview of {} did not finish: {reason}", job.node);

@@ -936,18 +936,23 @@ impl MeridianApp {
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
                 self.rows_unread = None;
-                // A background run landing while the user holds uncommitted
-                // edits must not let `follow_the_canvas` spontaneously jump
-                // onto a previously unreached node and evict those edits.
+                // If `Cmd+S` parked the canvas on a newly saved unrun step and
+                // the user has since made new unsaved edits while the run was
+                // in flight, hold off so the landing run does not spontaneously
+                // jump away and evict those edits. Explicit user clicks on an
+                // unrun node are never in `save_parked_node`, so they proceed
+                // and preserve edits in Versions via `follow_the_canvas`.
+                let parked = self.save_parked_node.take();
                 let hold_for_unsaved = self
                     .charts
                     .doc
                     .has_unsaved_work()
                     .then(|| {
-                        self.unreached.clone().or_else(|| {
+                        let wanted = self.unreached.clone().or_else(|| {
                             self.node_the_canvas_wants()
                                 .map(|target| target.table().clone())
-                        })
+                        })?;
+                        (parked.as_ref() == Some(&wanted)).then_some(wanted)
                     })
                     .flatten();
                 self.hold_moved_node(true);

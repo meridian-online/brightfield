@@ -868,6 +868,18 @@ impl MeridianApp {
                     false
                 }
             }
+            crate::app::ExploratoryMove::PlotEdit { summary: _ } => {
+                if let Some(words) = self.charts.doc.undo_plot_edit_from_step_back() {
+                    self.rebind_shelf();
+                    self.toasts
+                        .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    ctx.request_repaint();
+                    false
+                }
+            }
             crate::app::ExploratoryMove::DraftPicked { summary } => {
                 if self.charts.draft.is_some() {
                     self.drop_the_draft();

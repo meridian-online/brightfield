@@ -2790,6 +2790,7 @@ impl MeridianApp {
                     })
                 }
                 crate::app::ExploratoryMove::ChartTweak { summary }
+                | crate::app::ExploratoryMove::PlotEdit { summary }
                 | crate::app::ExploratoryMove::DraftPicked { summary } => {
                     Some(crate::spine::PendingSpineStep {
                         kind: crate::spine::PendingStepKind::ChartTweak,

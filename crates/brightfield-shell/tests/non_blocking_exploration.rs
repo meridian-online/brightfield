@@ -536,3 +536,238 @@ fn internal_switch_refuses_with_warning_when_versions_store_is_unavailable() {
         win.said()
     );
 }
+
+/// Plot-level edits (`edit_plot`: axis scale, attribute, regions switches) stay
+/// on the Step back stack alongside earlier shelf tweaks, and editing a chart
+/// over a moved table never traps internal navigation when moving away.
+#[test]
+fn moved_table_plot_edit_switches_without_trapping_and_steps_back() {
+    use brightfield_spec::layout::{PlotAxis, ScaleType};
+
+    let history_root =
+        scenes::scratch().join(format!("nonblock-moved-plot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+
+    let mut win = scenes::two_tables(
+        "nonblock_moved_plot",
+        &[("charts/a.yaml", PLOT_OVER_PRICES)],
+    );
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    let dir = win
+        .app
+        .protocol_model()
+        .source()
+        .map(|s| s.dir.clone())
+        .expect("saved Protocol folder");
+    let prices = win
+        .app
+        .protocol_model()
+        .node_of_step_table("prices")
+        .cloned()
+        .expect("prices node");
+    let bands = win
+        .app
+        .protocol_model()
+        .node_of_step_table("price_bands")
+        .cloned()
+        .expect("price_bands node");
+
+    // 1. On `prices` chart, make a shelf tweak followed by a log-scale switch:
+    //    both appear as pending marks, and Step back peels them in reverse
+    //    order without losing the earlier shelf tweak.
+    win.press("cmd-alt-c");
+    if win.app.open_overlay() == Some("which-chart") {
+        win.key(egui::Key::Enter);
+        win.settle();
+    }
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("Protocol source")
+        .profiles
+        .clone();
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .keep_shelf_column(0, ShelfChannel::Colour, "beds", &profiles),
+        "shelf tweak failed"
+    );
+    win.settle();
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .set_plot_scale(0, PlotAxis::X, ScaleType::Log),
+        "plot scale switch failed"
+    );
+    win.settle();
+    assert_eq!(win.app.chart_doc().exploratory_moves().len(), 2);
+    assert!(
+        win.app.step_back_drawn().is_some(),
+        "Step back pill must remain visible after plot scale edit"
+    );
+
+    // First Step back peels the log scale, keeping the earlier shelf tweak.
+    win.press("cmd-alt-z");
+    assert_eq!(win.app.chart_doc().exploratory_moves().len(), 1);
+    assert!(win.app.has_unsaved_work());
+
+    // Second Step back peels the earlier shelf tweak cleanly.
+    win.press("cmd-alt-z");
+    assert!(win.app.chart_doc().exploratory_moves().is_empty());
+    assert!(!win.app.has_unsaved_work());
+
+    // 2. Move to the second table (`price_bands`), switch its generated
+    //    dashboard's axis scale to log directly on the moved node (no draft
+    //    opened), and navigate back to `prices`: must not get trapped and must
+    //    keep the moved table's edit in Versions.
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    let switched = win
+        .app
+        .chart_doc_mut()
+        .set_plot_scale(0, PlotAxis::X, ScaleType::Log)
+        || win
+            .app
+            .chart_doc_mut()
+            .set_plot_scale(0, PlotAxis::Y, ScaleType::Log);
+    assert!(switched, "could not switch axis scale on moved table chart");
+    win.settle();
+    assert!(win.app.has_unsaved_work());
+
+    scenes::click_grid_under(&mut win, "prices");
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "moving off a moved table with a plot edit must not block"
+    );
+    assert_eq!(
+        win.app.protocol_model().table(),
+        Some(&prices),
+        "window must leave the moved table cleanly: {}",
+        win.said()
+    );
+    let moved_version_path =
+        brightfield_model::panel_capture::table_dashboard_file(&dir, "price_bands");
+    let history = LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&moved_version_path)
+        .expect("read moved table Versions");
+    assert!(
+        entries.iter().any(|e| e.kind == HistoryKind::Unsaved),
+        "moved table edit was not kept in Versions at {moved_version_path:?}: {entries:?}"
+    );
+}
+
+/// Explicitly clicking an unrun node while holding unsaved chart edits and a
+/// Protocol run is in flight lands on that node once the run completes, keeping
+/// the previous table's edits in Versions history.
+#[test]
+fn explicit_click_on_unrun_node_over_unsaved_edits_completes_when_run_lands() {
+    use std::time::{Duration, Instant};
+
+    let history_root = scenes::scratch().join(format!("nonblock-unrun-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+
+    let input_dir = scenes::scratch().join(format!("nonblock-unrun-csv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&input_dir);
+    std::fs::create_dir_all(&input_dir).expect("input dir");
+    let csv = input_dir.join("prices_run.csv");
+    std::fs::write(&csv, "price,beds\n10,1\n20,2\n30,3\n").expect("write csv");
+    let mut win = scenes::Window::open(
+        Boot::data_file(&csv.to_string_lossy()).expect("boot non-geo data file"),
+    );
+    // Give the spine enough vertical room that the saved filter step's grid
+    // row stays visible above the opened console.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    let (root_name, chart_file) = {
+        let source = win.app.protocol_model().source().expect("Protocol source");
+        (source.name.clone(), source.chart_file())
+    };
+
+    // Record a real filter step with ⌘S so the Protocol has a second, unrun
+    // step table (`prices_run_filtered_by_price`).
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("price > 10".to_string()),
+            order: None,
+        });
+    win.settle();
+    win.press("cmd-s");
+    assert!(
+        !win.app.has_unsaved_work(),
+        "⌘S did not save filter step: {}",
+        win.said()
+    );
+    let filter_label = win
+        .app
+        .protocol_model()
+        .spine_with_joins()
+        .rows
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label.contains("_filtered_"))
+        .map(|r| r.label.clone())
+        .expect("saved filter asset in spine");
+    let filter_node = win
+        .app
+        .protocol_model()
+        .node_of_step_table(&filter_label)
+        .cloned()
+        .expect("filter node");
+
+    // Return to the root table, start a Protocol run, then make an unsaved
+    // chart tweak while the run is in flight and explicitly click the unrun
+    // filter table.
+    scenes::click_grid_under(&mut win, &root_name);
+    win.settle();
+    win.press("cmd-alt-c");
+    win.settle();
+    assert!(win.app.run_protocol(&win.ctx), "Protocol run did not start");
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("Protocol source")
+        .profiles
+        .clone();
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .keep_shelf_column(0, ShelfChannel::Colour, "beds", &profiles),
+        "shelf tweak failed"
+    );
+    assert!(win.app.has_unsaved_work());
+
+    scenes::click_grid_under(&mut win, &filter_label);
+    assert_eq!(win.app.open_overlay(), None);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while win.app.run_outstanding() || win.app.protocol_model().table() != Some(&filter_node) {
+        assert!(
+            Instant::now() < deadline,
+            "canvas did not land on {filter_label} after run: table={:?}, canvas={:?}, run_out={}, unsaved={}, said={}",
+            win.app.protocol_model().table(),
+            win.app.canvas_holds(),
+            win.app.run_outstanding(),
+            win.app.has_unsaved_work(),
+            win.said()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(vec![Vec::new()]);
+    }
+    assert_eq!(win.app.protocol_model().table(), Some(&filter_node));
+    let history = LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&chart_file)
+        .expect("read root chart Versions");
+    assert!(
+        entries.iter().any(|e| e.kind == HistoryKind::Unsaved),
+        "unsaved chart tweak on root table was not preserved in Versions: {entries:?}"
+    );
+}

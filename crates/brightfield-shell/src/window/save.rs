@@ -1023,6 +1023,7 @@ impl MeridianApp {
                                     .cloned()
                             });
                         if let Some(node) = rebound {
+                            self.save_parked_node = Some(node.clone());
                             self.canvas_holds = CanvasHolds::View { node, view };
                         }
                     }
@@ -1033,6 +1034,7 @@ impl MeridianApp {
                     .filter(|step| newest.as_ref().map(|(n, _)| n) == Some(step))
                     .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
                 {
+                    self.save_parked_node = Some(node.clone());
                     self.canvas_holds = CanvasHolds::View {
                         node,
                         view: NodeView::Grid,

@@ -95,7 +95,7 @@ pub use panes::{
 pub use save::{ChartSaveError, NO_STORE, VERSION_REFUSED};
 use save::{SteppedBack, VersionShown};
 pub use shelf_edit::NAMED_CHARTS_REFUSAL;
-use shelf_edit::{ShelfLoad, ShelfPreview, ShelfUndo, ShelfWorker};
+use shelf_edit::{PlotEditSnapshot, ShelfLoad, ShelfPreview, ShelfUndo, ShelfWorker};
 
 // ---------------------------------------------------------------------------
 // ChartDoc — the state every pane in this view shares.
@@ -252,6 +252,12 @@ pub enum ExploratoryMove {
         /// Short summary of the tweak in the shelf's words.
         summary: String,
     },
+    /// An uncommitted plot-level chart edit (axis scale, attribute, or regions
+    /// switch) backed by `ChartDoc::plot_edit_undo`.
+    PlotEdit {
+        /// Short summary of the edit in the chart's words.
+        summary: String,
+    },
     /// A picked draft chart from the suggestion four-square before Save.
     DraftPicked {
         /// Short summary naming the picked draft.
@@ -268,6 +274,7 @@ impl ExploratoryMove {
             | Self::GridSort { summary, .. }
             | Self::KeptStep { summary, .. }
             | Self::ChartTweak { summary }
+            | Self::PlotEdit { summary }
             | Self::DraftPicked { summary } => summary,
         }
     }
@@ -756,6 +763,10 @@ pub struct ChartDoc {
     /// The columns the shelf kept since the last Save, which `u` takes back one
     /// at a time. See [`ShelfUndo`].
     shelf_undo: ShelfUndo,
+    /// Pre-edit snapshots for plot-level chart tweaks (`edit_plot`: axis scale,
+    /// attribute, or regions switches) so `Step back` peels them cleanly and
+    /// restores any shelf undo stack they sealed.
+    plot_edit_undo: Vec<PlotEditSnapshot>,
     /// The pan/zoom gesture in progress and the settle rule that decides when
     /// it becomes a query. Public because a headless test drives it through the
     /// same entry points the chart pane uses.
@@ -937,6 +948,7 @@ impl ChartDoc {
             shelf_pages_on_a_worker: false,
             shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
+            plot_edit_undo: Vec::new(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
             nav_plot: 0,
@@ -1045,6 +1057,7 @@ impl ChartDoc {
             shelf_pages_on_a_worker: false,
             shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
+            plot_edit_undo: Vec::new(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
             nav_plot: 0,
@@ -1108,6 +1121,7 @@ impl ChartDoc {
         self.forget_shelf_load();
         self.shelf_keep_landed = false;
         self.shelf_undo = ShelfUndo::default();
+        self.plot_edit_undo.clear();
         // …and the extent described the replaced document's plots.
         self.nav.clear();
         self.nav_notice = None;

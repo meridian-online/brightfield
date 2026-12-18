@@ -329,6 +329,29 @@ impl ShelfUndo {
         self.stack.commit_barrier();
         self.kept.clear();
     }
+
+    /// Take the current shelf undo stack aside and leave an empty sealed stack
+    /// in place, so `Step back` over a subsequent `edit_plot` can restore it.
+    pub(super) fn take_for_seal(&mut self) -> Self {
+        let saved = std::mem::take(self);
+        self.stack.commit_barrier();
+        saved
+    }
+
+    /// Restore a shelf undo stack saved by [`Self::take_for_seal`].
+    pub(super) fn restore_sealed(&mut self, saved: Self) {
+        *self = saved;
+    }
+}
+
+/// Pre-edit state for a single `edit_plot` move (axis scale, plot attribute, or
+/// regions switch) so `Step back` restores the exact prior chart and shelf undo
+/// stack.
+pub(super) struct PlotEditSnapshot {
+    pub(super) previous_spec: brightfield_spec::ast::Spec,
+    pub(super) pending_len_before: usize,
+    pub(super) sealed_undo: ShelfUndo,
+    pub(super) summary: String,
 }
 
 /// Whether a mark of `plot` binds `channel` to an expression over `column` alone: the
@@ -632,12 +655,22 @@ impl ChartDoc {
                 self.forget_gestures();
                 self.publish_grid_condition();
                 if changed {
+                    let pending_len_before = self.pending_edits.len();
+                    let summary = self.describe_edit(&edit);
                     self.pending_edits.push(edit);
                     // The shelf's snapshots are whole specs, so one older than
-                    // this switch would take the switch back with it.
-                    self.shelf_undo.seal();
+                    // this switch would take the switch back with it; stash the
+                    // sealed stack inside `plot_edit_undo` so `Step back` can
+                    // reverse this switch and expose earlier shelf tweaks again.
+                    let sealed_undo = self.shelf_undo.take_for_seal();
+                    self.plot_edit_undo.push(PlotEditSnapshot {
+                        previous_spec: clean_before,
+                        pending_len_before,
+                        sealed_undo,
+                        summary: summary.clone(),
+                    });
                     self.exploratory_moves
-                        .retain(|m| !matches!(m, super::ExploratoryMove::ChartTweak { .. }));
+                        .push(super::ExploratoryMove::PlotEdit { summary });
                 }
                 self.canvas.invalidate();
                 true
@@ -1853,6 +1886,33 @@ impl ChartDoc {
             }
             Err(e) => {
                 self.shelf_undo.push(before, edit);
+                self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
+                None
+            }
+        }
+    }
+
+    /// Take back the latest plot-level chart edit (`edit_plot`) popped by
+    /// `Step back`, restoring the pre-edit spec, pending edits, and sealed
+    /// shelf undo stack.
+    pub fn undo_plot_edit_from_step_back(&mut self) -> Option<String> {
+        self.settle_shelf_keep();
+        self.drop_shelf_preview();
+        self.return_to_now();
+        let snapshot = self.plot_edit_undo.pop()?;
+        match self.rebuild(snapshot.previous_spec.clone()) {
+            Ok((live, composed)) => {
+                self.live = Some(live);
+                self.composed = composed;
+                self.forget_gestures();
+                self.publish_grid_condition();
+                self.pending_edits.truncate(snapshot.pending_len_before);
+                self.shelf_undo.restore_sealed(snapshot.sealed_undo);
+                self.canvas.invalidate();
+                Some(snapshot.summary)
+            }
+            Err(e) => {
+                self.plot_edit_undo.push(snapshot);
                 self.interaction_fault = Some(ChartFault::engine(ENGINE_REFUSED, e));
                 None
             }

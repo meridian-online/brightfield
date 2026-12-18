@@ -155,7 +155,7 @@ const PUBLISH: &[Group] = &[
 
 const GRID: &[Group] = &[
     &[entry("show-stored-values", "code")],
-    &[entry("step-back", "arrow-back-up")],
+    &[entry("step-back", "chevron-left")],
 ];
 const CHART: &[Group] = &[
     &[
@@ -171,7 +171,7 @@ const CHART: &[Group] = &[
         entry("cycle-axis-lock", "lock"),
     ],
     &[
-        entry("step-back", "arrow-back-up"),
+        entry("step-back", "chevron-left"),
         entry("undo", "arrow-back-up"),
     ],
 ];

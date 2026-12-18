@@ -354,27 +354,62 @@ impl MeridianApp {
         // moved Protocol folder), refuse the switch with a warning so edits are
         // not silently dropped.
         if to.is_internal_navigation() {
-            let banner = NotificationId::new("internal-move-unsaved");
-            if self.has_unsaved_work() {
-                if let Err(why) = self.keep_unsaved() {
-                    self.put_back_for_refused_navigation(&to);
-                    self.notifications.raise(
-                        Notification::new(
-                            banner,
-                            Severity::Warning,
-                            "Could not keep unsaved edits in Versions",
-                        )
-                        .body(format!(
-                            "{why} Save with Cmd+S or Step back before switching."
-                        )),
-                    );
-                    ctx.request_repaint();
-                    return;
+            match to {
+                // `Focus` keeps unsaved work and drops the editor buffer inside
+                // `focus_now_internal` only when the target node actually
+                // replaces the chart document, leaving unrun-node previews
+                // untouched and avoiding duplicate Versions entries.
+                Leaving::Focus { node, then } => {
+                    self.focus_now_internal(ctx, &node, then);
                 }
-                self.drop_editor_buffer();
+                // `OpenReport` leaves `charts.doc` and any YAML editor buffer
+                // in place, only dismissing an open picked draft.
+                Leaving::OpenReport { node } => {
+                    let banner = NotificationId::new("internal-move-unsaved");
+                    if self.charts.draft.as_ref().is_some_and(|d| d.picked) {
+                        if let Err(why) = self.keep_unsaved() {
+                            self.put_the_canvas_back(&node);
+                            self.notifications.raise(
+                                Notification::new(
+                                    banner,
+                                    Severity::Warning,
+                                    "Could not keep unsaved edits in Versions",
+                                )
+                                .body(format!(
+                                    "{why} Save with Cmd+S or Step back before switching."
+                                )),
+                            );
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
+                    self.notifications.dismiss(banner);
+                    self.go(ctx, Leaving::OpenReport { node });
+                }
+                other => {
+                    let banner = NotificationId::new("internal-move-unsaved");
+                    if self.has_unsaved_work() {
+                        if let Err(why) = self.keep_unsaved() {
+                            self.put_back_for_refused_navigation(&other);
+                            self.notifications.raise(
+                                Notification::new(
+                                    banner,
+                                    Severity::Warning,
+                                    "Could not keep unsaved edits in Versions",
+                                )
+                                .body(format!(
+                                    "{why} Save with Cmd+S or Step back before switching."
+                                )),
+                            );
+                            ctx.request_repaint();
+                            return;
+                        }
+                        self.drop_editor_buffer();
+                    }
+                    self.notifications.dismiss(banner);
+                    self.go(ctx, other);
+                }
             }
-            self.notifications.dismiss(banner);
-            self.go(ctx, to);
             return;
         }
         // Casual exploration on an unsaved dropped file closes without
@@ -1020,19 +1055,27 @@ impl MeridianApp {
             }
             return first_err.map_or(Ok(()), Err);
         }
-        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
-        if !own_file_alone {
-            if let Some(why) = self.moved_save_refusal() {
-                first_err.get_or_insert(why);
-                return first_err.map_or(Ok(()), Err);
-            }
-        }
         let file = if let Some(source) = self.protocol.doc.model.source() {
-            // A draft is kept as a version of the file its Save would write, and a
-            // saved chart as one of its own file.
+            // A draft is kept as a version of the file its Save would write, a
+            // saved chart as one of its own file, and edits over a moved table
+            // under that table's own dashboard companion path so they never
+            // collide with the opened table's chart history or trap navigation.
             self.draft_target()
                 .or_else(|| self.saved_chart_file())
-                .unwrap_or_else(|| source.chart_file())
+                .unwrap_or_else(|| {
+                    if let Some(moved) = self.moved.as_ref() {
+                        let label = self
+                            .protocol
+                            .doc
+                            .model
+                            .tabular_label_of(&moved.node)
+                            .or_else(|| self.protocol.doc.model.label_of(&moved.node))
+                            .unwrap_or(&moved.node);
+                        brightfield_model::panel_capture::table_dashboard_file(&source.dir, label)
+                    } else {
+                        source.chart_file()
+                    }
+                })
         } else if let Some(dir) = self.editable_protocol_dir() {
             // Never key unsaved pending steps against `arcform.yaml`: a
             // comment-only version recorded under the manifest path would count

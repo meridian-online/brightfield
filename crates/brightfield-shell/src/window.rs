@@ -562,6 +562,10 @@ pub struct MeridianApp {
     /// The node a move found no run had reached, so the window does not try
     /// it again on every frame the canvas stays on it.
     unreached: Option<AssetId>,
+    /// Set when `Cmd+S` parked the canvas on a newly saved unrun step table, so
+    /// a background Protocol run landing while the user has since started new
+    /// unsaved edits does not spontaneously jump away and evict those edits.
+    save_parked_node: Option<AssetId>,
     /// The node whose rows the last move could not read, with why: what its
     /// pane says while the canvas stays on it.
     rows_unread: Option<(AssetId, String)>,
@@ -1684,6 +1688,7 @@ impl MeridianApp {
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
+            save_parked_node: None,
             rows_unread: None,
             move_refused: None,
             node_preview: preview_run::NodePreview::default(),
@@ -2342,6 +2347,7 @@ impl MeridianApp {
         // way runs on, and lands on nothing.
         self.moved = None;
         self.unreached = None;
+        self.save_parked_node = None;
         self.move_refused = None;
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));

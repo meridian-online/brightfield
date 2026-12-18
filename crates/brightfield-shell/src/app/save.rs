@@ -282,10 +282,12 @@ impl ChartDoc {
         self.unread_chart = None;
         // What the Save wrote is in the file: `u` takes back no edit before it.
         self.shelf_undo.seal();
+        self.plot_edit_undo.clear();
         self.exploratory_moves.retain(|m| {
             !matches!(
                 m,
                 super::ExploratoryMove::ChartTweak { .. }
+                    | super::ExploratoryMove::PlotEdit { .. }
                     | super::ExploratoryMove::DraftPicked { .. }
             )
         });
@@ -605,7 +607,7 @@ impl ChartDoc {
     /// What `edit` is about, in words a reader who never saw a plot path can
     /// follow: the edit and the tile it was made on, by the column the tile
     /// draws, or by the plot's path for a plot no tile is recorded for.
-    fn describe_edit(&self, edit: &ChartEdit) -> String {
+    pub(super) fn describe_edit(&self, edit: &ChartEdit) -> String {
         let plot = edit.plot_path();
         let tile = self
             .composed

@@ -25,6 +25,20 @@ use super::{
     Severity, Toast,
 };
 
+/// Outcome of attempting to move the window onto another table's rows.
+enum MoveAwayOutcome {
+    /// The window now holds the target node's rows.
+    Moved,
+    /// No run has reached the target node yet; the existing document stays
+    /// held while a preview runs.
+    Unreached,
+    /// Uncommitted edits could not be preserved in Versions history, so the
+    /// canvas was put back onto the held node.
+    RefusedUnsaved,
+    /// Reading or loading the target node's rows failed.
+    Failed(String),
+}
+
 /// What the window keeps while it holds a node other than the table the file
 /// opened as.
 pub(super) struct Moved {
@@ -36,7 +50,7 @@ pub(super) struct Moved {
     /// The node held now, with its columns and tiles: held again when the
     /// Protocol is laid out afresh from its folder, which holds the table the
     /// file opened as.
-    node: AssetId,
+    pub(super) node: AssetId,
     columns: Vec<ColumnFacts>,
     tiles: Vec<ColumnFacts>,
     /// The URLs whose first rows a sample read, when the node's rows came
@@ -201,37 +215,63 @@ impl MeridianApp {
     ///
     /// Why the rows could not be copied or opened.
     fn take_run_table(&mut self, node: &AssetId) -> Result<bool, String> {
+        match self.take_run_table_with(None, node, false) {
+            MoveAwayOutcome::Moved => Ok(true),
+            MoveAwayOutcome::Unreached | MoveAwayOutcome::RefusedUnsaved => Ok(false),
+            MoveAwayOutcome::Failed(e) => Err(e),
+        }
+    }
+
+    fn take_run_table_with(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        node: &AssetId,
+        keep_first: bool,
+    ) -> MoveAwayOutcome {
         let model = &self.protocol.doc.model;
         let Some(dir) = model.manifest_dir().map(std::path::Path::to_path_buf) else {
-            return Ok(false);
+            return MoveAwayOutcome::Unreached;
         };
         let label = model
             .tabular_label_of(node)
             .or_else(|| model.label_of(node))
             .unwrap_or(node)
             .to_string();
-        let copy = RunTableCopy::new()?;
-        let rows =
-            crate::node_rows::rows_from_run(&dir, std::slice::from_ref(&label), &copy.0, false)?;
+        let copy = match RunTableCopy::new() {
+            Ok(copy) => copy,
+            Err(e) => return MoveAwayOutcome::Failed(e),
+        };
+        let rows = match crate::node_rows::rows_from_run(
+            &dir,
+            std::slice::from_ref(&label),
+            &copy.0,
+            false,
+        ) {
+            Ok(rows) => rows,
+            Err(e) => return MoveAwayOutcome::Failed(e),
+        };
         let file = match rows {
             crate::node_rows::NodeRows::Ready { tables, .. } => match tables.into_iter().next() {
                 Some((_, file)) => file,
-                None => return Ok(false),
+                None => return MoveAwayOutcome::Unreached,
             },
             // A table the database holds but that could not be copied says
             // why; one it lacks is a table no run has made.
             crate::node_rows::NodeRows::NotReached { reasons, .. } => {
                 return match reasons.into_values().next() {
-                    Some(reason) => Err(reason),
-                    None => Ok(false),
+                    Some(reason) => MoveAwayOutcome::Failed(reason),
+                    None => MoveAwayOutcome::Unreached,
                 };
             }
         };
-        let mut opened = crate::data_file::open(&file.to_string_lossy())?;
+        let mut opened = match crate::data_file::open(&file.to_string_lossy()) {
+            Ok(opened) => opened,
+            Err(e) => return MoveAwayOutcome::Failed(e),
+        };
         // The step arc records is made on the table under its own name, which
         // the copy's file has to open as.
         if !opened.protocol.name.eq_ignore_ascii_case(&label) {
-            return Err(format!(
+            return MoveAwayOutcome::Failed(format!(
                 "its rows open as the table {}, which is not the name the Protocol gives it",
                 opened.protocol.name
             ));
@@ -244,7 +284,15 @@ impl MeridianApp {
         // through `open_chart_file`, so `read_saved_chart_tried` is skipped here.
         let boot = Boot::of_opened_file(opened);
         if boot.protocol.table.as_ref() != Some(node) {
-            return Err("the Protocol could not be laid out with this table held".to_string());
+            return MoveAwayOutcome::Failed(
+                "the Protocol could not be laid out with this table held".to_string(),
+            );
+        }
+        if keep_first {
+            if !self.keep_unsaved_for_internal_focus(ctx, node, true) {
+                return MoveAwayOutcome::RefusedUnsaved;
+            }
+            self.drop_the_draft();
         }
         if self.tiles.is_some() {
             let entering_from_panel = self.protocol.doc.model.source().is_none();
@@ -284,7 +332,7 @@ impl MeridianApp {
             self.set_spine_width(preserved_spine);
         }
         self.run_table_copy = Some(copy);
-        Ok(true)
+        MoveAwayOutcome::Moved
     }
 
     /// **Read the held table of a Protocol Brightfield did not make again**
@@ -494,7 +542,7 @@ impl MeridianApp {
                         && !self.editor_unsaved()
                         && !self.close_after_runs
                     {
-                        self.focus_now(ctx, &node, NodeActivity::Grid);
+                        self.focus_now_internal(ctx, &node, NodeActivity::Grid);
                     } else {
                         self.move_to_node(ctx, &node, NodeActivity::Grid);
                     }
@@ -531,6 +579,7 @@ impl MeridianApp {
                 // a node excluded from moving for now (by its preview, say)
                 // would be asked for again once it is not.
                 if self.canvas_is_held(&self.canvas_holds) {
+                    self.save_parked_node = None;
                     self.settled_canvas = self.canvas_holds.clone();
                 }
             }
@@ -644,38 +693,127 @@ impl MeridianApp {
         }
     }
 
+    /// Keep uncommitted edits in Versions history right before an internal
+    /// `Leaving::Focus` replaces the chart document (or dismisses a picked
+    /// draft). Refuses with a warning banner and puts the canvas back only if
+    /// Versions cannot record them.
+    fn keep_unsaved_for_internal_focus(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        node: &AssetId,
+        drop_editor: bool,
+    ) -> bool {
+        let banner = NotificationId::new("internal-move-unsaved");
+        if self.has_unsaved_work() {
+            if let Err(why) = self.keep_unsaved() {
+                self.put_the_canvas_back(node);
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not keep unsaved edits in Versions",
+                    )
+                    .body(format!(
+                        "{why} Save with Cmd+S or Step back before switching."
+                    )),
+                );
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+                return false;
+            }
+            if drop_editor {
+                self.drop_editor_buffer();
+            }
+        }
+        self.notifications.dismiss(banner);
+        true
+    }
+
     /// Carry out a move nothing stands in the way of.
     pub(super) fn focus_now(&mut self, ctx: &egui::Context, node: &AssetId, then: NodeActivity) {
+        self.focus_now_inner(ctx, node, then, false);
+    }
+
+    /// Carry out an internal `Leaving::Focus`, preserving unsaved edits in
+    /// Versions and dropping the editor buffer only when the target node
+    /// actually replaces the chart document.
+    pub(super) fn focus_now_internal(
+        &mut self,
+        ctx: &egui::Context,
+        node: &AssetId,
+        then: NodeActivity,
+    ) {
+        self.focus_now_inner(ctx, node, then, true);
+    }
+
+    fn focus_now_inner(
+        &mut self,
+        ctx: &egui::Context,
+        node: &AssetId,
+        then: NodeActivity,
+        keep_first: bool,
+    ) {
         let banner = NotificationId::new(MOVE_BANNER);
         let moved = if self.moved.is_some() && self.opened_as() == Some(node) {
-            self.move_back().map(|()| true)
+            if keep_first {
+                if !self.keep_unsaved_for_internal_focus(Some(ctx), node, true) {
+                    return;
+                }
+                self.drop_the_draft();
+            }
+            match self.move_back() {
+                Ok(()) => MoveAwayOutcome::Moved,
+                Err(e) => MoveAwayOutcome::Failed(e),
+            }
         } else if self.protocol.doc.model.table() == Some(node)
             && !self.grid_needs_table_session(node)
         {
-            Ok(true)
+            if keep_first {
+                if self.charts.draft.as_ref().is_some_and(|d| d.picked)
+                    && !self.keep_unsaved_for_internal_focus(Some(ctx), node, false)
+                {
+                    return;
+                }
+                self.drop_the_draft();
+            }
+            MoveAwayOutcome::Moved
         } else if self.moved.is_none() && self.protocol.doc.model.table() == Some(node) {
-            self.restore_opened_table_page().map(|()| true)
+            if keep_first {
+                if !self.keep_unsaved_for_internal_focus(Some(ctx), node, true) {
+                    return;
+                }
+                self.drop_the_draft();
+            }
+            match self.restore_opened_table_page() {
+                Ok(()) => MoveAwayOutcome::Moved,
+                Err(e) => MoveAwayOutcome::Failed(e),
+            }
         } else {
-            self.move_away(node)
+            self.move_away_with(Some(ctx), node, keep_first)
         };
         match moved {
-            Ok(true) => {
+            MoveAwayOutcome::Moved => {
                 self.notifications.dismiss(banner);
                 self.rows_unread = None;
                 self.unreached = None;
+                self.save_parked_node = None;
                 self.node_preview.settled(node);
                 self.show_after_move(node, then);
             }
             // No run reached the node: it is run as a preview, and its grid
             // says so until the run lands.
-            Ok(false) => {
+            MoveAwayOutcome::Unreached => {
                 self.rows_unread = None;
                 self.unreached = Some(node.clone());
                 if let Some(dir) = self.protocol.doc.model.source().map(|s| s.dir.clone()) {
                     self.preview_unreached(ctx, &dir, node);
                 }
             }
-            Err(e) => {
+            MoveAwayOutcome::RefusedUnsaved => {
+                return;
+            }
+            MoveAwayOutcome::Failed(e) => {
                 self.unreached = Some(node.clone());
                 // The node's pane says so too, and not that no run made it.
                 self.rows_unread = Some((node.clone(), e.clone()));
@@ -824,16 +962,29 @@ impl MeridianApp {
     /// reached it. A sample that landed for it is that run: its rows are read
     /// from the sample's copy, and called a sample.
     fn move_away(&mut self, node: &AssetId) -> Result<bool, String> {
+        match self.move_away_with(None, node, false) {
+            MoveAwayOutcome::Moved => Ok(true),
+            MoveAwayOutcome::Unreached | MoveAwayOutcome::RefusedUnsaved => Ok(false),
+            MoveAwayOutcome::Failed(e) => Err(e),
+        }
+    }
+
+    fn move_away_with(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        node: &AssetId,
+        keep_first: bool,
+    ) -> MoveAwayOutcome {
         let model = &self.protocol.doc.model;
         let Some(dir) = model.source().map(|source| source.dir.clone()) else {
             return if self.takes_run_tables() {
-                self.take_run_table(node)
+                self.take_run_table_with(ctx, node, keep_first)
             } else {
-                Ok(false)
+                MoveAwayOutcome::Unreached
             };
         };
         if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
-            return Ok(false);
+            return MoveAwayOutcome::Unreached;
         }
         let label = model
             .tabular_label_of(node)
@@ -845,22 +996,31 @@ impl MeridianApp {
         let mut rows = if let Some((ref landed_run, _)) = landed {
             // A sampled preview writes its copy where sample-band tests expect it.
             let into = dir.join(crate::model_inspector::GRID_DIR);
-            std::fs::create_dir_all(&into)
-                .map_err(|e| format!("could not make {}: {e}", into.display()))?;
+            if let Err(e) = std::fs::create_dir_all(&into) {
+                return MoveAwayOutcome::Failed(format!("could not make {}: {e}", into.display()));
+            }
             let _ = std::fs::remove_file(
                 into.join(crate::protocol_panels::parquet_name(&label.to_lowercase())),
             );
-            crate::node_rows::rows_from_run(
+            match crate::node_rows::rows_from_run(
                 landed_run.folder(),
                 std::slice::from_ref(&label),
                 &into,
                 confined,
-            )?
+            ) {
+                Ok(rows) => rows,
+                Err(e) => return MoveAwayOutcome::Failed(e),
+            }
         } else {
             // Ran step tables snapshot outside the Protocol folder cleanly.
             let keep = self.moved.as_ref().map(|m| m.rows.clone());
-            self.table_sessions
-                .snapshot_for(&dir, &label, confined, keep.as_deref())?
+            match self
+                .table_sessions
+                .snapshot_for(&dir, &label, confined, keep.as_deref())
+            {
+                Ok(rows) => rows,
+                Err(e) => return MoveAwayOutcome::Failed(e),
+            }
         };
         // A copy that sampled no source holds whole rows, and is no sample.
         let sample = landed.map(|(_, urls)| urls).filter(|urls| !urls.is_empty());
@@ -876,69 +1036,83 @@ impl MeridianApp {
             // one it simply lacks is a node no run reached.
             crate::node_rows::NodeRows::NotReached { reasons, .. } => {
                 return match reasons.into_values().next() {
-                    Some(reason) => Err(reason),
-                    None => Ok(false),
+                    Some(reason) => MoveAwayOutcome::Failed(reason),
+                    None => MoveAwayOutcome::Unreached,
                 };
             }
         };
         let Some((_, file)) = tables.first() else {
-            return Ok(false);
+            return MoveAwayOutcome::Unreached;
         };
+        if keep_first {
+            if !self.keep_unsaved_for_internal_focus(ctx, node, true) {
+                return MoveAwayOutcome::RefusedUnsaved;
+            }
+            self.drop_the_draft();
+        }
         let rows = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        let (columns, tiles, profiles, casts, session_key, boot, active_selections) = if sample
-            .is_some()
-        {
-            let (type_source, extension_directory) = self.table_sessions.load_options();
-            let options = crate::data_file::OpenOptions {
-                type_source,
-                extension_directory,
-                ..crate::data_file::OpenOptions::default()
+        let (columns, tiles, profiles, casts, session_key, boot, active_selections, moved_spec) =
+            if sample.is_some() {
+                let (type_source, extension_directory) = self.table_sessions.load_options();
+                let options = crate::data_file::OpenOptions {
+                    type_source,
+                    extension_directory,
+                    ..crate::data_file::OpenOptions::default()
+                };
+                let mut opened =
+                    match crate::data_file::open_traced(&file.to_string_lossy(), &options) {
+                        Ok((opened, _)) => opened,
+                        Err(e) => return MoveAwayOutcome::Failed(e),
+                    };
+                opened.protocol.dir.clone_from(&dir);
+                opened.protocol.model_grid = None;
+                let columns = opened.protocol.columns.clone();
+                let tiles = opened.protocol.tiles.clone();
+                let profiles = opened.protocol.profiles.clone();
+                let casts = opened.protocol.casts.clone();
+                self.park_moved_session();
+                (
+                    columns,
+                    tiles,
+                    profiles,
+                    casts,
+                    None,
+                    Boot::of_opened_file(opened),
+                    Vec::new(),
+                    None,
+                )
+            } else {
+                let key = self.step_profile_key(node, &label, file);
+                let parked = self.park_moved_session();
+                let checked = match self.table_sessions.checkout_for(&key, file) {
+                    Ok(checked) => checked,
+                    Err(e) => {
+                        self.restore_parked_session(parked);
+                        return MoveAwayOutcome::Failed(e);
+                    }
+                };
+                let boot = Boot {
+                    live: Some(checked.live),
+                    authored: checked.authored,
+                    stacked_tiles: checked.stacked_tiles,
+                    ..Boot::charts(checked.composed)
+                };
+                (
+                    checked.columns,
+                    checked.tiles,
+                    checked.profiles,
+                    // A ran table's session reads its copy uncast.
+                    Vec::new(),
+                    Some(key),
+                    boot,
+                    checked.active_selections,
+                    Some(checked.spec),
+                )
             };
-            let mut opened = crate::data_file::open_traced(&file.to_string_lossy(), &options)?.0;
-            opened.protocol.dir.clone_from(&dir);
-            opened.protocol.model_grid = None;
-            let columns = opened.protocol.columns.clone();
-            let tiles = opened.protocol.tiles.clone();
-            let profiles = opened.protocol.profiles.clone();
-            let casts = opened.protocol.casts.clone();
-            self.park_moved_session();
-            (
-                columns,
-                tiles,
-                profiles,
-                casts,
-                None,
-                Boot::of_opened_file(opened),
-                Vec::new(),
-            )
-        } else {
-            let key = self.step_profile_key(node, &label, file);
-            let parked = self.park_moved_session();
-            let checked = match self.table_sessions.checkout_for(&key, file) {
-                Ok(checked) => checked,
-                Err(e) => {
-                    self.restore_parked_session(parked);
-                    return Err(e);
-                }
-            };
-            let boot = Boot {
-                live: Some(checked.live),
-                authored: checked.authored,
-                stacked_tiles: checked.stacked_tiles,
-                ..Boot::charts(checked.composed)
-            };
-            (
-                checked.columns,
-                checked.tiles,
-                checked.profiles,
-                // A ran table's session reads its copy uncast.
-                Vec::new(),
-                Some(key),
-                boot,
-                checked.active_selections,
-            )
-        };
         self.adopt_chart_of(boot, active_selections);
+        if let Some(spec) = moved_spec {
+            self.charts.doc.draft_text = Some(spec);
+        }
         let model = &mut self.protocol.doc.model;
         let (opened_as, opened_columns, opened_tiles) = match self.moved.take() {
             Some(moved) => (moved.opened_as, moved.opened_columns, moved.opened_tiles),
@@ -963,7 +1137,7 @@ impl MeridianApp {
             session_key,
         });
         self.wire_chart_columns();
-        Ok(true)
+        MoveAwayOutcome::Moved
     }
 
     /// Hold the table the file opened as again, opened as it was: its saved
