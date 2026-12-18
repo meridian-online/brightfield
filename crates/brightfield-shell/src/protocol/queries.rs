@@ -441,6 +441,20 @@ impl ProtocolModel {
             .collect()
     }
 
+    /// Every non-tabular file, directory, or pattern asset label in the
+    /// Protocol, in outline order, for file-role quick-pick completions.
+    #[must_use]
+    pub fn file_assets(&self) -> Vec<String> {
+        let graph = &self.graph_collapsed;
+        brightfield_protocol::panel::outline_order(graph)
+            .into_iter()
+            .filter_map(|id| {
+                let node = graph.nodes.get(&id)?;
+                (!node.kind.is_tabular()).then(|| node.label.clone())
+            })
+            .collect()
+    }
+
     /// The label the collapsed graph gives `node`, when it has one.
     #[must_use]
     pub fn label_of(&self, node: &AssetId) -> Option<&str> {

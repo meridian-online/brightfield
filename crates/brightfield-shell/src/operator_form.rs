@@ -1,0 +1,2734 @@
+//! **The shared schema-driven operator form**: configures a new `op:` operator
+//! step or edits an existing saved `op:` step in the Inspector's Operation
+//! section.
+//!
+//! Under the lean launch contract, operators never execute while typing in this
+//! form. Instead, every edit builds the candidate `with:` JSON object (omitting
+//! blank optional fields) and runs [`arc::spec::check_operator_with`]
+//! in-process, surfacing both JSON Schema and typed `Config::parse`/`validate`
+//! faults directly under each field path (`with.<key>`).
+//!
+//! The form works both with an [`crate::operator_ui::OperatorUi`] slot
+//! (applying its [`crate::operator_ui::OperatorUi::field_widget`] overrides
+//! before falling back to the shared schema widgets) and without a slot (when
+//! editing any saved `op:` step `arc` knows from `arc operation describe`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use brightfield_workbench::{chrome, Tone};
+use meridian_design::{semantic, spacing};
+
+use crate::design::Mode;
+use crate::operation::OperatorDescription;
+pub use crate::operator_ui::OperatorDraft;
+use crate::operator_ui::{self, OperatorFieldCx, OperatorUi};
+use crate::protocol::{mono_font, ui_font};
+use crate::typed_sql::{OperatorStep, TypedAsset};
+
+/// Maximum number of optional parameters shown expanded before the rest fold
+/// behind *"Optional settings (N)"*.
+pub const OPTIONAL_VISIBLE_LIMIT: usize = 4;
+
+/// Calm notice shown while creating a new operator step.
+pub const CREATE_NOTICE: &str =
+    "No live preview. Keep with Enter, Save (\u{2318}S), then click Run to execute.";
+
+/// Calm notice shown while editing an existing saved operator step in place.
+pub const EDIT_NOTICE: &str =
+    "Editing saved step. Save changes (\u{2318}S) to write, then click Run to re-execute.";
+
+/// Maximum height of a bounded YAML textarea scroll box inside the form.
+const YAML_AREA_MAX_HEIGHT: f32 = 160.0;
+
+/// Maximum height of a bounded repeatable list (string arrays, key-value maps,
+/// or object-array cards) inside the form so lower fields stay reachable.
+const REPEATABLE_LIST_MAX_HEIGHT: f32 = 220.0;
+
+/// Maximum number of quick-pick suggestion chips shown beneath a table or
+/// file/directory role input.
+const MAX_SUGGESTION_CHIPS: usize = 6;
+
+/// Whether the shared operator form is creating a new unsaved step or editing
+/// an existing saved `op:` step in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorFormMode {
+    /// Creating a new unsaved operator step (or correcting an unsaved kept one).
+    Create,
+    /// Editing an existing saved `op:` step in place via `arc operator update`.
+    Edit,
+}
+
+/// What the operator form asked the host window to do on this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorFormEvent {
+    /// No action requested this frame.
+    None,
+    /// One or more form fields changed.
+    Changed,
+    /// Keep the validated draft as an unsaved operator step (`Create` mode).
+    Keep,
+    /// Save changes to the existing saved `op:` step in place (`Edit` mode).
+    Save,
+    /// Discard edits and close the form.
+    Cancel,
+}
+
+/// Which deterministic section of the operator form owns a top-level `with:`
+/// property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldSection {
+    /// Inputs the operator reads (including dual read+write keys and parents of
+    /// dotted read roles such as `splink.inputs`).
+    Reads,
+    /// Outputs the operator writes (excluding keys already owned by `Reads`).
+    Writes,
+    /// All remaining configuration parameters.
+    Parameters,
+}
+
+/// One top-level `with:` property assigned to a single [`FieldSection`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldSpec {
+    /// Property key in `with_schema.properties`.
+    pub key: String,
+    /// Owning section (`Reads`, `Writes`, or `Parameters`).
+    pub section: FieldSection,
+    /// JSON Schema object for this property.
+    pub schema: serde_json::Value,
+    /// Whether this property is required by `with_schema.required` (or its role).
+    pub required: bool,
+    /// `true` when this key appears in both `reads` and `writes` (e.g.
+    /// `umap_project.fit`); rendered once under `Reads` with a *"reads & writes"*
+    /// badge.
+    pub dual_read_write: bool,
+    /// Role asset kind from `reads` / `writes` when known (e.g. `"table"`,
+    /// `"file"`, `"directory"`, `"column"`).
+    pub role_kind: Option<String>,
+    /// Role description from `reads` / `writes` when present.
+    pub role_description: Option<String>,
+}
+
+/// Deterministic, duplicate-free partition of an operator's `with_schema`
+/// top-level properties across Reads, Writes, and Parameters.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartitionedFields {
+    /// Input role fields (including dual read+write and dotted-role parents).
+    pub reads: Vec<FieldSpec>,
+    /// Output role fields not already placed in [`Self::reads`].
+    pub writes: Vec<FieldSpec>,
+    /// Required parameter fields.
+    pub required_params: Vec<FieldSpec>,
+    /// First [`OPTIONAL_VISIBLE_LIMIT`] optional parameter fields (shown open).
+    pub visible_optional_params: Vec<FieldSpec>,
+    /// Remaining optional parameter fields folded behind *"Optional settings (N)"*.
+    pub folded_optional_params: Vec<FieldSpec>,
+}
+
+impl PartitionedFields {
+    /// Iterate over every partitioned field in display order.
+    pub fn all_fields(&self) -> impl Iterator<Item = &FieldSpec> {
+        self.reads
+            .iter()
+            .chain(self.writes.iter())
+            .chain(self.required_params.iter())
+            .chain(self.visible_optional_params.iter())
+            .chain(self.folded_optional_params.iter())
+    }
+}
+
+/// Extract the top-level `with:` key for a role name (handling dotted roles
+/// such as `"inputs.path"` -> `"inputs"`).
+fn top_level_role_key(role_name: &str) -> &str {
+    role_name.split('.').next().unwrap_or(role_name)
+}
+
+/// Partition every top-level key in `description.with_schema.properties` into
+/// `Reads`, `Writes`, and `Parameters` with zero duplicates.
+///
+/// Ownership rules:
+/// 1. **Reads**: key appears in `description.reads` OR is the top-level parent
+///    of a dotted `reads` role (e.g. `splink.inputs` for `inputs.path`). If the
+///    same top-level key also appears in `description.writes` (e.g.
+///    `umap_project.fit`), it stays in `Reads` with `dual_read_write: true`.
+/// 2. **Writes**: not in `Reads`, and key appears in `description.writes` OR is
+///    the top-level parent of a dotted `writes` role.
+/// 3. **Parameters**: every remaining top-level property, required first, then
+///    up to [`OPTIONAL_VISIBLE_LIMIT`] optional properties visible and the rest
+///    folded behind *"Optional settings (N)"*.
+#[must_use]
+pub fn partition_fields(description: &OperatorDescription) -> PartitionedFields {
+    let mut out = PartitionedFields::default();
+    let Some(properties) = description
+        .with_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return out;
+    };
+
+    let required_set: BTreeSet<&str> = description
+        .with_schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| items.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut read_order: Vec<&str> = Vec::new();
+    let mut read_meta: BTreeMap<&str, (&str, &str, bool)> = BTreeMap::new();
+    for role in &description.reads {
+        let top = top_level_role_key(&role.name);
+        if !properties.contains_key(top) {
+            continue;
+        }
+        if !read_meta.contains_key(top) {
+            read_order.push(top);
+            read_meta.insert(
+                top,
+                (role.kind.as_str(), role.description.as_str(), role.required),
+            );
+        }
+    }
+
+    let mut write_order: Vec<&str> = Vec::new();
+    let mut write_meta: BTreeMap<&str, (&str, &str, bool)> = BTreeMap::new();
+    for role in &description.writes {
+        let top = top_level_role_key(&role.name);
+        if !properties.contains_key(top) {
+            continue;
+        }
+        if !write_meta.contains_key(top) {
+            write_order.push(top);
+            write_meta.insert(
+                top,
+                (role.kind.as_str(), role.description.as_str(), role.required),
+            );
+        }
+    }
+
+    let mut placed: BTreeSet<&str> = BTreeSet::new();
+
+    for key in read_order {
+        if !placed.insert(key) {
+            continue;
+        }
+        let schema = properties[key].clone();
+        let (kind, desc, role_req) = read_meta[key];
+        let dual_read_write = write_meta.contains_key(key);
+        out.reads.push(FieldSpec {
+            key: key.to_string(),
+            section: FieldSection::Reads,
+            schema,
+            required: required_set.contains(key) || role_req,
+            dual_read_write,
+            role_kind: (!kind.is_empty()).then(|| kind.to_string()),
+            role_description: (!desc.is_empty()).then(|| desc.to_string()),
+        });
+    }
+
+    for key in write_order {
+        if !placed.insert(key) {
+            continue;
+        }
+        let schema = properties[key].clone();
+        let (kind, desc, role_req) = write_meta[key];
+        out.writes.push(FieldSpec {
+            key: key.to_string(),
+            section: FieldSection::Writes,
+            schema,
+            required: required_set.contains(key) || role_req,
+            dual_read_write: false,
+            role_kind: (!kind.is_empty()).then(|| kind.to_string()),
+            role_description: (!desc.is_empty()).then(|| desc.to_string()),
+        });
+    }
+
+    let mut optional_params: Vec<FieldSpec> = Vec::new();
+    for (key, schema) in properties {
+        if placed.contains(key.as_str()) {
+            continue;
+        }
+        let required = required_set.contains(key.as_str());
+        let spec = FieldSpec {
+            key: key.clone(),
+            section: FieldSection::Parameters,
+            schema: schema.clone(),
+            required,
+            dual_read_write: false,
+            role_kind: None,
+            role_description: None,
+        };
+        if required {
+            out.required_params.push(spec);
+        } else {
+            optional_params.push(spec);
+        }
+    }
+
+    if optional_params.len() > OPTIONAL_VISIBLE_LIMIT {
+        out.folded_optional_params = optional_params.split_off(OPTIONAL_VISIBLE_LIMIT);
+    }
+    out.visible_optional_params = optional_params;
+
+    out
+}
+
+/// Extract a YAML snippet for `key` from an operator's `description.example`
+/// (which is typically a YAML sequence holding one example step with a `with:`
+/// block). Returns `None` if `example` does not contain `with.<key>`.
+#[must_use]
+pub fn example_yaml_for_key(example: &str, key: &str) -> Option<String> {
+    if example.trim().is_empty() {
+        return None;
+    }
+    let root: serde_yaml::Value = serde_yaml::from_str(example).ok()?;
+    let step = match &root {
+        serde_yaml::Value::Sequence(items) => items.first()?,
+        serde_yaml::Value::Mapping(_) => &root,
+        _ => return None,
+    };
+    let with_map = step.get("with")?;
+    let mut current = with_map;
+    for segment in key.split('.') {
+        if let Some((base, rest)) = segment.split_once('[') {
+            current = current.get(base)?;
+            let idx_str = rest.strip_suffix(']')?;
+            let idx: usize = idx_str.parse().ok()?;
+            current = current.as_sequence()?.get(idx)?;
+        } else {
+            current = current.get(segment)?;
+        }
+    }
+    let rendered = serde_yaml::to_string(current).ok()?;
+    let cleaned = rendered
+        .strip_prefix("---\n")
+        .unwrap_or(&rendered)
+        .trim_end()
+        .to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Classify a JSON Schema property into the concrete widget kind the shared
+/// form draws for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SchemaWidgetKind {
+    StringEnum,
+    Boolean,
+    Integer,
+    Number,
+    StringPlain,
+    StringArray,
+    StringMap,
+    FixedObject,
+    ObjectArray,
+    FreeFormYaml,
+}
+
+fn classify_schema(schema: &serde_json::Value) -> SchemaWidgetKind {
+    let ty = schema
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("string");
+    match ty {
+        "boolean" => SchemaWidgetKind::Boolean,
+        "integer" => SchemaWidgetKind::Integer,
+        "number" => SchemaWidgetKind::Number,
+        "string" => {
+            if schema
+                .get("enum")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|e| !e.is_empty())
+            {
+                SchemaWidgetKind::StringEnum
+            } else {
+                SchemaWidgetKind::StringPlain
+            }
+        }
+        "array" => {
+            let items = schema.get("items");
+            let item_type = items
+                .and_then(|i| i.get("type"))
+                .and_then(serde_json::Value::as_str);
+            if item_type == Some("object")
+                && items
+                    .and_then(|i| i.get("properties"))
+                    .and_then(serde_json::Value::as_object)
+                    .is_some()
+            {
+                SchemaWidgetKind::ObjectArray
+            } else {
+                SchemaWidgetKind::StringArray
+            }
+        }
+        "object" => {
+            if schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .is_some()
+            {
+                SchemaWidgetKind::FixedObject
+            } else if schema
+                .get("additionalProperties")
+                .and_then(|ap| ap.get("type"))
+                .and_then(serde_json::Value::as_str)
+                == Some("string")
+            {
+                SchemaWidgetKind::StringMap
+            } else {
+                SchemaWidgetKind::FreeFormYaml
+            }
+        }
+        _ => SchemaWidgetKind::StringPlain,
+    }
+}
+
+/// Stable widget id for the step name input.
+#[must_use]
+pub fn step_name_id() -> egui::Id {
+    egui::Id::new("operator-form-step-name")
+}
+
+/// Stable widget id for the optional step description input.
+#[must_use]
+pub fn description_id() -> egui::Id {
+    egui::Id::new("operator-form-description")
+}
+
+/// Stable widget id for a field at `path` (e.g. `"source"`, `"inputs[0].role"`).
+#[must_use]
+pub fn field_id(path: &str) -> egui::Id {
+    egui::Id::new(("operator-form-field", path))
+}
+
+/// Live state of an operator step being configured or edited in the Inspector's
+/// Operation section.
+#[derive(Clone, Debug)]
+pub struct MakingOperator {
+    /// Create a new step or edit a saved step in place.
+    pub mode: OperatorFormMode,
+    /// Built slot metadata when available (`None` for generic Edit of an
+    /// unslotted operator).
+    pub slot: Option<&'static OperatorUi>,
+    /// arc's description of the operator (including `with_schema` and `example`).
+    pub description: OperatorDescription,
+    /// Candidate operator draft (`op_name`, `op_ref`, `with`, `step_name`,
+    /// `description`).
+    pub draft: OperatorDraft,
+    /// Deterministic partition of `description.with_schema.properties`.
+    pub partitioned: PartitionedFields,
+    /// Kept step name this form corrects in place (`Create` mode only).
+    pub corrects: Option<String>,
+    /// Original step `description:` read from the manifest (`Edit` mode only).
+    pub original_description: Option<String>,
+    /// Editable Protocol directory on disk (handed to `field_widget` hooks).
+    pub protocol_dir: Option<PathBuf>,
+    /// Available tables in the Protocol (for quick-picks and `field_widget`).
+    pub tables: Vec<String>,
+    /// Available file/directory assets in the Protocol (for quick-picks and `field_widget`).
+    pub assets: Vec<String>,
+    /// Raw YAML text buffers for free-form object fields, keyed by field path.
+    pub yaml_buffers: BTreeMap<String, String>,
+    /// Raw text buffers for numeric fields (`integer` / `number`), keyed by path.
+    pub number_buffers: BTreeMap<String, String>,
+    /// Ordered key-value rows for string-map fields, keyed by path.
+    pub map_rows: BTreeMap<String, Vec<(String, String)>>,
+    /// Client-side parse errors (invalid YAML, non-mapping YAML, invalid number,
+    /// duplicate/empty map keys), keyed by `"with.<path>"`.
+    pub parse_errors: BTreeMap<String, String>,
+    /// Latest live validation result from [`arc::spec::check_operator_with`].
+    pub check: Result<arc::spec::CheckWithResult, String>,
+    /// Whether the *"Optional settings (N)"* disclosure is expanded.
+    pub optional_expanded: bool,
+    /// Collapsible fixed-property object groups currently expanded, by path.
+    pub expanded_groups: BTreeSet<String>,
+    /// Whether the user has manually edited `draft.step_name`.
+    pub step_name_edited: bool,
+    /// Whether initial keyboard focus has been placed.
+    pub initial_focus_done: bool,
+    /// Event raised on the last frame the form drew.
+    pub event: OperatorFormEvent,
+    /// Widget IDs of multiline YAML textareas rendered on the most recent frame
+    /// so keyboard routing lets bare `Enter` insert newlines while one is focused.
+    pub multiline_ids: Vec<egui::Id>,
+}
+
+/// Inputs used to construct a [`MakingOperator`] session cleanly without a long
+/// positional argument list.
+pub struct OperatorFormInit {
+    /// Create or Edit mode.
+    pub mode: OperatorFormMode,
+    /// Built slot metadata when present.
+    pub slot: Option<&'static OperatorUi>,
+    /// Operator description from `arc operation describe`.
+    pub description: OperatorDescription,
+    /// Initial candidate draft (seeded by slot defaults or loaded from disk).
+    pub draft: OperatorDraft,
+    /// Kept step name being corrected in place (`Create` mode).
+    pub corrects: Option<String>,
+    /// Existing manifest `description:` (`Edit` mode).
+    pub original_description: Option<String>,
+    /// Editable Protocol directory on disk.
+    pub protocol_dir: Option<PathBuf>,
+    /// Available tables in the Protocol.
+    pub tables: Vec<String>,
+    /// Available file/directory assets in the Protocol.
+    pub assets: Vec<String>,
+}
+
+impl MakingOperator {
+    /// Build a new operator form session, seeding text/YAML/map buffers from
+    /// `init.draft.with` and running an initial live [`arc::spec::check_operator_with`].
+    #[must_use]
+    pub fn new(init: OperatorFormInit) -> Self {
+        let partitioned = partition_fields(&init.description);
+        let mut making = Self {
+            mode: init.mode,
+            slot: init.slot,
+            description: init.description,
+            draft: init.draft,
+            partitioned,
+            corrects: init.corrects,
+            original_description: init.original_description,
+            protocol_dir: init.protocol_dir,
+            tables: init.tables,
+            assets: init.assets,
+            yaml_buffers: BTreeMap::new(),
+            number_buffers: BTreeMap::new(),
+            map_rows: BTreeMap::new(),
+            parse_errors: BTreeMap::new(),
+            check: Err("not validated yet".to_string()),
+            optional_expanded: false,
+            expanded_groups: BTreeSet::new(),
+            step_name_edited: false,
+            initial_focus_done: false,
+            event: OperatorFormEvent::None,
+            multiline_ids: Vec::new(),
+        };
+        making.seed_buffers_from_draft();
+        // Expand optional settings automatically when editing a step that
+        // already sets one of the folded optional keys.
+        if making
+            .partitioned
+            .folded_optional_params
+            .iter()
+            .any(|f| making.draft.with.contains_key(&f.key))
+        {
+            making.optional_expanded = true;
+        }
+        making.revalidate();
+        making
+    }
+
+    /// Populate YAML, numeric, and key-value buffers from the current values in
+    /// `self.draft.with`.
+    fn seed_buffers_from_draft(&mut self) {
+        let fields: Vec<(String, serde_json::Value, bool)> = self
+            .partitioned
+            .all_fields()
+            .map(|f| (f.key.clone(), f.schema.clone(), f.required))
+            .collect();
+        for (key, schema, required) in fields {
+            let value = self.draft.with.get(&key).cloned();
+            self.seed_buffers_for_value(&key, &schema, value.as_ref(), required);
+        }
+    }
+
+    fn seed_buffers_for_value(
+        &mut self,
+        path: &str,
+        schema: &serde_json::Value,
+        value: Option<&serde_json::Value>,
+        required: bool,
+    ) {
+        match classify_schema(schema) {
+            SchemaWidgetKind::Integer | SchemaWidgetKind::Number => {
+                if let Some(v) = value {
+                    let s = match v {
+                        serde_json::Value::Number(n) => n.to_string(),
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    self.number_buffers.insert(path.to_string(), s);
+                }
+            }
+            SchemaWidgetKind::StringMap => {
+                if let Some(obj) = value.and_then(serde_json::Value::as_object) {
+                    let rows: Vec<(String, String)> = obj
+                        .iter()
+                        .map(|(k, v)| {
+                            let vs = v
+                                .as_str()
+                                .map_or_else(|| v.to_string(), std::string::ToString::to_string);
+                            (k.clone(), vs)
+                        })
+                        .collect();
+                    self.map_rows.insert(path.to_string(), rows);
+                }
+            }
+            SchemaWidgetKind::FreeFormYaml => {
+                if let Some(v) = value {
+                    if let Ok(yaml) = serde_yaml::to_string(v) {
+                        let cleaned = yaml
+                            .strip_prefix("---\n")
+                            .unwrap_or(&yaml)
+                            .trim_end()
+                            .to_string();
+                        self.yaml_buffers.insert(path.to_string(), cleaned);
+                    }
+                }
+            }
+            SchemaWidgetKind::FixedObject => {
+                let has_value = value
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|o| !o.is_empty());
+                if required || has_value {
+                    self.expanded_groups.insert(path.to_string());
+                }
+                if let Some(props) = schema
+                    .get("properties")
+                    .and_then(serde_json::Value::as_object)
+                {
+                    let reqs = required_keys_in(schema);
+                    let obj = value.and_then(serde_json::Value::as_object);
+                    for (sub_k, sub_schema) in props {
+                        let sub_path = format!("{path}.{sub_k}");
+                        let sub_val = obj.and_then(|o| o.get(sub_k));
+                        self.seed_buffers_for_value(
+                            &sub_path,
+                            sub_schema,
+                            sub_val,
+                            reqs.contains(sub_k.as_str()),
+                        );
+                    }
+                }
+            }
+            SchemaWidgetKind::ObjectArray => {
+                if let (Some(arr), Some(item_schema)) = (
+                    value.and_then(serde_json::Value::as_array),
+                    schema.get("items"),
+                ) {
+                    let props = item_schema
+                        .get("properties")
+                        .and_then(serde_json::Value::as_object);
+                    let reqs = required_keys_in(item_schema);
+                    if let Some(props) = props {
+                        for (idx, item) in arr.iter().enumerate() {
+                            let obj = item.as_object();
+                            for (sub_k, sub_schema) in props {
+                                let sub_path = format!("{path}[{idx}].{sub_k}");
+                                let sub_val = obj.and_then(|o| o.get(sub_k));
+                                self.seed_buffers_for_value(
+                                    &sub_path,
+                                    sub_schema,
+                                    sub_val,
+                                    reqs.contains(sub_k.as_str()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            SchemaWidgetKind::StringEnum
+            | SchemaWidgetKind::Boolean
+            | SchemaWidgetKind::StringPlain
+            | SchemaWidgetKind::StringArray => {}
+        }
+    }
+
+    /// Re-run live in-process validation via [`arc::spec::check_operator_with`].
+    pub fn revalidate(&mut self) {
+        let with = self.draft.with_object();
+        self.check =
+            arc::spec::check_operator_with(&self.draft.op_ref, &with).map_err(|e| e.to_string());
+    }
+
+    /// Title drawn at the top of the form: catalogue title when present,
+    /// otherwise the operator's bare name in words.
+    #[must_use]
+    pub fn title(&self) -> String {
+        if !self.description.title.is_empty() {
+            self.description.title.clone()
+        } else {
+            operator_ui::title(&self.draft.op_name)
+        }
+    }
+
+    /// Validate the step name in `Create` mode (always `None` in `Edit` mode,
+    /// where the step name is locked).
+    #[must_use]
+    pub fn step_name_fault(&self) -> Option<String> {
+        if self.mode == OperatorFormMode::Edit {
+            return None;
+        }
+        let name = self.draft.step_name.trim();
+        if name.is_empty() {
+            return Some("Step name is required.".to_string());
+        }
+        if name.contains(':') || name.chars().any(char::is_whitespace) {
+            return Some("Step name cannot contain spaces or ':'.".to_string());
+        }
+        None
+    }
+
+    /// Validate the optional one-line step description.
+    #[must_use]
+    pub fn description_fault(&self) -> Option<String> {
+        if self.draft.description.contains('\n') || self.draft.description.contains('\r') {
+            return Some("Description must be one single line.".to_string());
+        }
+        None
+    }
+
+    /// Whether the form currently passes all client-side parse checks,
+    /// step-name/description checks, and [`arc::spec::check_operator_with`].
+    #[must_use]
+    pub fn can_keep(&self) -> bool {
+        self.parse_errors.is_empty()
+            && self.step_name_fault().is_none()
+            && self.description_fault().is_none()
+            && matches!(&self.check, Ok(res) if res.valid)
+    }
+
+    /// Every validation fault attached to `path` (such as `"source"`,
+    /// `"inputs"`, or `"inputs[0].role"`).
+    #[must_use]
+    pub fn faults_for_path(&self, path: &str) -> Vec<String> {
+        let with_path = format!("with.{path}");
+        let mut out = Vec::new();
+        if let Some(err) = self.parse_errors.get(&with_path) {
+            out.push(err.clone());
+        }
+        if let Ok(res) = &self.check {
+            for fault in &res.faults {
+                if fault
+                    .path
+                    .as_deref()
+                    .is_some_and(|fp| fp == with_path || fp == path)
+                    && !out.contains(&fault.message)
+                {
+                    out.push(fault.message.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// All top-level / cross-field faults not matched by any rendered field
+    /// path, plus any top-level error from `check_operator_with`.
+    #[must_use]
+    pub fn unmatched_faults(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match &self.check {
+            Err(err) => out.push(err.clone()),
+            Ok(res) => {
+                for fault in &res.faults {
+                    if fault.path.is_none() {
+                        out.push(fault.message.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// First blocking fault across step name, description, parse errors, and
+    /// `arc::spec::check_operator_with`.
+    #[must_use]
+    pub fn first_fault(&self) -> Option<String> {
+        if let Some(err) = self.step_name_fault() {
+            return Some(err);
+        }
+        if let Some(err) = self.description_fault() {
+            return Some(err);
+        }
+        if let Some((path, err)) = self.parse_errors.iter().next() {
+            return Some(format!("{path}: {err}"));
+        }
+        match &self.check {
+            Err(err) => Some(err.clone()),
+            Ok(res) if !res.valid => res.faults.first().map(|f| match &f.path {
+                Some(p) => format!("{p}: {}", f.message),
+                None => f.message.clone(),
+            }),
+            Ok(_) => None,
+        }
+    }
+
+    /// Total number of active blocking faults.
+    #[must_use]
+    pub fn fault_count(&self) -> usize {
+        let mut count = self.parse_errors.len();
+        if self.step_name_fault().is_some() {
+            count += 1;
+        }
+        if self.description_fault().is_some() {
+            count += 1;
+        }
+        match &self.check {
+            Err(_) => count += 1,
+            Ok(res) if !res.valid => count += res.faults.len(),
+            Ok(_) => {}
+        }
+        count
+    }
+
+    /// Whether any multiline YAML textarea rendered by this form currently has
+    /// egui keyboard focus.
+    #[must_use]
+    pub fn has_focused_multiline(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|m| self.multiline_ids.iter().any(|id| m.has_focus(*id)))
+    }
+
+    /// Update a free-form YAML object field at top-level `key` from raw YAML
+    /// text, recording any syntax or non-mapping error under `with.<key>`
+    /// without clearing the buffer, and re-running live validation.
+    pub fn set_yaml_field(&mut self, key: &str, yaml_text: &str) {
+        self.yaml_buffers
+            .insert(key.to_string(), yaml_text.to_string());
+        let with_path = format!("with.{key}");
+        if yaml_text.trim().is_empty() {
+            self.parse_errors.remove(&with_path);
+            self.draft.with.remove(key);
+        } else {
+            match parse_yaml_mapping(yaml_text) {
+                Ok(val) => {
+                    self.parse_errors.remove(&with_path);
+                    self.draft.with.insert(key.to_string(), val);
+                }
+                Err(err) => {
+                    self.parse_errors.insert(with_path, err);
+                }
+            }
+        }
+        self.revalidate();
+    }
+
+    /// Populate a free-form YAML object field at `key` from
+    /// `self.description.example`. Returns `true` when an example snippet was
+    /// found and applied.
+    pub fn insert_example_for_field(&mut self, key: &str) -> bool {
+        let Some(snippet) = example_yaml_for_key(&self.description.example, key) else {
+            return false;
+        };
+        self.set_yaml_field(key, &snippet);
+        true
+    }
+
+    /// Remove all items from a top-level array field `key`, keeping `[]` when
+    /// `keep_empty_array` is true (e.g. `minItems >= 1` or required) so live
+    /// validation reports the `with.<key>` fault, and re-running validation.
+    pub fn clear_array_field(&mut self, key: &str, keep_empty_array: bool) {
+        self.prune_child_buffers(key);
+        if keep_empty_array {
+            self.draft
+                .with
+                .insert(key.to_string(), serde_json::Value::Array(Vec::new()));
+        } else {
+            self.draft.with.remove(key);
+        }
+        self.revalidate();
+    }
+
+    /// Remove cached child text/map/parse buffers whose path starts with
+    /// `<prefix>[` or `<prefix>.`.
+    fn prune_child_buffers(&mut self, prefix: &str) {
+        let dot_prefix = format!("{prefix}.");
+        let arr_prefix = format!("{prefix}[");
+        let matches = |k: &String| k.starts_with(&dot_prefix) || k.starts_with(&arr_prefix);
+        self.yaml_buffers.retain(|k, _| !matches(k));
+        self.number_buffers.retain(|k, _| !matches(k));
+        self.map_rows.retain(|k, _| !matches(k));
+        let err_dot = format!("with.{prefix}.");
+        let err_arr = format!("with.{prefix}[");
+        self.parse_errors
+            .retain(|k, _| !k.starts_with(&err_dot) && !k.starts_with(&err_arr));
+    }
+
+    /// Convert this validated form into an [`OperatorStep`] carrying the
+    /// resolved typed `reads` and `produces` assets from
+    /// [`arc::spec::check_operator_with`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the first validation fault when the draft is not valid.
+    pub fn to_operator_step(&self) -> Result<OperatorStep, String> {
+        if let Some(fault) = self.first_fault() {
+            return Err(fault);
+        }
+        let res = match &self.check {
+            Ok(res) if res.valid => res,
+            Ok(_) => return Err("Operator configuration is not valid.".to_string()),
+            Err(err) => return Err(err.clone()),
+        };
+        let (reads, produces) = match &res.assets {
+            Some(assets) => (
+                assets.reads.iter().cloned().map(TypedAsset::from).collect(),
+                assets
+                    .produces
+                    .iter()
+                    .cloned()
+                    .map(TypedAsset::from)
+                    .collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let description = {
+            let trimmed = self.draft.description.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        Ok(OperatorStep {
+            op_ref: self.draft.op_ref.clone(),
+            with: self.draft.with_object(),
+            reads,
+            produces,
+            description,
+        })
+    }
+}
+
+/// Parse `raw` as a YAML mapping into a `serde_json::Value::Object`.
+fn parse_yaml_mapping(raw: &str) -> Result<serde_json::Value, String> {
+    let val: serde_json::Value =
+        serde_yaml::from_str(raw).map_err(|e| format!("Invalid YAML: {e}"))?;
+    if !val.is_object() {
+        return Err("Expected a YAML mapping (key: value), not a scalar or list.".to_string());
+    }
+    Ok(val)
+}
+
+/// Required property names declared by an object JSON Schema.
+fn required_keys_in(schema: &serde_json::Value) -> BTreeSet<&str> {
+    schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Format a numeric schema's range and `x-ends` hint (e.g. `"≥ 2 · local to global"`).
+fn numeric_range_hint(schema: &serde_json::Value) -> Option<String> {
+    let min = schema.get("minimum").and_then(serde_json::Value::as_f64);
+    let max = schema.get("maximum").and_then(serde_json::Value::as_f64);
+    let ex_max = schema
+        .get("exclusiveMaximum")
+        .and_then(serde_json::Value::as_f64);
+    let range = match (min, max, ex_max) {
+        (Some(lo), Some(hi), _) => Some(format!("{lo} to {hi}")),
+        (Some(lo), None, Some(hi)) => Some(format!("{lo} to <{hi}")),
+        (Some(lo), None, None) => Some(format!("\u{2265} {lo}")),
+        (None, Some(hi), _) => Some(format!("\u{2264} {hi}")),
+        (None, None, Some(hi)) => Some(format!("< {hi}")),
+        (None, None, None) => None,
+    };
+    let ends = schema
+        .get("x-ends")
+        .and_then(serde_json::Value::as_array)
+        .filter(|arr| arr.len() == 2)
+        .and_then(|arr| Some(format!("{} to {}", arr[0].as_str()?, arr[1].as_str()?)));
+    match (range, ends) {
+        (Some(r), Some(e)) => Some(format!("{r} \u{b7} {e}")),
+        (Some(r), None) => Some(r),
+        (None, Some(e)) => Some(e),
+        (None, None) => None,
+    }
+}
+
+/// Format a schema `"default"` value as concise hint text.
+fn default_hint(schema: &serde_json::Value) -> Option<String> {
+    let def = schema.get("default")?;
+    match def {
+        serde_json::Value::String(s) => Some(format!("default: {s}")),
+        serde_json::Value::Number(n) => Some(format!("default: {n}")),
+        serde_json::Value::Bool(b) => Some(format!("default: {b}")),
+        _ => None,
+    }
+}
+
+/// Short first sentence of a schema description for compact inline display.
+fn first_sentence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    for (i, ch) in trimmed.char_indices() {
+        if matches!(ch, '.' | '?' | '!') {
+            let next = i + ch.len_utf8();
+            if trimmed
+                .get(next..)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                let prefix = &trimmed[..=i];
+                if !prefix.ends_with("e.g.") && !prefix.ends_with("i.e.") {
+                    return prefix.to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Palette and font handles shared across widget helpers while drawing one
+/// frame of [`draw_operator_form`].
+struct DrawStyle {
+    mode: Mode,
+    font: egui::FontId,
+    code_font: egui::FontId,
+    primary: egui::Color32,
+    secondary: egui::Color32,
+    muted: egui::Color32,
+    border: egui::Color32,
+    critical: egui::Color32,
+    good: egui::Color32,
+}
+
+impl DrawStyle {
+    fn new(mode: Mode) -> Self {
+        let sem = semantic(mode.is_dark());
+        Self {
+            mode,
+            font: ui_font(),
+            code_font: mono_font(),
+            primary: chrome::colour(sem.text.primary),
+            secondary: chrome::colour(sem.text.secondary),
+            muted: chrome::colour(sem.text.muted),
+            border: chrome::colour(sem.borders.subtle),
+            critical: chrome::tone_colour(Tone::Critical, mode),
+            good: chrome::tone_colour(Tone::Good, mode),
+        }
+    }
+}
+
+/// Mutable form buffers and read-only metadata passed down recursive schema
+/// widget rendering so each helper stays small and well under argument limits.
+struct FieldRenderCx<'a> {
+    style: &'a DrawStyle,
+    example: &'a str,
+    tables: &'a [String],
+    assets: &'a [String],
+    yaml_buffers: &'a mut BTreeMap<String, String>,
+    number_buffers: &'a mut BTreeMap<String, String>,
+    map_rows: &'a mut BTreeMap<String, Vec<(String, String)>>,
+    parse_errors: &'a mut BTreeMap<String, String>,
+    expanded_groups: &'a mut BTreeSet<String>,
+    multiline_ids: &'a mut Vec<egui::Id>,
+    check_faults: &'a [arc::spec::WithFault],
+    changed: bool,
+}
+
+impl FieldRenderCx<'_> {
+    fn faults_for(&self, path: &str) -> Vec<String> {
+        let with_path = format!("with.{path}");
+        let mut out = Vec::new();
+        if let Some(err) = self.parse_errors.get(&with_path) {
+            out.push(err.clone());
+        }
+        for fault in self.check_faults {
+            if fault
+                .path
+                .as_deref()
+                .is_some_and(|fp| fp == with_path || fp == path)
+                && !out.contains(&fault.message)
+            {
+                out.push(fault.message.clone());
+            }
+        }
+        out
+    }
+
+    fn prune_children(&mut self, prefix: &str) {
+        let dot_prefix = format!("{prefix}.");
+        let arr_prefix = format!("{prefix}[");
+        let matches = |k: &String| k.starts_with(&dot_prefix) || k.starts_with(&arr_prefix);
+        self.yaml_buffers.retain(|k, _| !matches(k));
+        self.number_buffers.retain(|k, _| !matches(k));
+        self.map_rows.retain(|k, _| !matches(k));
+        let err_dot = format!("with.{prefix}.");
+        let err_arr = format!("with.{prefix}[");
+        self.parse_errors
+            .retain(|k, _| !k.starts_with(&err_dot) && !k.starts_with(&err_arr));
+    }
+}
+
+/// Metadata describing one property node being rendered by the recursive schema
+/// widget renderer.
+struct PropMeta<'a> {
+    path: &'a str,
+    label: &'a str,
+    schema: &'a serde_json::Value,
+    required: bool,
+    dual_read_write: bool,
+    role_kind: Option<&'a str>,
+    role_description: Option<&'a str>,
+}
+
+/// Draw the shared schema-driven operator form inside the Inspector's Operation
+/// section.
+pub fn draw_operator_form(
+    making: &mut MakingOperator,
+    ui: &mut egui::Ui,
+    mode: Mode,
+) -> OperatorFormEvent {
+    let style = DrawStyle::new(mode);
+    making.multiline_ids.clear();
+
+    let mut changed = false;
+    let mut event = OperatorFormEvent::None;
+
+    // Header: catalogue title + op_ref badge + calm notice.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(making.title())
+                .font(style.font.clone())
+                .color(style.primary),
+        );
+        ui.label(
+            egui::RichText::new(&making.draft.op_ref)
+                .font(style.code_font.clone())
+                .color(style.muted),
+        );
+    });
+    let notice = match making.mode {
+        OperatorFormMode::Create => CREATE_NOTICE,
+        OperatorFormMode::Edit => EDIT_NOTICE,
+    };
+    ui.label(
+        egui::RichText::new(notice)
+            .font(style.font.clone())
+            .color(style.muted),
+    );
+
+    if !making.initial_focus_done {
+        making.initial_focus_done = true;
+        if making.mode == OperatorFormMode::Create {
+            if let Some(first_field) = making.partitioned.all_fields().next() {
+                ui.memory_mut(|m| m.request_focus(field_id(&first_field.key)));
+            } else {
+                ui.memory_mut(|m| m.request_focus(step_name_id()));
+            }
+        }
+    }
+
+    // Step name (editable when creating, read-only when editing a saved step).
+    ui.add_space(spacing::SPACE_3);
+    ui.label(
+        egui::RichText::new("Step name")
+            .font(style.font.clone())
+            .color(style.secondary),
+    );
+    match making.mode {
+        OperatorFormMode::Create => {
+            let before = making.draft.step_name.clone();
+            egui::TextEdit::singleline(&mut making.draft.step_name)
+                .id(step_name_id())
+                .font(style.code_font.clone())
+                .text_color(style.primary)
+                .desired_width(f32::INFINITY)
+                .show(ui);
+            if making.draft.step_name != before {
+                making.step_name_edited = true;
+                changed = true;
+            }
+            if let Some(fault) = making.step_name_fault() {
+                ui.label(
+                    egui::RichText::new(fault)
+                        .font(style.font.clone())
+                        .color(style.critical),
+                );
+            }
+        }
+        OperatorFormMode::Edit => {
+            ui.label(
+                egui::RichText::new(&making.draft.step_name)
+                    .font(style.code_font.clone())
+                    .color(style.muted),
+            );
+        }
+    }
+
+    // Optional one-line description.
+    ui.add_space(spacing::SPACE_2);
+    ui.label(
+        egui::RichText::new("Description")
+            .font(style.font.clone())
+            .color(style.secondary),
+    );
+    let desc_before = making.draft.description.clone();
+    egui::TextEdit::singleline(&mut making.draft.description)
+        .id(description_id())
+        .font(style.font.clone())
+        .text_color(style.primary)
+        .hint_text("Optional one-line note")
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    if making.draft.description != desc_before {
+        changed = true;
+    }
+    if let Some(fault) = making.description_fault() {
+        ui.label(
+            egui::RichText::new(fault)
+                .font(style.font.clone())
+                .color(style.critical),
+        );
+    }
+
+    // Snapshot partitioned sections so we can borrow `making` cleanly per field.
+    let reads = making.partitioned.reads.clone();
+    let writes = making.partitioned.writes.clone();
+    let required_params = making.partitioned.required_params.clone();
+    let visible_optional = making.partitioned.visible_optional_params.clone();
+    let folded_optional = making.partitioned.folded_optional_params.clone();
+
+    if !reads.is_empty() {
+        ui.add_space(spacing::SPACE_4);
+        section_heading(ui, "READS", &style);
+        for field in &reads {
+            changed |= draw_top_level_field(making, field, ui, &style);
+        }
+    }
+
+    if !writes.is_empty() {
+        ui.add_space(spacing::SPACE_4);
+        section_heading(ui, "WRITES", &style);
+        for field in &writes {
+            changed |= draw_top_level_field(making, field, ui, &style);
+        }
+    }
+
+    if !required_params.is_empty() || !visible_optional.is_empty() || !folded_optional.is_empty() {
+        ui.add_space(spacing::SPACE_4);
+        section_heading(ui, "PARAMETERS", &style);
+        for field in &required_params {
+            changed |= draw_top_level_field(making, field, ui, &style);
+        }
+        for field in &visible_optional {
+            changed |= draw_top_level_field(making, field, ui, &style);
+        }
+        if !folded_optional.is_empty() {
+            ui.add_space(spacing::SPACE_2);
+            let arrow = if making.optional_expanded {
+                "\u{25be}"
+            } else {
+                "\u{25b8}"
+            };
+            let label = format!("{arrow} Optional settings ({})", folded_optional.len());
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(label)
+                            .font(style.font.clone())
+                            .color(style.secondary),
+                    )
+                    .frame(false),
+                )
+                .clicked()
+            {
+                making.optional_expanded = !making.optional_expanded;
+            }
+            if making.optional_expanded {
+                for field in &folded_optional {
+                    changed |= draw_top_level_field(making, field, ui, &style);
+                }
+            }
+        }
+    }
+
+    if changed {
+        if making.mode == OperatorFormMode::Create
+            && making.corrects.is_none()
+            && !making.step_name_edited
+        {
+            if let Some(slot) = making.slot {
+                let proposed = (slot.name_rule)(&making.draft);
+                if !proposed.is_empty() {
+                    making.draft.step_name = proposed;
+                }
+            }
+        }
+        making.revalidate();
+    }
+
+    // Cross-field / whole-block faults (faults with path == None).
+    for fault in making.unmatched_faults() {
+        ui.add_space(spacing::SPACE_2);
+        ui.label(
+            egui::RichText::new(fault)
+                .font(style.font.clone())
+                .color(style.critical),
+        );
+    }
+
+    // Foot summary bar + primary/cancel buttons.
+    ui.add_space(spacing::SPACE_3);
+    let can_keep = making.can_keep();
+    if can_keep {
+        let ready = match making.mode {
+            OperatorFormMode::Create => "Ready to keep",
+            OperatorFormMode::Edit => "Ready to save",
+        };
+        ui.label(
+            egui::RichText::new(ready)
+                .font(style.font.clone())
+                .color(style.good),
+        );
+    } else if let Some(first) = making.first_fault() {
+        let total = making.fault_count();
+        let summary = if total > 1 {
+            format!("{first} (+{} more)", total - 1)
+        } else {
+            first
+        };
+        ui.label(
+            egui::RichText::new(summary)
+                .font(style.font.clone())
+                .color(style.critical),
+        );
+    }
+
+    ui.add_space(spacing::SPACE_2);
+    ui.horizontal(|ui| {
+        let primary_label = match making.mode {
+            OperatorFormMode::Create => "Keep step",
+            OperatorFormMode::Edit => "Save changes",
+        };
+        if ui
+            .add_enabled(
+                can_keep,
+                egui::Button::new(egui::RichText::new(primary_label).font(style.font.clone())),
+            )
+            .clicked()
+        {
+            event = match making.mode {
+                OperatorFormMode::Create => OperatorFormEvent::Keep,
+                OperatorFormMode::Edit => OperatorFormEvent::Save,
+            };
+        }
+        if ui
+            .button(egui::RichText::new("Cancel").font(style.font.clone()))
+            .clicked()
+        {
+            event = OperatorFormEvent::Cancel;
+        }
+    });
+
+    let keys_hint = match making.mode {
+        OperatorFormMode::Create => "\u{21b5} / \u{2318}\u{21b5} keep \u{b7} Esc cancel",
+        OperatorFormMode::Edit => "\u{2318}S save \u{b7} Esc cancel",
+    };
+    ui.label(
+        egui::RichText::new(keys_hint)
+            .font(style.font)
+            .color(style.muted),
+    );
+
+    if event != OperatorFormEvent::None {
+        event
+    } else if changed {
+        OperatorFormEvent::Changed
+    } else {
+        OperatorFormEvent::None
+    }
+}
+
+fn section_heading(ui: &mut egui::Ui, text: &str, style: &DrawStyle) {
+    ui.label(
+        egui::RichText::new(text)
+            .font(style.font.clone())
+            .color(style.muted),
+    );
+}
+
+/// Draw one top-level `with:` property, giving the slot's [`OperatorUi::field_widget`]
+/// hook first refusal before falling through to the shared schema renderer.
+fn draw_top_level_field(
+    making: &mut MakingOperator,
+    field: &FieldSpec,
+    ui: &mut egui::Ui,
+    style: &DrawStyle,
+) -> bool {
+    ui.add_space(spacing::SPACE_2);
+
+    if let Some(hook) = making.slot.and_then(|s| s.field_widget) {
+        let fault = making.faults_for_path(&field.key).into_iter().next();
+        let mut cx = OperatorFieldCx {
+            draft: &mut making.draft,
+            schema: &field.schema,
+            required: field.required,
+            fault: fault.as_deref(),
+            protocol_dir: making.protocol_dir.as_deref(),
+            tables: &making.tables,
+            assets: &making.assets,
+            changed: false,
+            mode: style.mode,
+        };
+        if hook(&field.key, &mut cx, ui) {
+            let mutated = cx.changed;
+            if mutated {
+                // Keep text/YAML/map caches aligned if the bespoke widget wrote
+                // into `draft.with`.
+                let val = making.draft.with.get(&field.key).cloned();
+                making.seed_buffers_for_value(
+                    &field.key,
+                    &field.schema,
+                    val.as_ref(),
+                    field.required,
+                );
+            }
+            return mutated;
+        }
+    }
+
+    let check_faults: Vec<arc::spec::WithFault> = making
+        .check
+        .as_ref()
+        .map(|r| r.faults.clone())
+        .unwrap_or_default();
+    let mut val = making.draft.with.get(&field.key).cloned();
+    let mut rcx = FieldRenderCx {
+        style,
+        example: &making.description.example,
+        tables: &making.tables,
+        assets: &making.assets,
+        yaml_buffers: &mut making.yaml_buffers,
+        number_buffers: &mut making.number_buffers,
+        map_rows: &mut making.map_rows,
+        parse_errors: &mut making.parse_errors,
+        expanded_groups: &mut making.expanded_groups,
+        multiline_ids: &mut making.multiline_ids,
+        check_faults: &check_faults,
+        changed: false,
+    };
+    let meta = PropMeta {
+        path: &field.key,
+        label: &field.key,
+        schema: &field.schema,
+        required: field.required,
+        dual_read_write: field.dual_read_write,
+        role_kind: field.role_kind.as_deref(),
+        role_description: field.role_description.as_deref(),
+    };
+    draw_schema_property(ui, &meta, &mut val, &mut rcx);
+    if rcx.changed {
+        match val {
+            Some(v) => {
+                making.draft.with.insert(field.key.clone(), v);
+            }
+            None => {
+                making.draft.with.remove(&field.key);
+            }
+        }
+    }
+    rcx.changed
+}
+
+/// Render a field header line (name, optional required/dual badges, and short
+/// schema sentence).
+fn draw_field_label(ui: &mut egui::Ui, meta: &PropMeta<'_>, style: &DrawStyle) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(meta.label)
+                .font(style.font.clone())
+                .color(style.primary),
+        );
+        if meta.required {
+            ui.label(
+                egui::RichText::new("required")
+                    .font(style.font.clone())
+                    .color(style.muted),
+            );
+        }
+        if meta.dual_read_write {
+            ui.label(
+                egui::RichText::new("reads & writes")
+                    .font(style.font.clone())
+                    .color(style.secondary),
+            );
+        }
+    });
+    let desc = meta
+        .schema
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .or(meta.role_description)
+        .unwrap_or_default();
+    let short = first_sentence(desc);
+    if !short.is_empty() {
+        ui.label(
+            egui::RichText::new(short)
+                .font(style.font.clone())
+                .color(style.muted),
+        );
+    }
+}
+
+/// Render inline faults for `path` (and optional `pattern` hint on error).
+fn draw_field_faults(ui: &mut egui::Ui, meta: &PropMeta<'_>, rcx: &FieldRenderCx<'_>) {
+    let faults = rcx.faults_for(meta.path);
+    if faults.is_empty() {
+        return;
+    }
+    for fault in &faults {
+        ui.label(
+            egui::RichText::new(fault)
+                .font(rcx.style.font.clone())
+                .color(rcx.style.critical),
+        );
+    }
+    if let Some(pattern) = meta
+        .schema
+        .get("pattern")
+        .and_then(serde_json::Value::as_str)
+    {
+        ui.label(
+            egui::RichText::new(format!("Expected pattern: {pattern}"))
+                .font(rcx.style.code_font.clone())
+                .color(rcx.style.muted),
+        );
+    }
+}
+
+/// Recursive JSON Schema property renderer covering every shape in arc's
+/// `with_schema` contract.
+fn draw_schema_property(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let kind = classify_schema(meta.schema);
+    if !matches!(
+        kind,
+        SchemaWidgetKind::Boolean | SchemaWidgetKind::FixedObject
+    ) {
+        draw_field_label(ui, meta, rcx.style);
+    }
+    match kind {
+        SchemaWidgetKind::StringEnum => draw_enum_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::Boolean => draw_bool_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::Integer => draw_number_widget(ui, meta, value, rcx, true),
+        SchemaWidgetKind::Number => draw_number_widget(ui, meta, value, rcx, false),
+        SchemaWidgetKind::StringPlain => draw_string_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::StringArray => draw_string_array_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::StringMap => draw_string_map_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::FixedObject => draw_fixed_object_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::ObjectArray => draw_object_array_widget(ui, meta, value, rcx),
+        SchemaWidgetKind::FreeFormYaml => draw_yaml_widget(ui, meta, value, rcx),
+    }
+    draw_field_faults(ui, meta, rcx);
+}
+
+fn draw_enum_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let choices: Vec<&str> = meta
+        .schema
+        .get("enum")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    let default_val = meta
+        .schema
+        .get("default")
+        .and_then(serde_json::Value::as_str);
+    let current: Option<String> = value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let effective = current.as_deref().or(default_val);
+
+    ui.horizontal_wrapped(|ui| {
+        for choice in choices {
+            let active = effective == Some(choice);
+            let label_text = if current.is_none() && default_val == Some(choice) {
+                format!("{choice} (default)")
+            } else {
+                choice.to_string()
+            };
+            let label = egui::RichText::new(label_text).font(rcx.style.font.clone());
+            if chrome::selectable_row(ui, active, label).clicked() {
+                if current.as_deref() == Some(choice) && !meta.required {
+                    *value = None;
+                } else {
+                    *value = Some(serde_json::Value::String(choice.to_string()));
+                }
+                rcx.changed = true;
+            }
+        }
+    });
+}
+
+fn draw_bool_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let default_val = meta
+        .schema
+        .get("default")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let mut on = value
+        .as_ref()
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(default_val);
+    let text = egui::RichText::new(meta.label)
+        .font(rcx.style.font.clone())
+        .color(rcx.style.primary);
+    if ui.checkbox(&mut on, text).changed() {
+        *value = Some(serde_json::Value::Bool(on));
+        rcx.changed = true;
+    }
+    let desc = meta
+        .schema
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let short = first_sentence(desc);
+    if !short.is_empty() {
+        ui.label(
+            egui::RichText::new(short)
+                .font(rcx.style.font.clone())
+                .color(rcx.style.muted),
+        );
+    }
+}
+
+fn draw_number_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+    integer: bool,
+) {
+    if let Some(hint) = numeric_range_hint(meta.schema) {
+        ui.label(
+            egui::RichText::new(hint)
+                .font(rcx.style.font.clone())
+                .color(rcx.style.muted),
+        );
+    }
+    let buf = rcx
+        .number_buffers
+        .entry(meta.path.to_string())
+        .or_insert_with(|| match value.as_ref() {
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        });
+    let before = buf.clone();
+    let hint = default_hint(meta.schema)
+        .unwrap_or_else(|| if integer { "integer" } else { "number" }.to_string());
+    egui::TextEdit::singleline(buf)
+        .id(field_id(meta.path))
+        .font(rcx.style.code_font.clone())
+        .text_color(rcx.style.primary)
+        .hint_text(hint)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    if *buf != before {
+        rcx.changed = true;
+        let with_path = format!("with.{}", meta.path);
+        let trimmed = buf.trim();
+        if trimmed.is_empty() {
+            rcx.parse_errors.remove(&with_path);
+            *value = None;
+        } else if integer {
+            match trimmed.parse::<i64>() {
+                Ok(n) => {
+                    rcx.parse_errors.remove(&with_path);
+                    *value = Some(serde_json::json!(n));
+                }
+                Err(_) => {
+                    rcx.parse_errors
+                        .insert(with_path, "Expected a whole number.".to_string());
+                }
+            }
+        } else {
+            match trimmed.parse::<f64>().ok().filter(|v| v.is_finite()) {
+                Some(v) => match serde_json::Number::from_f64(v) {
+                    Some(n) => {
+                        rcx.parse_errors.remove(&with_path);
+                        *value = Some(serde_json::Value::Number(n));
+                    }
+                    None => {
+                        rcx.parse_errors
+                            .insert(with_path, "Expected a finite number.".to_string());
+                    }
+                },
+                None => {
+                    rcx.parse_errors
+                        .insert(with_path, "Expected a number.".to_string());
+                }
+            }
+        }
+    }
+}
+
+fn draw_string_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let mut text = value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let before = text.clone();
+    let is_secret_env = meta
+        .schema
+        .get("x-kind")
+        .and_then(serde_json::Value::as_str)
+        == Some("secret_env");
+    let hint = if let Some(def) = default_hint(meta.schema) {
+        def
+    } else if is_secret_env {
+        "Environment variable name".to_string()
+    } else {
+        match meta.role_kind {
+            Some("table") => "Table name".to_string(),
+            Some("file") => "Relative file path".to_string(),
+            Some("directory") => "Relative directory path".to_string(),
+            _ => String::new(),
+        }
+    };
+    egui::TextEdit::singleline(&mut text)
+        .id(field_id(meta.path))
+        .font(rcx.style.code_font.clone())
+        .text_color(rcx.style.primary)
+        .hint_text(hint)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    if text != before {
+        rcx.changed = true;
+        if text.is_empty() {
+            *value = None;
+        } else {
+            *value = Some(serde_json::Value::String(text.clone()));
+        }
+    }
+
+    // Quick-pick completions for table and file/directory roles.
+    let suggestions: &[String] = match meta.role_kind {
+        Some("table") => rcx.tables,
+        Some("file" | "directory") => rcx.assets,
+        _ => &[],
+    };
+    if !suggestions.is_empty() {
+        let query = text.trim().to_ascii_lowercase();
+        let filtered: Vec<&String> = suggestions
+            .iter()
+            .filter(|s| {
+                query.is_empty()
+                    || (s.to_ascii_lowercase().contains(&query) && s.as_str() != text.as_str())
+            })
+            .take(MAX_SUGGESTION_CHIPS)
+            .collect();
+        if !filtered.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for candidate in filtered {
+                    let active = text == *candidate;
+                    let label =
+                        egui::RichText::new(candidate.as_str()).font(rcx.style.code_font.clone());
+                    if chrome::selectable_row(ui, active, label).clicked() && !active {
+                        *value = Some(serde_json::Value::String(candidate.clone()));
+                        rcx.changed = true;
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn draw_string_array_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let mut items: Vec<String> = value
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| {
+                    v.as_str()
+                        .map_or_else(|| v.to_string(), std::string::ToString::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let keep_empty = meta.required
+        || meta
+            .schema
+            .get("minItems")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|n| n > 0);
+    let mut mutated = false;
+    let mut remove_idx = None;
+
+    let draw_rows = |ui: &mut egui::Ui,
+                     items: &mut [String],
+                     mutated: &mut bool,
+                     remove_idx: &mut Option<usize>| {
+        for (idx, item) in items.iter_mut().enumerate() {
+            let item_path = format!("{}[{idx}]", meta.path);
+            ui.horizontal(|ui| {
+                let before = item.clone();
+                egui::TextEdit::singleline(item)
+                    .id(field_id(&item_path))
+                    .font(rcx.style.code_font.clone())
+                    .text_color(rcx.style.primary)
+                    .desired_width(ui.available_width() - spacing::SPACE_6)
+                    .show(ui);
+                if *item != before {
+                    *mutated = true;
+                }
+                if ui
+                    .button(egui::RichText::new("\u{d7}").font(rcx.style.font.clone()))
+                    .clicked()
+                {
+                    *remove_idx = Some(idx);
+                }
+            });
+        }
+    };
+
+    if items.len() > 4 {
+        egui::ScrollArea::vertical()
+            .id_salt(("op-str-array", meta.path))
+            .max_height(REPEATABLE_LIST_MAX_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                draw_rows(ui, &mut items, &mut mutated, &mut remove_idx);
+            });
+    } else {
+        draw_rows(ui, &mut items, &mut mutated, &mut remove_idx);
+    }
+
+    if let Some(idx) = remove_idx {
+        items.remove(idx);
+        mutated = true;
+    }
+    if ui
+        .button(egui::RichText::new("+ Add").font(rcx.style.font.clone()))
+        .clicked()
+    {
+        items.push(String::new());
+        mutated = true;
+    }
+    if mutated {
+        rcx.changed = true;
+        if items.is_empty() && !keep_empty {
+            *value = None;
+        } else {
+            *value = Some(serde_json::Value::Array(
+                items.into_iter().map(serde_json::Value::String).collect(),
+            ));
+        }
+    }
+}
+
+fn draw_string_map_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let rows = rcx
+        .map_rows
+        .entry(meta.path.to_string())
+        .or_insert_with(|| {
+            value
+                .as_ref()
+                .and_then(serde_json::Value::as_object)
+                .map(|obj| {
+                    obj.iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                v.as_str().map_or_else(
+                                    || v.to_string(),
+                                    std::string::ToString::to_string,
+                                ),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    let mut mutated = false;
+    let mut remove_idx = None;
+
+    let draw_entries = |ui: &mut egui::Ui,
+                        rows: &mut [(String, String)],
+                        mutated: &mut bool,
+                        remove_idx: &mut Option<usize>| {
+        for (idx, (k, v)) in rows.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let half = ((ui.available_width() - spacing::SPACE_7) * 0.5).max(40.0);
+                let kb = k.clone();
+                egui::TextEdit::singleline(k)
+                    .id(field_id(&format!("{}[{idx}].__key", meta.path)))
+                    .font(rcx.style.code_font.clone())
+                    .text_color(rcx.style.primary)
+                    .hint_text("key")
+                    .desired_width(half)
+                    .show(ui);
+                let vb = v.clone();
+                egui::TextEdit::singleline(v)
+                    .id(field_id(&format!("{}[{idx}].__val", meta.path)))
+                    .font(rcx.style.code_font.clone())
+                    .text_color(rcx.style.primary)
+                    .hint_text("value")
+                    .desired_width(half)
+                    .show(ui);
+                if *k != kb || *v != vb {
+                    *mutated = true;
+                }
+                if ui
+                    .button(egui::RichText::new("\u{d7}").font(rcx.style.font.clone()))
+                    .clicked()
+                {
+                    *remove_idx = Some(idx);
+                }
+            });
+        }
+    };
+
+    if rows.len() > 4 {
+        egui::ScrollArea::vertical()
+            .id_salt(("op-str-map", meta.path))
+            .max_height(REPEATABLE_LIST_MAX_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                draw_entries(ui, rows, &mut mutated, &mut remove_idx);
+            });
+    } else {
+        draw_entries(ui, rows, &mut mutated, &mut remove_idx);
+    }
+
+    if let Some(idx) = remove_idx {
+        rows.remove(idx);
+        mutated = true;
+    }
+    if ui
+        .button(egui::RichText::new("+ Add entry").font(rcx.style.font.clone()))
+        .clicked()
+    {
+        rows.push((String::new(), String::new()));
+        mutated = true;
+    }
+    if mutated {
+        rcx.changed = true;
+        let with_path = format!("with.{}", meta.path);
+        let mut map = serde_json::Map::new();
+        let mut err: Option<String> = None;
+        for (k, v) in rows.iter() {
+            let kt = k.trim();
+            if kt.is_empty() {
+                if !v.is_empty() {
+                    err = Some("Key cannot be empty.".to_string());
+                }
+                continue;
+            }
+            if map.contains_key(kt) {
+                err = Some(format!("Duplicate key '{kt}'."));
+            }
+            map.insert(kt.to_string(), serde_json::Value::String(v.clone()));
+        }
+        if let Some(msg) = err {
+            rcx.parse_errors.insert(with_path, msg);
+        } else {
+            rcx.parse_errors.remove(&with_path);
+        }
+        let min_props = meta
+            .schema
+            .get("minProperties")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if map.is_empty() && !meta.required && min_props == 0 {
+            *value = None;
+        } else {
+            *value = Some(serde_json::Value::Object(map));
+        }
+    }
+}
+
+fn draw_fixed_object_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let expanded = rcx.expanded_groups.contains(meta.path);
+    let arrow = if expanded { "\u{25be}" } else { "\u{25b8}" };
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new(format!("{arrow} {}", meta.label))
+                        .font(rcx.style.font.clone())
+                        .color(rcx.style.primary),
+                )
+                .frame(false),
+            )
+            .clicked()
+        {
+            if expanded {
+                rcx.expanded_groups.remove(meta.path);
+            } else {
+                rcx.expanded_groups.insert(meta.path.to_string());
+            }
+        }
+        if meta.required {
+            ui.label(
+                egui::RichText::new("required")
+                    .font(rcx.style.font.clone())
+                    .color(rcx.style.muted),
+            );
+        }
+    });
+    let desc = meta
+        .schema
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let short = first_sentence(desc);
+    if !short.is_empty() {
+        ui.label(
+            egui::RichText::new(short)
+                .font(rcx.style.font.clone())
+                .color(rcx.style.muted),
+        );
+    }
+    if !expanded {
+        return;
+    }
+    let Some(props) = meta
+        .schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return;
+    };
+    let reqs = required_keys_in(meta.schema);
+    let mut obj = value
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let changed_before = rcx.changed;
+    rcx.changed = false;
+
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, rcx.style.border))
+        .inner_margin(spacing::SPACE_2)
+        .show(ui, |ui| {
+            for (sub_k, sub_schema) in props {
+                let sub_path = format!("{}.{sub_k}", meta.path);
+                let mut sub_val = obj.get(sub_k).cloned();
+                let sub_meta = PropMeta {
+                    path: &sub_path,
+                    label: sub_k,
+                    schema: sub_schema,
+                    required: reqs.contains(sub_k.as_str()),
+                    dual_read_write: false,
+                    role_kind: None,
+                    role_description: None,
+                };
+                draw_schema_property(ui, &sub_meta, &mut sub_val, rcx);
+                match sub_val {
+                    Some(v) => {
+                        obj.insert(sub_k.clone(), v);
+                    }
+                    None => {
+                        obj.remove(sub_k);
+                    }
+                }
+                ui.add_space(spacing::SPACE_1);
+            }
+        });
+
+    let sub_changed = rcx.changed;
+    rcx.changed = changed_before || sub_changed;
+    if sub_changed {
+        if obj.is_empty() && !meta.required {
+            *value = None;
+        } else {
+            *value = Some(serde_json::Value::Object(obj));
+        }
+    }
+}
+
+fn draw_object_array_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let Some(item_schema) = meta.schema.get("items") else {
+        return;
+    };
+    let Some(props) = item_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return;
+    };
+    let reqs = required_keys_in(item_schema);
+    let keep_empty = meta.required
+        || meta
+            .schema
+            .get("minItems")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|n| n > 0);
+
+    let mut items: Vec<serde_json::Map<String, serde_json::Value>> = value
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| v.as_object().cloned().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut mutated = false;
+    let mut remove_idx = None;
+
+    let draw_cards = |ui: &mut egui::Ui,
+                      items: &mut [serde_json::Map<String, serde_json::Value>],
+                      rcx: &mut FieldRenderCx<'_>,
+                      mutated: &mut bool,
+                      remove_idx: &mut Option<usize>| {
+        for (idx, item) in items.iter_mut().enumerate() {
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, rcx.style.border))
+                .inner_margin(spacing::SPACE_2)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("#{}", idx + 1))
+                                .font(rcx.style.code_font.clone())
+                                .color(rcx.style.muted),
+                        );
+                        if ui
+                            .button(egui::RichText::new("Remove").font(rcx.style.font.clone()))
+                            .clicked()
+                        {
+                            *remove_idx = Some(idx);
+                        }
+                    });
+                    for (sub_k, sub_schema) in props {
+                        let sub_path = format!("{}[{idx}].{sub_k}", meta.path);
+                        let mut sub_val = item.get(sub_k).cloned();
+                        let sub_meta = PropMeta {
+                            path: &sub_path,
+                            label: sub_k,
+                            schema: sub_schema,
+                            required: reqs.contains(sub_k.as_str()),
+                            dual_read_write: false,
+                            role_kind: (sub_k == "path" || sub_k == "from" || sub_k == "parquet")
+                                .then_some("file"),
+                            role_description: None,
+                        };
+                        let prev_changed = rcx.changed;
+                        rcx.changed = false;
+                        draw_schema_property(ui, &sub_meta, &mut sub_val, rcx);
+                        if rcx.changed {
+                            *mutated = true;
+                            match sub_val {
+                                Some(v) => {
+                                    item.insert(sub_k.clone(), v);
+                                }
+                                None => {
+                                    item.remove(sub_k);
+                                }
+                            }
+                        }
+                        rcx.changed = prev_changed || *mutated;
+                    }
+                });
+            ui.add_space(spacing::SPACE_1);
+        }
+    };
+
+    if items.len() > 2 {
+        egui::ScrollArea::vertical()
+            .id_salt(("op-obj-array", meta.path))
+            .max_height(REPEATABLE_LIST_MAX_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                draw_cards(ui, &mut items, rcx, &mut mutated, &mut remove_idx);
+            });
+    } else {
+        draw_cards(ui, &mut items, rcx, &mut mutated, &mut remove_idx);
+    }
+
+    if let Some(idx) = remove_idx {
+        items.remove(idx);
+        rcx.prune_children(meta.path);
+        mutated = true;
+    }
+    if ui
+        .button(egui::RichText::new("+ Add item").font(rcx.style.font.clone()))
+        .clicked()
+    {
+        items.push(serde_json::Map::new());
+        mutated = true;
+    }
+    if mutated {
+        rcx.changed = true;
+        if items.is_empty() && !keep_empty {
+            *value = None;
+        } else {
+            *value = Some(serde_json::Value::Array(
+                items.into_iter().map(serde_json::Value::Object).collect(),
+            ));
+        }
+    }
+}
+
+fn draw_yaml_widget(
+    ui: &mut egui::Ui,
+    meta: &PropMeta<'_>,
+    value: &mut Option<serde_json::Value>,
+    rcx: &mut FieldRenderCx<'_>,
+) {
+    let example_snippet = example_yaml_for_key(rcx.example, meta.path);
+    if let Some(snippet) = example_snippet {
+        if ui
+            .button(egui::RichText::new("Insert example").font(rcx.style.font.clone()))
+            .clicked()
+        {
+            rcx.yaml_buffers
+                .insert(meta.path.to_string(), snippet.clone());
+            let with_path = format!("with.{}", meta.path);
+            match parse_yaml_mapping(&snippet) {
+                Ok(parsed) => {
+                    rcx.parse_errors.remove(&with_path);
+                    *value = Some(parsed);
+                }
+                Err(err) => {
+                    rcx.parse_errors.insert(with_path, err);
+                }
+            }
+            rcx.changed = true;
+        }
+    }
+
+    let buf = rcx
+        .yaml_buffers
+        .entry(meta.path.to_string())
+        .or_insert_with(|| {
+            value
+                .as_ref()
+                .and_then(|v| serde_yaml::to_string(v).ok())
+                .map(|s| s.strip_prefix("---\n").unwrap_or(&s).trim_end().to_string())
+                .unwrap_or_default()
+        });
+    let id = field_id(meta.path);
+    rcx.multiline_ids.push(id);
+    let before = buf.clone();
+    egui::ScrollArea::vertical()
+        .id_salt(("op-yaml-scroll", meta.path))
+        .max_height(YAML_AREA_MAX_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::TextEdit::multiline(buf)
+                .id(id)
+                .font(rcx.style.code_font.clone())
+                .text_color(rcx.style.primary)
+                .hint_text("YAML mapping (key: value)")
+                .desired_width(f32::INFINITY)
+                .desired_rows(5)
+                .lock_focus(false)
+                .show(ui);
+        });
+    if *buf != before {
+        rcx.changed = true;
+        let with_path = format!("with.{}", meta.path);
+        if buf.trim().is_empty() {
+            rcx.parse_errors.remove(&with_path);
+            *value = None;
+        } else {
+            match parse_yaml_mapping(buf) {
+                Ok(parsed) => {
+                    rcx.parse_errors.remove(&with_path);
+                    *value = Some(parsed);
+                }
+                Err(err) => {
+                    rcx.parse_errors.insert(with_path, err);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operation::Role;
+
+    fn role(name: &str, kind: &str, required: bool) -> Role {
+        Role {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            required,
+            list: false,
+            min_items: 0,
+            description: format!("{name} role"),
+        }
+    }
+
+    fn umap_description() -> OperatorDescription {
+        OperatorDescription {
+            long_name: "umap_project".to_string(),
+            kind: "operator".to_string(),
+            stage: "model".to_string(),
+            version: "1".to_string(),
+            title: "Project with UMAP".to_string(),
+            sentence: "Places rows on a 2D map.".to_string(),
+            aliases: Vec::new(),
+            summary: "UMAP projection.".to_string(),
+            reads: vec![
+                role("input", "file", true),
+                role("columns", "column", true),
+                role("fit", "file", false),
+            ],
+            writes: vec![role("out", "file", true), role("fit", "file", false)],
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "input": { "type": "string" },
+                    "columns": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "out": { "type": "string" },
+                    "fit": { "type": "string" },
+                    "neighbors": { "type": "integer", "minimum": 2, "default": 15, "x-ends": ["local", "global"] },
+                    "min_dist": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "default": 0.1, "x-ends": ["packed", "spread"] },
+                    "metric": { "type": "string", "enum": ["euclidean", "cosine", "manhattan"], "default": "euclidean" }
+                },
+                "required": ["input", "columns", "out"]
+            }),
+            wraps: Vec::new(),
+            example: "- name: project\n  op: umap_project@1\n  with:\n    input: build/in.parquet\n    columns: [x, y]\n    out: build/out.parquet\n".to_string(),
+        }
+    }
+
+    fn splink_description() -> OperatorDescription {
+        OperatorDescription {
+            long_name: "splink".to_string(),
+            kind: "operator".to_string(),
+            stage: "model".to_string(),
+            version: "1".to_string(),
+            title: "Score record pairs".to_string(),
+            sentence: "Scores record pairs with Splink.".to_string(),
+            aliases: Vec::new(),
+            summary: "Splink scoring.".to_string(),
+            reads: vec![
+                role("inputs.path", "file", true),
+                role("model", "file", true),
+            ],
+            writes: vec![role("out", "file", true)],
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "inputs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "role": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                                "path": { "type": "string" }
+                            },
+                            "required": ["role", "path"]
+                        }
+                    },
+                    "model": { "type": "string" },
+                    "threshold_match_probability": { "type": "number", "minimum": 0, "exclusiveMaximum": 1 },
+                    "threshold_match_weight": { "type": "number" },
+                    "out": { "type": "string" }
+                },
+                "required": ["inputs", "model", "out"]
+            }),
+            wraps: Vec::new(),
+            example: "- name: match\n  op: splink@1\n  with:\n    inputs:\n      - role: left\n        path: build/left.parquet\n    model: models/match.json\n    out: build/matches.parquet\n".to_string(),
+        }
+    }
+
+    fn parquet_export_description() -> OperatorDescription {
+        OperatorDescription {
+            long_name: "parquet_export".to_string(),
+            kind: "operator".to_string(),
+            stage: "publish".to_string(),
+            version: "1".to_string(),
+            title: "Export to Parquet".to_string(),
+            sentence: "Writes a table to a Parquet file.".to_string(),
+            aliases: Vec::new(),
+            summary: "Parquet export.".to_string(),
+            reads: vec![
+                role("input", "table", true),
+                role("descriptor", "file", false),
+                role("carry_created_from", "file", false),
+            ],
+            writes: vec![
+                role("dest", "file", true),
+                role("descriptor_out", "file", false),
+            ],
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "input": { "type": "string" },
+                    "dest": { "type": "string" },
+                    "compression": { "type": "string", "default": "zstd" },
+                    "row_group_size": { "type": "integer", "minimum": 0 },
+                    "order_by": { "type": "string" },
+                    "metadata": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "descriptor": { "type": "string" },
+                    "descriptor_out": { "type": "string" },
+                    "resource": { "type": "string" },
+                    "carry_created_from": { "type": "string" }
+                },
+                "required": ["input", "dest"]
+            }),
+            wraps: Vec::new(),
+            example: "- name: export\n  op: parquet_export@1\n  with:\n    input: orders\n    dest: build/orders.parquet\n".to_string(),
+        }
+    }
+
+    fn dlt_description() -> OperatorDescription {
+        OperatorDescription {
+            long_name: "dlt".to_string(),
+            kind: "operator".to_string(),
+            stage: "connect".to_string(),
+            version: "1".to_string(),
+            title: "Fetch from a REST API".to_string(),
+            sentence: "Pages one REST API resource with dlt.".to_string(),
+            aliases: Vec::new(),
+            summary: "REST API fetch.".to_string(),
+            reads: Vec::new(),
+            writes: vec![role("out", "file", true)],
+            with_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "source": { "type": "object", "description": "dlt rest_api source configuration." },
+                    "expect_total": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "path": { "type": "string" },
+                            "tolerance": { "type": "integer", "minimum": 0, "default": 0 }
+                        },
+                        "required": ["path"]
+                    },
+                    "page_delay_seconds": { "type": "number", "minimum": 0, "default": 0.0 },
+                    "out": { "type": "string" }
+                },
+                "required": ["source", "out"]
+            }),
+            wraps: Vec::new(),
+            example: r#"- name: fetch_api
+  op: dlt@1
+  with:
+    source:
+      client:
+        base_url: https://api.example.org/v1/
+      resources:
+        - name: items
+          endpoint:
+            path: items
+    out: build/items.jsonl
+"#
+            .to_string(),
+        }
+    }
+
+    #[test]
+    fn partition_fields_handles_dual_read_write_dotted_roles_and_optional_folding() {
+        // 1. umap_project.fit appears once under Reads with dual_read_write = true,
+        //    and never under Writes or Parameters.
+        let umap = partition_fields(&umap_description());
+        let fit = umap
+            .reads
+            .iter()
+            .find(|f| f.key == "fit")
+            .expect("fit placed under Reads");
+        assert!(fit.dual_read_write, "fit must be badged dual_read_write");
+        assert!(
+            !umap.writes.iter().any(|f| f.key == "fit"),
+            "fit must not duplicate under Writes"
+        );
+        let umap_keys: Vec<&str> = umap.all_fields().map(|f| f.key.as_str()).collect();
+        let umap_unique: BTreeSet<&str> = umap_keys.iter().copied().collect();
+        assert_eq!(umap_keys.len(), umap_unique.len(), "zero duplicate keys");
+        assert_eq!(umap_unique.len(), 7);
+
+        // 2. splink.inputs (parent of dotted role inputs.path) appears once
+        //    under Reads and is not duplicated in Parameters.
+        let splink = partition_fields(&splink_description());
+        assert!(
+            splink.reads.iter().any(|f| f.key == "inputs"),
+            "splink.inputs placed under Reads"
+        );
+        assert!(
+            !splink
+                .required_params
+                .iter()
+                .chain(splink.visible_optional_params.iter())
+                .chain(splink.folded_optional_params.iter())
+                .any(|f| f.key == "inputs"),
+            "splink.inputs must not duplicate in Parameters"
+        );
+        let splink_keys: Vec<&str> = splink.all_fields().map(|f| f.key.as_str()).collect();
+        let splink_unique: BTreeSet<&str> = splink_keys.iter().copied().collect();
+        assert_eq!(splink_keys.len(), splink_unique.len());
+        assert_eq!(splink_unique.len(), 5);
+
+        // 3. parquet_export splits its 5 optional parameters into first 4 visible
+        //    + 1 folded behind "Optional settings (1)".
+        let parquet = partition_fields(&parquet_export_description());
+        assert_eq!(parquet.reads.len(), 3);
+        assert_eq!(parquet.writes.len(), 2);
+        assert!(parquet.required_params.is_empty());
+        assert_eq!(parquet.visible_optional_params.len(), 4);
+        assert_eq!(parquet.folded_optional_params.len(), 1);
+        let parquet_keys: Vec<&str> = parquet.all_fields().map(|f| f.key.as_str()).collect();
+        let parquet_unique: BTreeSet<&str> = parquet_keys.iter().copied().collect();
+        assert_eq!(parquet_keys.len(), parquet_unique.len());
+        assert_eq!(parquet_unique.len(), 10);
+    }
+
+    #[test]
+    fn dlt_malformed_yaml_blocks_keep_preserves_buffer_and_insert_example_recovers() {
+        let mut draft = OperatorDraft::empty("dlt", "dlt@1");
+        draft.step_name = "fetch_items".to_string();
+        draft.with.insert(
+            "out".to_string(),
+            serde_json::Value::String("build/items.jsonl".to_string()),
+        );
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: None,
+            description: dlt_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            assets: Vec::new(),
+        });
+
+        // 1. Unclosed quote syntax error.
+        let unclosed = "client:\n  base_url: \"https://api.example.org\n";
+        making.set_yaml_field("source", unclosed);
+        assert!(!making.can_keep(), "unclosed quote must block Keep");
+        assert_eq!(
+            making.yaml_buffers.get("source").map(String::as_str),
+            Some(unclosed),
+            "malformed YAML buffer must be preserved verbatim"
+        );
+        assert!(
+            !making.faults_for_path("source").is_empty(),
+            "inline error must attach under with.source"
+        );
+
+        // 2. Bad indentation.
+        let bad_indent = "client:\n  base_url: https://example.org\n resources:\n  - name: a\n";
+        making.set_yaml_field("source", bad_indent);
+        assert!(!making.can_keep(), "bad indentation must block Keep");
+        assert_eq!(
+            making.yaml_buffers.get("source").map(String::as_str),
+            Some(bad_indent)
+        );
+        assert!(!making.faults_for_path("source").is_empty());
+
+        // 3. Non-mapping scalar ("hello").
+        making.set_yaml_field("source", "\"hello\"");
+        assert!(!making.can_keep(), "scalar YAML must block Keep");
+        assert_eq!(
+            making.yaml_buffers.get("source").map(String::as_str),
+            Some("\"hello\"")
+        );
+        let faults = making.faults_for_path("source");
+        assert!(
+            faults.iter().any(|f| f.contains("mapping")),
+            "expected mapping refusal, got {faults:?}"
+        );
+
+        // 4. Insert example populates valid YAML, clears parse error, and passes check_operator_with.
+        assert!(making.insert_example_for_field("source"));
+        assert!(
+            making.faults_for_path("source").is_empty(),
+            "example must clear with.source errors, got {:?}",
+            making.faults_for_path("source")
+        );
+        assert!(
+            making.can_keep(),
+            "example + out must pass check_operator_with, first_fault: {:?}",
+            making.first_fault()
+        );
+    }
+
+    #[test]
+    fn splink_min_items_empty_blocks_keep_and_valid_item_enables_keep() {
+        let mut draft = OperatorDraft::empty("splink", "splink@1");
+        draft.step_name = "score_pairs".to_string();
+        draft.with.insert(
+            "inputs".to_string(),
+            serde_json::json!([{ "role": "left", "path": "build/left.parquet" }]),
+        );
+        draft
+            .with
+            .insert("model".to_string(), serde_json::json!("models/match.json"));
+        draft.with.insert(
+            "out".to_string(),
+            serde_json::json!("build/matches.parquet"),
+        );
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: None,
+            description: splink_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: Vec::new(),
+            assets: Vec::new(),
+        });
+        assert!(
+            making.can_keep(),
+            "valid splink draft should pass: {:?}",
+            making.first_fault()
+        );
+
+        // Removing all rows from inputs (minItems: 1) shows with.inputs fault and blocks Keep.
+        making.clear_array_field("inputs", true);
+        assert!(!making.can_keep(), "empty inputs must block Keep");
+        let faults = making.faults_for_path("inputs");
+        assert!(
+            !faults.is_empty(),
+            "expected with.inputs fault when minItems: 1 is violated, check={:?}",
+            making.check
+        );
+
+        // Re-adding a valid item re-enables Keep.
+        making.draft.with.insert(
+            "inputs".to_string(),
+            serde_json::json!([{ "role": "left", "path": "build/left.parquet" }]),
+        );
+        making.revalidate();
+        assert!(
+            making.can_keep(),
+            "valid item + model + out must pass: {:?}",
+            making.first_fault()
+        );
+        let step = making.to_operator_step().expect("valid operator step");
+        assert_eq!(step.op_ref, "splink@1");
+        assert!(step
+            .reads
+            .iter()
+            .any(|a| a.name == "build/left.parquet" && a.kind == "file"));
+        assert!(step
+            .produces
+            .iter()
+            .any(|a| a.name == "build/matches.parquet" && a.kind == "file"));
+    }
+
+    #[test]
+    fn custom_field_widget_hook_overrides_named_key_and_falls_through_others() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OVERRIDE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static FALLTHROUGH_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn empty_defaults(
+            _: &operator_ui::OperatorBegin<'_>,
+        ) -> BTreeMap<String, serde_json::Value> {
+            BTreeMap::new()
+        }
+        fn export_name(_: &OperatorDraft) -> String {
+            "export_orders".to_string()
+        }
+        fn custom_dest(key: &str, cx: &mut OperatorFieldCx<'_>, ui: &mut egui::Ui) -> bool {
+            if key == "dest" {
+                OVERRIDE_CALLS.fetch_add(1, Ordering::SeqCst);
+                ui.label("BESPOKE_DEST_WIDGET");
+                cx.draft.with.insert(
+                    "dest".to_string(),
+                    serde_json::Value::String("build/custom.parquet".to_string()),
+                );
+                cx.changed = true;
+                true
+            } else {
+                FALLTHROUGH_CALLS.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+        }
+
+        static CUSTOM_SLOT: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export-custom",
+            stage: operator_ui::Stage::Publish,
+            icon: "download",
+            start: operator_ui::OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: Some(custom_dest),
+            name_rule: export_name,
+        };
+
+        let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
+        draft.step_name = "export_orders".to_string();
+        draft.with.insert(
+            "input".to_string(),
+            serde_json::Value::String("orders".to_string()),
+        );
+
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: Some(&CUSTOM_SLOT),
+            description: parquet_export_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: vec!["orders".to_string()],
+            assets: Vec::new(),
+        });
+
+        let ctx = egui::Context::default();
+        let mut drawn_event = OperatorFormEvent::None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            drawn_event = draw_operator_form(&mut making, ui, Mode::Light);
+        });
+
+        assert_eq!(OVERRIDE_CALLS.load(Ordering::SeqCst), 1);
+        assert!(
+            FALLTHROUGH_CALLS.load(Ordering::SeqCst) >= 5,
+            "other visible keys must fall through to schema renderer"
+        );
+        assert_eq!(drawn_event, OperatorFormEvent::Changed);
+        assert_eq!(
+            making
+                .draft
+                .with
+                .get("dest")
+                .and_then(serde_json::Value::as_str),
+            Some("build/custom.parquet")
+        );
+        assert!(
+            making.can_keep(),
+            "custom widget write must revalidate live"
+        );
+    }
+}

@@ -192,6 +192,27 @@ impl ChartDoc {
         self.making_by_example.take()
     }
 
+    /// The `op:` operator step form currently open, if any.
+    #[must_use]
+    pub const fn making_operator(&self) -> Option<&crate::operator_form::MakingOperator> {
+        self.making_operator.as_ref()
+    }
+
+    /// Mutable access to the open `op:` operator step form.
+    pub fn making_operator_mut(&mut self) -> Option<&mut crate::operator_form::MakingOperator> {
+        self.making_operator.as_mut()
+    }
+
+    /// Open an `op:` operator step form on the document.
+    pub(crate) fn set_making_operator(&mut self, making: crate::operator_form::MakingOperator) {
+        self.making_operator = Some(making);
+    }
+
+    /// Close the open `op:` operator step form and return it.
+    pub(crate) fn take_making_operator(&mut self) -> Option<crate::operator_form::MakingOperator> {
+        self.making_operator.take()
+    }
+
     /// Normalise Arrow's `Utf8` rendering of `TIMESTAMP` / `TIMESTAMPTZ` values
     /// (`2024-01-05T10:00:00Z`) to match DuckDB's `CAST(col AS VARCHAR)`
     /// (`2024-01-05 10:00:00+00`) so synthesized rules match preview output.

@@ -216,6 +216,12 @@ impl MeridianApp {
                 Request::Verb(verb) if crate::operation_ui::by_verb(verb.as_str()).is_some() => {
                     taken = self.start_operation_verb(ctx, verb.as_str());
                 }
+                // A built operator slot starts its schema-driven form in the
+                // Inspector's Operation section (or SpinePick for Spine-scoped
+                // operators), or reports why it cannot start.
+                Request::Verb(verb) if crate::operator_ui::by_verb(verb.as_str()).is_some() => {
+                    taken = self.start_operator(verb.as_str(), ctx);
+                }
                 // Retype, from the inspector's Column section over the rows the model pane
                 // opened: the pane is behind the grid, so the inspector asks for the type.
                 Request::Verb(verb)
