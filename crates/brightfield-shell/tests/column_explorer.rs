@@ -3105,8 +3105,27 @@ fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
         "expanding chevron should restore the preview"
     );
 
-    // An unrun step's preview table (which has no auto-chart of its own)
-    // omits the mini-map card.
+    // Clearing tile_columns on the held table's live chart (mirroring a
+    // non-tile-grid authored chart) while the table remains Held and the
+    // Columns tab stays active must omit the mini-map card via `has_auto_hero()`.
+    win.app.chart_doc_mut().set_tile_columns(Vec::new());
+    win.settle();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        win.app.column_explorer_drawn().is_some(),
+        "held table must still draw the Column Explorer"
+    );
+    assert!(
+        !win.app.chart_doc().has_auto_hero(),
+        "a ChartDoc without tile_columns has no auto-hero"
+    );
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "a held table whose ChartDoc has no auto-hero must omit the mini-map card"
+    );
+
+    // An unrun step's preview table (which is not a held table) also omits the
+    // mini-map card.
     let mut no_chart = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter);
     no_chart.show_grid_of("old");
     let started = std::time::Instant::now();
@@ -3122,11 +3141,7 @@ fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
     assert_eq!(no_chart.app.right_rail_tab(), RightRailTab::Columns);
     assert!(
         no_chart.app.mini_map_card_drawn().is_none(),
-        "a table with no auto-chart must omit the mini-map card"
-    );
-    assert!(
-        !brightfield_shell::app::ChartDoc::empty().has_auto_hero(),
-        "an empty ChartDoc has no auto-hero"
+        "an unrun step preview must omit the mini-map card"
     );
 }
 

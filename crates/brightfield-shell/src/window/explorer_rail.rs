@@ -28,8 +28,8 @@ use crate::explorer_rebin::{
     NO_CONNECTION_STATEMENT,
 };
 use crate::mini_map_card::{
-    card_height, draw_mini_map_card, hero_card_title, preview_size, MiniMapCardAction,
-    MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
+    budgeted_card_height, draw_mini_map_card, hero_card_title, preview_size_for_card,
+    MiniMapCardAction, MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
 };
 use crate::typed_sql::{TypedProfile, TypedSource};
 
@@ -732,14 +732,19 @@ pub(super) fn draw_columns_tab(
                     state: card_state,
                     expand_opens_split,
                 }) => {
-                    let h = card_height(card_state.collapsed).min(body.height().max(0.0));
+                    let h = budgeted_card_height(card_state.collapsed, body.height());
                     let card_rect =
                         egui::Rect::from_min_size(body.min, egui::vec2(body.width(), h));
                     let texture = if !card_state.collapsed {
-                        let size = preview_size(card_rect.width());
-                        doc.compose_hero_mini_in(size.x, size.y, mode);
-                        doc.present(ui.ctx().pixels_per_point(), mode);
-                        doc.canvas_texture()
+                        if let Some(size) =
+                            preview_size_for_card(card_rect.width(), card_rect.height())
+                        {
+                            doc.compose_hero_mini_in(size.x, size.y, mode);
+                            doc.present(ui.ctx().pixels_per_point(), mode);
+                            doc.canvas_texture()
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     };

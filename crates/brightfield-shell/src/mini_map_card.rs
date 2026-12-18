@@ -33,6 +33,14 @@ pub const PREVIEW_HEIGHT: f32 = 125.0;
 /// in logical points.
 pub const PREVIEW_PAD_BOTTOM: f32 = spacing::SPACE_3;
 
+/// Minimum vertical height reserved for the Column Explorer beneath an expanded
+/// mini-map card in short windows (`short_body_budgets_card_height_for_explorer`).
+pub const MIN_EXPLORER_HEIGHT: f32 = 120.0;
+
+/// Minimum preview canvas height before an expanded card falls back to the
+/// header bar in short windows (`short_body_budgets_card_height_for_explorer`).
+pub const MIN_PREVIEW_HEIGHT: f32 = 48.0;
+
 /// Label of the right-aligned header control that expands the preview into
 /// Split or Chart view.
 pub const EXPAND_LABEL: &str = "Expand \u{2197}";
@@ -111,6 +119,40 @@ pub const fn card_height(collapsed: bool) -> f32 {
 #[must_use]
 pub fn preview_size(rail_width: f32) -> egui::Vec2 {
     egui::vec2((rail_width - 2.0 * INSET_X).max(1.0), PREVIEW_HEIGHT)
+}
+
+/// Budgeted card height inside a rail body of height `body_height`, keeping
+/// room for the Column Explorer below (`short_body_budgets_card_height_for_explorer`).
+///
+/// When the height left after reserving [`MIN_EXPLORER_HEIGHT`] is smaller than
+/// [`MIN_PREVIEW_HEIGHT`] under the header, an expanded card falls back to the
+/// header bar so sibling explorer controls stay reachable without stretching a
+/// squashed preview texture.
+#[must_use]
+pub fn budgeted_card_height(collapsed: bool, body_height: f32) -> f32 {
+    let body_h = body_height.max(0.0);
+    if collapsed {
+        return HEADER_HEIGHT.min(body_h);
+    }
+    let full = card_height(false);
+    let max_for_card = (body_h - MIN_EXPLORER_HEIGHT).max(0.0);
+    if max_for_card >= full {
+        full
+    } else if max_for_card >= HEADER_HEIGHT + MIN_PREVIEW_HEIGHT + PREVIEW_PAD_BOTTOM {
+        max_for_card
+    } else {
+        HEADER_HEIGHT.min(body_h)
+    }
+}
+
+/// Logical preview canvas size for a card allocated `card_width` × `card_height`,
+/// or `None` when the card has no room for a preview
+/// (`short_body_budgets_card_height_for_explorer`).
+#[must_use]
+pub fn preview_size_for_card(card_width: f32, card_height: f32) -> Option<egui::Vec2> {
+    let w = (card_width - 2.0 * INSET_X).max(0.0);
+    let h = PREVIEW_HEIGHT.min((card_height - HEADER_HEIGHT - PREVIEW_PAD_BOTTOM).max(0.0));
+    (w >= 1.0 && h >= 1.0).then_some(egui::vec2(w, h))
 }
 
 /// Drop internal synthetic column names (such as `__bf_count` or
@@ -547,6 +589,30 @@ mod tests {
         assert_eq!(visible_col(Some("__bf_count")), None);
         assert_eq!(visible_col(Some("__source_row")), None);
         assert_eq!(visible_col(Some("day")), Some("day"));
+    }
+
+    #[test]
+    fn short_body_budgets_card_height_for_explorer() {
+        let full = card_height(false);
+        // Tall rail body gets the full expanded card height and 125 pt preview.
+        assert_eq!(budgeted_card_height(false, 600.0), full);
+        let full_preview = preview_size_for_card(348.0, full).expect("full preview fits");
+        assert_eq!(full_preview.y, PREVIEW_HEIGHT);
+
+        // Short rail body clamps the card so the Column Explorer keeps at least
+        // MIN_EXPLORER_HEIGHT and preview_size_for_card matches the clamped rect.
+        let medium_body = MIN_EXPLORER_HEIGHT + HEADER_HEIGHT + 70.0 + PREVIEW_PAD_BOTTOM;
+        let medium_card = budgeted_card_height(false, medium_body);
+        assert!((medium_body - medium_card - MIN_EXPLORER_HEIGHT).abs() < 0.01);
+        let medium_preview =
+            preview_size_for_card(348.0, medium_card).expect("clamped preview fits");
+        assert!((medium_preview.y - 70.0).abs() < 0.01);
+
+        // Very short rail body falls back to the 1-line header bar with no preview.
+        let tiny_body = MIN_EXPLORER_HEIGHT + HEADER_HEIGHT + 12.0;
+        let tiny_card = budgeted_card_height(false, tiny_body);
+        assert_eq!(tiny_card, HEADER_HEIGHT);
+        assert_eq!(preview_size_for_card(348.0, tiny_card), None);
     }
 
     #[test]
