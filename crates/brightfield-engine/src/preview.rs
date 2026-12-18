@@ -2512,9 +2512,9 @@ fn sample_join_candidates_watched(
         let sql = format!(
             "WITH \
              __l_all AS (SELECT DISTINCT {l_expr} AS v FROM (SELECT {l_col} FROM {left_q} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) WHERE {l_filter}), \
-             __l AS (SELECT v FROM __l_all ORDER BY v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}), \
+             __l AS (SELECT v FROM __l_all ORDER BY hash(v), v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}), \
              __r_all AS (SELECT DISTINCT {r_expr} AS v FROM (SELECT {r_col} FROM {right_q} LIMIT {JOIN_SAMPLE_ROW_LIMIT}) WHERE {r_filter}), \
-             __r AS (SELECT v FROM __r_all ORDER BY v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}) \
+             __r AS (SELECT v FROM __r_all ORDER BY hash(v), v LIMIT {JOIN_SAMPLE_DISTINCT_LIMIT}) \
              SELECT \
                (SELECT count(*) FROM __l), \
                (SELECT count(*) FROM __l WHERE v IN (SELECT v FROM __r_all)), \
@@ -3673,6 +3673,84 @@ mod tests {
             .expect("countries.name stats");
         assert_eq!(countries_name.non_null_rows, 5);
         assert_eq!(countries_name.distinct_count, 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_join_candidates_hash_sampling_distinguishes_sequential_ids_above_sample_cap() {
+        use std::fmt::Write as _;
+        let dir = std::env::temp_dir().join(format!("bf-join-sample-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let orders = dir.join("orders.csv");
+        let customers = dir.join("customers.csv");
+
+        let mut orders_csv = String::from("id,customer_id,amount\n");
+        for id in 1..=2_000 {
+            let customer_id = ((id - 1) % 500) + 1;
+            let _ = writeln!(orders_csv, "{id},{customer_id},{}", id * 10);
+        }
+        std::fs::write(&orders, orders_csv).expect("write orders");
+
+        let mut customers_csv = String::from("id,tier\n");
+        for id in 1..=500 {
+            let _ = writeln!(customers_csv, "{id},tier_{}", id % 4);
+        }
+        std::fs::write(&customers, customers_csv).expect("write customers");
+
+        let warm = WarmPreview::open(
+            &orders,
+            FileReader::Csv,
+            "orders",
+            &[(
+                "customers".to_string(),
+                PreviewOp::ReadFile {
+                    path: customers,
+                    reader: FileReader::Csv,
+                },
+            )],
+            PREVIEW_FILE_LIMIT_BYTES,
+        )
+        .expect("warm preview opens");
+
+        let stats = warm
+            .sample_join_candidates(
+                &JoinSampleRequest {
+                    left_table: "orders",
+                    right_table: "customers",
+                    left_columns: &["id".into(), "customer_id".into(), "amount".into()],
+                    right_columns: &["id".into(), "tier".into()],
+                    ..JoinSampleRequest::default()
+                },
+                &PreviewStop::default(),
+            )
+            .expect("join candidate sampling succeeds");
+
+        let fk_pair = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "customer_id" && p.right_column == "id")
+            .expect("customer_id -> id sampled");
+        assert_eq!(fk_pair.left_sampled, 500);
+        assert_eq!(fk_pair.left_in_right, 500);
+        assert_eq!(fk_pair.right_sampled, 500);
+        assert_eq!(fk_pair.right_in_left, 500);
+
+        let id_pair = stats
+            .pairs
+            .iter()
+            .find(|p| p.left_column == "id" && p.right_column == "id")
+            .expect("id -> id sampled");
+        assert_eq!(id_pair.left_sampled, 500);
+        // Hash-ordered sampling spreads across 1..2000 (~25% in 1..500), never
+        // degenerating to the 500 smallest IDs (which would look like 500/500).
+        assert!(
+            id_pair.left_in_right < 250,
+            "expected spread-out hash sample of orders.id to have partial overlap with customers.id, got {}/{}",
+            id_pair.left_in_right,
+            id_pair.left_sampled
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

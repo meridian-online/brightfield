@@ -1413,9 +1413,45 @@ impl MeridianApp {
         )
     }
 
+    /// Apply a completed `join-tables` default-key proposal if one is waiting on
+    /// `self.operation.reads`, regardless of which path polled the worker.
+    fn apply_pending_join_proposal(&mut self) -> bool {
+        let Some(proposed) = self
+            .operation
+            .reads
+            .as_mut()
+            .and_then(DraftReads::take_join_proposal)
+        else {
+            return false;
+        };
+        if self.operation.pending_join_key_proposal {
+            self.operation.pending_join_key_proposal = false;
+            if let Some(making) = self.charts.doc.making_mut() {
+                let untouched = making.spec.long_name == "join-tables"
+                    && making
+                        .draft
+                        .value("using")
+                        .is_none_or(|v| v.trim().is_empty())
+                    && making
+                        .draft
+                        .value("condition")
+                        .is_none_or(|v| v.trim().is_empty())
+                    && making
+                        .draft
+                        .value("kind")
+                        .is_none_or(|v| v.trim() != "cross");
+                if untouched {
+                    operation_ui::join_tables::apply_proposed_keys(&mut making.draft, proposed);
+                }
+            }
+        }
+        true
+    }
+
     /// Send the draft as it stands to be read. The reads take the same
     /// request twice as one.
     fn send_draft(&mut self) {
+        self.apply_pending_join_proposal();
         if self.operation.pending_join_key_proposal {
             return;
         }
@@ -1519,8 +1555,8 @@ impl MeridianApp {
             }
         }
         self.send_draft();
-        if let Some(reads) = &mut self.operation.reads {
-            reads.poll();
+        if self.operation.reads.as_mut().is_some_and(DraftReads::poll) {
+            self.apply_polled_draft_answer();
         }
         let missing = match self.description_of(making.spec.long_name) {
             Ok(description) => making.draft.missing(&description),
@@ -3008,34 +3044,8 @@ impl MeridianApp {
     /// Called from both `poll` and `finish_operation_reads` so headless tests
     /// see the exact same state as a live frame.
     fn apply_polled_draft_answer(&mut self) {
-        let join_proposal = self
-            .operation
-            .reads
-            .as_mut()
-            .and_then(DraftReads::take_join_proposal);
-        if let Some(proposed) = join_proposal {
-            if self.operation.pending_join_key_proposal {
-                self.operation.pending_join_key_proposal = false;
-                if let Some(making) = self.charts.doc.making_mut() {
-                    let untouched = making.spec.long_name == "join-tables"
-                        && making
-                            .draft
-                            .value("using")
-                            .is_none_or(|v| v.trim().is_empty())
-                        && making
-                            .draft
-                            .value("condition")
-                            .is_none_or(|v| v.trim().is_empty())
-                        && making
-                            .draft
-                            .value("kind")
-                            .is_none_or(|v| v.trim() != "cross");
-                    if untouched {
-                        operation_ui::join_tables::apply_proposed_keys(&mut making.draft, proposed);
-                    }
-                }
-                self.send_draft();
-            }
+        if self.apply_pending_join_proposal() {
+            self.send_draft();
         }
         self.operation.answers += 1;
         let (answer, refusal) = match &self.operation.reads {

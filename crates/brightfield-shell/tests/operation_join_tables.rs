@@ -722,3 +722,67 @@ fn join_tables_semantic_type_breaks_tie_between_equally_overlapping_unique_keys(
         Some("left_tbl.code_b = right_tbl.beta")
     );
 }
+
+#[test]
+fn join_tables_prefers_foreign_key_over_large_sequential_id_overlap() {
+    use std::fmt::Write as _;
+    let mut orders_csv = String::from("id,customer_id,amount\n");
+    for id in 1..=2_000 {
+        let customer_id = ((id - 1) % 500) + 1;
+        let _ = writeln!(orders_csv, "{id},{customer_id},{}", id * 10);
+    }
+    let mut customers_csv = String::from("id,tier\n");
+    for id in 1..=500 {
+        let _ = writeln!(customers_csv, "{id},tier_{}", id % 4);
+    }
+    let mut win = window_with_second_csv(
+        "orders.csv",
+        &orders_csv,
+        "customers",
+        "customers.csv",
+        &customers_csv,
+        None,
+    );
+    // Start with cursor on `id` to ensure same-name sequential IDs do not win.
+    win.cursor_on("id");
+    until_picking(&mut win, |win| win.press("&"));
+    take(&mut win, "customers");
+
+    let draft = win.making().expect("the join is being made");
+    assert_eq!(
+        draft.value("using"),
+        None,
+        "must not pick USING (id) when orders.id spans 1..2000 and customers.id spans 1..500"
+    );
+    assert_eq!(
+        draft.value("condition"),
+        Some("orders.customer_id = customers.id")
+    );
+}
+
+#[test]
+fn join_tables_keep_during_sampling_does_not_stall_proposal() {
+    let mut win = window();
+    win.cursor_on("house_age");
+    until_picking(&mut win, |win| win.press("&"));
+    win.key(egui::Key::Enter);
+    assert!(win.making().is_some(), "{:?}", win.said());
+
+    // Pressing Enter while the async key proposal is arriving polls `DraftReads`
+    // inside `keep_making`; the proposal must still be applied and previewed
+    // rather than stalling with `pending_join_key_proposal` stuck true.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win.making().is_some_and(|d| d.value("using").is_none()) {
+        assert!(Instant::now() < deadline, "join proposal stalled");
+        win.key(egui::Key::Enter);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    win.settle_reads();
+    if let Some(draft) = win.making() {
+        assert_eq!(draft.value("using"), Some("house_age"));
+        win.wait_for_preview();
+    } else {
+        // If `Enter` landed right after the preview answered, the step kept cleanly.
+        assert_eq!(win.kept().len(), 1);
+    }
+}
