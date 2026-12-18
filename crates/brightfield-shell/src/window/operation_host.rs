@@ -4327,6 +4327,8 @@ impl MeridianApp {
             .then(|| self.protocol.doc.model.protocol.clone());
         let taken_tables = taken.unwrap_or_default();
 
+        let existing_step_names: Vec<String> = self.taken_step_names().into_iter().collect();
+
         let (draft, corrects_name) = if let Some(kept) = corrects {
             let op = kept.operator.as_ref().expect("filtered on operator");
             let with: BTreeMap<String, serde_json::Value> = op
@@ -4366,9 +4368,17 @@ impl MeridianApp {
                     primary_role,
                     extra_role,
                 } => {
-                    if !front.table.is_empty() {
-                        with.entry(primary_role.to_string())
-                            .or_insert_with(|| serde_json::Value::String(front.table.clone()));
+                    if !front.table.is_empty() && !with.contains_key(primary_role) {
+                        let primary_type = description
+                            .with_schema
+                            .pointer(&format!("/properties/{primary_role}/type"))
+                            .and_then(serde_json::Value::as_str);
+                        if primary_type == Some("string") {
+                            with.insert(
+                                primary_role.to_string(),
+                                serde_json::Value::String(front.table.clone()),
+                            );
+                        }
                     }
                     if !taken_tables.is_empty() && !with.contains_key(extra_role) {
                         let role_type = description
@@ -4392,9 +4402,8 @@ impl MeridianApp {
                 step_name: String::new(),
                 description: String::new(),
             };
-            let existing: Vec<String> = self.taken_step_names().into_iter().collect();
             let base = (slot.name_rule)(&draft);
-            draft.step_name = crate::operator_ui::unique_step_name(&base, &existing);
+            draft.step_name = crate::operator_ui::unique_step_name(&base, &existing_step_names);
             (draft, None)
         };
 
@@ -4411,6 +4420,7 @@ impl MeridianApp {
                 protocol_dir,
                 tables,
                 assets,
+                existing_step_names,
             });
         self.operation.said = None;
         self.charts.doc.set_making_operator(making);

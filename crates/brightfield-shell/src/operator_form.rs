@@ -1,6 +1,6 @@
-//! **The shared schema-driven operator form**: configures a new `op:` operator
-//! step or edits an existing saved `op:` step in the Inspector's Operation
-//! section.
+//! **The shared schema-driven operator form**: renders and validates an `op:`
+//! operator step in the Inspector's Operation section (`OperatorFormMode::Create`
+//! for new/kept steps and `OperatorFormMode::Edit` for in-place step editing).
 //!
 //! Under the lean launch contract, operators never execute while typing in this
 //! form. Instead, each edit builds the candidate `with:` JSON object (omitting
@@ -10,8 +10,8 @@
 //!
 //! The form works both with an [`crate::operator_ui::OperatorUi`] slot
 //! (applying its [`crate::operator_ui::OperatorUi::field_widget`] overrides
-//! before falling back to the shared schema widgets) and without a slot (when
-//! editing any saved `op:` step `arc` knows from `arc operation describe`).
+//! before falling back to the shared schema widgets) and without a slot
+//! (deriving fields directly from `arc operation describe`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -50,12 +50,13 @@ const REPEATABLE_LIST_MAX_HEIGHT: f32 = 220.0;
 const MAX_SUGGESTION_CHIPS: usize = 6;
 
 /// Whether the shared operator form is creating a new unsaved step or editing
-/// an existing saved `op:` step in place.
+/// an existing saved `op:` step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatorFormMode {
     /// Creating a new unsaved operator step (or correcting an unsaved kept one).
     Create,
-    /// Editing an existing saved `op:` step in place via `arc operator update`.
+    /// Editing an existing saved `op:` step (locks the step name and emits
+    /// [`OperatorFormEvent::Save`] for the host to write in place).
     Edit,
 }
 
@@ -68,7 +69,8 @@ pub enum OperatorFormEvent {
     Changed,
     /// Keep the validated draft as an unsaved operator step (`Create` mode).
     Keep,
-    /// Save changes to the existing saved `op:` step in place (`Edit` mode).
+    /// Save changes to an existing saved `op:` step (`Edit` mode; emitted for
+    /// the host to apply).
     Save,
     /// Discard edits and close the form.
     Cancel,
@@ -427,6 +429,9 @@ pub struct MakingOperator {
     pub tables: Vec<String>,
     /// Available file/directory assets in the Protocol (for quick-picks and `field_widget`).
     pub assets: Vec<String>,
+    /// Existing step and table names taken in the Protocol when this form
+    /// opened, used to keep automatic `name_rule` updates deduplicated.
+    pub existing_step_names: Vec<String>,
     /// Raw YAML text buffers for free-form object fields, keyed by field path.
     pub yaml_buffers: BTreeMap<String, String>,
     /// Raw text buffers for numeric fields (`integer` / `number`), keyed by path.
@@ -474,6 +479,8 @@ pub struct OperatorFormInit {
     pub tables: Vec<String>,
     /// Available file/directory assets in the Protocol.
     pub assets: Vec<String>,
+    /// Existing step and table names taken in the Protocol when opening.
+    pub existing_step_names: Vec<String>,
 }
 
 impl MakingOperator {
@@ -493,6 +500,7 @@ impl MakingOperator {
             protocol_dir: init.protocol_dir,
             tables: init.tables,
             assets: init.assets,
+            existing_step_names: init.existing_step_names,
             yaml_buffers: BTreeMap::new(),
             number_buffers: BTreeMap::new(),
             map_rows: BTreeMap::new(),
@@ -654,11 +662,18 @@ impl MakingOperator {
         }
     }
 
-    /// Validate the step name in `Create` mode (returns `None` in `Edit` mode,
-    /// where the step name is locked).
+    /// Whether the step name field is locked read-only (in `Edit` mode or while
+    /// correcting an existing kept step in place).
+    #[must_use]
+    pub const fn step_name_locked(&self) -> bool {
+        matches!(self.mode, OperatorFormMode::Edit) || self.corrects.is_some()
+    }
+
+    /// Validate the step name when editable (returns `None` when
+    /// [`Self::step_name_locked`] is true).
     #[must_use]
     pub fn step_name_fault(&self) -> Option<String> {
-        if self.mode == OperatorFormMode::Edit {
+        if self.step_name_locked() {
             return None;
         }
         let name = self.draft.step_name.trim();
@@ -694,24 +709,12 @@ impl MakingOperator {
     /// `"inputs"`, or `"inputs[0].role"`).
     #[must_use]
     pub fn faults_for_path(&self, path: &str) -> Vec<String> {
-        let with_path = format!("with.{path}");
-        let mut out = Vec::new();
-        if let Some(err) = self.parse_errors.get(&with_path) {
-            out.push(err.clone());
-        }
-        if let Ok(res) = &self.check {
-            for fault in &res.faults {
-                if fault
-                    .path
-                    .as_deref()
-                    .is_some_and(|fp| fp == with_path || fp == path)
-                    && !out.contains(&fault.message)
-                {
-                    out.push(fault.message.clone());
-                }
-            }
-        }
-        out
+        let check_faults = self
+            .check
+            .as_ref()
+            .map(|res| res.faults.as_slice())
+            .unwrap_or_default();
+        collect_faults_for_path(path, &self.parse_errors, check_faults)
     }
 
     /// Top-level / cross-field faults not matched by a rendered field path,
@@ -833,16 +836,13 @@ impl MakingOperator {
     /// Remove cached child text/map/parse buffers whose path starts with
     /// `<prefix>[` or `<prefix>.`.
     fn prune_child_buffers(&mut self, prefix: &str) {
-        let dot_prefix = format!("{prefix}.");
-        let arr_prefix = format!("{prefix}[");
-        let matches = |k: &String| k.starts_with(&dot_prefix) || k.starts_with(&arr_prefix);
-        self.yaml_buffers.retain(|k, _| !matches(k));
-        self.number_buffers.retain(|k, _| !matches(k));
-        self.map_rows.retain(|k, _| !matches(k));
-        let err_dot = format!("with.{prefix}.");
-        let err_arr = format!("with.{prefix}[");
-        self.parse_errors
-            .retain(|k, _| !k.starts_with(&err_dot) && !k.starts_with(&err_arr));
+        prune_buffers_under_prefix(
+            prefix,
+            &mut self.yaml_buffers,
+            &mut self.number_buffers,
+            &mut self.map_rows,
+            &mut self.parse_errors,
+        );
     }
 
     /// Convert this validated form into an [`OperatorStep`] carrying the
@@ -1016,37 +1016,64 @@ struct FieldRenderCx<'a> {
     changed: bool,
 }
 
+/// Collect client-side parse errors and `check_operator_with` faults matching
+/// `path` (or `"with.<path>"`), deduplicated in order.
+fn collect_faults_for_path(
+    path: &str,
+    parse_errors: &BTreeMap<String, String>,
+    check_faults: &[arc::spec::WithFault],
+) -> Vec<String> {
+    let with_path = format!("with.{path}");
+    let mut out = Vec::new();
+    if let Some(err) = parse_errors.get(&with_path) {
+        out.push(err.clone());
+    }
+    for fault in check_faults {
+        if fault
+            .path
+            .as_deref()
+            .is_some_and(|fp| fp == with_path || fp == path)
+            && !out.contains(&fault.message)
+        {
+            out.push(fault.message.clone());
+        }
+    }
+    out
+}
+
+/// Remove cached child text, map, and parse-error buffers whose path starts
+/// with `<prefix>.` or `<prefix>[`.
+fn prune_buffers_under_prefix(
+    prefix: &str,
+    yaml_buffers: &mut BTreeMap<String, String>,
+    number_buffers: &mut BTreeMap<String, String>,
+    map_rows: &mut BTreeMap<String, Vec<(String, String)>>,
+    parse_errors: &mut BTreeMap<String, String>,
+) {
+    let dot_prefix = format!("{prefix}.");
+    let arr_prefix = format!("{prefix}[");
+    let matches = |k: &String| k.starts_with(&dot_prefix) || k.starts_with(&arr_prefix);
+    yaml_buffers.retain(|k, _| !matches(k));
+    number_buffers.retain(|k, _| !matches(k));
+    map_rows.retain(|k, _| !matches(k));
+    let err_dot = format!("with.{prefix}.");
+    let err_arr = format!("with.{prefix}[");
+    parse_errors.retain(|k, _| !k.starts_with(&err_dot) && !k.starts_with(&err_arr));
+}
+
 impl FieldRenderCx<'_> {
     fn faults_for(&self, path: &str) -> Vec<String> {
-        let with_path = format!("with.{path}");
-        let mut out = Vec::new();
-        if let Some(err) = self.parse_errors.get(&with_path) {
-            out.push(err.clone());
-        }
-        for fault in self.check_faults {
-            if fault
-                .path
-                .as_deref()
-                .is_some_and(|fp| fp == with_path || fp == path)
-                && !out.contains(&fault.message)
-            {
-                out.push(fault.message.clone());
-            }
-        }
-        out
+        collect_faults_for_path(path, self.parse_errors, self.check_faults)
     }
 
     fn prune_children(&mut self, prefix: &str) {
-        let dot_prefix = format!("{prefix}.");
-        let arr_prefix = format!("{prefix}[");
-        let matches = |k: &String| k.starts_with(&dot_prefix) || k.starts_with(&arr_prefix);
-        self.yaml_buffers.retain(|k, _| !matches(k));
-        self.number_buffers.retain(|k, _| !matches(k));
-        self.map_rows.retain(|k, _| !matches(k));
-        let err_dot = format!("with.{prefix}.");
-        let err_arr = format!("with.{prefix}[");
-        self.parse_errors
-            .retain(|k, _| !k.starts_with(&err_dot) && !k.starts_with(&err_arr));
+        prune_buffers_under_prefix(
+            prefix,
+            self.yaml_buffers,
+            self.number_buffers,
+            self.map_rows,
+            self.parse_errors,
+        );
     }
 }
 
@@ -1109,39 +1136,37 @@ pub fn draw_operator_form(
         }
     }
 
-    // Step name (editable when creating, read-only when editing a saved step).
+    // Step name (editable when creating a fresh step, read-only when editing a
+    // saved step or correcting an existing kept step in place).
     ui.add_space(spacing::SPACE_3);
     ui.label(
         egui::RichText::new("Step name")
             .font(style.font.clone())
             .color(style.secondary),
     );
-    match making.mode {
-        OperatorFormMode::Create => {
-            let before = making.draft.step_name.clone();
-            egui::TextEdit::singleline(&mut making.draft.step_name)
-                .id(step_name_id())
+    if making.step_name_locked() {
+        ui.label(
+            egui::RichText::new(&making.draft.step_name)
                 .font(style.code_font.clone())
-                .text_color(style.primary)
-                .desired_width(f32::INFINITY)
-                .show(ui);
-            if making.draft.step_name != before {
-                making.step_name_edited = true;
-                changed = true;
-            }
-            if let Some(fault) = making.step_name_fault() {
-                ui.label(
-                    egui::RichText::new(fault)
-                        .font(style.font.clone())
-                        .color(style.critical),
-                );
-            }
+                .color(style.muted),
+        );
+    } else {
+        let before = making.draft.step_name.clone();
+        egui::TextEdit::singleline(&mut making.draft.step_name)
+            .id(step_name_id())
+            .font(style.code_font.clone())
+            .text_color(style.primary)
+            .desired_width(f32::INFINITY)
+            .show(ui);
+        if making.draft.step_name != before {
+            making.step_name_edited = true;
+            changed = true;
         }
-        OperatorFormMode::Edit => {
+        if let Some(fault) = making.step_name_fault() {
             ui.label(
-                egui::RichText::new(&making.draft.step_name)
-                    .font(style.code_font.clone())
-                    .color(style.muted),
+                egui::RichText::new(fault)
+                    .font(style.font.clone())
+                    .color(style.critical),
             );
         }
     }
@@ -1234,14 +1259,12 @@ pub fn draw_operator_form(
     }
 
     if changed {
-        if making.mode == OperatorFormMode::Create
-            && making.corrects.is_none()
-            && !making.step_name_edited
-        {
+        if !making.step_name_locked() && !making.step_name_edited {
             if let Some(slot) = making.slot {
                 let proposed = (slot.name_rule)(&making.draft);
                 if !proposed.is_empty() {
-                    making.draft.step_name = proposed;
+                    making.draft.step_name =
+                        operator_ui::unique_step_name(&proposed, &making.existing_step_names);
                 }
             }
         }
@@ -2527,6 +2550,7 @@ mod tests {
             protocol_dir: None,
             tables: Vec::new(),
             assets: Vec::new(),
+            existing_step_names: Vec::new(),
         });
 
         // 1. Unclosed quote syntax error.
@@ -2605,6 +2629,7 @@ mod tests {
             protocol_dir: None,
             tables: Vec::new(),
             assets: Vec::new(),
+            existing_step_names: Vec::new(),
         });
         assert!(
             making.can_keep(),
@@ -2705,6 +2730,7 @@ mod tests {
             protocol_dir: None,
             tables: vec!["orders".to_string()],
             assets: Vec::new(),
+            existing_step_names: Vec::new(),
         });
 
         let ctx = egui::Context::default();
@@ -2731,5 +2757,112 @@ mod tests {
             making.can_keep(),
             "custom widget write must revalidate live"
         );
+    }
+
+    #[test]
+    fn auto_step_name_stays_unique_when_editing_fields_with_taken_names() {
+        fn empty_defaults(
+            _: &operator_ui::OperatorBegin<'_>,
+        ) -> BTreeMap<String, serde_json::Value> {
+            BTreeMap::new()
+        }
+        fn export_name(_: &OperatorDraft) -> String {
+            "Export Orders".to_string()
+        }
+        fn mutate_dest(key: &str, cx: &mut OperatorFieldCx<'_>, _ui: &mut egui::Ui) -> bool {
+            if key == "dest" {
+                cx.draft.with.insert(
+                    "dest".to_string(),
+                    serde_json::Value::String("build/orders_2.parquet".to_string()),
+                );
+                cx.changed = true;
+                true
+            } else {
+                false
+            }
+        }
+        static SLOT: OperatorUi = OperatorUi {
+            op_name: "parquet_export",
+            op_ref: "parquet_export@1",
+            verb: "op-parquet-export-dedupe-test",
+            stage: operator_ui::Stage::Publish,
+            icon: "download",
+            start: operator_ui::OperatorStart::Table { role: "input" },
+            binding_specs: &[],
+            defaults: empty_defaults,
+            field_widget: Some(mutate_dest),
+            name_rule: export_name,
+        };
+
+        let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
+        draft.step_name = "export_orders_2".to_string();
+        draft.with.insert(
+            "input".to_string(),
+            serde_json::Value::String("orders".to_string()),
+        );
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: Some(&SLOT),
+            description: parquet_export_description(),
+            draft,
+            corrects: None,
+            original_description: None,
+            protocol_dir: None,
+            tables: vec!["orders".to_string()],
+            assets: Vec::new(),
+            existing_step_names: vec!["export_orders".to_string()],
+        });
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = draw_operator_form(&mut making, ui, Mode::Light);
+        });
+        assert_eq!(
+            making.draft.step_name, "export_orders_2",
+            "auto-recomputed step name must stay slugged and deduplicated against existing_step_names"
+        );
+    }
+
+    #[test]
+    fn correcting_kept_step_locks_step_name_read_only() {
+        let mut draft = OperatorDraft::empty("parquet_export", "parquet_export@1");
+        draft.step_name = "export_orders".to_string();
+        draft.with.insert(
+            "input".to_string(),
+            serde_json::Value::String("orders".to_string()),
+        );
+        draft.with.insert(
+            "dest".to_string(),
+            serde_json::Value::String("build/orders.parquet".to_string()),
+        );
+        let mut making = MakingOperator::new(OperatorFormInit {
+            mode: OperatorFormMode::Create,
+            slot: None,
+            description: parquet_export_description(),
+            draft,
+            corrects: Some("export_orders".to_string()),
+            original_description: None,
+            protocol_dir: None,
+            tables: vec!["orders".to_string()],
+            assets: Vec::new(),
+            existing_step_names: vec!["export_orders".to_string()],
+        });
+
+        assert!(making.step_name_locked());
+        assert!(making.step_name_fault().is_none());
+
+        // Attempting to focus step_name_id() and type text cannot mutate a locked step name.
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|m| m.request_focus(step_name_id()));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Text("_renamed".to_string())],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = draw_operator_form(&mut making, ui, Mode::Light);
+            },
+        );
+        assert_eq!(making.draft.step_name, "export_orders");
     }
 }
