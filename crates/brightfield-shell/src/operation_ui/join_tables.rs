@@ -180,10 +180,73 @@ const MIN_CONTAINMENT: f64 = 0.15;
 const MIN_COMPOSITE_SCORE: f64 = 0.15;
 
 /// Minimum bidirectional overlap (`min(left_in_right, right_in_left)`) required
-/// for integer and temporal pairs when neither column names nor specific
-/// semantic types agree, preventing low-cardinality measures (such as `units`
-/// in 1..12) from falsely matching a wider unique `id` range (1..200).
+/// for uncorroborated integer and temporal pairs that do not match an
+/// identifier-to-unique-parent foreign-key shape, preventing low-cardinality
+/// measures (such as `units` in 1..12) from falsely matching a wider unique
+/// `id` range (1..200).
 const MIN_UNCORROBORATED_BIDIRECTIONAL: f64 = 0.25;
+
+/// Minimum matched distinct values for an uncorroborated non-key-named integer
+/// or temporal column to qualify as a partial-coverage foreign key into a
+/// unique parent.
+const MIN_UNCORROBORATED_FK_DISTINCT: u64 = 25;
+
+/// Simple lowercase singular stem of a table name (`customers` -> `customer`,
+/// `countries` -> `country`).
+fn table_stem(table: &str) -> String {
+    let lower = table.trim().to_ascii_lowercase();
+    if let Some(stem) = lower.strip_suffix("ies") {
+        if stem.len() >= 2 {
+            return format!("{stem}y");
+        }
+    }
+    if let Some(stem) = lower.strip_suffix('s') {
+        if stem.len() >= 3 && !stem.ends_with('s') {
+            return stem.to_string();
+        }
+    }
+    lower
+}
+
+/// Whether `col` carries a common identifier/key suffix (`id`, `*_id`, `*_key`, `*_code`).
+fn is_key_named(col: &str) -> bool {
+    let lower = col.trim().to_ascii_lowercase();
+    lower == "id" || lower.ends_with("_id") || lower.ends_with("_key") || lower.ends_with("_code")
+}
+
+/// Whether one side names the other table's stem as a foreign-key column
+/// (for example `orders.customer_id` referencing `customers.id`).
+fn fk_name_corroborated(
+    left_table: &str,
+    left_col: &str,
+    right_table: &str,
+    right_col: &str,
+) -> bool {
+    let references = |fk_col: &str, parent_table: &str, parent_col: &str| {
+        let fk = fk_col.trim().to_ascii_lowercase();
+        let parent = parent_col.trim().to_ascii_lowercase();
+        let table = parent_table.trim().to_ascii_lowercase();
+        let stem = table_stem(parent_table);
+        let parent_is_key = parent == "id"
+            || parent == "key"
+            || parent == "code"
+            || parent == format!("{stem}_id")
+            || parent == format!("{table}_id")
+            || parent == format!("{stem}_key")
+            || parent == format!("{stem}_code");
+        if !parent_is_key {
+            return false;
+        }
+        fk == format!("{stem}_id")
+            || fk == format!("{table}_id")
+            || fk == format!("{stem}id")
+            || fk == format!("{stem}_key")
+            || fk == format!("{table}_key")
+            || fk == format!("{stem}_code")
+            || fk == format!("{table}_code")
+    };
+    references(left_col, right_table, right_col) || references(right_col, left_table, left_col)
+}
 
 /// Whether `label` is a generic FineType representation label (text, numeric, or
 /// boolean) rather than a specific domain or identifier type.
@@ -316,12 +379,16 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
         }
 
         let bidirectional = left_in_right.min(right_in_left);
-        let overlap_score = 0.65 * containment + 0.35 * bidirectional;
 
         let left_u = uniqueness_ratio(l_stat);
         let right_u = uniqueness_ratio(r_stat);
         let parent_uniqueness = left_u.max(right_u);
         let right_unique_bonus = if right_u >= 0.99 { 0.05 } else { 0.0 };
+        let overlap_score = if right_u >= 0.95 {
+            0.55 * left_in_right + 0.25 * containment + 0.20 * bidirectional
+        } else {
+            0.65 * containment + 0.35 * bidirectional
+        };
 
         let (left_idx, l_meta) = left_meta
             .get(&l_key)
@@ -337,7 +404,9 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
         let left_col = l_meta.map_or_else(|| pair.left_column.clone(), |m| m.name.clone());
         let right_col = r_meta.map_or_else(|| pair.right_column.clone(), |m| m.name.clone());
         let same_name = left_col.eq_ignore_ascii_case(&right_col);
-        let corroborated = same_name || semantic_score >= 0.8;
+        let fk_named =
+            fk_name_corroborated(&seed.left_table, &left_col, &seed.right_table, &right_col);
+        let corroborated = same_name || semantic_score >= 0.8 || fk_named;
 
         // Floating-point / decimal pairs require name or semantic corroboration
         // and bidirectional overlap so coincidental numeric ranges are never
@@ -347,11 +416,17 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
         {
             continue;
         }
-        // Uncorroborated integer and temporal pairs require bidirectional
-        // overlap above a floor so small measure ranges (e.g. `units` 1..12
-        // inside `products.id` 1..200, or narrow dates inside a wider date
-        // column) do not pass on one-sided range containment alone.
+        // Uncorroborated integer and temporal pairs require either a clear
+        // foreign-key-into-unique-parent shape (high left containment into a
+        // near-unique parent with a key-named left column or enough distinct
+        // matches) or bidirectional overlap above a floor, rejecting small
+        // measure ranges (`units` 1..12 inside `products.id` 1..200) without
+        // dropping real foreign keys that reference only a subset of parents.
+        let key_into_unique_parent = right_u >= 0.95
+            && left_in_right >= 0.90
+            && (is_key_named(&left_col) || matched_distinct >= MIN_UNCORROBORATED_FK_DISTINCT);
         if !corroborated
+            && !key_into_unique_parent
             && !matches!(
                 l_stat.family,
                 brightfield_engine::JoinStorageFamily::Text
@@ -362,7 +437,13 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
             continue;
         }
 
-        let name_bonus = if same_name { 0.06 } else { 0.0 };
+        let name_bonus = if fk_named {
+            0.15
+        } else if same_name && !left_col.eq_ignore_ascii_case("id") {
+            0.06
+        } else {
+            0.0
+        };
         let cursor_match = seed
             .cursor_column
             .as_deref()
@@ -1157,6 +1238,87 @@ mod tests {
             pairs: vec![pair_overlap("discount", "weight", 5, 5, 5, 5)],
         };
         assert_eq!(rank_join_keys(&float_seed, &float_sampled), None);
+    }
+
+    #[test]
+    fn rank_join_keys_keeps_partial_parent_coverage_foreign_keys_over_generic_id_overlap() {
+        use brightfield_engine::JoinStorageFamily::Integer;
+        // `orders` (id 1..5000, customer_id 1..100) joined to `customers` (id 1..2000):
+        // only 5% of customers appear in orders, yet `customer_id = id` must
+        // beat `USING (id)` in both directions.
+        let seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "customers".into(),
+            cursor_column: Some("id".into()),
+            left_columns: vec![meta("id", None, true), meta("customer_id", None, false)],
+            right_columns: vec![meta("id", None, true)],
+            spelled: spelled_plain(&["orders", "customers", "id", "customer_id"]),
+        };
+        let sampled = JoinSampleStats {
+            left_columns: vec![
+                col_stat("id", Integer, 5_000, 5_000),
+                col_stat("customer_id", Integer, 5_000, 100),
+            ],
+            right_columns: vec![col_stat("id", Integer, 2_000, 2_000)],
+            pairs: vec![
+                pair_overlap("id", "id", 500, 200, 500, 500),
+                pair_overlap("customer_id", "id", 100, 100, 500, 25),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&seed, &sampled),
+            Some(Keys::Condition(
+                "orders.customer_id = customers.id".to_string()
+            ))
+        );
+
+        // Reversed direction (`customers` LEFT JOIN `orders`): still prefers
+        // the true foreign-key pair over bare `id = id`.
+        let rev_seed = JoinKeySeed {
+            left_table: "customers".into(),
+            right_table: "orders".into(),
+            cursor_column: None,
+            left_columns: vec![meta("id", None, true)],
+            right_columns: vec![meta("id", None, true), meta("customer_id", None, false)],
+            spelled: spelled_plain(&["customers", "orders", "id", "customer_id"]),
+        };
+        let rev_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("id", Integer, 2_000, 2_000)],
+            right_columns: vec![
+                col_stat("id", Integer, 5_000, 5_000),
+                col_stat("customer_id", Integer, 5_000, 100),
+            ],
+            pairs: vec![
+                pair_overlap("id", "id", 500, 500, 500, 200),
+                pair_overlap("id", "customer_id", 500, 25, 100, 100),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&rev_seed, &rev_sampled),
+            Some(Keys::Condition(
+                "customers.id = orders.customer_id".to_string()
+            ))
+        );
+
+        // Partial parent coverage with a non-table-stem `_id` column (`buyer_id`
+        // referencing 40 of 2000 `accounts.id`) is still pre-selected.
+        let alias_seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "accounts".into(),
+            cursor_column: None,
+            left_columns: vec![meta("buyer_id", None, false)],
+            right_columns: vec![meta("id", None, true)],
+            spelled: spelled_plain(&["orders", "accounts", "buyer_id", "id"]),
+        };
+        let alias_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("buyer_id", Integer, 1_000, 40)],
+            right_columns: vec![col_stat("id", Integer, 2_000, 2_000)],
+            pairs: vec![pair_overlap("buyer_id", "id", 40, 40, 500, 10)],
+        };
+        assert_eq!(
+            rank_join_keys(&alias_seed, &alias_sampled),
+            Some(Keys::Condition("orders.buyer_id = accounts.id".to_string()))
+        );
     }
 
     #[test]
