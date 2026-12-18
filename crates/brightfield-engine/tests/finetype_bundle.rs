@@ -280,9 +280,9 @@ fn without_a_bundle_no_column_carries_a_claim() {
 }
 
 /// Repeated cold opens of the same multi-vector airports CSV produce identical
-/// semantic labels across every column (both materialised and view-backed),
-/// stay within `SCANS_PER_SOURCE`, and do not misclassify airport or facility
-/// names as street addresses.
+/// semantic labels per column (both materialised and view-backed), stay within
+/// `SCANS_PER_SOURCE`, and do not misclassify airport or facility names as
+/// street addresses.
 #[test]
 #[ignore = "needs a FineType bundle: set BRIGHTFIELD_FINETYPE_BUNDLE"]
 fn repeated_cold_opens_of_an_airports_csv_produce_identical_semantic_labels() {

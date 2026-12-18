@@ -575,9 +575,9 @@ pub const SAMPLE_ROWS: usize = 100;
 /// position.
 ///
 /// Bitwise XOR with [`SAMPLE_SEED`] followed by DuckDB's single-argument
-/// `hash(UBIGINT)` is a bijection on 64-bit unsigned integers, so every row
-/// receives a unique pseudorandom `UBIGINT` key regardless of table size or
-/// DuckDB thread count.
+/// `hash(UBIGINT)` is a bijection on 64-bit unsigned integers, assigning each
+/// row a unique pseudorandom `UBIGINT` key independent of table size or
+/// DuckDB thread count (`deterministic_sample_is_independent_of_thread_count`).
 #[must_use]
 pub fn sample_key_sql() -> String {
     format!(
