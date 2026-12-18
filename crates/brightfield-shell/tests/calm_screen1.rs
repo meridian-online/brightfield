@@ -222,6 +222,14 @@ fn authored_protocol_opens_dashboard_with_calm_chrome() {
         !app.rail_is_collapsed(NAVIGATOR_RAIL),
         "SpineWidth::List should keep NAVIGATOR_RAIL open"
     );
+    assert!(
+        !app.split_is_open(),
+        "bundled gallery start should open full-width with split_open = false"
+    );
+    assert!(
+        app.canvas_panes().pane("map").is_some() && app.canvas_panes().pane("grid").is_none(),
+        "bundled gallery start should draw only the full-width dashboard pane on open"
+    );
 }
 
 #[test]
@@ -1169,5 +1177,382 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         stale_mark.tooltip.contains("stale"),
         "stale quarantine tooltip must name its state, got {:?}",
         stale_mark.tooltip
+    );
+}
+
+#[test]
+fn bundled_gallery_start_opens_full_width_and_reaches_grid_without_reopening_run_log() {
+    use brightfield_shell::protocol::SpineRole;
+
+    let _serial = palmer_lock();
+    scenes::scratch();
+
+    let boot = Boot::start_running(starts::PALMER_PENGUINS, Flow::Vertical, Some(&runner()))
+        .expect("boot Palmer Penguins getting-started Protocol");
+    let mut win = scenes::Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    // Opens full-width beside SpineWidth::List with collapsed ribbon, right rail, and Run log.
+    assert!(!win.app.split_is_open());
+    assert!(win.app.canvas_panes().pane("map").is_some());
+    assert!(win.app.canvas_panes().pane("grid").is_none());
+    assert_eq!(win.app.spine_width(), SpineWidth::List);
+    assert!(win.app.ribbon().collapsed);
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert!(win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Split (Cmd+\) opens the live Data Grid beside the dashboard, and closes back to full-width.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert!(win.app.split_is_open());
+    assert!(
+        win.app.canvas_panes().pane("grid").is_some(),
+        "Split should open the Data Grid beside a bundled gallery start"
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "opening Split must not auto-reopen Run log"
+    );
+
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert!(!win.app.split_is_open());
+    assert!(
+        win.app.canvas_panes().pane("grid").is_none(),
+        "a second Split should return the gallery start to full width"
+    );
+    assert!(win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Grid (Cmd+Opt+G) switches to the table's standalone Grid; Chart returns to the dashboard;
+    // Run log stays collapsed throughout.
+    win.app.open_queue().ask_verb("show-grid");
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "Grid should open the underlying table, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "switching to Grid must not auto-reopen Run log"
+    );
+
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert_eq!(
+        win.app.panel_tiles().and_then(|t| t.selected()),
+        Some(0),
+        "Chart should return to the gallery start panel"
+    );
+    assert!(!win.app.split_is_open());
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "returning to the panel must not auto-reopen Run log"
+    );
+
+    // Clicking a table node in the List spine opens its Grid without reopening Run log.
+    let table_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "penguins")
+        .cloned()
+        .expect("penguins table row in List spine");
+    win.click(table_row.rect.center());
+    win.settle();
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "clicking a table node in the spine should open its Grid, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "clicking a table node in the spine must not auto-reopen Run log"
+    );
+}
+
+#[test]
+fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed_across_switches() {
+    use brightfield_shell::protocol::SpineRole;
+
+    scenes::scratch();
+    let tmp = tempfile::Builder::new()
+        .prefix("calm-screen1-authored-")
+        .tempdir()
+        .expect("tempdir for authored dashboard fixture");
+    let build_protocol = |dir: &std::path::Path, write_dashboard: bool| {
+        std::fs::create_dir_all(dir.join("data")).expect("data dir");
+        std::fs::create_dir_all(dir.join("models")).expect("models dir");
+        std::fs::create_dir_all(dir.join("charts")).expect("charts dir");
+        std::fs::write(
+            dir.join("data/orders.csv"),
+            "order_id,region,amount\n1,North,100\n2,South,250\n3,North,175\n4,West,320\n",
+        )
+        .expect("orders.csv");
+        std::fs::write(
+            dir.join("models/01_orders.sql"),
+            "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv_auto('data/orders.csv');\n",
+        )
+        .expect("01_orders.sql");
+        std::fs::write(
+            dir.join("models/02_summary.sql"),
+            "CREATE OR REPLACE TABLE region_summary AS \
+             SELECT region, SUM(amount) AS total FROM orders GROUP BY region;\n",
+        )
+        .expect("02_summary.sql");
+        std::fs::write(
+            dir.join("arcform.yaml"),
+            concat!(
+                "name: authored_orders\n",
+                "engine: duckdb\n",
+                "steps:\n",
+                "  - name: load_orders\n",
+                "    sql: models/01_orders.sql\n",
+                "  - name: summarise_regions\n",
+                "    sql: models/02_summary.sql\n",
+            ),
+        )
+        .expect("arcform.yaml");
+        std::fs::write(
+            dir.join("charts/by_region.yaml"),
+            concat!(
+                "plot:\n",
+                "  - mark: barY\n",
+                "    data: { from: region_summary }\n",
+                "    x: region\n",
+                "    y: total\n",
+            ),
+        )
+        .expect("charts/by_region.yaml");
+        if write_dashboard {
+            std::fs::create_dir_all(dir.join("dashboards")).expect("dashboards dir");
+            std::fs::write(
+                dir.join("dashboards/overview.yaml"),
+                concat!(
+                    "vconcat:\n",
+                    "  - chart: by_region\n",
+                    "  - plot:\n",
+                    "      - mark: dot\n",
+                    "        data: { from: orders }\n",
+                    "        x: order_id\n",
+                    "        y: amount\n",
+                ),
+            )
+            .expect("dashboards/overview.yaml");
+        }
+        let out = brightfield_shell::run::arc_with_args(&runner(), dir, &["run"]);
+        assert!(
+            out.succeeded,
+            "arc run failed on {}: {}\n{}",
+            dir.display(),
+            out.stdout,
+            out.stderr
+        );
+    };
+
+    // Case 1: Authored multi-view dashboard (`dashboards/overview.yaml`).
+    let dash_dir = tmp.path().join("with_dashboard");
+    build_protocol(&dash_dir, true);
+    let _ = brightfield_shell::trust::Store::current().trust(&dash_dir);
+    let dash_boot = Boot::open(
+        &dash_dir.join("arcform.yaml").to_string_lossy(),
+        Flow::Vertical,
+        None,
+    )
+    .expect("Boot::open authored dashboard Protocol");
+    let mut dash_win = scenes::Window::open(dash_boot);
+    dash_win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    dash_win.settle();
+
+    assert!(
+        matches!(dash_win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "authored Protocol should open onto its dashboard, got {:?}",
+        dash_win.app.canvas_holds()
+    );
+    assert!(
+        !dash_win.app.split_is_open(),
+        "authored dashboard should open full-width (split_open = false)"
+    );
+    assert_eq!(dash_win.app.split_partner(), None);
+    assert!(dash_win.app.canvas_panes().pane("map").is_some());
+    assert!(dash_win.app.canvas_panes().pane("grid").is_none());
+    assert_eq!(dash_win.app.spine_width(), SpineWidth::List);
+    assert!(dash_win.app.ribbon().collapsed);
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Split opens Data Grid beside the authored dashboard; Split again restores full width.
+    dash_win.app.open_queue().ask_verb("split-canvas");
+    dash_win.settle();
+    assert!(dash_win.app.split_is_open());
+    assert!(dash_win.app.split_partner().is_some());
+    assert!(dash_win.app.canvas_panes().pane("grid").is_some());
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    dash_win.app.open_queue().ask_verb("split-canvas");
+    dash_win.settle();
+    assert!(!dash_win.app.split_is_open());
+    assert!(dash_win.app.canvas_panes().pane("grid").is_none());
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Switching to Grid, another table in the spine, saved chart, and back to overview
+    // never auto-reopens Run log.
+    dash_win.app.open_queue().ask_verb("show-grid");
+    dash_win.settle();
+    assert!(matches!(
+        dash_win.app.canvas_holds(),
+        CanvasHolds::View {
+            view: NodeView::Grid,
+            ..
+        }
+    ));
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    let orders_row = dash_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .cloned()
+        .expect("orders row in spine");
+    dash_win.click(orders_row.rect.center());
+    dash_win.settle();
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    let overview_row = dash_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "overview")
+        .cloned()
+        .expect("overview dashboard row in spine");
+    dash_win.click(overview_row.rect.center());
+    dash_win.settle();
+    assert!(
+        matches!(dash_win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "clicking overview row in spine should reopen dashboard, got {:?}",
+        dash_win.app.canvas_holds()
+    );
+    assert!(!dash_win.app.split_is_open());
+    assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Case 2: Saved chart (`charts/by_region.yaml`, no `dashboards/`).
+    let chart_dir = tmp.path().join("with_chart_only");
+    build_protocol(&chart_dir, false);
+    let _ = brightfield_shell::trust::Store::current().trust(&chart_dir);
+    let chart_boot = Boot::open(
+        &chart_dir.join("arcform.yaml").to_string_lossy(),
+        Flow::Vertical,
+        None,
+    )
+    .expect("Boot::open saved chart Protocol");
+    let mut chart_win = scenes::Window::open(chart_boot);
+    chart_win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    chart_win.settle();
+
+    assert!(matches!(
+        chart_win.app.canvas_holds(),
+        CanvasHolds::Dashboard { .. }
+    ));
+    assert!(
+        !chart_win.app.split_is_open(),
+        "saved chart should open full-width (split_open = false)"
+    );
+    assert_eq!(chart_win.app.split_partner(), None);
+    assert!(chart_win.app.canvas_panes().pane("grid").is_none());
+    assert_eq!(chart_win.app.spine_width(), SpineWidth::List);
+    assert!(chart_win.app.ribbon().collapsed);
+    assert!(chart_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    assert!(chart_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    chart_win.app.open_queue().ask_verb("split-canvas");
+    chart_win.settle();
+    assert!(chart_win.app.split_partner().is_some());
+    assert!(chart_win.app.rail_is_collapsed(LEDGER_RAIL));
+
+    // Case 3: Multi-step Protocol booted on Graph where Run log starts open, user closes
+    // Run log (Cmd+J), and then switches to a table Grid and to an authored dashboard:
+    // Run log stays collapsed and the authored dashboard opens full-width.
+    let duckdb = brightfield_shell::run::reading_duckdb();
+    let inputs =
+        brightfield_shell::protocol::load_protocol_through_arc(&dash_dir, duckdb.as_deref())
+            .expect("load protocol through arc");
+    let mut graph_win = scenes::Window::open(Boot::protocol(inputs, Flow::Vertical, None));
+    graph_win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    graph_win.settle();
+    assert_eq!(graph_win.app.canvas_holds(), &CanvasHolds::Graph);
+    assert!(
+        !graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "multi-step Graph boot starts with LEDGER_RAIL open"
+    );
+
+    graph_win.app.open_queue().ask_verb("toggle-console");
+    graph_win.settle();
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "toggle-console should collapse Run log"
+    );
+
+    // Click table row `orders` in spine (triggers `take_run_table`): Run log must stay collapsed.
+    let orders_row = graph_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "orders")
+        .cloned()
+        .expect("orders row in Graph spine");
+    graph_win.click(orders_row.rect.center());
+    graph_win.settle();
+    assert!(
+        matches!(
+            graph_win.app.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ),
+        "clicking orders from Graph should open Grid, got {:?}",
+        graph_win.app.canvas_holds()
+    );
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "switching from Graph to a table Grid must not auto-reopen user-closed Run log"
+    );
+
+    // Click authored dashboard `overview` in spine: opens full-width and keeps Run log collapsed.
+    let overview_row = graph_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "overview")
+        .cloned()
+        .expect("overview row in spine");
+    graph_win.click(overview_row.rect.center());
+    graph_win.settle();
+    assert!(
+        matches!(graph_win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "clicking overview from spine should open dashboard, got {:?}",
+        graph_win.app.canvas_holds()
+    );
+    assert!(
+        !graph_win.app.split_is_open(),
+        "opening an authored dashboard from the spine should default to full width"
+    );
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "switching to an authored dashboard must not auto-reopen user-closed Run log"
     );
 }

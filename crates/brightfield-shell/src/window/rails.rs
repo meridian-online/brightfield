@@ -16,6 +16,20 @@ use crate::protocol::{INSPECTOR as PROTOCOL_INSPECTOR, OUTLINE};
 use super::canvas_panes::{PaneChromeContext, PaneContext};
 use super::{panel_id, ChartView, MeridianApp, ProtocolView, INSPECTOR_TOGGLE, TOGGLE_CONSOLE};
 
+/// How [`MeridianApp::apply_rail_defaults_inner`] updates rails and spine width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RailDefaultsMode {
+    /// Fresh document open: reset spine width and apply all rail defaults.
+    FreshDocument,
+    /// Protocol gained a step (Save or kept typed SQL): keep the reader's
+    /// spine width, and open the ledger only when the user did not close it.
+    ProtocolGrowth,
+    /// View switch within the same document (such as panel gallery <-> tile or
+    /// panel <-> Grid): keep the reader's spine width and never auto-reopen a
+    /// collapsed console.
+    WithinDocument,
+}
+
 /// Last observed stat of the open Protocol's `arcform.yaml`, used to notice
 /// external edits on disk and bump `step_values_revision`.
 #[derive(PartialEq, Eq)]
@@ -413,20 +427,43 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
     }
 
+    /// Whether the document this window holds opens with the canvas split open
+    /// by default.
+    ///
+    /// Standalone charts, bundled gallery starts, open panel tiles, authored
+    /// dashboards (`dashboards/*.yaml`), and saved charts (`charts/*.yaml`)
+    /// open full-width (`false`) so visual artefacts claim the full centre
+    /// canvas until Split (`⌘\`) is asked for. Raw single-file drops keep
+    /// `true` so switching to the generated auto-chart pairs it with rows.
+    pub(super) fn default_split_open(&self) -> bool {
+        !self.is_standalone_chart() && !self.opens_as_authored_dashboard()
+    }
+
     /// Put the navigator, ledger, and inspector rails at the defaults for the
     /// document this window is now holding, and reset the inspector's sections.
     pub(super) fn apply_rail_defaults(&mut self) {
-        self.apply_rail_defaults_inner(true);
+        self.apply_rail_defaults_inner(RailDefaultsMode::FreshDocument);
     }
 
     /// Re-apply ledger and inspector rail defaults after the current Protocol
     /// gains a step (Save or kept typed SQL), leaving the navigator spine at
-    /// whatever width the reader currently has open.
+    /// whatever width the reader currently has open and never reopening a
+    /// `Run log` drawer the user explicitly closed.
     pub(super) fn apply_rail_defaults_for_growth(&mut self) {
-        self.apply_rail_defaults_inner(false);
+        self.apply_rail_defaults_inner(RailDefaultsMode::ProtocolGrowth);
     }
 
-    fn apply_rail_defaults_inner(&mut self, reset_spine: bool) {
+    /// Re-apply inspector defaults for a view switch within the already-open
+    /// document (such as panel gallery <-> tile or panel <-> Grid), keeping
+    /// the navigator spine width and never auto-reopening a collapsed
+    /// `Run log` drawer.
+    pub(super) fn apply_rail_defaults_within(&mut self) {
+        self.apply_rail_defaults_inner(RailDefaultsMode::WithinDocument);
+    }
+
+    fn apply_rail_defaults_inner(&mut self, mode: RailDefaultsMode) {
+        let reset_spine = mode == RailDefaultsMode::FreshDocument;
+        let keep_ledger = mode == RailDefaultsMode::WithinDocument || self.ledger_closed_by_user;
         self.inspector_open.clear();
         // **A Protocol's panel tiles overview takes the window's width.** The
         // ledger and inspector have nothing to say about the tile gallery, and
@@ -437,7 +474,9 @@ impl MeridianApp {
             .as_ref()
             .is_some_and(|tiles| tiles.selected().is_none())
         {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !keep_ledger {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
             if reset_spine {
                 self.set_spine_width(crate::spine::SpineWidth::Thin);
@@ -448,7 +487,9 @@ impl MeridianApp {
         // **Raw single-file drop:** calm two-surface Screen 1 with thin spine,
         // collapsed console, and open right rail beside the compact Data Grid.
         if self.opens_as_raw_single_file() {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !keep_ledger {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
             if reset_spine {
                 self.set_spine_width(crate::spine::SpineWidth::Thin);
@@ -460,7 +501,9 @@ impl MeridianApp {
         // workflow visible in the List spine with calm chrome (collapsed
         // console, and collapsed right rail on pure dashboards).
         if self.opens_as_authored_dashboard() {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !keep_ledger {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             if matches!(
                 self.canvas_holds,
                 super::CanvasHolds::View {
@@ -479,10 +522,14 @@ impl MeridianApp {
             return;
         }
         if self.ledger_opens_collapsed() {
-            self.collapsed.insert(arrangement::LEDGER_RAIL);
+            if !keep_ledger {
+                self.collapsed.insert(arrangement::LEDGER_RAIL);
+            }
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         } else {
-            self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            if !keep_ledger {
+                self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            }
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
         }
         if reset_spine && self.rails_shut_for_tiles {
@@ -580,6 +627,11 @@ impl MeridianApp {
             }
         } else if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
+            if id == arrangement::LEDGER_RAIL {
+                self.ledger_closed_by_user = true;
+            }
+        } else if id == arrangement::LEDGER_RAIL {
+            self.ledger_closed_by_user = false;
         }
     }
 
@@ -719,6 +771,7 @@ impl MeridianApp {
         {
             self.ledger_panel = index;
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
+            self.ledger_closed_by_user = false;
         }
     }
 
@@ -1001,6 +1054,9 @@ impl MeridianApp {
         }
         if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
+            self.ledger_closed_by_user = true;
+        } else {
+            self.ledger_closed_by_user = false;
         }
         ctx.request_repaint();
         true

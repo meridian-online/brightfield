@@ -1827,8 +1827,9 @@ impl MeridianApp {
         // the table's own order.
         let id = remembered_id(path);
         self.restore_grid_view(&id);
-        // A Protocol opens split; a standalone chart opens as one pane.
-        self.split_open = !self.is_standalone_chart();
+        // Standalone charts, bundled gallery starts, authored dashboards, and
+        // saved charts open full-width; other Protocols start with split ready.
+        self.split_open = self.default_split_open();
         self.layout
             .live_mut()
             .remember(brightfield_workbench::Recent {

@@ -504,6 +504,13 @@ pub struct MeridianApp {
     /// opens it again (`split_again_closes_the_pane_without_focus`). The pair
     /// is drawn where [`MeridianApp::split_partner`] finds the other half.
     split_open: bool,
+    /// Whether the split was opened explicitly by the user via Split (`⌘\`),
+    /// reset when a new document opens. Prevents opening an authored dashboard
+    /// or saved chart from overriding a split the user explicitly asked for.
+    split_user_opened: bool,
+    /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
+    /// the current document, reset when a new document opens.
+    ledger_closed_by_user: bool,
     /// **Which pane of the split has focus**: the chart's or the grid's. The
     /// canvas's latch holds the dashboard either way, so that what reads the
     /// latch (the spine's mark, the Outline's chips, the inspector) reads the
@@ -1321,8 +1328,9 @@ enum RailUpdate {
     /// Fresh document open: apply full rail and spine defaults.
     Defaults,
     /// Transition within the same document (such as panel gallery <-> tile):
-    /// refresh ledger/inspector defaults while keeping the reader's spine width.
-    Growth,
+    /// refresh inspector defaults while keeping the reader's spine width and
+    /// never auto-reopening a collapsed console.
+    Within,
     /// In-place reload of the open document: keep the reader's rails, spine
     /// width, and split state as they are.
     Preserve,
@@ -1644,6 +1652,8 @@ impl MeridianApp {
             inspector_drawn: Vec::new(),
             canvas_panes: CanvasPanes::default(),
             split_open: true,
+            split_user_opened: false,
+            ledger_closed_by_user: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
             grid_sort,
@@ -1973,8 +1983,10 @@ impl MeridianApp {
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
-        // A standalone chart opens as one pane; a Protocol opens split.
-        app.split_open = !app.is_standalone_chart();
+        // Standalone charts, bundled gallery starts, authored dashboards, and
+        // saved charts open full-width; raw single-file drops and standard
+        // Protocols keep split ready.
+        app.split_open = app.default_split_open();
         // The two rails' state before the first frame, from the document this
         // window was built over — the same derivation `documents_changed`
         // runs on a later document swap.
@@ -2329,11 +2341,16 @@ impl MeridianApp {
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
-        // Each new document opens on its own page: a Protocol starts split, and
-        // a standalone chart starts as one pane until Split is asked for. An
+        // Each new document opens on its own page: standalone charts, bundled
+        // gallery starts, authored dashboards, and saved charts start full-width
+        // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
+        if matches!(rails, RailUpdate::Defaults) {
+            self.ledger_closed_by_user = false;
+            self.split_user_opened = false;
+        }
         if !matches!(rails, RailUpdate::Preserve) {
-            self.split_open = !self.is_standalone_chart();
+            self.split_open = self.default_split_open();
             self.split_focus = crate::node_activity::NodeActivity::Chart;
         }
         // The ledger and inspector rails' collapsed default, and which
@@ -2346,7 +2363,7 @@ impl MeridianApp {
         // step to summarise.
         match rails {
             RailUpdate::Defaults => self.apply_rail_defaults(),
-            RailUpdate::Growth => self.apply_rail_defaults_for_growth(),
+            RailUpdate::Within => self.apply_rail_defaults_within(),
             RailUpdate::Preserve => {}
         }
         self.say_folder_refused();
@@ -2885,7 +2902,7 @@ impl MeridianApp {
     fn documents_changed_within(&mut self) {
         let opening = self.opening.take();
         let landed = self.landed.take();
-        self.documents_changed_inner(false, RailUpdate::Growth);
+        self.documents_changed_inner(false, RailUpdate::Within);
         self.opening = opening;
         self.landed = landed;
     }

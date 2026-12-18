@@ -2283,6 +2283,7 @@ impl MeridianApp {
             if let Some(next) = picks.ledger {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
+                self.ledger_closed_by_user = false;
             }
             if let Some(picked) = picks.inspector {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);

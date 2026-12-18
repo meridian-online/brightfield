@@ -252,10 +252,12 @@ impl MeridianApp {
             let preserved_panel_before_grid = self.panel_before_grid.take();
             let preserved_canvas = self.canvas_holds.clone();
             let preserved_spine = self.spine_width;
+            let preserved_opening = self.opening_surface;
             self.adopt_boot_reloading(boot);
             self.tiles = preserved_tiles;
             self.panel_before_grid = preserved_panel_before_grid;
             self.canvas_holds = preserved_canvas;
+            self.opening_surface = preserved_opening;
             self.reconcile_canvas_holds();
             if entering_from_panel {
                 self.collapsed
@@ -263,7 +265,11 @@ impl MeridianApp {
             }
             self.set_spine_width(preserved_spine);
         } else {
-            self.adopt_boot(boot);
+            let preserved_opening = self.opening_surface;
+            let preserved_spine = self.spine_width;
+            self.adopt_boot_reloading(boot);
+            self.opening_surface = preserved_opening;
+            self.set_spine_width(preserved_spine);
         }
         self.run_table_copy = Some(copy);
         Ok(true)
