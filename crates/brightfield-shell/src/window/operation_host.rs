@@ -68,6 +68,10 @@ pub const OPERATION_STATUS_ID: &str = "operation";
 /// What an operation that removes duplicate rows says of a table that has no such rows.
 pub const NO_DUPLICATE_ROWS: &str = "The table has no duplicate rows, so no step was kept.";
 
+/// What the status band says when Enter asks to keep a draft whose read is still
+/// out: the draft is kept once the read answers.
+pub const KEEPING_ONCE_READ: &str = "Keeping the step once it is read.";
+
 /// What the status band says once an operation that asks nothing has kept its
 /// step `name`: what it did, and the key that takes it back. Hiding a column
 /// says which column it hid; any other says the step it kept.
@@ -369,6 +373,10 @@ pub(super) struct OperationHost {
     /// `keep_making` once the read answers at that same revision, and disarms if
     /// another edit changes `revision` in the meantime.
     pub(super) pending_patch_keep: Option<u64>,
+    /// The draft as it stood when Enter asked to keep it while its read was still
+    /// out: the draft is kept once that read answers, and the ask lapses if the
+    /// draft is edited, dropped or refused first.
+    pending_keep: Option<operation_ui::Draft>,
     /// Whether `save_everything` (Cmd+S) triggered `pending_patch_keep` and
     /// should finish saving the Protocol once the deferred keep succeeds.
     pub(super) pending_patch_save: bool,
@@ -407,6 +415,7 @@ impl OperationHost {
             by_example_began_over: None,
             reads_tables: Vec::new(),
             pending_patch_keep: None,
+            pending_keep: None,
             pending_patch_save: false,
             patch_guard_sent: false,
             patch_sent_insert_ids: Vec::new(),
@@ -423,6 +432,7 @@ impl OperationHost {
     pub(super) fn clear_patch_state(&mut self) {
         self.reads_tables.clear();
         self.pending_patch_keep = None;
+        self.pending_keep = None;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
         self.patch_sent_insert_ids.clear();
@@ -1570,10 +1580,16 @@ impl MeridianApp {
             return false;
         };
         let Some(answer) = reads.current().cloned() else {
-            let why = reads.refusal().map_or_else(
-                || "Still reading the step: press Enter again once it is shown.".to_string(),
-                str::to_string,
-            );
+            // Enter while the edit before it is still being read keeps the draft once
+            // that read answers, so a value added and kept in one breath is kept
+            // (`a_value_added_and_kept_at_once_is_kept_once_read`).
+            let why = match reads.refusal() {
+                Some(why) => why.to_string(),
+                None => {
+                    self.operation.pending_keep = Some(making.draft.clone());
+                    KEEPING_ONCE_READ.to_string()
+                }
+            };
             self.say_operation(ctx, why);
             return false;
         };
@@ -2003,6 +2019,19 @@ impl MeridianApp {
                 if pending_save {
                     self.save_everything_after_making(ctx);
                 }
+            }
+        }
+        // A keep asked for while the draft was being read, once the read answers the
+        // draft as it was then.
+        if let Some(armed) = &self.operation.pending_keep {
+            if *armed != making.draft {
+                self.operation.pending_keep = None;
+            } else if current.is_some() {
+                self.operation.pending_keep = None;
+                self.keep_making(ctx);
+                return;
+            } else if refusal.is_some() {
+                self.operation.pending_keep = None;
             }
         }
         // A correction of a step kept at once is kept on Enter, from its form.

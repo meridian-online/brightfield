@@ -2,8 +2,8 @@
 //! values each group holds, asked in a form of its own in the inspector's
 //! Operation section.
 //!
-//! It starts from `shift-f` with the grid's cursor on a cell, or from
-//! "Summarise by this column" on a header's menu, and begins with no question,
+//! It starts from `shift-f` with the grid's cursor on a cell, or from "Count
+//! each value" at the head of a header's menu, and begins with no question,
 //! as VisiData's frequency table does: `group_by` is the column as SQL spells
 //! it and `aggregates` is `count(*) AS n`, so the preview is a count of each of
 //! the column's values at once, and Enter keeps it
@@ -15,9 +15,11 @@
 //! each with its function as a chip of its own where the item is a function of
 //! one column, and *+ value* lists the columns to add, a number's first: `avg`
 //! for a decimal, `sum` for an integer, and `count(DISTINCT …)` for anything
-//! else, each named `<function>_<column>`. Under each part its list is the
-//! select list arc records, typed into as text. arc refuses a constant grouped
-//! by, and its reason stays on the status band while the last good rows fade.
+//! else, each named `<function>_<column>`. Each menu's list scrolls in the
+//! room the menu leaves, so a wide table's last column is in reach. Under each
+//! part its list is the select list arc records, typed into as text. arc
+//! refuses a constant grouped by, and its reason stays on the status band while
+//! the last good rows fade.
 //!
 //! The step is named for the first item grouped by
 //! (`<table>_summarised_by_<column>`), so adding a second group leaves the name
@@ -354,6 +356,20 @@ fn word(cx: &FormCx<'_>, text: &str) -> egui::RichText {
         .color(chrome::colour(sem.text.primary))
 }
 
+/// The rows of a *+ group* or *+ value* menu, scrolled in the height the window
+/// and the menu leave under the menu's top, so a wide table's last column is in reach
+/// (`a_wide_tables_last_value_is_in_reach`).
+fn offer_list(ui: &mut egui::Ui, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    // A menu holds itself to a height of its own, inside the window's.
+    let foot = ui.max_rect().bottom().min(ui.ctx().content_rect().bottom());
+    let room = (foot - ui.cursor().top()).max(spacing::SPACE_7 * 4.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(room)
+        .auto_shrink([true, true])
+        .show(ui, rows);
+}
+
 /// The value `key` as a select list of text, in a field of the id named;
 /// whether it was edited.
 fn list_field(ui: &mut egui::Ui, draft: &mut Draft, key: &'static str, id: &str) -> bool {
@@ -395,12 +411,14 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         }
         if !offers.is_empty() {
             ui.menu_button(word(cx, "+ group"), |ui| {
-                for column in &offers {
-                    if ui.button(word(cx, &format!("by {column}"))).clicked() {
-                        added = Some((b.quote)(column));
-                        ui.close();
+                offer_list(ui, "summarise-rows-group-offers", |ui| {
+                    for column in &offers {
+                        if ui.button(word(cx, &format!("by {column}"))).clicked() {
+                            added = Some((b.quote)(column));
+                            ui.close();
+                        }
                     }
-                }
+                });
             });
         }
     });
@@ -446,13 +464,15 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
     let mut added = None;
     if !offers.is_empty() {
         ui.menu_button(word(cx, "+ value"), |ui| {
-            for item in &offers {
-                let call = item.rsplit_once(" AS ").map_or(item.as_str(), |(c, _)| c);
-                if ui.button(word(cx, call)).clicked() {
-                    added = Some(item.clone());
-                    ui.close();
+            offer_list(ui, "summarise-rows-value-offers", |ui| {
+                for item in &offers {
+                    let call = item.rsplit_once(" AS ").map_or(item.as_str(), |(c, _)| c);
+                    if ui.button(word(cx, call)).clicked() {
+                        added = Some(item.clone());
+                        ui.close();
+                    }
                 }
-            }
+            });
         });
     }
     if dropped.is_some() || retyped.is_some() {

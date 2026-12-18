@@ -3631,7 +3631,9 @@ use open::{
     request_paths, AfterOpen, LandedOpen, MadeRead, OneSourceOpenKind, OneSourceRead, OpenRead,
     OpeningProtocol, ProtocolOpenTelemetry,
 };
-pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
+pub use operation_host::{
+    KEEPING_ONCE_READ, NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN,
+};
 use overlay::{
     BrowserOverlay, DefaultAppQuestion, NewProtocolPlace, NewProtocolSheet, Overlay,
     WhichProtocolSheet, NEW_PROTOCOL_ROOT,
