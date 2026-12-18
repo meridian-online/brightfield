@@ -150,27 +150,44 @@ impl MeridianApp {
             if !self.keep_unsaved_for_panel_transition("returning to the panel") {
                 return false;
             }
-        } else {
-            self.notifications
-                .dismiss(NotificationId::new("panel-unsaved"));
-        }
-        if self.protocol.doc.model.source().is_some() {
             self.run_table_copy = None;
             self.moved = None;
             self.table_sessions.drop_all();
             self.refresh_agent_protocol();
             self.open_chart(Composed::empty());
+            self.graph_reached_from = None;
+            self.canvas_holds = super::CanvasHolds::Chart;
+            if let Some(index) = self.panel_before_grid.take() {
+                if self.open_panel_with_grid(index) {
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                    return true;
+                }
+            }
+            self.documents_changed_within();
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+            return true;
         }
-        self.graph_reached_from = None;
-        self.canvas_holds = super::CanvasHolds::Chart;
-        if let Some(index) = self.panel_before_grid.take() {
+        // When no standalone table source is held (`source()` is `None`), a
+        // remembered panel opens directly so `open_panel_with_grid` validates
+        // the tile and preserves any unsaved work once before mutating
+        // `panel_before_grid` or `canvas_holds`.
+        if let Some(index) = self.panel_before_grid {
             if self.open_panel_with_grid(index) {
                 if let Some(ctx) = ctx {
                     ctx.request_repaint();
                 }
                 return true;
             }
+            return false;
         }
+        self.notifications
+            .dismiss(NotificationId::new("panel-unsaved"));
+        self.graph_reached_from = None;
+        self.canvas_holds = super::CanvasHolds::Chart;
         self.documents_changed_within();
         if let Some(ctx) = ctx {
             ctx.request_repaint();
@@ -280,11 +297,6 @@ impl MeridianApp {
     /// Answers whether the tile opened. A panel that will not load live says
     /// why in a banner, and the tiles stay.
     pub fn open_panel_with_grid(&mut self, index: usize) -> bool {
-        if self.protocol.doc.model.source().is_some()
-            && !self.keep_unsaved_for_panel_transition("opening a panel")
-        {
-            return false;
-        }
         let opened = {
             let Some(panels) = self.tiles.as_ref().and_then(PanelTiles::panels) else {
                 return false;
@@ -302,6 +314,9 @@ impl MeridianApp {
         let banner = NotificationId::new("open-panel");
         match opened {
             Ok((file, tables, live, composed)) => {
+                if !self.keep_unsaved_for_panel_transition("opening a panel") {
+                    return false;
+                }
                 self.notifications.dismiss(banner);
                 if self.protocol.doc.model.source().is_some() {
                     self.run_table_copy = None;
