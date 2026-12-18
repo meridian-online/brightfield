@@ -307,7 +307,7 @@ fn split_top_level_and(sql: &str) -> Option<Vec<&str>> {
             _ => {
                 if depth == 0
                     && i + 3 <= bytes.len()
-                    && sql[i..i + 3].eq_ignore_ascii_case("AND")
+                    && bytes[i..i + 3].eq_ignore_ascii_case(b"AND")
                     && (i == 0 || bytes[i - 1].is_ascii_whitespace())
                     && (i + 3 == bytes.len() || bytes[i + 3].is_ascii_whitespace())
                 {
@@ -631,16 +631,22 @@ pub fn materialised_join_sql(
         other => other.to_string(),
     };
     let kind_upper = kind_lower.to_ascii_uppercase();
-    let custom_cond = header
-        .condition
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let is_cross = kind_lower == "cross";
+    let custom_cond = if is_cross {
+        None
+    } else {
+        header
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
 
-    let has_normalise = header
-        .key_cleaning
-        .as_ref()
-        .is_some_and(|kc| kc.normalise.any());
+    let has_normalise = !is_cross
+        && header
+            .key_cleaning
+            .as_ref()
+            .is_some_and(|kc| kc.normalise.any());
 
     let left_helpers: Vec<String> = if has_normalise {
         unique_columns(header.left_columns.iter().map(String::as_str))
@@ -659,25 +665,68 @@ pub fn materialised_join_sql(
         Vec::new()
     };
 
+    let format_exclude = |cols: &[String]| -> String {
+        cols.iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
     let prefix = escape_join_prefix(header.prefix.as_deref(), &header.right_table);
 
-    // Custom SQL `ON` conditions written against the original table names keep
-    // unaliased table references when no clean steps or self-join alias are needed.
+    // Custom SQL `ON` conditions reference the original table names; alias
+    // clean steps back to those names when joining distinct tables (or `t`/`o`
+    // for self-joins) and strip any `__join_key_*` helper columns.
     if let Some(cond) = custom_cond {
-        let lt = quote_ident(left_src);
-        let rt = quote_ident(right_src);
-        let select = if matches!(kind_lower.as_str(), "semi" | "anti") {
-            format!("{lt}.*")
+        let same_table = header.left_table.eq_ignore_ascii_case(&header.right_table);
+        let (lt_ref, rt_ref, from_expr, join_expr) = if same_table {
+            (
+                "t".to_string(),
+                "o".to_string(),
+                format!("{} AS t", quote_ident(left_src)),
+                format!("{} AS o", quote_ident(right_src)),
+            )
         } else {
-            format!("{lt}.*, COLUMNS({rt}.*) AS '{prefix}\\0'")
+            let lt_ref = quote_ident(&header.left_table);
+            let rt_ref = quote_ident(&header.right_table);
+            let from_expr = if left_src.eq_ignore_ascii_case(&header.left_table) {
+                quote_ident(left_src)
+            } else {
+                format!("{} AS {lt_ref}", quote_ident(left_src))
+            };
+            let join_expr = if right_src.eq_ignore_ascii_case(&header.right_table) {
+                quote_ident(right_src)
+            } else {
+                format!("{} AS {rt_ref}", quote_ident(right_src))
+            };
+            (lt_ref, rt_ref, from_expr, join_expr)
+        };
+        let left_part = if left_helpers.is_empty() {
+            format!("{lt_ref}.*")
+        } else {
+            format!("{lt_ref}.* EXCLUDE ({})", format_exclude(&left_helpers))
+        };
+        let right_part = if right_helpers.is_empty() {
+            format!("COLUMNS({rt_ref}.*) AS '{prefix}\\0'")
+        } else {
+            format!(
+                "COLUMNS({rt_ref}.* EXCLUDE ({})) AS '{prefix}\\0'",
+                format_exclude(&right_helpers)
+            )
+        };
+        let select = if matches!(kind_lower.as_str(), "semi" | "anti") {
+            left_part
+        } else {
+            format!("{left_part}, {right_part}")
         };
         return format!(
-            "{BRIGHTFIELD_JOIN_HEADER} {header_json}\nCREATE OR REPLACE TABLE {} AS\nSELECT {select}\nFROM {lt}\n{kind_upper} JOIN {rt} ON {cond};\n",
+            "{BRIGHTFIELD_JOIN_HEADER} {header_json}\nCREATE OR REPLACE TABLE {} AS\nSELECT {select}\nFROM {from_expr}\n{kind_upper} JOIN {join_expr} ON {cond};\n",
             quote_ident(step_name),
         );
     }
 
-    let is_using_layout = header.using_layout
+    let is_using_layout = !is_cross
+        && header.using_layout
         && !header.left_columns.is_empty()
         && header.left_columns.len() == header.right_columns.len()
         && header
@@ -685,13 +734,6 @@ pub fn materialised_join_sql(
             .iter()
             .zip(&header.right_columns)
             .all(|(l, r)| l.eq_ignore_ascii_case(r));
-
-    let format_exclude = |cols: &[String]| -> String {
-        cols.iter()
-            .map(|c| quote_ident(c))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
 
     let select = if matches!(kind_lower.as_str(), "semi" | "anti") {
         if left_helpers.is_empty() {
@@ -785,22 +827,6 @@ pub fn materialised_join_sql(
     )
 }
 
-/// Lowercase ASCII identifier slug matching [`crate::generated`]'s step naming.
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        let c = if c.is_ascii_alphanumeric() {
-            c.to_ascii_lowercase()
-        } else {
-            '_'
-        };
-        if c != '_' || !out.ends_with('_') {
-            out.push(c);
-        }
-    }
-    out.trim_matches('_').to_string()
-}
-
 /// Pick `base` or `base_2`, `base_3`, ... free of `taken` (case-insensitively).
 fn free_step_name(base: String, taken_lower: &BTreeSet<String>) -> String {
     if !taken_lower.contains(&base.to_ascii_lowercase()) {
@@ -824,11 +850,11 @@ pub fn disambiguate_join_step_name(
     taken: &BTreeSet<String>,
 ) -> String {
     let taken_lower: BTreeSet<String> = taken.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let l = match slug(left) {
+    let l = match crate::generated::slug(left) {
         s if s.is_empty() => "table".to_string(),
         s => s,
     };
-    let r = match slug(right) {
+    let r = match crate::generated::slug(right) {
         s if s.is_empty() => "table".to_string(),
         s => s,
     };
@@ -836,7 +862,10 @@ pub fn disambiguate_join_step_name(
     if !taken_lower.contains(&base.to_ascii_lowercase()) {
         return base;
     }
-    if let Some(key) = left_key.map(slug).filter(|k| !k.is_empty()) {
+    if let Some(key) = left_key
+        .map(crate::generated::slug)
+        .filter(|k| !k.is_empty())
+    {
         return free_step_name(format!("{base}_on_{key}"), &taken_lower);
     }
     free_step_name(base, &taken_lower)
@@ -853,7 +882,7 @@ pub fn disambiguate_clean_step_name(
     taken: &BTreeSet<String>,
 ) -> String {
     let taken_lower: BTreeSet<String> = taken.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let t = match slug(table) {
+    let t = match crate::generated::slug(table) {
         s if s.is_empty() => "table".to_string(),
         s => s,
     };
@@ -861,7 +890,10 @@ pub fn disambiguate_clean_step_name(
     if !taken_lower.contains(&base.to_ascii_lowercase()) {
         return base;
     }
-    if let Some(key) = key_column.map(slug).filter(|k| !k.is_empty()) {
+    if let Some(key) = key_column
+        .map(crate::generated::slug)
+        .filter(|k| !k.is_empty())
+    {
         return free_step_name(format!("{t}_{key}_clean_keys"), &taken_lower);
     }
     free_step_name(base, &taken_lower)
@@ -1319,5 +1351,152 @@ LEFT JOIN windows ON events.ts >= windows.start AND events.ts < windows.finish;\
             )
             .expect("mapped display value");
         assert_eq!(mapped_display, "France");
+    }
+
+    #[test]
+    fn parse_join_step_metadata_handles_unquoted_non_ascii_identifiers_without_panicking() {
+        let single = "-- generated: join-tables on städte, länder\n\
+-- operation: {\"arguments\":{\"condition\":\"städte.land = länder.name\"},\"on\":\"städte\",\"operation\":\"join-tables\",\"reads\":{\"other\":\"länder\"}}\n\
+CREATE OR REPLACE TABLE \"städte_joined_länder\" AS\n\
+SELECT * FROM \"städte\" LEFT JOIN \"länder\" ON städte.land = länder.name;\n";
+        let meta = parse_join_step_metadata(single).expect("non-ASCII condition parses safely");
+        assert_eq!(meta.left_table, "städte");
+        assert_eq!(meta.right_table, "länder");
+        assert_eq!(meta.condition.as_deref(), Some("städte.land = länder.name"));
+
+        let compound = "-- generated: join-tables on städte, länder\n\
+-- operation: {\"arguments\":{\"condition\":\"städte.land = länder.name AND städte.code = länder.code\"},\"on\":\"städte\",\"operation\":\"join-tables\",\"reads\":{\"other\":\"länder\"}}\n\
+CREATE OR REPLACE TABLE \"städte_joined_länder\" AS\n\
+SELECT * FROM \"städte\" LEFT JOIN \"länder\" ON städte.land = länder.name AND städte.code = länder.code;\n";
+        let compound_meta =
+            parse_join_step_metadata(compound).expect("compound non-ASCII condition parses safely");
+        assert_eq!(
+            compound_meta.condition.as_deref(),
+            Some("städte.land = länder.name AND städte.code = länder.code")
+        );
+    }
+
+    #[test]
+    fn materialised_join_sql_cross_join_ignores_stale_keys_and_executes_in_duckdb() {
+        let conn = duckdb::Connection::open_in_memory().expect("open in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE sizes (size VARCHAR);
+             INSERT INTO sizes VALUES ('S'), ('M');
+             CREATE TABLE colours (colour VARCHAR);
+             INSERT INTO colours VALUES ('Red'), ('Blue'), ('Green');",
+        )
+        .expect("seed cross tables");
+
+        let cross_hdr = BrightfieldJoinHeader {
+            left_table: "sizes".to_string(),
+            right_table: "colours".to_string(),
+            kind: "cross".to_string(),
+            left_columns: vec!["size".to_string()],
+            right_columns: vec!["size".to_string()],
+            condition: Some("sizes.size = colours.colour".to_string()),
+            prefix: Some("col_".to_string()),
+            left_clean_step: None,
+            right_clean_step: None,
+            key_cleaning: Some(KeyCleaning {
+                normalise: KeyNormalise {
+                    trim_spaces: true,
+                    ..KeyNormalise::default()
+                },
+                ..KeyCleaning::default()
+            }),
+            using_layout: true,
+        };
+        let sql = materialised_join_sql("sizes_joined_colours", &cross_hdr, &[true]);
+        assert!(sql.contains("CROSS JOIN \"colours\" AS o;"), "{sql}");
+        assert!(!sql.contains(" ON "), "{sql}");
+        assert!(!sql.contains("coalesce("), "{sql}");
+        assert!(!sql.contains("EXCLUDE"), "{sql}");
+
+        conn.execute_batch(&sql).expect("cross join executes");
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM sizes_joined_colours", [], |r| {
+                r.get(0)
+            })
+            .expect("count cross rows");
+        assert_eq!(count, 6);
+    }
+
+    #[test]
+    fn materialised_join_sql_custom_condition_with_clean_step_aliases_and_strips_helpers_in_duckdb()
+    {
+        let conn = duckdb::Connection::open_in_memory().expect("open in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE events (id VARCHAR, ts INTEGER);
+             INSERT INTO events VALUES (' a ', 5), ('b', 15);
+             CREATE TABLE windows (label VARCHAR, start_ts INTEGER, end_ts INTEGER);
+             INSERT INTO windows VALUES ('early', 0, 10), ('late', 10, 20);",
+        )
+        .expect("seed range join tables");
+
+        let norm = KeyNormalise {
+            trim_spaces: true,
+            ..KeyNormalise::default()
+        };
+        let clean_hdr = BrightfieldCleanKeysHeader {
+            source_table: "events".to_string(),
+            side: CleanSide::Left,
+            key_columns: vec!["id".to_string()],
+            normalise: norm,
+            mappings: Vec::new(),
+            exclude_values: BTreeMap::new(),
+            exclude_nulls: false,
+        };
+        conn.execute_batch(&clean_step_sql("events_clean_keys", &clean_hdr))
+            .expect("events clean step executes");
+
+        let join_hdr = BrightfieldJoinHeader {
+            left_table: "events".to_string(),
+            right_table: "windows".to_string(),
+            kind: "left".to_string(),
+            left_columns: vec!["id".to_string()],
+            right_columns: Vec::new(),
+            condition: Some(
+                "events.ts >= windows.start_ts AND events.ts < windows.end_ts".to_string(),
+            ),
+            prefix: Some("win_".to_string()),
+            left_clean_step: Some("events_clean_keys".to_string()),
+            right_clean_step: None,
+            key_cleaning: Some(KeyCleaning {
+                normalise: norm,
+                ..KeyCleaning::default()
+            }),
+            using_layout: false,
+        };
+        let sql = materialised_join_sql("events_joined_windows", &join_hdr, &[]);
+        assert!(
+            sql.contains("FROM \"events_clean_keys\" AS \"events\""),
+            "{sql}"
+        );
+        assert!(sql.contains("EXCLUDE (\"__join_key_id\")"), "{sql}");
+
+        conn.execute_batch(&sql)
+            .expect("custom condition over clean step executes");
+        let mut stmt = conn
+            .prepare("SELECT column_name FROM (DESCRIBE events_joined_windows)")
+            .expect("describe output");
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .expect("query cols")
+            .map(|r| r.expect("col name"))
+            .collect();
+        assert_eq!(
+            cols,
+            vec!["id", "ts", "win_label", "win_start_ts", "win_end_ts"]
+        );
+        assert!(!cols.iter().any(|c| c.starts_with("__join_key_")));
+
+        let matched: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM events_joined_windows WHERE win_label IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count matched");
+        assert_eq!(matched, 2);
     }
 }

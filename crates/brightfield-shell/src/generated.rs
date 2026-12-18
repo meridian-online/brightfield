@@ -2121,7 +2121,7 @@ fn in_folder(data: &Path, dir: &Path) -> bool {
 /// window names it, as DuckDB resolves it, so a step named in lower case reads
 /// the same as the table it makes.
 /// `a_column_arc_would_refuse_in_a_name_is_slugged` holds the cases.
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let c = if c.is_ascii_alphanumeric() {
