@@ -205,10 +205,11 @@ pub trait TypeSource: Send + Sync {
 
     /// Whether [`TypeSource::typing_expr`] references [`SAMPLE_KEY_COLUMN`],
     /// asking the profiling pass to project a deterministic per-row `UBIGINT`
-    /// sample key onto its `FROM` subquery.
+    /// sample key onto its `FROM` subquery without introducing a window
+    /// operator.
     ///
     /// Defaults to `false`, so type sources that do not sample rows pay no
-    /// window-function overhead.
+    /// row-hashing overhead.
     fn needs_sample_key(&self) -> bool {
         false
     }
@@ -223,12 +224,14 @@ pub trait TypeSource: Send + Sync {
     /// out of its SELECT.
     fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String>;
 
-    /// Read back one cell produced by [`TypeSource::typing_expr`] and check
-    /// the values behind the label it carries.
+    /// Read back one cell produced by [`TypeSource::typing_expr`], classify it
+    /// if the cell carried a sample, and check the values behind the resulting
+    /// label.
     ///
-    /// `conn` and `view` are for that check, which is a second, much smaller
-    /// query — bounded by row count and issued only for a column that got a
-    /// label with something to check.
+    /// `conn` and `view` let an implementation run follow-up SQL: classifying
+    /// a collected sample (at most [`SAMPLE_ROWS`] values over an inline
+    /// `VALUES` relation, reading no table) and running the bounded value
+    /// check against `view` for labels whose schema constrains something.
     fn read_and_check(
         &self,
         conn: &Connection,
@@ -559,29 +562,33 @@ pub const SCHEMA_CATALOGUE: &str = "taxonomy-schemas.json";
 /// Unset, the extension downloads one into the Hugging Face cache.
 pub const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
 
+/// Internal table alias used by the profiling subquery when projecting
+/// [`SAMPLE_KEY_COLUMN`] from each row's whole-row hash.
+pub const SAMPLE_SOURCE_ALIAS: &str = "__bf_sample_src";
+
 /// Internal column name projected onto the profiling subquery when a
 /// [`TypeSource`] requests deterministic per-row sample keys.
 pub const SAMPLE_KEY_COLUMN: &str = "__bf_sample_key";
 
 /// Fixed 64-bit seed (golden-ratio mixing constant) used to derive a
-/// deterministic, collision-free per-row sample key from `row_number() OVER ()`.
+/// deterministic per-row sample key from the row's own values.
 pub const SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Maximum number of non-empty values sampled per column for semantic
 /// classification, matching FineType's 100-value column classifier cap.
 pub const SAMPLE_ROWS: usize = 100;
 
-/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from a source's 1-based row
-/// position.
+/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from the row aliased as
+/// [`SAMPLE_SOURCE_ALIAS`].
 ///
-/// Bitwise XOR with [`SAMPLE_SEED`] followed by DuckDB's single-argument
-/// `hash(UBIGINT)` is a bijection on 64-bit unsigned integers, assigning each
-/// row a unique pseudorandom `UBIGINT` key independent of table size or
-/// DuckDB thread count (`deterministic_sample_is_independent_of_thread_count`).
+/// Hashing the whole row (`hash(__bf_sample_src)`) mixed with [`SAMPLE_SEED`]
+/// keeps the aggregate scan parallel with no window operator, is invariant to
+/// scan partitioning and row order, and preserves empirical value frequencies
+/// on multi-column tables (`deterministic_sample_is_independent_of_thread_count`).
 #[must_use]
 pub fn sample_key_sql() -> String {
     format!(
-        "hash(xor(CAST(row_number() OVER () AS UBIGINT), {SAMPLE_SEED}::UBIGINT)) \
+        "hash(xor(hash({SAMPLE_SOURCE_ALIAS}), {SAMPLE_SEED}::UBIGINT)) \
          AS \"{SAMPLE_KEY_COLUMN}\""
     )
 }
@@ -1362,9 +1369,10 @@ impl FinetypeBundle {
     /// Running `finetype_profile` directly as an unordered parallel DuckDB
     /// aggregate lets worker-thread partitioning and combine order change
     /// which 100-value reservoir reaches the classifier across identical cold
-    /// opens. Collecting the `SAMPLE_ROWS` rows with the smallest bijective
-    /// `UBIGINT` sample key via `arg_min` is associative, commutative, and
-    /// independent of DuckDB's thread count (`deterministic_sample_is_independent_of_thread_count`).
+    /// opens. Collecting the `SAMPLE_ROWS` rows with the smallest seeded
+    /// whole-row `UBIGINT` hash via `arg_min` is associative, commutative,
+    /// parallel (no window operator), and independent of DuckDB's thread count
+    /// (`deterministic_sample_is_independent_of_thread_count`).
     #[must_use]
     pub fn sample_sql(column: &str, duckdb_type: &str) -> String {
         let c = crate::escape_ident(column);
@@ -2007,7 +2015,7 @@ mod tests {
 
         let query = |col: &str, ty: &str| {
             format!(
-                "SELECT {} FROM (SELECT *, {} FROM facilities)",
+                "SELECT {} FROM (SELECT {SAMPLE_SOURCE_ALIAS}.*, {} FROM facilities AS {SAMPLE_SOURCE_ALIAS})",
                 FinetypeBundle::sample_sql(col, ty),
                 sample_key_sql()
             )
@@ -2023,6 +2031,33 @@ mod tests {
         let sparse_sql = query("sparse", "VARCHAR");
         let all_null_sql = query("all_null", "VARCHAR");
         let all_blank_sql = query("all_blank", "VARCHAR");
+
+        // Confirm the sampling plan introduces no WINDOW / STREAMING_WINDOW
+        // operator, even over a CSV-backed view, so Pass 2 stays parallel.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let csv_path = tmp.path().join("facilities.csv");
+        conn.execute_batch(&format!(
+            "COPY facilities TO '{}' (HEADER); \
+             CREATE VIEW facilities_csv AS SELECT * FROM read_csv_auto('{}');",
+            csv_path.to_string_lossy().replace('\'', "''"),
+            csv_path.to_string_lossy().replace('\'', "''"),
+        ))
+        .expect("export csv view");
+        let explain_json: String = conn
+            .query_row(
+                &format!(
+                    "EXPLAIN (FORMAT JSON) SELECT {} FROM (SELECT {SAMPLE_SOURCE_ALIAS}.*, {} FROM facilities_csv AS {SAMPLE_SOURCE_ALIAS})",
+                    FinetypeBundle::sample_sql("name", "VARCHAR"),
+                    sample_key_sql()
+                ),
+                [],
+                |r| r.get(1),
+            )
+            .expect("explain csv sample");
+        assert!(
+            !explain_json.contains("WINDOW"),
+            "deterministic sampling plan must not introduce a WINDOW/STREAMING_WINDOW operator: {explain_json}"
+        );
 
         conn.execute_batch("SET threads = 1;").expect("threads=1");
         let ref_name = run(&name_sql);

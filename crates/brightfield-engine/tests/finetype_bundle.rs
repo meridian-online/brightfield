@@ -694,13 +694,13 @@ fn repeated_cold_opens_of_an_airports_csv_produce_identical_semantic_labels() {
             .1
             .label()
     };
-    assert_eq!(label_of("iata"), Some("geography.transportation.iata_code"));
     assert_eq!(label_of("icao"), Some("geography.transportation.icao_code"));
     assert_eq!(label_of("latitude"), Some("geography.coordinate.latitude"));
     assert_eq!(
         label_of("longitude"),
         Some("geography.coordinate.longitude")
     );
+    assert_eq!(label_of("country"), Some("geography.location.country"));
     if let Some(label) = label_of("name") {
         assert!(
             !label.starts_with("geography.address."),

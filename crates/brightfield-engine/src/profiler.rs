@@ -893,8 +893,9 @@ impl<'a> Profiler<'a> {
             && typed.iter().any(Result::is_ok);
         let source_ident = escape_ident(name);
         let from_clause = if needs_sample_key {
+            let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
             format!(
-                "(SELECT *, {} FROM \"{source_ident}\")",
+                "(SELECT {alias}.*, {} FROM \"{source_ident}\" AS {alias})",
                 crate::semantic::sample_key_sql()
             )
         } else {
