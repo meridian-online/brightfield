@@ -10,8 +10,8 @@
 //! folder, or a dashboard in its `dashboards/`, is read from its file, its
 //! `chart:` entries replaced by the charts they name, and drawn over the rows
 //! of each table it reads: the held table's from the rows the window holds,
-//! and any other's from the Protocol's last run. It draws in the chart pane
-//! with the node's rows beside it, as a draft does. The window moves to the
+//! and any other's from the Protocol's last run. It draws full-width by
+//! default with its node's rows one Split (`⌘\`) away. The window moves to the
 //! table first when it holds another node.
 
 use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
@@ -435,11 +435,16 @@ impl MeridianApp {
                     && !(through_arc && has_authored_file)
             });
             let opened = if page == Some(chart) {
-                self.open_the_page_again()
-                    .map(|()| self.wire_chart_columns())
+                let opened = self
+                    .open_the_page_again()
+                    .map(|()| self.wire_chart_columns());
+                if opened.is_ok() && self.split_user_choice.is_none() {
+                    self.split_open = self.default_split_open();
+                }
+                opened
             } else {
                 let opened = self.open_chart_file(chart, table);
-                if opened.is_ok() && !self.split_user_opened {
+                if opened.is_ok() && self.split_user_choice != Some(true) {
                     self.split_open = false;
                 }
                 opened
@@ -589,8 +594,9 @@ impl MeridianApp {
         self.charts.doc.spec_path = Some(built.spec_path);
         self.charts.doc.drawn_over = Some(built.drawn_over);
         self.charts.doc.wire_watch();
-        // A saved chart draws in the chart pane with its table's rows beside
-        // it, as a draft does; its plots are no tiles of the table's dashboard.
+        // A saved chart or authored dashboard uses the chart pane group with
+        // no stacked tile column (full-width by default, with Split (`⌘\`)
+        // opening its table's rows beside it on demand).
         self.charts.doc.set_stacked_tiles(Some(0));
         self.wire_chart_columns();
         self.charts.doc.set_tile_columns(Vec::new());

@@ -498,16 +498,20 @@ pub struct MeridianApp {
     /// **Whether a chart's page is split in two**: the chart in one pane and
     /// the rows it reads in the pane beside it.
     ///
-    /// Open on each document, because that pair is the page a data file opens
-    /// as, and the dashboard comes back as that page wherever it is reached
-    /// from. `split-canvas` closes it, closing the pane without focus, and
-    /// opens it again (`split_again_closes_the_pane_without_focus`). The pair
-    /// is drawn where [`MeridianApp::split_partner`] finds the other half.
+    /// Defaults to `false` (full-width) for standalone charts, bundled gallery
+    /// starts, open panel tiles, authored dashboards (`dashboards/*.yaml`), and
+    /// saved charts (`charts/*.yaml`), and to `true` for raw single-file drops
+    /// and standard Protocols so switching to the generated auto-chart pairs it
+    /// with rows. `split-canvas` toggles it (`split_again_closes_the_pane_without_focus`).
+    /// The pair is drawn where [`MeridianApp::split_partner`] finds the other
+    /// half, or beside an open panel tile or live standalone chart.
     split_open: bool,
-    /// Whether the split was opened explicitly by the user via Split (`⌘\`),
-    /// reset when a new document opens. Prevents opening an authored dashboard
-    /// or saved chart from overriding a split the user explicitly asked for.
-    split_user_opened: bool,
+    /// Explicit split toggle chosen by the user via Split (`⌘\`) in the current
+    /// document (`Some(true)` opened, `Some(false)` closed, `None` untouched).
+    /// Reset wherever `split_open` resets to [`Self::default_split_open`], so
+    /// switching between a saved chart and a generated dashboard uses each
+    /// surface's default unless the user explicitly toggled Split.
+    split_user_choice: Option<bool>,
     /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
     /// the current document, reset when a new document opens.
     ledger_closed_by_user: bool,
@@ -1652,7 +1656,7 @@ impl MeridianApp {
             inspector_drawn: Vec::new(),
             canvas_panes: CanvasPanes::default(),
             split_open: true,
-            split_user_opened: false,
+            split_user_choice: None,
             ledger_closed_by_user: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
@@ -2347,10 +2351,10 @@ impl MeridianApp {
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
             self.ledger_closed_by_user = false;
-            self.split_user_opened = false;
         }
         if !matches!(rails, RailUpdate::Preserve) {
             self.split_open = self.default_split_open();
+            self.split_user_choice = None;
             self.split_focus = crate::node_activity::NodeActivity::Chart;
         }
         // The ledger and inspector rails' collapsed default, and which

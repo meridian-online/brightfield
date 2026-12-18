@@ -267,8 +267,19 @@ impl MeridianApp {
         } else {
             let preserved_opening = self.opening_surface;
             let preserved_spine = self.spine_width;
+            let landing_on_grid = matches!(
+                self.canvas_holds,
+                CanvasHolds::View {
+                    view: NodeView::Grid,
+                    ..
+                }
+            );
             self.adopt_boot_reloading(boot);
             self.opening_surface = preserved_opening;
+            if landing_on_grid {
+                self.collapsed
+                    .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+            }
             self.set_spine_width(preserved_spine);
         }
         self.run_table_copy = Some(copy);

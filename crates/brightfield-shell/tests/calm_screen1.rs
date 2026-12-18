@@ -1531,6 +1531,10 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
         graph_win.app.rail_is_collapsed(LEDGER_RAIL),
         "switching from Graph to a table Grid must not auto-reopen user-closed Run log"
     );
+    assert!(
+        !graph_win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "switching from Graph to a table Grid should open the right rail for Columns"
+    );
 
     // Click authored dashboard `overview` in spine: opens full-width and keeps Run log collapsed.
     let overview_row = graph_win
@@ -1554,5 +1558,69 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     assert!(
         graph_win.app.rail_is_collapsed(LEDGER_RAIL),
         "switching to an authored dashboard must not auto-reopen user-closed Run log"
+    );
+
+    // Case 4: In a raw single-file Protocol that also has a saved chart (`charts/by_price.yaml`),
+    // opening the saved chart opens full-width, and returning to the generated dashboard restores
+    // the default split beside its rows.
+    let mut raw_win = scenes::data_file();
+    let raw_dir = raw_win
+        .app
+        .own_protocol()
+        .expect("raw data_file own Protocol")
+        .dir
+        .clone();
+    let raw_table_id = raw_win
+        .app
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("raw table id");
+    let raw_table_label = raw_win
+        .app
+        .protocol_model()
+        .label_of(&raw_table_id)
+        .expect("raw table label")
+        .to_string();
+    std::fs::create_dir_all(raw_dir.join("charts")).expect("charts dir");
+    std::fs::write(
+        raw_dir.join("charts/by_price.yaml"),
+        format!(
+            "plot:\n  - mark: dot\n    data: {{ from: {raw_table_label} }}\n    x: house_age\n    y: median_income\n"
+        ),
+    )
+    .expect("write saved chart");
+    let ctx = raw_win.ctx.clone();
+    raw_win.app.reload_data_file(&ctx);
+    raw_win.settle();
+    raw_win.expand_spine();
+
+    let saved_chart_row = raw_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "by_price")
+        .cloned()
+        .expect("saved chart row in raw file spine");
+    raw_win.click(saved_chart_row.rect.center());
+    raw_win.settle();
+    assert!(
+        !raw_win.app.split_is_open(),
+        "opening a saved chart from a raw-file Protocol should default to full width"
+    );
+    assert_eq!(raw_win.app.split_partner(), None);
+
+    let generated_row = raw_win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "dashboard")
+        .cloned()
+        .expect("generated dashboard row in raw file spine");
+    raw_win.click(generated_row.rect.center());
+    raw_win.settle();
+    assert!(
+        raw_win.app.split_partner().is_some(),
+        "returning from a saved chart to the generated dashboard should restore the default split"
     );
 }

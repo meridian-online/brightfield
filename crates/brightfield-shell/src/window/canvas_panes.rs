@@ -1844,7 +1844,7 @@ impl MeridianApp {
         // back to full width.
         if self.standalone_split_open() || (self.split_open && self.panel_tile_can_split()) {
             self.split_open = false;
-            self.split_user_opened = false;
+            self.split_user_choice = Some(false);
             self.split_focus = NodeActivity::Chart;
             let _ = self.charts.doc.foot_cancel();
             if self.ws().focus() == Some(PaneKey::new(DATA)) {
@@ -1855,7 +1855,7 @@ impl MeridianApp {
         }
         if self.standalone_chart_can_split() || self.panel_tile_can_split() {
             self.split_open = true;
-            self.split_user_opened = true;
+            self.split_user_choice = Some(true);
             self.split_focus = NodeActivity::Chart;
             ctx.request_repaint();
             return true;
@@ -1868,7 +1868,7 @@ impl MeridianApp {
                 NodeActivity::Grid => self.canvas_holds = grid,
                 _ => {
                     self.split_open = false;
-                    self.split_user_opened = false;
+                    self.split_user_choice = Some(false);
                 }
             }
             ctx.request_repaint();
@@ -1876,7 +1876,7 @@ impl MeridianApp {
         }
         let before = (
             self.split_open,
-            self.split_user_opened,
+            self.split_user_choice,
             self.canvas_holds.clone(),
             self.split_focus,
         );
@@ -1898,11 +1898,11 @@ impl MeridianApp {
             self.split_focus = NodeActivity::Chart;
         }
         self.split_open = true;
-        self.split_user_opened = true;
+        self.split_user_choice = Some(true);
         if self.split_partner().is_none() {
             (
                 self.split_open,
-                self.split_user_opened,
+                self.split_user_choice,
                 self.canvas_holds,
                 self.split_focus,
             ) = before;

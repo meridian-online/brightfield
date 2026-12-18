@@ -243,17 +243,17 @@ impl MeridianApp {
         self.tiles.as_ref().is_some_and(PanelTiles::reloading)
     }
 
-    /// **Open the tile at `index` as the chart document, beside its grid**:
+    /// **Open the tile at `index` full-width as the chart document**:
     /// its panel as a live dashboard over the snapshot the tiles were drawn
     /// from, so it answers a brush, a click and an axis edit as any chart
     /// does, and Save writes the panel's own file. A tile that holds problems
     /// has no chart to open.
     ///
-    /// The canvas draws it as the pane group a data file's dashboard gets: the
-    /// panel in the hero pane and the Data pane beside it. The grid lists the
-    /// rows of the panel's first mark, the first table the panel's marks read,
-    /// so a filter typed in the grid is checked against a table the charts
-    /// read and reaches them through the panel's crossfilter selections.
+    /// The canvas draws the panel full-width by default (`split_open = false`),
+    /// and Split (`⌘\`) toggles the live Data pane beside it. That grid lists
+    /// the rows of the panel's first mark, the first table the panel's marks
+    /// read, so a filter typed in the grid is checked against a table the
+    /// charts read and reaches them through the panel's crossfilter selections.
     ///
     /// Callable whether or not a tile is open, and after the tiles reload: it
     /// reads only the tiles the window holds now.

@@ -463,7 +463,8 @@ impl MeridianApp {
 
     fn apply_rail_defaults_inner(&mut self, mode: RailDefaultsMode) {
         let reset_spine = mode == RailDefaultsMode::FreshDocument;
-        let keep_ledger = mode == RailDefaultsMode::WithinDocument || self.ledger_closed_by_user;
+        let within_doc = mode == RailDefaultsMode::WithinDocument;
+        let never_reopen_ledger = within_doc || self.ledger_closed_by_user;
         self.inspector_open.clear();
         // **A Protocol's panel tiles overview takes the window's width.** The
         // ledger and inspector have nothing to say about the tile gallery, and
@@ -474,9 +475,7 @@ impl MeridianApp {
             .as_ref()
             .is_some_and(|tiles| tiles.selected().is_none())
         {
-            if !keep_ledger {
-                self.collapsed.insert(arrangement::LEDGER_RAIL);
-            }
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
             if reset_spine {
                 self.set_spine_width(crate::spine::SpineWidth::Thin);
@@ -487,7 +486,7 @@ impl MeridianApp {
         // **Raw single-file drop:** calm two-surface Screen 1 with thin spine,
         // collapsed console, and open right rail beside the compact Data Grid.
         if self.opens_as_raw_single_file() {
-            if !keep_ledger {
+            if !within_doc {
                 self.collapsed.insert(arrangement::LEDGER_RAIL);
             }
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
@@ -501,7 +500,7 @@ impl MeridianApp {
         // workflow visible in the List spine with calm chrome (collapsed
         // console, and collapsed right rail on pure dashboards).
         if self.opens_as_authored_dashboard() {
-            if !keep_ledger {
+            if !within_doc {
                 self.collapsed.insert(arrangement::LEDGER_RAIL);
             }
             if matches!(
@@ -522,12 +521,12 @@ impl MeridianApp {
             return;
         }
         if self.ledger_opens_collapsed() {
-            if !keep_ledger {
+            if !within_doc {
                 self.collapsed.insert(arrangement::LEDGER_RAIL);
             }
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         } else {
-            if !keep_ledger {
+            if !never_reopen_ledger {
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
             }
             self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
