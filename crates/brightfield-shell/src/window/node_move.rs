@@ -265,6 +265,7 @@ impl MeridianApp {
             }
             self.set_spine_width(preserved_spine);
         } else {
+            let entering_from_unheld = self.protocol.doc.model.source().is_none();
             let preserved_opening = self.opening_surface;
             let preserved_spine = self.spine_width;
             let landing_on_grid = matches!(
@@ -276,7 +277,7 @@ impl MeridianApp {
             );
             self.adopt_boot_reloading(boot);
             self.opening_surface = preserved_opening;
-            if landing_on_grid {
+            if entering_from_unheld && landing_on_grid {
                 self.collapsed
                     .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
             }

@@ -1536,6 +1536,35 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
         "switching from Graph to a table Grid should open the right rail for Columns"
     );
 
+    // If the user closes the right rail on that Grid and then runs the Protocol,
+    // reloading the table after the run must keep both the right rail and Run log collapsed.
+    graph_win.app.open_queue().ask_verb("toggle-inspector-rail");
+    graph_win.settle();
+    assert!(graph_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    let ctx = graph_win.ctx.clone();
+    assert!(
+        graph_win.app.run_protocol(&ctx),
+        "running through-arc Protocol from Grid should start"
+    );
+    let run_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while graph_win.app.run_outstanding() {
+        assert!(
+            std::time::Instant::now() < run_deadline,
+            "through-arc run from Grid did not finish within 60s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        graph_win.settle();
+    }
+    graph_win.settle();
+    assert!(
+        graph_win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "reloading a run table on Grid must not reopen a user-closed right rail"
+    );
+    assert!(
+        graph_win.app.rail_is_collapsed(LEDGER_RAIL),
+        "reloading a run table on Grid must not reopen a user-closed Run log"
+    );
+
     // Click authored dashboard `overview` in spine: opens full-width and keeps Run log collapsed.
     let overview_row = graph_win
         .app

@@ -229,7 +229,11 @@ fn epoch_ai_models_layout_and_regions_at_1440x900() {
         let mut harness = harness_over(boot, mode, egui::vec2(1440.0, 900.0));
         settle_regions(&mut harness);
 
-        for view in ["split", "full_width"] {
+        assert!(
+            !harness.state().split_is_open(),
+            "epoch-ai-models {mode:?}: gallery start should open full-width by default"
+        );
+        for view in ["full_width", "split"] {
             let ctx = format!("epoch-ai-models {mode:?} {view}");
             {
                 let doc = harness.state().chart_doc();
@@ -268,11 +272,15 @@ fn epoch_ai_models_layout_and_regions_at_1440x900() {
                 }
             }
 
-            if view == "split" {
+            if view == "full_width" {
                 harness.state().open_queue().ask_verb("split-canvas");
                 for _ in 0..4 {
                     harness.step();
                 }
+                assert!(
+                    harness.state().split_is_open(),
+                    "epoch-ai-models {mode:?}: split-canvas should open split view"
+                );
                 settle_regions(&mut harness);
             }
         }
@@ -287,9 +295,13 @@ fn online_retail_ii_layout_and_crossfilter_fractions_at_1440x900() {
         let boot = shipped_protocol::boot_start(start).expect("boot retail offline");
         let mut harness = harness_over(boot, mode, egui::vec2(1440.0, 900.0));
 
-        // 1. Default split view at rest.
+        // 1. Default full-width view at rest.
+        assert!(
+            !harness.state().split_is_open(),
+            "online-retail-ii {mode:?}: gallery start should open full-width by default"
+        );
         {
-            let ctx = format!("online-retail-ii {mode:?} split rest");
+            let ctx = format!("online-retail-ii {mode:?} full_width rest");
             let plots = &harness.state().chart_doc().composed.plots;
             assert_eq!(plots.len(), 5, "{ctx}: expected 5 plots");
             assert_plot_titles_clear_y_axis_titles(&ctx, plots);
@@ -321,7 +333,7 @@ fn online_retail_ii_layout_and_crossfilter_fractions_at_1440x900() {
         assert!(applied, "crossfilter selection did not apply");
         harness.step();
         {
-            let ctx = format!("online-retail-ii {mode:?} split crossfiltered");
+            let ctx = format!("online-retail-ii {mode:?} full_width crossfiltered");
             let plots = &harness.state().chart_doc().composed.plots;
             assert_plot_titles_clear_y_axis_titles(&ctx, plots);
             assert_adjacent_headings_clear(&ctx, plots);
@@ -340,13 +352,17 @@ fn online_retail_ii_layout_and_crossfilter_fractions_at_1440x900() {
             );
         }
 
-        // 3. Full-width chart view (unsplit).
+        // 3. Split view beside the live Data Grid.
         harness.state().open_queue().ask_verb("split-canvas");
         for _ in 0..4 {
             harness.step();
         }
+        assert!(
+            harness.state().split_is_open(),
+            "online-retail-ii {mode:?}: split-canvas should open split view"
+        );
         {
-            let ctx = format!("online-retail-ii {mode:?} full_width crossfiltered");
+            let ctx = format!("online-retail-ii {mode:?} split crossfiltered");
             let plots = &harness.state().chart_doc().composed.plots;
             assert_plot_titles_clear_y_axis_titles(&ctx, plots);
             assert_adjacent_headings_clear(&ctx, plots);
