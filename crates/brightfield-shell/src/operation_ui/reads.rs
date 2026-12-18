@@ -297,11 +297,11 @@ impl DraftReads {
                             Some(Ok(sampled)) => {
                                 super::join_tables::rank_join_keys(&seed, &sampled)
                             }
-                            Some(Err(_)) => None,
+                            Some(Err(_)) => super::join_tables::fallback_unmeasured_keys(&seed),
                             None => return,
                         }
                     }
-                    _ => None,
+                    _ => super::join_tables::fallback_unmeasured_keys(&seed),
                 };
                 if dropped.is_stopped() {
                     return;
@@ -967,6 +967,73 @@ mod tests {
             hooks.live_count(),
             0,
             "worker still live after DraftReads dropped"
+        );
+    }
+
+    #[test]
+    fn join_proposal_falls_back_to_shared_column_when_warm_preview_is_unread() {
+        use super::super::join_tables::{JoinColumnMeta, JoinKeySeed, Keys};
+        let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let source = TypedSource {
+            data,
+            reader: brightfield_engine::FileReader::Csv,
+            root_table: "california_housing_sample".to_owned(),
+            steps: Vec::new(),
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
+        };
+        let seed = JoinKeySeed {
+            left_table: "california_housing_sample".to_owned(),
+            right_table: "by_age".to_owned(),
+            cursor_column: Some("house_age".to_owned()),
+            left_columns: vec![
+                JoinColumnMeta {
+                    name: "median_income".to_owned(),
+                    finetype: None,
+                    is_primary_key: false,
+                },
+                JoinColumnMeta {
+                    name: "house_age".to_owned(),
+                    finetype: None,
+                    is_primary_key: false,
+                },
+            ],
+            right_columns: vec![JoinColumnMeta {
+                name: "house_age".to_owned(),
+                finetype: None,
+                is_primary_key: false,
+            }],
+            spelled: std::collections::BTreeMap::new(),
+        };
+        // A 1-byte file limit forces `Warm::Unread`, simulating a table too
+        // large to preview; the worker must fall back to the shared column
+        // rather than discarding the default key without evidence.
+        let mut reads = DraftReads::start_with(
+            source,
+            vec!["california_housing_sample".to_owned()],
+            1,
+            PreviewHooks::isolated(),
+            Some(seed),
+            || {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reads.settled() {
+            assert!(
+                Instant::now() < deadline,
+                "unread join proposal did not settle"
+            );
+            reads.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            reads.take_join_proposal(),
+            Some(Some(Keys::Using(vec!["house_age".to_owned()])))
         );
     }
 }

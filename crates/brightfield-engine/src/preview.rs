@@ -2228,8 +2228,8 @@ impl JoinStorageFamily {
         }
         matches!(
             (self, other),
-            (Self::Text, Self::Text | Self::Uuid)
-                | (Self::Uuid, Self::Uuid | Self::Text)
+            (Self::Text, Self::Text)
+                | (Self::Uuid, Self::Uuid)
                 | (Self::Integer, Self::Integer)
                 | (Self::Numeric, Self::Numeric)
                 | (Self::Date, Self::Date)
@@ -2490,29 +2490,17 @@ fn sample_join_candidates_watched(
         let right = &right_columns[ri];
         let l_col = quote(&left.name);
         let r_col = quote(&right.name);
-        let cast_text = matches!(
-            (left.family, right.family),
-            (JoinStorageFamily::Text | JoinStorageFamily::Uuid, _)
-                | (_, JoinStorageFamily::Text | JoinStorageFamily::Uuid)
-        );
+        let cast_text = left.family == JoinStorageFamily::Text;
         let (l_expr, l_filter) = if cast_text {
             let expr = format!("CAST({l_col} AS VARCHAR)");
-            let filter = if left.family == JoinStorageFamily::Text {
-                format!("{l_col} IS NOT NULL AND length(trim({expr})) > 0")
-            } else {
-                format!("{l_col} IS NOT NULL")
-            };
+            let filter = format!("{l_col} IS NOT NULL AND length(trim({expr})) > 0");
             (expr, filter)
         } else {
             (l_col.clone(), format!("{l_col} IS NOT NULL"))
         };
         let (r_expr, r_filter) = if cast_text {
             let expr = format!("CAST({r_col} AS VARCHAR)");
-            let filter = if right.family == JoinStorageFamily::Text {
-                format!("{r_col} IS NOT NULL AND length(trim({expr})) > 0")
-            } else {
-                format!("{r_col} IS NOT NULL")
-            };
+            let filter = format!("{r_col} IS NOT NULL AND length(trim({expr})) > 0");
             (expr, filter)
         } else {
             (r_col.clone(), format!("{r_col} IS NOT NULL"))

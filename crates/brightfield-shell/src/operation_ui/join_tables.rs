@@ -180,16 +180,17 @@ const MIN_CONTAINMENT: f64 = 0.15;
 const MIN_COMPOSITE_SCORE: f64 = 0.15;
 
 /// Minimum bidirectional overlap (`min(left_in_right, right_in_left)`) required
-/// for uncorroborated integer and temporal pairs that do not match an
-/// identifier-to-unique-parent foreign-key shape, preventing low-cardinality
-/// measures (such as `units` in 1..12) from falsely matching a wider unique
-/// `id` range (1..200).
+/// for uncorroborated integer and temporal pairs that do not match a
+/// key-named-to-unique-parent foreign-key shape, preventing low-cardinality
+/// measures (such as `units` in 1..12 or `age` in 18..90) from falsely
+/// matching a wider unique `id` range.
 const MIN_UNCORROBORATED_BIDIRECTIONAL: f64 = 0.25;
 
-/// Minimum matched distinct values for an uncorroborated non-key-named integer
-/// or temporal column to qualify as a partial-coverage foreign key into a
-/// unique parent.
-const MIN_UNCORROBORATED_FK_DISTINCT: u64 = 25;
+/// Minimum parent uniqueness (`max(left_u, right_u)`) required before an
+/// uncorroborated pair (no shared name, no specific semantic match, no FK
+/// table-stem match) can be pre-selected, preventing low-cardinality flag or
+/// rating columns (such as `'Y'/'N'` or `1..5`) from multiplying rows.
+const MIN_UNCORROBORATED_PARENT_UNIQUENESS: f64 = 0.80;
 
 /// Simple lowercase singular stem of a table name (`customers` -> `customer`,
 /// `countries` -> `country`).
@@ -384,11 +385,6 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
         let right_u = uniqueness_ratio(r_stat);
         let parent_uniqueness = left_u.max(right_u);
         let right_unique_bonus = if right_u >= 0.99 { 0.05 } else { 0.0 };
-        let overlap_score = if right_u >= 0.95 {
-            0.55 * left_in_right + 0.25 * containment + 0.20 * bidirectional
-        } else {
-            0.65 * containment + 0.35 * bidirectional
-        };
 
         let (left_idx, l_meta) = left_meta
             .get(&l_key)
@@ -408,6 +404,13 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
             fk_name_corroborated(&seed.left_table, &left_col, &seed.right_table, &right_col);
         let corroborated = same_name || semantic_score >= 0.8 || fk_named;
 
+        // Without name, semantic, or FK-stem corroboration, require at least
+        // one side to be near-unique so low-cardinality flag/rating columns
+        // sharing a small domain (`'Y'/'N'`, `1..5`) are not pre-selected.
+        if !corroborated && parent_uniqueness < MIN_UNCORROBORATED_PARENT_UNIQUENESS {
+            continue;
+        }
+
         // Floating-point / decimal pairs require name or semantic corroboration
         // and bidirectional overlap so coincidental numeric ranges are never
         // pre-selected as join keys.
@@ -416,15 +419,14 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
         {
             continue;
         }
-        // Uncorroborated integer and temporal pairs require either a clear
-        // foreign-key-into-unique-parent shape (high left containment into a
-        // near-unique parent with a key-named left column or enough distinct
-        // matches) or bidirectional overlap above a floor, rejecting small
-        // measure ranges (`units` 1..12 inside `products.id` 1..200) without
-        // dropping real foreign keys that reference only a subset of parents.
-        let key_into_unique_parent = right_u >= 0.95
-            && left_in_right >= 0.90
-            && (is_key_named(&left_col) || matched_distinct >= MIN_UNCORROBORATED_FK_DISTINCT);
+        // Uncorroborated integer and temporal pairs require either a symmetric
+        // key-named foreign-key shape into a near-unique parent (`*_id`/`*_key`
+        // /`*_code` with >= 90% child-to-parent containment) or bidirectional
+        // overlap above a floor, rejecting numeric measures (`units`, `age`,
+        // `quantity`) packed inside a wider unique `id` range.
+        let left_to_right_fk = right_u >= 0.95 && left_in_right >= 0.90 && is_key_named(&left_col);
+        let right_to_left_fk = left_u >= 0.95 && right_in_left >= 0.90 && is_key_named(&right_col);
+        let key_into_unique_parent = left_to_right_fk || right_to_left_fk;
         if !corroborated
             && !key_into_unique_parent
             && !matches!(
@@ -437,9 +439,19 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
             continue;
         }
 
+        let overlap_score = if left_u >= 0.95 && right_u < 0.95 {
+            0.55 * right_in_left + 0.25 * containment + 0.20 * bidirectional
+        } else if right_u >= 0.95 {
+            0.55 * left_in_right + 0.25 * containment + 0.20 * bidirectional
+        } else {
+            0.65 * containment + 0.35 * bidirectional
+        };
+
         let name_bonus = if fk_named {
             0.15
-        } else if same_name && !left_col.eq_ignore_ascii_case("id") {
+        } else if (key_into_unique_parent && !same_name)
+            || (same_name && !left_col.eq_ignore_ascii_case("id"))
+        {
             0.06
         } else {
             0.0
@@ -516,6 +528,45 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
             seed.quote(&winner.left_col),
             seed.quote(&seed.right_table),
             seed.quote(&winner.right_col),
+        )))
+    }
+}
+
+/// Fallback key proposal used only when candidate sampling could not run (for
+/// example because a table exceeded the preview file-size limit): preserves
+/// the cursor column when the other table holds it, else the first shared
+/// column name.
+#[must_use]
+pub fn fallback_unmeasured_keys(seed: &JoinKeySeed) -> Option<Keys> {
+    let held = |col: &str| {
+        seed.right_columns
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(col))
+    };
+    let chosen = seed
+        .cursor_column
+        .as_deref()
+        .filter(|col| held(col))
+        .or_else(|| {
+            seed.left_columns
+                .iter()
+                .map(|c| c.name.as_str())
+                .find(|col| held(col))
+        })?;
+    if !chosen.contains(',') {
+        Some(Keys::Using(vec![chosen.to_string()]))
+    } else {
+        let right = seed
+            .right_columns
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(chosen))
+            .map_or(chosen, |r| r.name.as_str());
+        Some(Keys::Condition(format!(
+            "{}.{} = {}.{}",
+            seed.quote(&seed.left_table),
+            seed.quote(chosen),
+            seed.quote(&seed.right_table),
+            seed.quote(right),
         )))
     }
 }
@@ -1238,6 +1289,61 @@ mod tests {
             pairs: vec![pair_overlap("discount", "weight", 5, 5, 5, 5)],
         };
         assert_eq!(rank_join_keys(&float_seed, &float_sampled), None);
+
+        // Wider non-key integer measure (`age` 18..90, 73 distinct) packed
+        // inside a dense unique `products.id` (1..1000) is also rejected.
+        let age_seed = JoinKeySeed {
+            left_table: "people".into(),
+            right_table: "products".into(),
+            cursor_column: None,
+            left_columns: vec![meta("age", None, false)],
+            right_columns: vec![meta("id", None, true)],
+            spelled: spelled_plain(&["people", "products", "age", "id"]),
+        };
+        let age_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("age", Integer, 5_000, 73)],
+            right_columns: vec![col_stat("id", Integer, 1_000, 1_000)],
+            pairs: vec![pair_overlap("age", "id", 73, 73, 500, 36)],
+        };
+        assert_eq!(rank_join_keys(&age_seed, &age_sampled), None);
+    }
+
+    #[test]
+    fn rank_join_keys_rejects_uncorroborated_low_cardinality_flags_and_ratings() {
+        use brightfield_engine::JoinStorageFamily::{Integer, Text};
+        // Two unrelated text flag columns sharing `Y`/`N` with low uniqueness
+        // on both sides must not be proposed as a join key.
+        let flag_seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "customers".into(),
+            cursor_column: None,
+            left_columns: vec![meta("is_gift", None, false)],
+            right_columns: vec![meta("vip", None, false)],
+            spelled: spelled_plain(&["orders", "customers", "is_gift", "vip"]),
+        };
+        let flag_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("is_gift", Text, 1_000, 2)],
+            right_columns: vec![col_stat("vip", Text, 500, 2)],
+            pairs: vec![pair_overlap("is_gift", "vip", 2, 2, 2, 2)],
+        };
+        assert_eq!(rank_join_keys(&flag_seed, &flag_sampled), None);
+
+        // Two unrelated 1..5 rating columns with low uniqueness on both sides
+        // must not be proposed as a join key.
+        let rating_seed = JoinKeySeed {
+            left_table: "reviews".into(),
+            right_table: "products".into(),
+            cursor_column: None,
+            left_columns: vec![meta("rating", None, false)],
+            right_columns: vec![meta("stars", None, false)],
+            spelled: spelled_plain(&["reviews", "products", "rating", "stars"]),
+        };
+        let rating_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("rating", Integer, 1_000, 5)],
+            right_columns: vec![col_stat("stars", Integer, 200, 5)],
+            pairs: vec![pair_overlap("rating", "stars", 5, 5, 5, 5)],
+        };
+        assert_eq!(rank_join_keys(&rating_seed, &rating_sampled), None);
     }
 
     #[test]
@@ -1318,6 +1424,33 @@ mod tests {
         assert_eq!(
             rank_join_keys(&alias_seed, &alias_sampled),
             Some(Keys::Condition("orders.buyer_id = accounts.id".to_string()))
+        );
+
+        // Reversed direction (`accounts` LEFT JOIN `orders` where `orders` also
+        // has a sequential `id` 1..1000 and `buyer_id` 1..40): `buyer_id` beats
+        // generic `USING (id)` symmetrically.
+        let rev_alias_seed = JoinKeySeed {
+            left_table: "accounts".into(),
+            right_table: "orders".into(),
+            cursor_column: None,
+            left_columns: vec![meta("id", None, true)],
+            right_columns: vec![meta("id", None, true), meta("buyer_id", None, false)],
+            spelled: spelled_plain(&["accounts", "orders", "id", "buyer_id"]),
+        };
+        let rev_alias_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("id", Integer, 2_000, 2_000)],
+            right_columns: vec![
+                col_stat("id", Integer, 1_000, 1_000),
+                col_stat("buyer_id", Integer, 1_000, 40),
+            ],
+            pairs: vec![
+                pair_overlap("id", "id", 500, 250, 500, 500),
+                pair_overlap("id", "buyer_id", 500, 10, 40, 40),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&rev_alias_seed, &rev_alias_sampled),
+            Some(Keys::Condition("accounts.id = orders.buyer_id".to_string()))
         );
     }
 
