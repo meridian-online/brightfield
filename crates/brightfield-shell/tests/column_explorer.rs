@@ -1867,14 +1867,21 @@ fn two_waiting_log_cards_ask_for_no_frame_until_the_first_lands() {
     toggle_card(&mut win, "pos");
     pick_scale(&mut win, "pos", GridScale::Log);
     // The window settles once what moved has stopped moving: no frame asks
-    // for another but for what an idle window asks.
-    let mut frames = 0;
-    loop {
+    // for another but for what an idle window asks. Require three consecutive
+    // quiet frames (matching the opening settle loop above) because `step`
+    // reports the prior frame's `asked_before` and egui's scrollbar fade-in
+    // takes several frames once the second open card overflows the list.
+    let mut quiet = 0;
+    for frames in 0.. {
         let asked = step(&mut win);
         if asked.iter().all(|cause| idle.contains(cause)) {
-            break;
+            quiet += 1;
+            if quiet == 3 {
+                break;
+            }
+        } else {
+            quiet = 0;
         }
-        frames += 1;
         assert!(
             frames < 600,
             "the window never stopped asking for frames: {asked:?}"
@@ -2735,4 +2742,554 @@ fn kittest_column_explorer_clamps_and_qualifies_approximate_distinct_counts() {
     let id_band = grid.band_named("id").expect("grid band drew id");
     assert_eq!(id_band.distinct, Some(ROW_COUNT));
     assert_eq!(id_band.distinct_text.as_deref(), Some("5,000 distinct"));
+}
+
+/// Write a 14-column global airports CSV with coordinates for mini-map tests.
+fn write_airports_14_col_csv(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "bf-column-explorer-minimap-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let path = dir.join("airports.csv");
+    let mut csv = String::from(
+        "airport_id,name,city,country,iata,icao,latitude,longitude,altitude,utc_offset,dst,tz,airport_type,source\n",
+    );
+    let rows = [
+        (
+            1,
+            "Sydney Kingsford Smith",
+            "Sydney",
+            "Australia",
+            "SYD",
+            "YSSY",
+            -33.9461,
+            151.1772,
+            21,
+            10.0,
+            "O",
+            "Australia/Sydney",
+        ),
+        (
+            2,
+            "Melbourne Tullamarine",
+            "Melbourne",
+            "Australia",
+            "MEL",
+            "YMML",
+            -37.6733,
+            144.8433,
+            434,
+            10.0,
+            "O",
+            "Australia/Melbourne",
+        ),
+        (
+            3,
+            "London Heathrow",
+            "London",
+            "United Kingdom",
+            "LHR",
+            "EGLL",
+            51.4775,
+            -0.4614,
+            83,
+            0.0,
+            "E",
+            "Europe/London",
+        ),
+        (
+            4,
+            "John F Kennedy",
+            "New York",
+            "United States",
+            "JFK",
+            "KJFK",
+            40.6398,
+            -73.7789,
+            13,
+            -5.0,
+            "A",
+            "America/New_York",
+        ),
+        (
+            5,
+            "Los Angeles Intl",
+            "Los Angeles",
+            "United States",
+            "LAX",
+            "KLAX",
+            33.9425,
+            -118.4081,
+            125,
+            -8.0,
+            "A",
+            "America/Los_Angeles",
+        ),
+        (
+            6,
+            "Tokyo Haneda",
+            "Tokyo",
+            "Japan",
+            "HND",
+            "RJTT",
+            35.5523,
+            139.7797,
+            35,
+            9.0,
+            "U",
+            "Asia/Tokyo",
+        ),
+        (
+            7,
+            "Singapore Changi",
+            "Singapore",
+            "Singapore",
+            "SIN",
+            "WSSS",
+            1.3502,
+            103.9944,
+            22,
+            8.0,
+            "N",
+            "Asia/Singapore",
+        ),
+        (
+            8,
+            "Paris Charles de Gaulle",
+            "Paris",
+            "France",
+            "CDG",
+            "LFPG",
+            49.0128,
+            2.5500,
+            392,
+            1.0,
+            "E",
+            "Europe/Paris",
+        ),
+        (
+            9,
+            "Frankfurt Main",
+            "Frankfurt",
+            "Germany",
+            "FRA",
+            "EDDF",
+            50.0333,
+            8.5706,
+            364,
+            1.0,
+            "E",
+            "Europe/Berlin",
+        ),
+        (
+            10,
+            "Sao Paulo Guarulhos",
+            "Sao Paulo",
+            "Brazil",
+            "GRU",
+            "SBGR",
+            -23.4356,
+            -46.4731,
+            2459,
+            -3.0,
+            "S",
+            "America/Sao_Paulo",
+        ),
+        (
+            11,
+            "Johannesburg OR Tambo",
+            "Johannesburg",
+            "South Africa",
+            "JNB",
+            "FAOR",
+            -26.1392,
+            28.2460,
+            5558,
+            2.0,
+            "U",
+            "Africa/Johannesburg",
+        ),
+        (
+            12,
+            "Toronto Pearson",
+            "Toronto",
+            "Canada",
+            "YYZ",
+            "CYYZ",
+            43.6772,
+            -79.6306,
+            569,
+            -5.0,
+            "A",
+            "America/Toronto",
+        ),
+        (
+            13,
+            "Dubai Intl",
+            "Dubai",
+            "United Arab Emirates",
+            "DXB",
+            "OMDB",
+            25.2528,
+            55.3644,
+            62,
+            4.0,
+            "U",
+            "Asia/Dubai",
+        ),
+        (
+            14,
+            "Svalbard Longyear",
+            "Longyearbyen",
+            "Norway",
+            "LYR",
+            "ENSB",
+            78.2461,
+            15.4656,
+            94,
+            1.0,
+            "E",
+            "Arctic/Longyearbyen",
+        ),
+        (
+            15,
+            "Regional Strip",
+            "Alice Springs",
+            "Australia",
+            "\\N",
+            "YBAS",
+            -23.8067,
+            133.9022,
+            1789,
+            9.5,
+            "N",
+            "Australia/Darwin",
+        ),
+    ];
+    for (id, name, city, country, iata, icao, lat, lon, alt, utc, dst, tz) in rows {
+        csv.push_str(&format!(
+            "{id},{name},{city},{country},{iata},{icao},{lat},{lon},{alt},{utc},{dst},{tz},airport,OurAirports\n"
+        ));
+    }
+    std::fs::write(&path, csv).expect("write airports csv");
+    path
+}
+
+/// **The auto-chart mini-map card renders pinned at the top of the Columns tab,
+/// collapses to a 1-line bar exposing all 14 rows without scroll, and is
+/// omitted when a table has no auto-chart.**
+#[test]
+fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
+    let csv = write_airports_14_col_csv("pinned-collapse");
+    let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+        .expect("open airports csv");
+    let mut win = Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    let card = win
+        .app
+        .mini_map_card_drawn()
+        .expect("coordinate CSV should draw the pinned mini-map card")
+        .clone();
+    let explorer = win
+        .app
+        .column_explorer_drawn()
+        .expect("Column Explorer drew beneath the mini-map card")
+        .clone();
+
+    assert!(!card.collapsed, "mini-map card should start expanded");
+    assert!(
+        card.rect.bottom() <= explorer.rect.top() + 0.5,
+        "mini-map card ({:?}) must sit pinned above Column Explorer ({:?})",
+        card.rect,
+        explorer.rect
+    );
+    let preview = card
+        .preview_rect
+        .expect("expanded mini-map card must draw a preview canvas");
+    assert!(
+        (preview.height() - brightfield_shell::mini_map_card::PREVIEW_HEIGHT).abs() <= 1.0,
+        "mini-map preview height should be ~125 pt, got {}",
+        preview.height()
+    );
+    assert!(
+        card.title.contains("Auto-map"),
+        "expected Auto-map title for coordinate table, got {:?}",
+        card.title
+    );
+
+    // HERO_PLOT is composed once at mini dimensions with axes stripped and the
+    // bundled geographic backdrop preserved.
+    let doc = win.app.chart_doc();
+    assert_eq!(doc.composed_plots(), 1, "only HERO_PLOT should be composed");
+    let hero = &doc.composed.plots[0];
+    assert!(
+        hero.axes.x.is_none() && hero.axes.y.is_none(),
+        "mini-map HERO_PLOT should strip axes, got {:?}",
+        hero.axes
+    );
+    assert!(
+        hero.marks.contains(&brightfield_spec::vocab::MarkKind::Geo)
+            && hero.marks.contains(&brightfield_spec::vocab::MarkKind::Dot),
+        "geo point map mini-map must preserve bundled country backdrop and point layer, got {:?}",
+        hero.marks
+    );
+    assert!(
+        (hero.rect.height as f32 - brightfield_shell::mini_map_card::PREVIEW_HEIGHT).abs() <= 2.0,
+        "HERO_PLOT should compose at mini-card height, got {}",
+        hero.rect.height
+    );
+
+    // Every click-sensing control on the mini-map card is registered in named_controls.
+    let named = win.app.named_controls();
+    assert!(!card.controls.is_empty());
+    for control in &card.controls {
+        assert!(
+            named.contains(control),
+            "mini-map control {:?} missing from named_controls",
+            control.name
+        );
+    }
+
+    // Clicking the collapse chevron shrinks the card to a ~26 pt 1-line bar and
+    // exposes all 14 column rows without scrolling.
+    let toggle = card
+        .toggle_rect
+        .expect("mini-map card must draw a collapse chevron");
+    win.click(toggle.center());
+    assert!(
+        win.app.mini_map_card_state().collapsed,
+        "clicking chevron should collapse mini-map card"
+    );
+    let collapsed = win
+        .app
+        .mini_map_card_drawn()
+        .expect("collapsed mini-map card should remain visible as a 1-line bar")
+        .clone();
+    assert!(collapsed.collapsed);
+    assert!(
+        collapsed.preview_rect.is_none(),
+        "collapsed mini-map card must not draw a preview"
+    );
+    assert!(
+        (collapsed.rect.height() - brightfield_shell::mini_map_card::HEADER_HEIGHT).abs() <= 1.0,
+        "collapsed mini-map bar should be ~26 pt, got {}",
+        collapsed.rect.height()
+    );
+    let explorer_after = win
+        .app
+        .column_explorer_drawn()
+        .expect("Column Explorer drew below collapsed bar");
+    assert_eq!(
+        explorer_after.rows.len(),
+        14,
+        "collapsing the mini-map card should expose all 14 rows without scroll"
+    );
+    assert_eq!(explorer_after.scroll, 0.0);
+
+    // Clicking the chevron again restores the expanded preview.
+    let toggle_again = collapsed
+        .toggle_rect
+        .expect("collapsed bar must keep its toggle chevron");
+    win.click(toggle_again.center());
+    assert!(!win.app.mini_map_card_state().collapsed);
+    assert!(
+        win.app
+            .mini_map_card_drawn()
+            .and_then(|c| c.preview_rect)
+            .is_some(),
+        "expanding chevron should restore the preview"
+    );
+
+    // An unrun step's preview table (which has no auto-chart of its own)
+    // omits the mini-map card.
+    let mut no_chart = OpWindow::on_copy_prepared("california_housing_sample.csv", an_unrun_filter);
+    no_chart.show_grid_of("old");
+    let started = std::time::Instant::now();
+    while no_chart.app.column_explorer_said() != Some(UNRUN_NOTICE) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the explorer never settled on the unrun preview: {:?}",
+            no_chart.app.column_explorer_said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        no_chart.run(Vec::new());
+    }
+    assert_eq!(no_chart.app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        no_chart.app.mini_map_card_drawn().is_none(),
+        "a table with no auto-chart must omit the mini-map card"
+    );
+    assert!(
+        !brightfield_shell::app::ChartDoc::empty().has_auto_hero(),
+        "an empty ChartDoc has no auto-hero"
+    );
+}
+
+/// **Clicking the mini-map preview or `Expand ↗` opens Split view with the full
+/// hero chart and auto-hides the card; returning to Grid-only restores the card
+/// in its previous collapse state.**
+#[test]
+fn clicking_mini_map_expands_split_and_auto_hides_card() {
+    let csv = write_airports_14_col_csv("expand-autohide");
+    let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+        .expect("open airports csv");
+    let mut win = Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    // Click the preview canvas -> opens Split view and auto-hides mini-map card.
+    let preview = win
+        .app
+        .mini_map_card_drawn()
+        .and_then(|c| c.preview_rect)
+        .expect("mini-map preview should draw on Grid-only Screen 1");
+    win.click(preview.center());
+
+    assert!(
+        matches!(
+            win.app.canvas_holds(),
+            brightfield_shell::window::CanvasHolds::Dashboard { .. }
+        ),
+        "clicking mini-map preview should open Split view, got {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(
+        win.app.split_partner().is_some(),
+        "clicking mini-map preview should keep the Grid beside the hero chart in Split view"
+    );
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "mini-map card must auto-hide while Split view shows the full hero chart"
+    );
+    assert_eq!(
+        win.app.chart_doc().composed_plots(),
+        1,
+        "Split view should compose HERO_PLOT once at full canvas dimensions"
+    );
+    assert!(
+        win.app.chart_doc().composed.plots[0].rect.height > 200.0,
+        "Split view should restore full canvas HERO_PLOT dimensions, got {}",
+        win.app.chart_doc().composed.plots[0].rect.height
+    );
+
+    // Return to Grid-only via Split toggle (⌘\) -> restores mini-map card in
+    // expanded state.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid)
+    );
+    let restored = win
+        .app
+        .mini_map_card_drawn()
+        .expect("returning to Grid-only should restore the mini-map card")
+        .clone();
+    assert!(!restored.collapsed);
+    assert!(restored.preview_rect.is_some());
+
+    // Collapse the card, then click `Expand ↗` -> opens Split and auto-hides.
+    win.click(restored.toggle_rect.expect("toggle rect").center());
+    let collapsed = win
+        .app
+        .mini_map_card_drawn()
+        .expect("collapsed mini-map bar")
+        .clone();
+    assert!(collapsed.collapsed);
+    win.click(collapsed.expand_rect.expect("expand button").center());
+    assert!(
+        win.app.split_partner().is_some(),
+        "clicking Expand should open Split view"
+    );
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "mini-map card must auto-hide in Split view"
+    );
+
+    // Returning to Grid-only preserves the collapsed state from before Split.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    let restored_collapsed = win
+        .app
+        .mini_map_card_drawn()
+        .expect("returning to Grid-only should restore the mini-map card");
+    assert!(
+        restored_collapsed.collapsed,
+        "returning to Grid-only must preserve the previous collapse state"
+    );
+    assert!(restored_collapsed.preview_rect.is_none());
+
+    // Opening full Chart view (⌥⌘C) also auto-hides the mini-map card.
+    win.app.open_queue().ask_verb("show-chart");
+    win.settle();
+    assert!(
+        win.app.mini_map_card_drawn().is_none(),
+        "mini-map card must auto-hide when full Chart view is on canvas"
+    );
+}
+
+/// **Active Coordinator filters propagate live into the mini-map composition.**
+#[test]
+fn mini_map_syncs_with_active_coordinator_filters() {
+    let csv = write_airports_14_col_csv("coordinator-sync");
+    let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
+        .expect("open airports csv");
+    let mut win = Window::open(boot);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+
+    assert!(win.app.mini_map_card_drawn().is_some());
+    let whole_rows = win
+        .app
+        .chart_doc()
+        .composed
+        .rows
+        .expect("generated point map counts rows");
+    assert_eq!(whole_rows.selected, 15);
+    assert_eq!(whole_rows.total, 15);
+
+    // Applying a grid `where` publishes into Coordinator via GRID_CONTRIBUTOR
+    // and narrows the live mini-map HERO_PLOT composition in place.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("country = 'Australia'".to_string()),
+            order: None,
+        });
+    win.settle();
+
+    assert!(win.app.mini_map_card_drawn().is_some());
+    let narrowed = win
+        .app
+        .chart_doc()
+        .composed
+        .rows
+        .expect("filtered mini-map counts rows");
+    assert_eq!(
+        narrowed.selected, 3,
+        "Coordinator filter should narrow mini-map to 3 Australian airports"
+    );
+    assert_eq!(narrowed.total, 15);
+    assert_eq!(win.app.chart_doc().composed_plots(), 1);
+    assert!(
+        (win.app.chart_doc().composed.plots[0].rect.height as f32
+            - brightfield_shell::mini_map_card::PREVIEW_HEIGHT)
+            .abs()
+            <= 2.0,
+        "filtered re-composition must stay at mini-map height"
+    );
+
+    // Clearing the filter restores all 15 rows in the mini-map.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    let cleared = win.app.chart_doc().composed.rows.expect("row count");
+    assert_eq!(cleared.selected, 15);
+    assert_eq!(cleared.total, 15);
 }

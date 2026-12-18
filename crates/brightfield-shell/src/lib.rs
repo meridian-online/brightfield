@@ -188,6 +188,7 @@ pub mod mac_menu;
 pub mod mac_open;
 pub mod mac_prefs;
 pub mod menu_bar;
+pub mod mini_map_card;
 pub mod model_file;
 pub mod model_inspector;
 pub mod model_pane;

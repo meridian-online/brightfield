@@ -398,18 +398,25 @@ pub(super) fn compose_from_results(
     // re-present; and a number legend's band does not shrink while its column
     // stays the same ([`crate::legend::right_legend_bands`]), so a brush that moves
     // its domain does not move the plot on each update.
-    let mut carved: Vec<crate::legend::RightBand> = right_legends.clone().unwrap_or_else(|| {
-        placed
-            .iter()
-            .filter(|p| colour_legend_placement(spec, &p.path) == LegendPlacement::Right)
-            .map(|p| crate::legend::RightBand {
-                path: p.path.clone(),
-                name: None,
-                measured: false,
-                width: crate::legend::right_band_width(),
-            })
-            .collect()
+    let mini_only = plot_placements.is_some_and(|ps| {
+        ps.contains(&PlotPlacement::MiniHero) && !ps.contains(&PlotPlacement::Hero)
     });
+    let mut carved: Vec<crate::legend::RightBand> = if mini_only {
+        Vec::new()
+    } else {
+        right_legends.clone().unwrap_or_else(|| {
+            placed
+                .iter()
+                .filter(|p| colour_legend_placement(spec, &p.path) == LegendPlacement::Right)
+                .map(|p| crate::legend::RightBand {
+                    path: p.path.clone(),
+                    name: None,
+                    measured: false,
+                    width: crate::legend::right_band_width(),
+                })
+                .collect()
+        })
+    };
     let mut passes = 0;
     let (placements, plots, per_tile) = loop {
         passes += 1;
@@ -438,13 +445,18 @@ pub(super) fn compose_from_results(
                 });
                 continue;
             }
+            let is_mini = placement == Some(PlotPlacement::MiniHero);
             let plot_started = std::time::Instant::now();
-            let (rect, legend_right) = match carved.iter().find(|band| band.path == plot.path) {
-                Some(carve) => {
-                    let (rect, band) = crate::legend::carve_right(plot.rect, carve.width);
-                    (rect, Some(band))
+            let (rect, legend_right) = if is_mini {
+                (Rect::new(0.0, 0.0, viewport.width, viewport.height), None)
+            } else {
+                match carved.iter().find(|band| band.path == plot.path) {
+                    Some(carve) => {
+                        let (rect, band) = crate::legend::carve_right(plot.rect, carve.width);
+                        (rect, Some(band))
+                    }
+                    None => (plot.rect, None),
                 }
-                None => (plot.rect, None),
             };
 
             // The extent this plot is navigated to, if any — read from the ONE
@@ -693,12 +705,18 @@ pub(super) fn compose_from_results(
             }
 
             // Axis + plot titles, then grow the margins to reserve their band.
+            // Mini-map previews strip titles, axes, and notice bands in favour
+            // of a compact 4 pt inset around the data area.
             let title_maps: Vec<&ChannelMap> = chart_data.iter().map(|d| d.channel_map).collect();
-            let titles = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_titles(node, &title_maps))
-                .unwrap_or_default();
+            let titles = if is_mini {
+                brightfield_render::title::ResolvedTitles::default()
+            } else {
+                plot_nodes
+                    .iter()
+                    .find(|(p, _)| *p == plot.path)
+                    .map(|(_, node)| resolve_titles(node, &title_maps))
+                    .unwrap_or_default()
+            };
             drop(title_maps);
 
             // Axis insets so edge marks render whole inside the frame clip.
@@ -776,16 +794,30 @@ pub(super) fn compose_from_results(
                 titles.x.is_some(),
                 plot_sample.is_some(),
             );
-            let base_margins = sample_band_margins(
-                grow_margins_at(
-                    Margins::default().with_declared(declared_margins),
-                    &titles,
-                    rect.width,
-                ),
-                plot_sample.is_some(),
-            )
-            .fit_in(rect.width, rect.height, title_top_floor)
-            .fit_band_y(rect.height, band_y_count, band_top_floor, base_bottom_floor);
+            let base_margins = if is_mini {
+                Margins {
+                    top: 4.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                }
+            } else {
+                sample_band_margins(
+                    grow_margins_at(
+                        Margins::default().with_declared(declared_margins),
+                        &titles,
+                        rect.width,
+                    ),
+                    plot_sample.is_some(),
+                )
+                .fit_in(rect.width, rect.height, title_top_floor)
+                .fit_band_y(
+                    rect.height,
+                    band_y_count,
+                    band_top_floor,
+                    base_bottom_floor,
+                )
+            };
             let base_layout =
                 ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
             for d in &mut chart_data {
@@ -796,7 +828,8 @@ pub(super) fn compose_from_results(
             // pre-pass and infer scales once inside `draw_plot_with_counting`;
             // untitled plots whose count is zero reuse the inferred scales
             // directly because `base_layout` does not move.
-            let untitled_fixed = counts_rows.contains(&true)
+            let untitled_fixed = !is_mini
+                && counts_rows.contains(&true)
                 && ((titles.x.is_none() && plot_pins.x_written)
                     || (titles.y.is_none() && plot_pins.y_written));
             let (margins, pre_pinned) = if untitled_fixed {
@@ -961,6 +994,7 @@ pub(super) fn compose_from_results(
                     colour_override: &colour_override,
                     colour_reverse,
                     ink,
+                    strip_chrome: is_mini,
                 },
                 pre_pinned,
             );
@@ -977,15 +1011,21 @@ pub(super) fn compose_from_results(
                 .collect();
             // Where the axes just drawn put their title, labels and line, taken
             // from the routine that drew them and kept on the plot's handle.
-            let axes = plot_axis_targets_with_rows_past(
-                &refs,
-                &titles,
-                tick_counts,
-                &tick_formats,
-                &scales,
-                rows_past,
-            );
-            render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+            let axes = if is_mini {
+                brightfield_render::axis::PlotAxes::default()
+            } else {
+                plot_axis_targets_with_rows_past(
+                    &refs,
+                    &titles,
+                    tick_counts,
+                    &tick_formats,
+                    &scales,
+                    rows_past,
+                )
+            };
+            if !is_mini {
+                render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+            }
             let bar_label_boxes: Vec<(String, kurbo::Rect)> = chart_data
                 .iter()
                 .zip(&plot_marks)
@@ -1209,6 +1249,9 @@ pub(super) fn compose_from_results(
                 compose_ms,
                 total_ms: query_ms + compose_ms,
             });
+        }
+        if mini_only {
+            break (placements, plots, per_tile);
         }
         crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);
         let drawn = crate::legend::right_legend_bands(&plots, &carved);

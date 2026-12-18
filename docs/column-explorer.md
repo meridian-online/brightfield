@@ -1,6 +1,6 @@
 # The column explorer
 
-The right rail has two tabs, `Columns (N)` and `Inspector`. The Columns tab is the column explorer: one row for each column of the table the grid shows, painted from the column's profile, with a card under each row the reader opens. It is the window's one view of a table's columns; the grid holds its rows. This says when each tab is shown, what a row and a card draw, how the list is filtered and sorted, where the figures come from, how a card's `log` and `symlog` pictures are read, what it replaced and why. The Inspector tab's sections are in `docs/inspector.md`.
+The right rail has two tabs, `Columns (N)` and `Inspector`. The Columns tab is the column explorer: an optional collapsible auto-chart mini-map card pinned at the top while the canvas shows Grid alone, followed by one row for each column of the table the grid shows, painted from the column's profile, with a card under each row the reader opens. It is the window's one view of a table's columns; the grid holds its rows. This says when each tab is shown, how the pinned auto-chart mini-map behaves, what a row and a card draw, how the list is filtered and sorted, where the figures come from, how a card's `log` and `symlog` pictures are read, what it replaced and why. The Inspector tab's sections are in `docs/inspector.md`.
 
 ## The rail's two tabs
 
@@ -30,6 +30,15 @@ One rule: the Columns tab describes exactly the rows and table the grid's header
 Its reads are the grid's own, made on workers, so the rail reads nothing on the UI thread. A Columns tab that is not drawn, behind Inspector or in a shut rail, starts no read of its own: it counts the columns of a read already made, and says plain `Columns` otherwise.
 
 Adopting a document, reloading it or changing the canvas's table forgets the open cards, the filter text, each card's scale and the rebin asks.
+
+## The auto-chart mini-map card
+
+When the active held table has a live auto-generated hero chart (`ChartDoc::has_auto_hero`) and the canvas shows Grid alone, a collapsible mini-map card (`mini_map_card.rs`) pins at the top of the Columns tab above the filter and sort strip.
+
+- **Compact preview:** A 26-point header (`▾ Auto-map · <y> × <x>` or `▾ Auto-chart · <columns>` with `Expand ↗` on the right) sits over a 125-point live preview composed from `HERO_PLOT` via `PlotPlacement::MiniHero` (`ChartDoc::compose_hero_mini`). Axes, gridlines, graticules, titles, legends, sample notices, and dense-region overlays are stripped for mini-scale legibility while bundled geographic country backdrops and active `Coordinator` selections stay live.
+- **Collapse and expand:** Clicking the chevron or title collapses the card to its 26-point header bar, freeing the full rail height for column rows. The collapse state is held per session in `MiniMapCardState` and is never saved to disk.
+- **Expand onto canvas and auto-hide:** Clicking the preview or `Expand ↗` opens Split view (`⌘\`) with the full hero chart beside the Grid (falling back to Chart view `⌥⌘C` on a single-tile table that cannot split). Whenever Split or Chart already displays the full hero chart on the canvas, the mini-map card auto-hides so `HERO_PLOT` is composed strictly once per frame at either mini-card or canvas dimensions. Returning to Grid-only view restores the card in its previous collapse state.
+- **Omitted where no auto-chart applies:** Tables with no auto-generated hero chart, unrun step previews, typed SQL previews, panel-tile grids, and Model-behind-grid peeks omit the card.
 
 ## A closed row
 

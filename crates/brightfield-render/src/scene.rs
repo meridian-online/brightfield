@@ -562,6 +562,10 @@ pub struct PlotOptions<'a> {
     pub colour_reverse: bool,
     /// Theme ink palette.
     pub ink: ChartInk,
+    /// Omit axes, gridlines, graticule, titles, inline legends, and sample
+    /// notices (used for compact mini-map previews) while preserving all mark
+    /// layers including geographic backdrops.
+    pub strip_chrome: bool,
 }
 
 /// [`build_multi_mark_scene`] with the positional domains a sampled plot must
@@ -591,6 +595,7 @@ pub fn build_multi_mark_scene_with_domains(
         colour_override: &colour_override,
         colour_reverse: false,
         ink,
+        strip_chrome: false,
     };
     build_multi_mark_scene_pinned(entries, &opts)
 }
@@ -772,6 +777,7 @@ pub fn draw_plot_with_counting(
         grid: opts.grid,
         rows_past,
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
+        strip_chrome: opts.strip_chrome,
     };
     let (scene, blank) = draw_multi_mark_scene(entries, &frame, &scales);
     DrawnPlot {
@@ -1445,6 +1451,7 @@ struct FrameOptions<'a> {
     grid: GridLines,
     rows_past: PastEnds,
     has_sample_notice: bool,
+    strip_chrome: bool,
 }
 
 /// Draw a plot's two positional axes into `scene` and say where their parts
@@ -1571,6 +1578,7 @@ pub fn plot_axis_targets_with_rows_past(
         grid: GridLines::default(),
         rows_past,
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
+        strip_chrome: false,
     };
     draw_axes(
         &mut Scene::new(),
@@ -1607,10 +1615,12 @@ fn draw_multi_mark_scene(
     render_background(&mut scene, layout, ink);
 
     // A frame-suppressing mark (geo — it projects its own coordinate space and
-    // reads as a map) drops the grid + axes for the whole plot (geo).
-    let suppress_frame = entries
-        .iter()
-        .any(|e| e.renderer.suppresses_frame(e.channel_map));
+    // reads as a map) or a stripped mini-map drops the grid + axes for the
+    // whole plot while keeping all mark layers (including country backdrops).
+    let suppress_frame = frame.strip_chrome
+        || entries
+            .iter()
+            .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
     // Grid lines (behind marks), on each axis the plot did not switch off.
     if !suppress_frame {
@@ -1634,7 +1644,9 @@ fn draw_multi_mark_scene(
 
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
-    let graticule = crate::mark::PlotGraticule::of(scales);
+    let graticule = (!frame.strip_chrome)
+        .then(|| crate::mark::PlotGraticule::of(scales))
+        .flatten();
 
     // Render each mark layer, clipped to the plot area.
     let plot_clip = plot_area_rect(layout);
@@ -1668,12 +1680,14 @@ fn draw_multi_mark_scene(
     }
 
     // Per-plot title, above the frame (the top margin has grown to make room).
-    if let Some(plot_title) = frame.titles.plot.as_deref() {
-        render_plot_title(&mut scene, layout, plot_title, ink);
+    if !frame.strip_chrome {
+        if let Some(plot_title) = frame.titles.plot.as_deref() {
+            render_plot_title(&mut scene, layout, plot_title, ink);
+        }
     }
 
     // Colour legend — unless a standalone `legend:` node has relocated it.
-    if frame.draw_inline_legend {
+    if frame.draw_inline_legend && !frame.strip_chrome {
         if let Some(fill_scale) = scales
             .get(Channel::Fill)
             .or_else(|| scales.get(Channel::Stroke))
@@ -1685,8 +1699,10 @@ fn draw_multi_mark_scene(
     // The sampling notice, last, so nothing draws over it. PER PLOT, from this
     // plot's own entries — a dashboard may hold one sampled plot beside a
     // complete one, and a page-level device would mark the complete one too.
-    if let Some(fact) = entries.iter().find_map(|e| e.sample) {
-        render_sample_notice(&mut scene, layout, fact);
+    if !frame.strip_chrome {
+        if let Some(fact) = entries.iter().find_map(|e| e.sample) {
+            render_sample_notice(&mut scene, layout, fact);
+        }
     }
 
     (scene, blank)
@@ -1865,6 +1881,7 @@ pub fn build_multi_mark_scene_anchored(
         grid: GridLines::default(),
         rows_past: PastEnds::default(),
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
+        strip_chrome: false,
     };
     let (scene, _) = draw_multi_mark_scene(entries, &frame, &anchored);
     (scene, anchored)
@@ -3302,6 +3319,7 @@ mod tests {
                     colour_override: &ColourOverride::default(),
                     colour_reverse: false,
                     ink: ChartInk::LIGHT,
+                    strip_chrome: false,
                 },
             );
             for channel in [Channel::X, Channel::Y] {
@@ -3421,6 +3439,7 @@ mod tests {
                     colour_override: &ColourOverride::default(),
                     colour_reverse: false,
                     ink: ChartInk::LIGHT,
+                    strip_chrome: false,
                 },
             )
         };
@@ -3765,6 +3784,7 @@ mod tests {
                 colour_override: &ColourOverride::default(),
                 colour_reverse: false,
                 ink: ChartInk::LIGHT,
+                strip_chrome: false,
             },
         )
         .1
@@ -4107,6 +4127,7 @@ mod tests {
                 colour_override: &ColourOverride::default(),
                 colour_reverse: false,
                 ink: ChartInk::LIGHT,
+                strip_chrome: false,
             },
         )
         .1
