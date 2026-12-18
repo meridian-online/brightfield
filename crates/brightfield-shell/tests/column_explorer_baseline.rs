@@ -106,12 +106,17 @@ fn settled(app: &MeridianApp) -> bool {
             .all(|column| drawn.cards.iter().any(|card| &card.column == column))
 }
 
-/// One frame of the headless window at [`WINDOW`].
-fn frame(ctx: &egui::Context, app: &mut MeridianApp, events: Vec<egui::Event>) {
+/// One frame of the headless window at `size`.
+fn frame_at(
+    ctx: &egui::Context,
+    app: &mut MeridianApp,
+    size: (f32, f32),
+    events: Vec<egui::Event>,
+) {
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(WINDOW.0, WINDOW.1),
+            egui::vec2(size.0, size.1),
         )),
         events,
         ..Default::default()
@@ -119,24 +124,34 @@ fn frame(ctx: &egui::Context, app: &mut MeridianApp, events: Vec<egui::Event>) {
     let _ = ctx.run_ui(raw, |ui| app.draw(ui));
 }
 
-/// Frames with no input until [`settled`] holds.
-fn settle(ctx: &egui::Context, app: &mut MeridianApp) {
+/// One frame of the headless window at [`WINDOW`].
+fn frame(ctx: &egui::Context, app: &mut MeridianApp, events: Vec<egui::Event>) {
+    frame_at(ctx, app, WINDOW, events);
+}
+
+/// Frames with no input at `size` until [`settled`] holds.
+fn settle_at(ctx: &egui::Context, app: &mut MeridianApp, size: (f32, f32)) {
     let started = std::time::Instant::now();
     loop {
-        frame(ctx, app, Vec::new());
+        frame_at(ctx, app, size, Vec::new());
         if settled(app) {
             break;
         }
         assert!(
             started.elapsed() < std::time::Duration::from_secs(60),
-            "the Columns tab never settled: said {:?}",
+            "the Columns tab never settled at {size:?}: said {:?}",
             app.column_explorer_said()
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     for _ in 0..3 {
-        frame(ctx, app, Vec::new());
+        frame_at(ctx, app, size, Vec::new());
     }
+}
+
+/// Frames with no input until [`settled`] holds.
+fn settle(ctx: &egui::Context, app: &mut MeridianApp) {
+    settle_at(ctx, app, WINDOW);
 }
 
 /// The script the capture runs for `open`: a click on its row, or nothing.
@@ -408,35 +423,7 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
         );
         app.set_shelf_band_drawn(false);
         let ctx = egui::Context::default();
-        let started = std::time::Instant::now();
-        loop {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(size.0, size.1),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-            if settled(&app) {
-                break;
-            }
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(60),
-                "headless frame at {size:?} never settled"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        for _ in 0..3 {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(size.0, size.1),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-        }
+        settle_at(&ctx, &mut app, size);
         let id_fact = app
             .chart_doc()
             .column_facts()
@@ -475,6 +462,30 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
                 "{label}: active table title must paint ink across its full width, not collapse to '...'"
             );
 
+            // Inset inside each row's visual slot, excluding the row's bottom
+            // hairline, the histogram/bar baseline, and any outer border of a
+            // blank box so only genuine bar or histogram fill ink is counted.
+            let visual_interior = |rect: egui::Rect| rect.shrink2(egui::vec2(2.0, 6.0));
+
+            // Vacuity guard: the all-null row paints no marks inside its visual
+            // slot, so its inset interior must have zero non-ground pixels.
+            let null_row = explorer
+                .rows
+                .iter()
+                .find(|r| r.column == "unused_notes")
+                .unwrap_or_else(|| panic!("{label}: missing row for unused_notes"));
+            assert_eq!(null_row.visual, VisualKind::Words);
+            let null_interior_ink =
+                non_ground_pixels(image, visual_interior(null_row.visual_rect), ground_rgb);
+            assert_eq!(
+                null_interior_ink, 0,
+                "{label}: vacuity guard failed - unpainted visual interior had {null_interior_ink} non-ground pixels"
+            );
+            assert!(
+                non_ground_pixels(image, null_row.summary_rect, ground_rgb) > 10,
+                "{label}: all-null summary must paint legible text ink"
+            );
+
             for (col, kind) in [
                 ("id", VisualKind::NumericHistogram),
                 ("elevation_ft", VisualKind::NumericHistogram),
@@ -492,23 +503,13 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
                     (row.rect.height() - ROW_HEIGHT).abs() < 0.5,
                     "{label}: {col} must render at compact ROW_HEIGHT"
                 );
-                let ink = non_ground_pixels(image, row.visual_rect, ground_rgb);
+                let interior = visual_interior(row.visual_rect);
+                let ink = non_ground_pixels(image, interior, ground_rgb);
                 assert!(
-                    ink > 10,
-                    "{label}: {col} visual slot {:?} rendered only {ink} non-ground pixels (blank box)",
-                    row.visual_rect
+                    ink > 20,
+                    "{label}: {col} visual interior {interior:?} rendered only {ink} non-ground pixels (blank box)"
                 );
             }
-            let null_row = explorer
-                .rows
-                .iter()
-                .find(|r| r.column == "unused_notes")
-                .unwrap_or_else(|| panic!("{label}: missing row for unused_notes"));
-            assert_eq!(null_row.visual, VisualKind::Words);
-            assert!(
-                non_ground_pixels(image, null_row.summary_rect, ground_rgb) > 10,
-                "{label}: all-null summary must paint legible text ink"
-            );
         };
 
     // 1. Real `brightfield-shot` binary over the mixed CSV.
