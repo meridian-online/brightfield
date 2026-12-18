@@ -81,10 +81,12 @@ struct Ask {
 }
 
 /// What the worker sends back: calm progress updates while installing a missing
-/// DuckDB extension, or the final answer / refusal for `number`. A read that
-/// was stopped sends no answer.
+/// DuckDB extension, an initial overlap-ranked key proposal for `join-tables`,
+/// or the final answer / refusal for `number`. A read that was stopped sends no
+/// answer.
 enum WorkerMsg {
     Status(u64, Option<String>),
+    JoinProposal(Option<super::join_tables::Keys>),
     Answer(u64, Result<Box<DraftAnswer>, String>),
 }
 
@@ -107,6 +109,10 @@ pub struct DraftReads {
     /// Status from the worker's initial warm-connection open (`number == 0`),
     /// kept visible across edits until the initial open finishes.
     warming_status: Option<String>,
+    /// Whether the worker is still sampling candidate join keys on initial open.
+    join_proposal_pending: bool,
+    /// Ranked default join keys returned by the worker, waiting for the host to take.
+    join_proposal: Option<Option<super::join_tables::Keys>>,
     read_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Stopped when the reads are dropped: it ends the open, if the table is
     /// still loading, and tells the worker to read no more.
@@ -168,6 +174,7 @@ impl DraftReads {
             upstream_of,
             file_limit,
             PreviewHooks::default(),
+            None,
             wake,
         )
     }
@@ -181,7 +188,33 @@ impl DraftReads {
         hooks: PreviewHooks,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::start_with(source, upstream_of, PREVIEW_FILE_LIMIT_BYTES, hooks, wake)
+        Self::start_with(
+            source,
+            upstream_of,
+            PREVIEW_FILE_LIMIT_BYTES,
+            hooks,
+            None,
+            wake,
+        )
+    }
+
+    /// [`Self::start_behind`], additionally sampling candidate join keys on the
+    /// warm connection right after it opens for `join-tables`.
+    pub(crate) fn start_behind_with_join_proposal(
+        source: TypedSource,
+        upstream_of: Vec<String>,
+        hooks: PreviewHooks,
+        join_seed: super::join_tables::JoinKeySeed,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_with(
+            source,
+            upstream_of,
+            PREVIEW_FILE_LIMIT_BYTES,
+            hooks,
+            Some(join_seed),
+            wake,
+        )
     }
 
     fn start_with(
@@ -189,8 +222,10 @@ impl DraftReads {
         upstream_of: Vec<String>,
         file_limit: u64,
         hooks: PreviewHooks,
+        join_seed: Option<super::join_tables::JoinKeySeed>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        let join_proposal_pending = join_seed.is_some();
         let (asks, asked) = channel::<Ask>();
         let (tell, told) = channel::<WorkerMsg>();
         let over = PreviewStop::default();
@@ -237,6 +272,45 @@ impl DraftReads {
             if dropped.is_stopped() {
                 return;
             }
+            if let Some(seed) = join_seed {
+                let proposed = match &warm {
+                    Warm::Open(preview) => {
+                        let left_names = seed.left_column_names();
+                        let right_names = seed.right_column_names();
+                        let left_priority = seed.left_priority_columns();
+                        let right_priority = seed.right_priority_columns();
+                        let semantic_pairs = seed.semantic_pairs();
+                        let req = brightfield_engine::JoinSampleRequest {
+                            left_table: &seed.left_table,
+                            right_table: &seed.right_table,
+                            left_columns: &left_names,
+                            right_columns: &right_names,
+                            left_priority: &left_priority,
+                            right_priority: &right_priority,
+                            semantic_pairs: &semantic_pairs,
+                            cursor_column: seed.cursor_column.as_deref(),
+                        };
+                        match worker_hooks.read_inside_until(
+                            || dropped.is_stopped(),
+                            || preview.sample_join_candidates(&req, &dropped),
+                        ) {
+                            Some(Ok(sampled)) => {
+                                super::join_tables::rank_join_keys(&seed, &sampled)
+                            }
+                            Some(Err(_)) => None,
+                            None => return,
+                        }
+                    }
+                    _ => None,
+                };
+                if dropped.is_stopped() {
+                    return;
+                }
+                if tell.send(WorkerMsg::JoinProposal(proposed)).is_err() {
+                    return;
+                }
+                wake();
+            }
             while let Ok(mut ask) = asked.recv() {
                 // The newest request waiting is the one read; the ones before
                 // it are for text since changed.
@@ -275,6 +349,8 @@ impl DraftReads {
             refusal: None,
             status: None,
             warming_status: None,
+            join_proposal_pending,
+            join_proposal: None,
             read_count,
             over,
             hooks,
@@ -342,6 +418,11 @@ impl DraftReads {
                         changed = true;
                     }
                 }
+                WorkerMsg::JoinProposal(proposed) => {
+                    self.join_proposal_pending = false;
+                    self.join_proposal = Some(proposed);
+                    changed = true;
+                }
                 WorkerMsg::Answer(number, answer) => {
                     self.warming_status = None;
                     if number != self.newest {
@@ -398,10 +479,16 @@ impl DraftReads {
         self.refusal.is_some() && self.shown.is_some()
     }
 
+    /// Take the worker's ranked default join-key proposal, once ready.
+    pub(crate) fn take_join_proposal(&mut self) -> Option<Option<super::join_tables::Keys>> {
+        self.join_proposal.take()
+    }
+
     /// Whether the request as it stands has been answered or refused.
     #[must_use]
     pub fn settled(&self) -> bool {
-        self.asked.is_none() || self.current.is_some() || self.refusal.is_some()
+        !self.join_proposal_pending
+            && (self.asked.is_none() || self.current.is_some() || self.refusal.is_some())
     }
 
     /// How many requests the worker has started to read: fewer than the edits

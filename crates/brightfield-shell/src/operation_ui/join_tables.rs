@@ -2,19 +2,23 @@
 //! picked in the spine, on keys proposed from what Brightfield knows, and shaped
 //! in a small form in the inspector's Operation section.
 //!
-//! It starts from `&` on a cell, from "Join on this column" on a column
+//! It starts from `&` on a cell, from "Join tables on a key" on a column
 //! header's menu, or from the palette, and each of them opens the spine's pick
-//! first, with the related tables marked. Once a table is taken, `begin`
-//! proposes the keys, in this order:
+//! first, with the related tables marked. Once a table is taken, keys are
+//! proposed in this order:
 //!
 //! 1. a relationship the Protocol's model holds between the two tables: the
 //!    same names on both sides become `using`, and otherwise `condition` is
 //!    `<table>.<a> = <other>.<b>` for each pair of columns, joined by `AND`;
-//! 2. the column the operation started on, when the other table holds it;
-//! 3. the first of the table's columns the other table holds.
+//! 2. otherwise, once the warm preview connection opens, candidate column pairs
+//!    with compatible storage families are sampled and ranked by sampled
+//!    distinct-value overlap, parent uniqueness, and semantic-type agreement
+//!    ([`rank_join_keys`]). Pairs with near-zero overlap are rejected rather
+//!    than falling back blindly to a same-name trap such as `ON name`.
 //!
-//! A pair of tables sharing no column begins with no key, and the form takes a
-//! condition. `kind` is left unset, so the join is arc's default, `left`.
+//! When no candidate has meaningful overlap, the form opens with no key set so
+//! both key fields stay empty and editable. `kind` is left unset, so the join
+//! is arc's default, `left`.
 //!
 //! The form holds the kind, as arc's seven words; the keys, as a list of
 //! column names when the tables share them and as a condition otherwise, each
@@ -25,6 +29,9 @@
 //! the preview adds while the join is first made. Each change re-reads the rows, and Enter keeps the step,
 //! named for the table joined (`<table>_joined_<other>`).
 
+use std::collections::BTreeMap;
+
+use brightfield_engine::{JoinColumnStats, JoinSampleStats};
 use brightfield_ossie::Model;
 use brightfield_workbench::chrome;
 use meridian_design::{semantic, spacing};
@@ -48,11 +55,366 @@ pub const PREFIX_FIELD: &str = "join-tables-prefix";
 
 /// The keys a join is proposed on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Keys {
+pub enum Keys {
     /// Columns both tables hold under the same name, given bare.
     Using(Vec<String>),
     /// A condition naming both tables, as SQL.
     Condition(String),
+}
+
+/// Known metadata for one column of a table being joined.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JoinColumnMeta {
+    /// Column name as the table spells it.
+    pub name: String,
+    /// Full FineType semantic label when known (for example `geography.location.country`).
+    pub finetype: Option<String>,
+    /// Whether the Protocol's model marks this column as a single-column primary key.
+    pub is_primary_key: bool,
+}
+
+/// Inputs gathered when opening `join-tables` without an existing model
+/// relationship, handed to the warm preview worker to rank candidate join keys.
+#[derive(Clone, Debug)]
+pub struct JoinKeySeed {
+    /// Table in front (left side of the join).
+    pub left_table: String,
+    /// Table picked in the spine (right side of the join).
+    pub right_table: String,
+    /// Column the grid cursor or header menu started on, when any.
+    pub cursor_column: Option<String>,
+    /// Visible columns and metadata for `left_table`, in table order.
+    pub left_columns: Vec<JoinColumnMeta>,
+    /// Visible columns and metadata for `right_table`, in table order.
+    pub right_columns: Vec<JoinColumnMeta>,
+    /// Table and column names as DuckDB SQL spells them.
+    pub spelled: BTreeMap<String, String>,
+}
+
+impl JoinKeySeed {
+    /// Spell `name` as DuckDB SQL spells it, quoting names not pre-spelled.
+    #[must_use]
+    pub fn quote(&self, name: &str) -> String {
+        self.spelled
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| format!("\"{}\"", name.replace('"', "\"\"")))
+    }
+
+    /// Visible column names on the left table, in table order.
+    #[must_use]
+    pub fn left_column_names(&self) -> Vec<String> {
+        self.left_columns.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// Visible column names on the right table, in table order.
+    #[must_use]
+    pub fn right_column_names(&self) -> Vec<String> {
+        self.right_columns.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// Left column names carrying a primary-key hint, semantic label, or cursor focus.
+    #[must_use]
+    pub fn left_priority_columns(&self) -> Vec<String> {
+        self.left_columns
+            .iter()
+            .filter(|c| {
+                c.is_primary_key
+                    || c.finetype
+                        .as_deref()
+                        .is_some_and(|label| !is_generic_representation_label(label))
+                    || self
+                        .cursor_column
+                        .as_deref()
+                        .is_some_and(|cur| cur.eq_ignore_ascii_case(&c.name))
+            })
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    /// Right column names carrying a primary-key hint or specific semantic label.
+    #[must_use]
+    pub fn right_priority_columns(&self) -> Vec<String> {
+        self.right_columns
+            .iter()
+            .filter(|c| {
+                c.is_primary_key
+                    || c.finetype
+                        .as_deref()
+                        .is_some_and(|label| !is_generic_representation_label(label))
+            })
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    /// Column pairs `(left, right)` sharing a specific semantic label.
+    #[must_use]
+    pub fn semantic_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        for left in &self.left_columns {
+            let Some(l_label) = left.finetype.as_deref() else {
+                continue;
+            };
+            if is_generic_representation_label(l_label) {
+                continue;
+            }
+            for right in &self.right_columns {
+                if right
+                    .finetype
+                    .as_deref()
+                    .is_some_and(|r_label| semantic_agreement(Some(l_label), Some(r_label)) >= 0.8)
+                {
+                    pairs.push((left.name.clone(), right.name.clone()));
+                }
+            }
+        }
+        pairs
+    }
+}
+
+/// Minimum directional distinct-value containment (`max(left_in_right, right_in_left)`)
+/// required before a candidate pair can be pre-selected as a default join key.
+const MIN_CONTAINMENT: f64 = 0.15;
+
+/// Minimum composite score required to pre-select a candidate pair.
+const MIN_COMPOSITE_SCORE: f64 = 0.15;
+
+/// Whether `label` is a generic FineType representation label (text, numeric, or
+/// boolean) rather than a specific domain or identifier type.
+fn is_generic_representation_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    lower.starts_with("representation.text.")
+        || lower.starts_with("representation.numeric.")
+        || lower.starts_with("representation.boolean.")
+}
+
+/// Semantic-type agreement between two optional FineType labels in `[-0.3, 1.0]`.
+fn semantic_agreement(left: Option<&str>, right: Option<&str>) -> f64 {
+    let (Some(a), Some(b)) = (
+        left.map(str::trim).filter(|s| !s.is_empty()),
+        right.map(str::trim).filter(|s| !s.is_empty()),
+    ) else {
+        return 0.0;
+    };
+    if a.eq_ignore_ascii_case(b) {
+        return if is_generic_representation_label(a) {
+            0.15
+        } else {
+            1.0
+        };
+    }
+    if is_generic_representation_label(a) || is_generic_representation_label(b) {
+        return 0.0;
+    }
+    let (a_low, b_low) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    for prefix in ["datetime.date.", "datetime.timestamp.", "datetime.time."] {
+        if a_low.starts_with(prefix) && b_low.starts_with(prefix) {
+            return 0.8;
+        }
+    }
+    -0.3
+}
+
+fn uniqueness_ratio(stats: &JoinColumnStats) -> f64 {
+    if stats.non_null_rows == 0 {
+        0.0
+    } else {
+        (stats.distinct_count as f64 / stats.non_null_rows as f64).min(1.0)
+    }
+}
+
+/// Rank candidate join-key pairs from `sampled` using sampled distinct-value
+/// overlap, parent uniqueness, and semantic-type agreement from `seed`.
+///
+/// Returns `None` when no candidate pair achieves meaningful overlap (avoiding
+/// near-zero-overlap same-name traps such as joining city names to country names).
+#[must_use]
+pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<Keys> {
+    if sampled.pairs.is_empty() {
+        return None;
+    }
+    let left_meta: BTreeMap<String, (usize, &JoinColumnMeta)> = seed
+        .left_columns
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| (c.name.to_ascii_lowercase(), (idx, c)))
+        .collect();
+    let right_meta: BTreeMap<String, (usize, &JoinColumnMeta)> = seed
+        .right_columns
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| (c.name.to_ascii_lowercase(), (idx, c)))
+        .collect();
+    let left_stats: BTreeMap<String, &JoinColumnStats> = sampled
+        .left_columns
+        .iter()
+        .map(|c| (c.name.to_ascii_lowercase(), c))
+        .collect();
+    let right_stats: BTreeMap<String, &JoinColumnStats> = sampled
+        .right_columns
+        .iter()
+        .map(|c| (c.name.to_ascii_lowercase(), c))
+        .collect();
+
+    #[derive(Debug)]
+    struct Scored {
+        left_col: String,
+        right_col: String,
+        score: f64,
+        overlap_score: f64,
+        parent_uniqueness: f64,
+        semantic_score: f64,
+        same_name: bool,
+        cursor_match: bool,
+        left_idx: usize,
+        right_idx: usize,
+    }
+
+    let mut best: Option<Scored> = None;
+
+    for pair in &sampled.pairs {
+        if pair.left_sampled == 0 || pair.right_sampled == 0 {
+            continue;
+        }
+        let l_key = pair.left_column.to_ascii_lowercase();
+        let r_key = pair.right_column.to_ascii_lowercase();
+        let (Some(l_stat), Some(r_stat)) = (left_stats.get(&l_key), right_stats.get(&r_key)) else {
+            continue;
+        };
+        if !l_stat.family.compatible_with(r_stat.family) {
+            continue;
+        }
+        let left_in_right = pair.left_in_right as f64 / pair.left_sampled as f64;
+        let right_in_left = pair.right_in_left as f64 / pair.right_sampled as f64;
+        let containment = left_in_right.max(right_in_left);
+        if containment < MIN_CONTAINMENT {
+            continue;
+        }
+        let matched_distinct = pair.left_in_right.max(pair.right_in_left);
+        let min_distinct = l_stat.distinct_count.min(r_stat.distinct_count);
+        // Reject a single coincidental value match when both columns carry 3+
+        // distinct values (such as Singapore matching across city and country names).
+        if min_distinct >= 3 && matched_distinct < 2 {
+            continue;
+        }
+        // Reject a constant multi-row column accidentally matching one value of
+        // a multi-value column on the other side.
+        if matched_distinct == 1 {
+            let left_const =
+                l_stat.distinct_count == 1 && l_stat.non_null_rows > 1 && r_stat.distinct_count > 1;
+            let right_const =
+                r_stat.distinct_count == 1 && r_stat.non_null_rows > 1 && l_stat.distinct_count > 1;
+            if left_const || right_const {
+                continue;
+            }
+        }
+
+        let bidirectional = left_in_right.min(right_in_left);
+        let overlap_score = 0.65 * containment + 0.35 * bidirectional;
+
+        let left_u = uniqueness_ratio(l_stat);
+        let right_u = uniqueness_ratio(r_stat);
+        let parent_uniqueness = left_u.max(right_u);
+        let right_unique_bonus = if right_u >= 0.99 { 0.05 } else { 0.0 };
+
+        let (left_idx, l_meta) = left_meta
+            .get(&l_key)
+            .map_or((usize::MAX, None), |(idx, m)| (*idx, Some(*m)));
+        let (right_idx, r_meta) = right_meta
+            .get(&r_key)
+            .map_or((usize::MAX, None), |(idx, m)| (*idx, Some(*m)));
+
+        let semantic_score = semantic_agreement(
+            l_meta.and_then(|m| m.finetype.as_deref()),
+            r_meta.and_then(|m| m.finetype.as_deref()),
+        );
+        let left_col = l_meta.map_or_else(|| pair.left_column.clone(), |m| m.name.clone());
+        let right_col = r_meta.map_or_else(|| pair.right_column.clone(), |m| m.name.clone());
+        let same_name = left_col.eq_ignore_ascii_case(&right_col);
+        let name_bonus = if same_name { 0.06 } else { 0.0 };
+        let cursor_match = seed
+            .cursor_column
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&left_col));
+        let cursor_bonus = if cursor_match { 0.04 } else { 0.0 };
+        let pk_bonus = if l_meta.is_some_and(|m| m.is_primary_key)
+            || r_meta.is_some_and(|m| m.is_primary_key)
+        {
+            0.05
+        } else {
+            0.0
+        };
+
+        let score = 0.45 * overlap_score
+            + 0.25 * parent_uniqueness
+            + 0.25 * semantic_score
+            + right_unique_bonus
+            + name_bonus
+            + cursor_bonus
+            + pk_bonus;
+        if score < MIN_COMPOSITE_SCORE {
+            continue;
+        }
+
+        let candidate = Scored {
+            left_col,
+            right_col,
+            score,
+            overlap_score,
+            parent_uniqueness,
+            semantic_score,
+            same_name,
+            cursor_match,
+            left_idx,
+            right_idx,
+        };
+        let beats = match &best {
+            None => true,
+            Some(prev) => {
+                let cmp_f64 = |a: f64, b: f64| {
+                    if (a - b).abs() <= 1e-9 {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        a.total_cmp(&b)
+                    }
+                };
+                cmp_f64(candidate.score, prev.score)
+                    .then_with(|| cmp_f64(candidate.overlap_score, prev.overlap_score))
+                    .then_with(|| cmp_f64(candidate.parent_uniqueness, prev.parent_uniqueness))
+                    .then_with(|| cmp_f64(candidate.semantic_score, prev.semantic_score))
+                    .then_with(|| candidate.same_name.cmp(&prev.same_name))
+                    .then_with(|| candidate.cursor_match.cmp(&prev.cursor_match))
+                    .then_with(|| prev.left_idx.cmp(&candidate.left_idx))
+                    .then_with(|| prev.right_idx.cmp(&candidate.right_idx))
+                    == std::cmp::Ordering::Greater
+            }
+        };
+        if beats {
+            best = Some(candidate);
+        }
+    }
+
+    let winner = best?;
+    if winner.same_name && !winner.left_col.contains(',') {
+        Some(Keys::Using(vec![winner.left_col]))
+    } else {
+        Some(Keys::Condition(format!(
+            "{}.{} = {}.{}",
+            seed.quote(&seed.left_table),
+            seed.quote(&winner.left_col),
+            seed.quote(&seed.right_table),
+            seed.quote(&winner.right_col),
+        )))
+    }
+}
+
+/// Apply proposed default keys onto an untouched `join-tables` draft.
+pub fn apply_proposed_keys(draft: &mut Draft, keys: Option<Keys>) {
+    match keys {
+        Some(Keys::Using(columns)) => draft.set("using", columns.join(",")),
+        Some(Keys::Condition(condition)) => draft.set("condition", condition),
+        None => {}
+    }
 }
 
 /// The keys `model` gives the join of `table` to `other`: the columns of the
@@ -85,33 +447,21 @@ fn keys_from_model(model: &Model, b: &Begin<'_>, table: &str, other: &str) -> Op
     Some(Keys::Condition(condition))
 }
 
-/// The keys proposed for joining `b`'s table to `other`, whose columns are
-/// `theirs`: the model's, else the operation's column when `other` holds it,
-/// else the first column both hold. `None` when the tables share no column.
-fn proposed(b: &Begin<'_>, table: &str, other: &str, theirs: &[String]) -> Option<Keys> {
-    if let Some(keys) = b
-        .model
+/// The keys proposed synchronously when `join-tables` begins: only an existing
+/// relationship in the Protocol's model. Without one, `begin` leaves both key
+/// fields unset so the warm preview worker can rank candidates by parent
+/// uniqueness, semantic-type agreement, and sampled distinct-value overlap
+/// rather than falling back blindly to a same-name column.
+fn proposed(b: &Begin<'_>, table: &str, other: &str) -> Option<Keys> {
+    b.model
         .and_then(|model| keys_from_model(model, b, table, other))
-    {
-        return Some(keys);
-    }
-    let held = |column: &str| theirs.iter().any(|c| c.eq_ignore_ascii_case(column));
-    b.column
-        .filter(|column| held(column))
-        .or_else(|| {
-            b.columns
-                .iter()
-                .map(String::as_str)
-                .find(|column| held(column))
-        })
-        .map(|column| Keys::Using(vec![column.to_string()]))
 }
 
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let table = b
         .table
         .ok_or_else(|| format!("{} needs a table in front.", super::title("join-tables")))?;
-    let (other, theirs) = b.taken.first().ok_or_else(|| {
+    let (other, _) = b.taken.first().ok_or_else(|| {
         format!(
             "{} needs a second table, picked in the spine.",
             super::title("join-tables")
@@ -120,11 +470,7 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let mut draft = Draft::empty("join-tables");
     draft.on = Some(table.to_string());
     draft.reads = vec![("other".to_string(), other.clone())];
-    match proposed(b, table, other, theirs) {
-        Some(Keys::Using(columns)) => draft.set("using", columns.join(",")),
-        Some(Keys::Condition(condition)) => draft.set("condition", condition),
-        None => {}
-    }
+    apply_proposed_keys(&mut draft, proposed(b, table, other));
     Ok(draft)
 }
 
@@ -457,18 +803,275 @@ mod tests {
     }
 
     #[test]
-    fn without_a_relationship_the_operations_column_then_the_first_shared() {
-        // The model relates neither table here.
+    fn without_a_relationship_begin_leaves_keys_for_overlap_ranking() {
+        // The model relates neither table here: `begin` does not blindly fall
+        // back to a same-name column before sampled overlap is measured.
         let unrelated = model("customers", "elsewhere", &["id"], &["id"]);
         let draft = begun(Some(&unrelated), Some("region"), &["customer_id", "region"]);
-        assert_eq!(draft.value("using"), Some("region"));
-        // A column the other table lacks gives way to the first both hold.
-        let draft = begun(None, Some("order_id"), &["region", "customer_id"]);
-        assert_eq!(draft.value("using"), Some("customer_id"));
-        // No shared column: no key, and the form takes a condition.
+        assert_eq!(draft.value("using"), None);
+        assert_eq!(draft.value("condition"), None);
         let draft = begun(None, Some("order_id"), &["id"]);
         assert_eq!(draft.value("using"), None);
         assert_eq!(draft.value("condition"), None);
+    }
+
+    fn meta(name: &str, finetype: Option<&str>, is_primary_key: bool) -> JoinColumnMeta {
+        JoinColumnMeta {
+            name: name.to_string(),
+            finetype: finetype.map(str::to_string),
+            is_primary_key,
+        }
+    }
+
+    fn col_stat(
+        name: &str,
+        family: brightfield_engine::JoinStorageFamily,
+        non_null_rows: u64,
+        distinct_count: u64,
+    ) -> JoinColumnStats {
+        JoinColumnStats {
+            name: name.to_string(),
+            storage_type: format!("{family:?}"),
+            family,
+            non_null_rows,
+            distinct_count,
+        }
+    }
+
+    fn pair_overlap(
+        left: &str,
+        right: &str,
+        ls: u64,
+        lir: u64,
+        rs: u64,
+        ril: u64,
+    ) -> brightfield_engine::JoinPairOverlap {
+        brightfield_engine::JoinPairOverlap {
+            left_column: left.to_string(),
+            right_column: right.to_string(),
+            left_sampled: ls,
+            left_in_right: lir,
+            right_sampled: rs,
+            right_in_left: ril,
+        }
+    }
+
+    fn spelled_plain(names: &[&str]) -> BTreeMap<String, String> {
+        names
+            .iter()
+            .map(|n| {
+                let q = if n.contains(' ') {
+                    format!("\"{n}\"")
+                } else {
+                    (*n).to_string()
+                };
+                ((*n).to_string(), q)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rank_join_keys_picks_country_overlap_over_near_zero_same_name_trap() {
+        use brightfield_engine::JoinStorageFamily::{Integer, Text};
+        let seed = JoinKeySeed {
+            left_table: "world_cities".into(),
+            right_table: "countries".into(),
+            cursor_column: Some("name".into()),
+            left_columns: vec![
+                meta("name", Some("geography.location.city"), false),
+                meta("country", Some("geography.location.country"), false),
+                meta("population", None, false),
+            ],
+            right_columns: vec![
+                meta("name", Some("geography.location.country"), true),
+                meta("iso2", Some("geography.location.country_code"), false),
+                meta("code", None, false),
+            ],
+            spelled: spelled_plain(&[
+                "world_cities",
+                "countries",
+                "name",
+                "country",
+                "population",
+                "iso2",
+                "code",
+            ]),
+        };
+        let sampled = JoinSampleStats {
+            left_columns: vec![
+                col_stat("name", Text, 33_237, 25_000),
+                col_stat("country", Text, 33_237, 244),
+                col_stat("population", Integer, 33_237, 20_000),
+            ],
+            right_columns: vec![
+                col_stat("name", Text, 249, 249),
+                col_stat("iso2", Text, 249, 249),
+                col_stat("code", Integer, 249, 249),
+            ],
+            pairs: vec![
+                pair_overlap("name", "name", 500, 1, 249, 3),
+                pair_overlap("country", "name", 244, 236, 249, 236),
+                pair_overlap("country", "iso2", 244, 0, 249, 0),
+                pair_overlap("population", "code", 500, 0, 249, 0),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&seed, &sampled),
+            Some(Keys::Condition(
+                "world_cities.country = countries.name".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn rank_join_keys_falls_back_to_none_when_only_same_name_has_near_zero_overlap() {
+        use brightfield_engine::JoinStorageFamily::Text;
+        let seed = JoinKeySeed {
+            left_table: "cities".into(),
+            right_table: "countries".into(),
+            cursor_column: Some("name".into()),
+            left_columns: vec![meta("name", Some("geography.location.city"), false)],
+            right_columns: vec![meta("name", Some("geography.location.country"), true)],
+            spelled: spelled_plain(&["cities", "countries", "name"]),
+        };
+        // Even with 1 coincidental overlap (e.g. Singapore) in a 10-row table,
+        // `rank_join_keys` refuses the near-zero-overlap same-name trap.
+        let sampled = JoinSampleStats {
+            left_columns: vec![col_stat("name", Text, 10, 10)],
+            right_columns: vec![col_stat("name", Text, 10, 10)],
+            pairs: vec![pair_overlap("name", "name", 10, 1, 10, 1)],
+        };
+        assert_eq!(rank_join_keys(&seed, &sampled), None);
+    }
+
+    #[test]
+    fn rank_join_keys_prefers_unique_parent_over_many_to_many_same_name_column() {
+        use brightfield_engine::JoinStorageFamily::Text;
+        let seed = JoinKeySeed {
+            left_table: "cities".into(),
+            right_table: "countries".into(),
+            cursor_column: Some("region".into()),
+            left_columns: vec![
+                meta("country", Some("geography.location.country"), false),
+                meta("region", Some("geography.location.region"), false),
+            ],
+            right_columns: vec![
+                meta("name", Some("geography.location.country"), false),
+                meta("region", Some("geography.location.region"), false),
+            ],
+            spelled: spelled_plain(&["cities", "countries", "country", "name", "region"]),
+        };
+        let sampled = JoinSampleStats {
+            left_columns: vec![
+                col_stat("country", Text, 1_000, 120),
+                col_stat("region", Text, 1_000, 5),
+            ],
+            right_columns: vec![
+                col_stat("name", Text, 200, 200),
+                col_stat("region", Text, 200, 5),
+            ],
+            pairs: vec![
+                pair_overlap("region", "region", 5, 5, 5, 5),
+                pair_overlap("country", "name", 120, 115, 200, 115),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&seed, &sampled),
+            Some(Keys::Condition(
+                "cities.country = countries.name".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn rank_join_keys_prefers_foreign_key_over_coincidental_sequential_id() {
+        use brightfield_engine::JoinStorageFamily::Integer;
+        let seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "customers".into(),
+            cursor_column: None,
+            left_columns: vec![meta("id", None, false), meta("customer_id", None, false)],
+            right_columns: vec![meta("id", None, true)],
+            spelled: spelled_plain(&["orders", "customers", "id", "customer_id"]),
+        };
+        let sampled = JoinSampleStats {
+            left_columns: vec![
+                col_stat("id", Integer, 100, 100),
+                col_stat("customer_id", Integer, 100, 20),
+            ],
+            right_columns: vec![col_stat("id", Integer, 20, 20)],
+            pairs: vec![
+                pair_overlap("id", "id", 100, 20, 20, 20),
+                pair_overlap("customer_id", "id", 20, 20, 20, 20),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&seed, &sampled),
+            Some(Keys::Condition(
+                "orders.customer_id = customers.id".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn rank_join_keys_uses_using_for_same_name_and_rejects_constant_column_noise() {
+        use brightfield_engine::JoinStorageFamily::Text;
+        let seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "countries".into(),
+            cursor_column: Some("country_code".into()),
+            left_columns: vec![
+                meta("status", None, false),
+                meta(
+                    "country_code",
+                    Some("geography.location.country_code"),
+                    false,
+                ),
+            ],
+            right_columns: vec![
+                meta("status", None, false),
+                meta(
+                    "COUNTRY_CODE",
+                    Some("geography.location.country_code"),
+                    true,
+                ),
+            ],
+            spelled: spelled_plain(&[
+                "orders",
+                "countries",
+                "status",
+                "country_code",
+                "COUNTRY_CODE",
+            ]),
+        };
+        // Constant multi-row `status` ("active") matching 1 value in a 10-value
+        // column is rejected on its own.
+        let constant_only = JoinSampleStats {
+            left_columns: vec![col_stat("status", Text, 100, 1)],
+            right_columns: vec![col_stat("status", Text, 10, 10)],
+            pairs: vec![pair_overlap("status", "status", 1, 1, 10, 1)],
+        };
+        assert_eq!(rank_join_keys(&seed, &constant_only), None);
+
+        // Matching same-name column (case-insensitive) emits `Using`.
+        let with_code = JoinSampleStats {
+            left_columns: vec![
+                col_stat("status", Text, 100, 1),
+                col_stat("country_code", Text, 100, 15),
+            ],
+            right_columns: vec![
+                col_stat("status", Text, 10, 10),
+                col_stat("COUNTRY_CODE", Text, 20, 20),
+            ],
+            pairs: vec![
+                pair_overlap("status", "status", 1, 1, 10, 1),
+                pair_overlap("country_code", "COUNTRY_CODE", 15, 15, 20, 15),
+            ],
+        };
+        assert_eq!(
+            rank_join_keys(&seed, &with_code),
+            Some(Keys::Using(vec!["country_code".to_string()]))
+        );
     }
 
     #[test]

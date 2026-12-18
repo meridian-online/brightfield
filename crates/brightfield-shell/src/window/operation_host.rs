@@ -378,6 +378,9 @@ pub(super) struct OperationHost {
     /// Ordered `RowEdit::insert_id` values included in the latest `Grid`-mode
     /// `DraftReads` request, paired with `ans.rows` when that request answers.
     patch_sent_insert_ids: Vec<u64>,
+    /// Whether `join-tables` is waiting on its initial overlap-ranked default
+    /// key proposal from `DraftReads` before sending the first draft to `arc`.
+    pending_join_key_proposal: bool,
 }
 
 impl OperationHost {
@@ -407,6 +410,7 @@ impl OperationHost {
             pending_patch_save: false,
             patch_guard_sent: false,
             patch_sent_insert_ids: Vec::new(),
+            pending_join_key_proposal: false,
         }
     }
 
@@ -415,13 +419,14 @@ impl OperationHost {
         self.picking.is_some()
     }
 
-    /// Clear `patch-rows` host state without touching the open making.
+    /// Clear `patch-rows` and pending join-key proposal host state without touching the open making.
     pub(super) fn clear_patch_state(&mut self) {
         self.reads_tables.clear();
         self.pending_patch_keep = None;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
         self.patch_sent_insert_ids.clear();
+        self.pending_join_key_proposal = false;
     }
 
     /// Clear check-form preview state and stop its worker without blocking.
@@ -1176,6 +1181,100 @@ impl MeridianApp {
         out
     }
 
+    /// Gather column metadata (FineType labels and model primary keys) for
+    /// ranking candidate default join keys when opening `join-tables` without an
+    /// existing model relationship.
+    fn build_join_key_seed(
+        &mut self,
+        with: &BegunWith,
+    ) -> Option<operation_ui::join_tables::JoinKeySeed> {
+        let left_table = with.table.as_deref()?.to_string();
+        let (right_table, right_col_names) = with.taken.first()?;
+        let right_table = right_table.clone();
+
+        let left_cached = self.peek_column_profile(&left_table);
+        let right_cached = self.peek_column_profile(&right_table);
+
+        let model_dataset = |table: &str| {
+            with.model.as_ref().and_then(|m| {
+                m.datasets
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(table))
+            })
+        };
+        let left_ds = model_dataset(&left_table);
+        let right_ds = model_dataset(&right_table);
+
+        let left_columns = with
+            .columns
+            .iter()
+            .map(|col| {
+                let finetype = with
+                    .facts
+                    .iter()
+                    .find(|f| f.column.eq_ignore_ascii_case(col))
+                    .and_then(|f| f.label.clone())
+                    .or_else(|| {
+                        left_ds
+                            .and_then(|d| {
+                                d.fields.iter().find(|f| f.name.eq_ignore_ascii_case(col))
+                            })
+                            .and_then(|f| f.meta.finetype.clone())
+                    })
+                    .or_else(|| {
+                        left_cached
+                            .as_ref()
+                            .and_then(|facts| {
+                                facts.iter().find(|f| f.column.eq_ignore_ascii_case(col))
+                            })
+                            .and_then(|f| f.label.clone())
+                    });
+                let is_primary_key = left_ds.is_some_and(|d| {
+                    d.primary_key.len() == 1 && d.primary_key[0].eq_ignore_ascii_case(col)
+                });
+                operation_ui::join_tables::JoinColumnMeta {
+                    name: col.clone(),
+                    finetype,
+                    is_primary_key,
+                }
+            })
+            .collect();
+
+        let right_columns = right_col_names
+            .iter()
+            .map(|col| {
+                let finetype = right_ds
+                    .and_then(|d| d.fields.iter().find(|f| f.name.eq_ignore_ascii_case(col)))
+                    .and_then(|f| f.meta.finetype.clone())
+                    .or_else(|| {
+                        right_cached
+                            .as_ref()
+                            .and_then(|facts| {
+                                facts.iter().find(|f| f.column.eq_ignore_ascii_case(col))
+                            })
+                            .and_then(|f| f.label.clone())
+                    });
+                let is_primary_key = right_ds.is_some_and(|d| {
+                    d.primary_key.len() == 1 && d.primary_key[0].eq_ignore_ascii_case(col)
+                });
+                operation_ui::join_tables::JoinColumnMeta {
+                    name: col.clone(),
+                    finetype,
+                    is_primary_key,
+                }
+            })
+            .collect();
+
+        Some(operation_ui::join_tables::JoinKeySeed {
+            left_table,
+            right_table,
+            cursor_column: with.column.clone(),
+            left_columns,
+            right_columns,
+            spelled: with.spelled.clone(),
+        })
+    }
+
     /// **Begin making `making`**: start the reads of its draft over the Protocol
     /// (less the kept step it corrects), and open the rail on its form when it has
     /// one. Whether it began; when it did not, the status band says why.
@@ -1197,15 +1296,33 @@ impl MeridianApp {
         } else {
             crate::typed_sql::tables_read(&draft.request())
         };
+        let needs_join_proposal = spec.long_name == "join-tables"
+            && making.corrects.is_none()
+            && draft.value("using").is_none_or(|v| v.trim().is_empty())
+            && draft.value("condition").is_none_or(|v| v.trim().is_empty());
+        let join_seed = needs_join_proposal
+            .then(|| self.build_join_key_seed(&making.with))
+            .flatten();
         self.operation.clear_patch_state();
         self.operation.reads_tables.clone_from(&reads_tables);
         let wake = ctx.clone();
-        self.operation.reads = Some(DraftReads::start_behind(
-            source,
-            reads_tables,
-            self.charts.doc.preview_hooks().clone(),
-            move || wake.request_repaint(),
-        ));
+        self.operation.reads = Some(if let Some(seed) = join_seed {
+            self.operation.pending_join_key_proposal = true;
+            DraftReads::start_behind_with_join_proposal(
+                source,
+                reads_tables,
+                self.charts.doc.preview_hooks().clone(),
+                seed,
+                move || wake.request_repaint(),
+            )
+        } else {
+            DraftReads::start_behind(
+                source,
+                reads_tables,
+                self.charts.doc.preview_hooks().clone(),
+                move || wake.request_repaint(),
+            )
+        });
         self.operation.draft_before_grid_switch = None;
         let needs_grid_switch = !matches!(
             self.canvas_holds(),
@@ -1299,6 +1416,9 @@ impl MeridianApp {
     /// Send the draft as it stands to be read. The reads take the same
     /// request twice as one.
     fn send_draft(&mut self) {
+        if self.operation.pending_join_key_proposal {
+            return;
+        }
         let Some(making) = self.charts.doc.making() else {
             return;
         };
@@ -1726,6 +1846,19 @@ impl MeridianApp {
                 }
             }
             Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
+            Some(operation_ui::FormEvent::Changed) if self.operation.pending_join_key_proposal => {
+                let user_set_keys = self.charts.doc.making().is_some_and(|m| {
+                    m.spec.long_name == "join-tables"
+                        && (m.draft.value("using").is_some_and(|v| !v.trim().is_empty())
+                            || m.draft
+                                .value("condition")
+                                .is_some_and(|v| !v.trim().is_empty())
+                            || m.draft.value("kind").is_some_and(|v| v.trim() == "cross"))
+                });
+                if user_set_keys {
+                    self.operation.pending_join_key_proposal = false;
+                }
+            }
             _ => {}
         }
         if let Some(making) = self.charts.doc.making_mut() {
@@ -2870,11 +3003,40 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
-    /// Propagate a freshly polled `DraftReads` answer or refusal onto the open
-    /// making and `patch-rows` state. Called from both `poll` and
-    /// `finish_operation_reads` so headless tests see the exact same state as a
-    /// live frame.
+    /// Propagate a freshly polled `DraftReads` answer, refusal, or initial
+    /// `join-tables` key proposal onto the open making and `patch-rows` state.
+    /// Called from both `poll` and `finish_operation_reads` so headless tests
+    /// see the exact same state as a live frame.
     fn apply_polled_draft_answer(&mut self) {
+        let join_proposal = self
+            .operation
+            .reads
+            .as_mut()
+            .and_then(DraftReads::take_join_proposal);
+        if let Some(proposed) = join_proposal {
+            if self.operation.pending_join_key_proposal {
+                self.operation.pending_join_key_proposal = false;
+                if let Some(making) = self.charts.doc.making_mut() {
+                    let untouched = making.spec.long_name == "join-tables"
+                        && making
+                            .draft
+                            .value("using")
+                            .is_none_or(|v| v.trim().is_empty())
+                        && making
+                            .draft
+                            .value("condition")
+                            .is_none_or(|v| v.trim().is_empty())
+                        && making
+                            .draft
+                            .value("kind")
+                            .is_none_or(|v| v.trim() != "cross");
+                    if untouched {
+                        operation_ui::join_tables::apply_proposed_keys(&mut making.draft, proposed);
+                    }
+                }
+                self.send_draft();
+            }
+        }
         self.operation.answers += 1;
         let (answer, refusal) = match &self.operation.reads {
             Some(reads) => (
