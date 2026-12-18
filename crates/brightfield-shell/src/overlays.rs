@@ -148,6 +148,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     brightfield_keys::activity::SHOW_CHART,
     brightfield_keys::activity::RELATE,
     brightfield_keys::activity::NEW_CHART,
+    brightfield_keys::activity::STEP_BACK,
     crate::window::QUICK_OPEN,
     crate::window::OPEN_VERB,
     crate::window::NEW_PROTOCOL,

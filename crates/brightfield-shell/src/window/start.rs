@@ -153,6 +153,7 @@ impl MeridianApp {
         self.tiles = None;
         self.panel_before_grid = None;
         self.opening_surface = super::OpeningSurface::Default;
+        self.casual_file_drop = false;
         self.landing_reload = None;
         self.model = None;
         self.empty_protocol = None;
@@ -409,6 +410,7 @@ impl MeridianApp {
             // path does at [`MeridianApp::open_data_file`].
             crate::starts::Opened::Charts(chart) => {
                 self.opening_surface = super::OpeningSurface::Default;
+                self.casual_file_drop = false;
                 self.open_chart(chart.composed);
                 self.charts.doc.attach_live(chart.live);
                 // After the swap, not before: `open_chart` drops the outgoing
@@ -422,6 +424,7 @@ impl MeridianApp {
             }
             crate::starts::Opened::Protocol(inputs) => {
                 self.opening_surface = super::OpeningSurface::Default;
+                self.casual_file_drop = false;
                 self.protocol.doc.open(*inputs);
                 self.remote_files = None;
                 self.documents_changed();

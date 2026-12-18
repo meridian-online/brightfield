@@ -243,7 +243,7 @@ pub(super) fn draw_model_navigator_rail(
                 child.shrink_clip_rect(body);
                 let focused_model = spine.rows.iter().position(|r| r.role == SpineRole::Model);
                 let (marks, clicked_idx) =
-                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, None, mode);
+                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, &[], mode);
                 protocol_doc.thin_marks = marks;
                 if let Some(idx) = clicked_idx {
                     rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);
@@ -999,19 +999,16 @@ impl MeridianApp {
     }
 
     /// **Go back from the grid to the model pane** it was opened from: the grid's document goes,
-    /// and the pane is on the canvas again as it was left, over the same Protocol folder. Held, as
-    /// going back to the panel tiles is, while the grid's dashboard has edits no file holds.
+    /// and the pane is on the canvas again as it was left, over the same Protocol folder. Evicted
+    /// uncommitted edits are quietly preserved in Versions history rather than blocking navigation.
     pub fn back_to_model(&mut self) -> bool {
         if !self.model_behind_grid() {
             return false;
         }
         let banner = NotificationId::new("model-grid-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "These rows have unsaved edits")
-                    .body("Save the dashboard, or undo its edits, before going back to the model."),
-            );
-            return false;
+        if self.has_unsaved_work() {
+            let _ = self.keep_unsaved();
+            self.drop_editor_buffer();
         }
         self.notifications.dismiss(banner);
         let Some(mut model) = self.model.take() else {

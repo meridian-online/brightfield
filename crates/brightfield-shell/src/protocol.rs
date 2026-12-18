@@ -99,7 +99,7 @@ pub use run_state::{
     check_message, format_step_line, run_state_recorded, EditOverlay, Problem, NO_MESSAGE,
     NO_PROBLEMS, NO_RECORD, NO_RECORD_HEADING,
 };
-pub(crate) use spine::{caption, model_step_row, with_pending_step};
+pub(crate) use spine::{caption, model_step_row, with_pending_steps};
 pub use spine::{
     ModelJoins, NodeView, PreviewedColumn, Spine, SpineMarker, SpineRole, SpineRow, MODEL_STEP,
     UNJOINED_HEADING,
@@ -841,9 +841,10 @@ pub struct ProtocolDoc {
     /// The navigator spine's active width, mirrored here by the window before
     /// the pane draws.
     pub spine_width: crate::spine::SpineWidth,
-    /// Unrecorded grid-footer filter/sort draft step mirrored from the window
-    /// each frame before the navigator rail draws (`None` when clean or saved).
-    pub pending_step: Option<crate::spine::PendingSpineStep>,
+    /// Uncommitted exploratory draft steps (filters, sorts, chart tweaks)
+    /// mirrored from the window each frame before the navigator rail draws
+    /// (empty when clean or saved).
+    pub pending_steps: Vec<crate::spine::PendingSpineStep>,
     /// The step marks drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width on
     /// the last frame, top to bottom. Cleared at the head of each frame.
     pub thin_marks: Vec<ThinMarkDrawn>,
@@ -870,7 +871,8 @@ pub struct ProtocolDoc {
 pub enum ThinMarkKind {
     /// A recorded or manifest Protocol step mark.
     Step,
-    /// A dashed hollow accent mark for an unrecorded grid-footer filter or sort.
+    /// A dashed hollow accent mark for an uncommitted exploratory move
+    /// (filter, sort, kept summary/step, or chart tweak).
     Pending,
     /// A warning-ink diamond mark for a failed-rows quarantine table (`<table>__failed`).
     Quarantine,
@@ -895,6 +897,9 @@ pub struct ThinMarkDrawn {
     pub rect: egui::Rect,
     /// Whether the mark's cell intersected the scroll area's clip rect.
     pub visible: bool,
+    /// Whether the mark senses clicks (recorded steps, quarantine marks, and
+    /// unrecorded kept steps); hover-only pending draft marks are `false`.
+    pub clickable: bool,
 }
 
 /// One node drawn in the navigator's [`crate::spine::SpineWidth::Graph`] rail DAG.
@@ -1344,7 +1349,7 @@ impl ProtocolDoc {
             canvas_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
-            pending_step: None,
+            pending_steps: Vec::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
@@ -1380,7 +1385,7 @@ impl ProtocolDoc {
             canvas_chips: Vec::new(),
             step_values: None,
             spine_width: crate::spine::SpineWidth::List,
-            pending_step: None,
+            pending_steps: Vec::new(),
             thin_marks: Vec::new(),
             rail_graph_nodes: Vec::new(),
             rail_graph_rect: None,
@@ -1675,7 +1680,7 @@ impl ProtocolDoc {
                 .iter()
                 .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model));
         }
-        self.pending_step.is_some()
+        !self.pending_steps.is_empty()
             || self
                 .model
                 .spine_with_joins()
@@ -1700,10 +1705,11 @@ impl ProtocolDoc {
                 (spine, focused)
             }
         };
-        let pending = overridden
-            .is_none()
-            .then_some(self.pending_step.as_ref())
-            .flatten();
+        let pending: &[crate::spine::PendingSpineStep] = if overridden.is_none() {
+            &self.pending_steps
+        } else {
+            &[]
+        };
         let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();

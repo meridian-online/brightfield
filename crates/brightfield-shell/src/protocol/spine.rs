@@ -456,9 +456,10 @@ pub(crate) fn pending_step_row(pending: &crate::spine::PendingSpineStep) -> Spin
 }
 
 /// Splice a [`SpineRole::Pending`] draft row into `spine` immediately beneath
-/// `pending.parent_table`'s unit (after its asset row and any view rows),
-/// inheriting that table's gutter lane so a dashed connector leads into it,
-/// and shifting any downstream `join_curves` row indices to stay aligned.
+/// `pending.parent_table`'s unit (after its asset row, any view rows, and any
+/// earlier pending rows), inheriting that table's gutter lane so a dashed
+/// connector leads into it, and shifting any downstream `join_curves` row
+/// indices to stay aligned.
 pub(crate) fn with_pending_step(
     mut spine: Spine,
     pending: &crate::spine::PendingSpineStep,
@@ -472,7 +473,9 @@ pub(crate) fn with_pending_step(
         row.lanes.node = Some(parent_lane);
         row.lanes.from_above.push(parent_lane);
         let mut after = idx + 1;
-        while after < spine.rows.len() && spine.rows[after].role == SpineRole::View {
+        while after < spine.rows.len()
+            && matches!(spine.rows[after].role, SpineRole::View | SpineRole::Pending)
+        {
             if !spine.rows[after].lanes.through.contains(&parent_lane) {
                 spine.rows[after].lanes.through.push(parent_lane);
             }
@@ -502,6 +505,18 @@ pub(crate) fn with_pending_step(
         if *to >= insert_at {
             *to += 1;
         }
+    }
+    spine
+}
+
+/// Splice every pending exploratory draft step into `spine` in chronological
+/// order.
+pub(crate) fn with_pending_steps(
+    mut spine: Spine,
+    pending: &[crate::spine::PendingSpineStep],
+) -> Spine {
+    for step in pending {
+        spine = with_pending_step(spine, step);
     }
     spine
 }

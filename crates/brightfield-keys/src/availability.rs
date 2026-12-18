@@ -161,6 +161,10 @@ pub enum Condition {
     /// Protocol Brightfield made, or a trusted manifest-opened Protocol folder)
     /// that a step can be recorded into or edited in.
     EditableProtocol,
+    /// The window holds at least one uncommitted exploratory move (filter,
+    /// sort, summary/kept step, or chart tweak) that `Step back` can peel off
+    /// without touching the saved Protocol.
+    ExploratoryMove,
 }
 
 impl Need {
@@ -277,6 +281,9 @@ impl Need {
             Need::Condition(Condition::ReportToExport) => "This Protocol has no report file.",
             Need::Condition(Condition::WhereEditable) => {
                 "The where condition is already recorded; record or empty order by to change it."
+            }
+            Need::Condition(Condition::ExploratoryMove) => {
+                "There is no pending exploratory move to step back from."
             }
             Need::Condition(Condition::EditableProtocol) => {
                 "{command} needs an editable Protocol: open a data file or a trusted Protocol folder."

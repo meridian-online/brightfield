@@ -116,6 +116,7 @@ pub fn menu_bar() -> Vec<Menu> {
         Menu {
             title: "Edit",
             items: vec![
+                acts("step-back"),
                 acts("undo"),
                 Separator,
                 acts("copy-chart-picture"),

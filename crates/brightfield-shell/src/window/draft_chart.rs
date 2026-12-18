@@ -490,12 +490,20 @@ impl MeridianApp {
     /// four-square gives way to the chart, and the draft is unsaved.
     fn mark_draft_edited(&mut self) {
         let newly_made = self.charts.draft.as_ref().is_some_and(|d| !d.picked);
+        let draft_name = self.charts.draft.as_ref().map(|d| d.name.clone());
         if let Some(draft) = self.charts.draft.as_mut() {
             draft.picked = true;
         }
         self.charts.four_square = None;
         self.charts.four_square_worker.withdraw();
         self.charts.doc.mark_draft_edited();
+        if newly_made && !self.charts.doc.has_unsaved_edit() {
+            if let Some(name) = draft_name {
+                self.charts
+                    .doc
+                    .push_draft_picked_move(format!("draft \u{b7} {name}"));
+            }
+        }
         if newly_made {
             self.record_telemetry_chart_made_current();
         }

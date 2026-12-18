@@ -252,7 +252,6 @@ fn picking_the_dashboard_cell_makes_a_draft_dashboard_drawn_as_the_page() {
 /// without saving puts back the table's generated dashboard, its hero alone.
 #[test]
 fn a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alone() {
-    use brightfield_shell::overlays::CloseAnswer;
     let mut win = scenes::data_file();
     show_chart(&mut win);
     assert_eq!(
@@ -284,17 +283,10 @@ fn a_dashboard_draft_keeps_its_whole_page_and_closing_it_puts_back_the_hero_alon
         "a reflow composed the hero alone"
     );
 
-    // Closing without saving puts the table's dashboard back, hero alone.
+    // Closing the draft place puts the table's dashboard back, hero alone,
+    // without raising a blocking modal.
     win.press("cmd-w");
-    assert_eq!(
-        win.app.open_overlay(),
-        Some("close-question"),
-        "{}",
-        win.said()
-    );
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
-    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(
         win.app.draft().is_none(),
         "the draft stayed: {}",
@@ -468,58 +460,34 @@ fn going_back_to_the_charts_place_puts_the_dashboard_back() {
 }
 
 #[test]
-fn a_picked_draft_asks_before_it_is_left() {
-    use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
+fn a_picked_draft_leaves_without_blocking() {
     let (mut win, table) = drafted();
     let ctx = win.ctx.clone();
     assert!(win.app.pick_suggestion(&ctx, 0));
     win.settle();
     let dashboard = place_at(&mut win, "dashboard");
     win.click(dashboard);
-    assert_eq!(
-        win.app.open_overlay(),
-        Some("close-question"),
-        "{}",
-        win.said()
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    assert!(
+        win.app.draft().is_none(),
+        "switching places did not drop the draft"
     );
-    assert_eq!(
-        win.app.close_question().map(|q| q.before),
-        Some(AskedBefore::MovingNode)
-    );
-    assert_eq!(
-        win.app.canvas_holds(),
-        &CanvasHolds::Draft {
-            table: table.clone()
-        },
-        "the canvas left an edited draft while the question asks"
-    );
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
-    win.settle();
-    assert!(win.app.draft().is_some_and(|d| d.picked), "the draft went");
-    assert_eq!(win.app.open_overlay(), None, "the question asked again");
 
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
     win.press("cmd-w");
     assert_eq!(
         win.app.open_overlay(),
-        Some("close-question"),
-        "closing the edited draft's place did not ask"
+        None,
+        "closing an edited draft's place must not raise a blocking modal"
     );
-    win.app
-        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
-    win.settle();
-    assert!(
-        matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
-        "keeping editing left the draft"
-    );
-    assert!(
-        win.app.draft().is_some(),
-        "keeping editing dropped the draft"
-    );
+    assert!(win.app.draft().is_none(), "cmd-w did not drop the draft");
 }
 
 #[test]
-fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
+fn an_untouched_draft_over_other_unsaved_work_leaves_without_blocking() {
     let (mut win, _) = drafted();
     win.app
         .chart_doc_mut()
@@ -530,19 +498,10 @@ fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
     assert!(win.app.chart_doc().grid_view_unrecorded());
     win.settle();
     win.press("cmd-w");
-    assert_eq!(
-        win.app.open_overlay(),
-        Some("close-question"),
-        "{}",
-        win.said()
-    );
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
     assert!(
-        win.app.chart_doc().grid_view_unrecorded(),
-        "closing the draft dropped the grid's order"
-    );
-    assert!(
-        win.app.draft().is_some(),
-        "the draft went before the answer"
+        win.app.draft().is_none(),
+        "cmd-w did not close the draft place"
     );
 }
 

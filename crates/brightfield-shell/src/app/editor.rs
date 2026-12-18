@@ -424,6 +424,9 @@ impl ChartDoc {
         };
         self.typed.remove(at);
         self.typed_stamps.remove(at);
+        self.exploratory_moves.retain(
+            |m| !matches!(m, super::ExploratoryMove::KeptStep { name: n, .. } if n == name),
+        );
         self.pending_settled = true;
     }
 
@@ -479,8 +482,12 @@ impl ChartDoc {
     /// Keep `step` after the statements already kept.
     pub(crate) fn keep_typed(&mut self, step: crate::typed_sql::TypedStep) {
         let stamp = self.take_stamp();
+        let name = step.name.clone();
+        let summary = kept_words(&step);
         self.typed.push(step);
         self.typed_stamps.push(stamp);
+        self.exploratory_moves
+            .push(super::ExploratoryMove::KeptStep { name, summary });
     }
 
     /// Correct the kept statement `name`: it keeps its name and its place,
@@ -593,6 +600,9 @@ impl ChartDoc {
         }
         self.typed.remove(at);
         self.typed_stamps.remove(at);
+        self.exploratory_moves.retain(
+            |m| !matches!(m, super::ExploratoryMove::KeptStep { name: n, .. } if n == name),
+        );
         Ok(())
     }
 
@@ -637,6 +647,18 @@ impl ChartDoc {
     /// the held condition kept. An empty order then leaves nothing unrecorded,
     /// so the view leaves the row and the window takes on the Protocol.
     pub fn apply_grid_view(&mut self, mut view: brightfield_engine::RowsView) {
+        let old_cond = self
+            .grid_condition_unrecorded()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let old_ord = self
+            .views_are_steps
+            .then_some(self.grid_view.order.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         if self.grid_condition_held.is_some() {
             if view.order.is_none() {
                 self.settle_grid_view();
@@ -645,6 +667,78 @@ impl ChartDoc {
             view.condition.clone_from(&self.grid_view.condition);
         }
         self.grid_view = view;
+        self.grid_view_stamp = self.take_stamp();
+        if self.views_are_steps {
+            if self.grid_condition_held.is_none() {
+                let new_cond = self
+                    .grid_view
+                    .condition
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if new_cond != old_cond {
+                    match new_cond {
+                        Some(cond) => {
+                            self.exploratory_moves
+                                .push(super::ExploratoryMove::GridFilter {
+                                    previous: old_cond,
+                                    summary: format!("filter {cond}"),
+                                });
+                        }
+                        None => {
+                            self.exploratory_moves.retain(|m| {
+                                !matches!(m, super::ExploratoryMove::GridFilter { .. })
+                            });
+                        }
+                    }
+                }
+            }
+            let new_ord = self
+                .grid_view
+                .order
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if new_ord != old_ord {
+                match new_ord {
+                    Some(ord) => {
+                        self.exploratory_moves
+                            .push(super::ExploratoryMove::GridSort {
+                                previous: old_ord,
+                                summary: format!("sort {ord}"),
+                            });
+                    }
+                    None => {
+                        self.exploratory_moves
+                            .retain(|m| !matches!(m, super::ExploratoryMove::GridSort { .. }));
+                    }
+                }
+            }
+        }
+        self.publish_grid_condition();
+    }
+
+    /// Restore the unrecorded grid-footer `where` filter to `previous` without
+    /// pushing a new exploratory move (used by `Step back`).
+    pub(crate) fn restore_grid_filter(&mut self, previous: Option<String>) {
+        if self.grid_condition_held.is_some() {
+            return;
+        }
+        self.grid_view.condition = previous;
+        self.grid_view_stamp = self.take_stamp();
+        self.publish_grid_condition();
+    }
+
+    /// Restore the unrecorded grid-footer `order by` sort to `previous` without
+    /// pushing a new exploratory move (used by `Step back`).
+    pub(crate) fn restore_grid_order(&mut self, previous: Option<String>) {
+        if self.grid_condition_held.is_some() && previous.is_none() {
+            self.settle_grid_view();
+            return;
+        }
+        self.grid_view.order = previous;
         self.grid_view_stamp = self.take_stamp();
         self.publish_grid_condition();
     }
@@ -763,6 +857,8 @@ impl ChartDoc {
     /// the grid goes on showing both: the condition reads as recorded and is
     /// held, and the order is recorded on `step`'s table next.
     pub fn mark_grid_condition_recorded(&mut self, step: String) {
+        self.exploratory_moves
+            .retain(|m| !matches!(m, super::ExploratoryMove::GridFilter { .. }));
         if self.grid_view.order.is_none() {
             self.settle_grid_view();
         } else {
@@ -779,6 +875,12 @@ impl ChartDoc {
     fn settle_grid_view(&mut self) {
         self.grid_view = brightfield_engine::RowsView::default();
         self.grid_condition_held = None;
+        self.exploratory_moves.retain(|m| {
+            !matches!(
+                m,
+                super::ExploratoryMove::GridFilter { .. } | super::ExploratoryMove::GridSort { .. }
+            )
+        });
         self.pending_settled = true;
         // The charts follow what the grid's where field shows, which is
         // nothing now.

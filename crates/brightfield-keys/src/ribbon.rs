@@ -153,7 +153,10 @@ const PUBLISH: &[Group] = &[
     ],
 ];
 
-const GRID: &[Group] = &[&[entry("show-stored-values", "code")]];
+const GRID: &[Group] = &[
+    &[entry("show-stored-values", "code")],
+    &[entry("step-back", "arrow-back-up")],
+];
 const CHART: &[Group] = &[
     &[
         entry("set-channel", "adjustments"),
@@ -167,7 +170,10 @@ const CHART: &[Group] = &[
         entry("reset-extent", "maximize"),
         entry("cycle-axis-lock", "lock"),
     ],
-    &[entry("undo", "arrow-back-up")],
+    &[
+        entry("step-back", "arrow-back-up"),
+        entry("undo", "arrow-back-up"),
+    ],
 ];
 const MODEL_VIEW: &[Group] = &[
     &[

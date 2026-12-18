@@ -84,6 +84,20 @@ pub enum Leaving {
 }
 
 impl Leaving {
+    /// Whether carrying out this way out switches views, tables, charts, or
+    /// nodes inside the currently open document rather than closing, quitting,
+    /// replacing, moving, or reloading the Protocol.
+    pub(super) fn is_internal_navigation(&self) -> bool {
+        matches!(
+            self,
+            Self::Focus { .. }
+                | Self::OpenChart { .. }
+                | Self::OpenReport { .. }
+                | Self::CloseDraft
+                | Self::ClosePlace(_)
+        )
+    }
+
     /// Whether carrying out this way out replaces or leaves the currently open Protocol rather
     /// than staying on and acting within it.
     pub(super) fn replaces_document(&self) -> bool {
@@ -198,10 +212,31 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Whether the window holds a casually explored, unsaved dropped file
+    /// rather than an already-saved Protocol or saved chart/dashboard file.
+    pub(super) fn is_casual_unsaved_drop(&self) -> bool {
+        if !self.casual_file_drop {
+            return false;
+        }
+        if self.saved_chart_file().is_some()
+            || self.open_tile_path().is_some()
+            || self
+                .protocol
+                .doc
+                .model
+                .source()
+                .is_some_and(|source| source.chart_file().is_file())
+        {
+            return false;
+        }
+        true
+    }
+
     /// **Open the close question, as a close request over the unsaved mark
     /// does**, and answer whether the window is asking: `false` for a window
-    /// without the mark and for one whose close was already decided
-    /// ([`Self::allow_close`]), which a close request lets through.
+    /// without the mark, for casual exploration of an unsaved dropped file, and
+    /// for one whose close was already decided ([`Self::allow_close`]), which a
+    /// close request lets through.
     ///
     /// The question replaces whatever overlay was open; one already up is left
     /// as it is, with what it says. Public because a close request is raised
@@ -209,7 +244,10 @@ impl MeridianApp {
     /// photographs the question opens it here, the entry the request reaches
     /// ([`crate::capture::capture_png_staged`]).
     pub fn ask_before_closing(&mut self) -> bool {
-        if self.closing || (!self.carries_unsaved_mark() && self.staged_protocol_dir().is_none()) {
+        if self.closing
+            || self.is_casual_unsaved_drop()
+            || (!self.carries_unsaved_mark() && self.staged_protocol_dir().is_none())
+        {
             return false;
         }
         self.ask(Leaving::Close);
@@ -301,6 +339,33 @@ impl MeridianApp {
             return;
         }
         if matches!(to, Leaving::Home) && self.front_door_is_live() {
+            return;
+        }
+        // Internal navigation (switching tables, views, charts, dashboards,
+        // reports, or closing an open place) never raises a blocking Save
+        // modal; evicted uncommitted chart edits are preserved quietly in
+        // Versions history before moving on.
+        if to.is_internal_navigation() {
+            if self.has_unsaved_work() {
+                let _ = self.keep_unsaved();
+                self.drop_editor_buffer();
+            }
+            self.go(ctx, to);
+            return;
+        }
+        // Casual exploration on an unsaved dropped file never prompts on
+        // window close, quit, or going Home; prompts apply only once saved
+        // into a Protocol or over an already-saved Protocol or saved chart.
+        if matches!(to, Leaving::Close | Leaving::Quit | Leaving::Home)
+            && self.is_casual_unsaved_drop()
+        {
+            let staged = matches!(to, Leaving::Close | Leaving::Home)
+                .then(|| self.staged_protocol_dir())
+                .flatten();
+            self.go(ctx, to);
+            if let Some(staged) = staged {
+                self.discard_staged_dir(&staged);
+            }
             return;
         }
         if self.carries_unsaved_mark()
@@ -1079,7 +1144,7 @@ impl MeridianApp {
     /// Put a fresh YAML editor in the old one's place, which drops its
     /// buffer: what a close without saving does to the buffer once it is kept,
     /// when the window then holds something else.
-    fn drop_editor_buffer(&mut self) {
+    pub(super) fn drop_editor_buffer(&mut self) {
         if let Some(editor) = self.charts.items.get_mut(&PaneKey::new(EDITOR)) {
             *editor = Box::new(crate::editor::EditorPane::new());
         }

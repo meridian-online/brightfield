@@ -1213,6 +1213,7 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "show-grid" => grid_takes_the_canvas,
         "show-chart" => chart_takes_the_canvas_back,
         "new-chart" => new_chart_draws_the_four_square,
+        "step-back" => step_back_peels_exploratory_move,
         "relate" => relate_brings_the_model_back,
         "next-place" | "prev-place" => place_walk_moves,
         "close-place" => close_place_closes,
@@ -1248,7 +1249,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        26,
+        27,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1287,6 +1288,23 @@ fn derive_by_example_opens_the_form(verb: &str) {
     assert!(
         win.app.making_by_example().is_some(),
         "{verb} did not open the derive-by-example form in the inspector"
+    );
+}
+
+fn step_back_peels_exploratory_move(verb: &str) {
+    let mut win = scenes::data_file();
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("\"house_age\" >= 20".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        !win.app.chart_doc().grid_view_unrecorded(),
+        "{verb} did not peel off the pending grid filter"
     );
 }
 

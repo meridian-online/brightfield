@@ -374,7 +374,9 @@ impl MeridianApp {
                 },
             );
             ctx.request_repaint();
-            return false;
+            return self.charts.draft.is_none()
+                && self.protocol.doc.model.held_chart() == Some(chart)
+                && self.protocol.doc.model.table() == Some(table);
         }
         self.open_chart_now(ctx, chart, table)
     }

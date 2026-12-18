@@ -579,6 +579,13 @@ fn a_quit_being_asked_about_is_not_dropped_by_a_file_that_asks_which() {
 
     let mut win = Window::new();
     win.open(&lone);
+    // Reopen from its saved Protocol folder so Quit prompts over unsaved edits
+    // rather than closing silently as a casual raw file drop.
+    let lone_dir = open_dir(&win).expect("lone Protocol folder");
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Home);
+    win.frame();
+    win.open(&lone_dir);
     leave_a_draft(&mut win);
     win.app.open_queue().ask_quit();
     win.frame();
@@ -755,12 +762,18 @@ fn a_file_that_asks(name: &str) -> (PathBuf, String) {
     )
 }
 
-/// A window holding a one-source Protocol named `name`, with a grid view not yet saved.
+/// A window holding an already-saved one-source Protocol named `name`, with a
+/// grid view not yet saved.
 fn a_window_with_a_draft(name: &str) -> Window {
     let csv = input(name).join(format!("{name}.csv"));
     std::fs::copy(housing(), &csv).expect("the housing sample copies");
     let mut win = Window::new();
     win.open(&csv);
+    let dir = open_dir(&win).expect("Protocol folder");
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Home);
+    win.frame();
+    win.open(&dir);
     win.app
         .chart_doc_mut()
         .apply_grid_view(brightfield_engine::RowsView {

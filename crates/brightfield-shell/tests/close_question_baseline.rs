@@ -130,6 +130,14 @@ fn capture_the_question(mode: Mode, name: &str) -> image::RgbaImage {
         &data,
     )
     .expect("the housing fixture copies");
+    // Seed a saved Protocol manifest so closing over unsaved chart edits
+    // prompts the close question (casual exploration on an unsaved raw file
+    // drop closes without prompting).
+    std::fs::write(
+        folder.join("arcform.yaml"),
+        "name: california_housing_sample\ndb: local.duckdb\n",
+    )
+    .expect("seed saved Protocol manifest");
     let store = HistoryStore::At(root.0.join(".arcform").join("history"));
     let boot = || {
         Boot::data_file(data.to_str().expect("utf-8 path"))

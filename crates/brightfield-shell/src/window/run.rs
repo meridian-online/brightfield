@@ -244,6 +244,7 @@ impl MeridianApp {
         let recorded = self.record_pending();
         self.refusal_title = None;
         if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
             self.adopt_saved_protocol();
         }
         if let Err(e) = recorded {
@@ -460,6 +461,7 @@ impl MeridianApp {
         self.refusal_title = None;
         // A part recorded before a refusal is in the folder all the same.
         if self.charts.doc.take_pending_settled() {
+            self.casual_file_drop = false;
             self.adopt_saved_protocol();
         }
         if let Err(e) = recorded {
@@ -934,7 +936,24 @@ impl MeridianApp {
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
                 self.rows_unread = None;
+                // A background run landing while the user holds uncommitted
+                // edits must not let `follow_the_canvas` spontaneously jump
+                // onto a previously unreached node and evict those edits.
+                let hold_for_unsaved = self
+                    .charts
+                    .doc
+                    .has_unsaved_work()
+                    .then(|| {
+                        self.unreached.clone().or_else(|| {
+                            self.node_the_canvas_wants()
+                                .map(|target| target.table().clone())
+                        })
+                    })
+                    .flatten();
                 self.hold_moved_node(true);
+                if let Some(node) = hold_for_unsaved {
+                    self.move_refused = Some(node);
+                }
                 self.read_run_table_again();
                 self.say_folder_refused();
                 self.say_reading_refused();

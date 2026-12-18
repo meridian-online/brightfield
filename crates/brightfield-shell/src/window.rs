@@ -747,6 +747,9 @@ pub struct MeridianApp {
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
+    /// Where the visible exploratory `Step back` button drew in the pane header
+    /// on the last frame. Cleared at the head of each frame.
+    step_back_drawn: Option<StepBackDrawn>,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
@@ -1105,6 +1108,8 @@ pub struct MeridianApp {
     /// The `new-chart` keystroke token, read off the registry at boot as the
     /// navigator's is.
     new_chart_binding: Option<&'static str>,
+    /// The `step-back` keystroke token, read off the registry at boot.
+    step_back_binding: Option<&'static str>,
     /// The registry's `rename-chart` keystroke, read once.
     rename_chart_binding: Option<&'static str>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
@@ -1269,6 +1274,11 @@ pub struct MeridianApp {
     /// Which opening surface and chrome defaults the current document booted
     /// with.
     opening_surface: OpeningSurface,
+    /// Whether the currently open document is an unsaved dropped raw file under
+    /// casual exploration (not yet promoted into a saved Protocol via `⌘S` or
+    /// `Run` with recorded steps, and not an already-saved Protocol or saved
+    /// chart/dashboard file). Window close never prompts while this is `true`.
+    casual_file_drop: bool,
     /// Where the canvas's pane header drew its linked first crumb, the way
     /// back to every panel tile or to the model, on the last frame that drew one.
     crumb_link_rect: Option<egui::Rect>,
@@ -1600,6 +1610,10 @@ impl MeridianApp {
         // with no table declared beside them would draw a column block that
         // could not say what the column belongs to.
         wire_columns(&mut chart_doc, &protocol_doc.model, &inspector_table);
+        let casual_file_drop = opening_surface == OpeningSurface::RawSingleFile
+            && protocol_doc.model.source().is_some_and(|source| {
+                !crate::one_step::OneStepProtocol::manifest_path_in(&source.dir).is_file()
+            });
 
         let mut app = Self {
             layout,
@@ -1714,6 +1728,7 @@ impl MeridianApp {
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
             quarantine_badge: None,
+            step_back_drawn: None,
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
@@ -1871,6 +1886,10 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == brightfield_keys::activity::NEW_CHART)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            step_back_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == brightfield_keys::activity::STEP_BACK)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
             rename_chart_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == chart_rename_sheet::RENAME_CHART)
@@ -1960,6 +1979,7 @@ impl MeridianApp {
             panel_before_grid: None,
             rails_shut_for_tiles: false,
             opening_surface,
+            casual_file_drop,
             crumb_link_rect: None,
             pane_header: None,
             keyboard_held: false,
@@ -3239,13 +3259,18 @@ impl MeridianApp {
             .doc
             .thin_marks
             .iter()
-            .filter(|m| m.visible && m.kind != crate::protocol::ThinMarkKind::Pending)
+            .filter(|m| m.visible && m.clickable)
         {
             controls.push(chrome::NamedControl::hovered(mark.rect, &mark.tooltip));
         }
         if let Some(badge) = &self.quarantine_badge {
             if badge.rect.is_positive() {
                 controls.push(chrome::NamedControl::labelled(badge.rect, &badge.label));
+            }
+        }
+        if let Some(sb) = &self.step_back_drawn {
+            if sb.rect.is_positive() {
+                controls.push(chrome::NamedControl::labelled(sb.rect, &sb.label));
             }
         }
         for row in &self.protocol.doc.spine_drawn {
@@ -3317,6 +3342,13 @@ impl MeridianApp {
     #[must_use]
     pub fn quarantine_badge_drawn(&self) -> Option<&QuarantineBadgeDrawn> {
         self.quarantine_badge.as_ref()
+    }
+
+    /// The visible exploratory `Step back` button drawn in the pane header on
+    /// the last frame, when one was drawn.
+    #[must_use]
+    pub fn step_back_drawn(&self) -> Option<&StepBackDrawn> {
+        self.step_back_drawn.as_ref()
     }
 
     /// Number of rendered preview pages currently held for the active Report canvas.
@@ -3579,8 +3611,8 @@ pub use grants::{
 };
 use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
-    unheld_grid_headline, QuarantineBadgeDrawn, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
-    UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
+    unheld_grid_headline, QuarantineBadgeDrawn, StepBackDrawn, RUN_IN_FULL_REFUSED,
+    UNHELD_BEYOND_EDITION, UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{
     clear_selection_egui_key, consume_token, grid_bindings, is_bare_tab, is_keyboard_event,
@@ -3898,6 +3930,7 @@ mod tests {
                 GridContent {
                     has_preview: true,
                     quarantine: None,
+                    step_back: None,
                 },
                 canvas_panes::PaneContext {
                     ws: &ws,

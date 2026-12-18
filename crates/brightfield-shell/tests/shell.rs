@@ -148,6 +148,7 @@ mod named_controls;
 mod navigation_facts_cache;
 mod new_protocol;
 mod node_preview_run;
+mod non_blocking_exploration;
 mod number_band;
 mod older_panels_reopen;
 mod one_step_protocol;

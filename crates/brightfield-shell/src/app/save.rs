@@ -282,6 +282,13 @@ impl ChartDoc {
         self.unread_chart = None;
         // What the Save wrote is in the file: `u` takes back no edit before it.
         self.shelf_undo.seal();
+        self.exploratory_moves.retain(|m| {
+            !matches!(
+                m,
+                super::ExploratoryMove::ChartTweak { .. }
+                    | super::ExploratoryMove::DraftPicked { .. }
+            )
+        });
         if self.spec_path.as_deref() == Some(path.as_path()) {
             // The watch already holds this file; the write was ours.
             self.watch.note_own_write(&path);
@@ -762,11 +769,13 @@ impl ChartDoc {
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words,
+                words: words.clone(),
                 added: 0,
                 unstep: Some(unstep),
             },
         );
+        self.exploratory_moves
+            .push(super::ExploratoryMove::ChartTweak { summary: words });
         self.stepped_back = Some(SteppedBack { id, text });
         self.versions.clear_cursor();
         // The version's page, drawn from a fresh session, is now the kept one.

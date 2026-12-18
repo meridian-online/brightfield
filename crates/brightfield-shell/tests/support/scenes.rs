@@ -509,7 +509,9 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
         },
         Need::Condition(condition) => match condition {
             Condition::SelectionHeld => hold_a_selection(win),
-            Condition::EditToTakeBack | Condition::UnsavedWork => keep_a_column(win),
+            Condition::EditToTakeBack | Condition::UnsavedWork | Condition::ExploratoryMove => {
+                keep_a_column(win)
+            }
             Condition::ShelfDrawn => show_chart(win),
             Condition::ProtocolToRun
             | Condition::ProtocolToSave

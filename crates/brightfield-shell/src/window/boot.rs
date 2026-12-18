@@ -2078,6 +2078,12 @@ impl MeridianApp {
         // one file's chart beside another file's Protocol is a state nothing
         // downstream is written for.
         self.protocol.doc.open(boot.protocol);
+        if !preserve_chrome {
+            self.casual_file_drop = self.opening_surface == OpeningSurface::RawSingleFile
+                && self.protocol.doc.model.source().is_some_and(|source| {
+                    !crate::one_step::OneStepProtocol::manifest_path_in(&source.dir).is_file()
+                });
+        }
         // …and the files its remote sources were fetched into, for the life of
         // the document that reads them — see [`Boot::fetched`].
         self.remote_files = boot.fetched;

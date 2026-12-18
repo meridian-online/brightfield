@@ -636,6 +636,8 @@ impl ChartDoc {
                     // The shelf's snapshots are whole specs, so one older than
                     // this switch would take the switch back with it.
                     self.shelf_undo.seal();
+                    self.exploratory_moves
+                        .retain(|m| !matches!(m, super::ExploratoryMove::ChartTweak { .. }));
                 }
                 self.canvas.invalidate();
                 true
@@ -1229,11 +1231,13 @@ impl ChartDoc {
         self.shelf_undo.push(
             before,
             KeptShelfEdit {
-                words,
+                words: words.clone(),
                 added: preview.edits.len(),
                 unstep: None,
             },
         );
+        self.exploratory_moves
+            .push(super::ExploratoryMove::ChartTweak { summary: words });
         self.pending_edits.extend(preview.edits);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
@@ -1305,18 +1309,21 @@ impl ChartDoc {
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
+                let words = format!(
+                    "{} {}: {was} \u{2192} {now}{range_note}",
+                    edit.channel.word(),
+                    edit.row
+                );
                 self.shelf_undo.push(
                     before,
                     KeptShelfEdit {
-                        words: format!(
-                            "{} {}: {was} \u{2192} {now}{range_note}",
-                            edit.channel.word(),
-                            edit.row
-                        ),
+                        words: words.clone(),
                         added,
                         unstep: None,
                     },
                 );
+                self.exploratory_moves
+                    .push(super::ExploratoryMove::ChartTweak { summary: words });
                 self.pending_edits.extend(applied);
                 self.canvas.invalidate();
                 true
@@ -1776,6 +1783,16 @@ impl ChartDoc {
     /// leaves the edit kept and says why in [`Self::chart_fault`]. Returns
     /// the words of the edit taken back.
     pub fn undo_shelf_edit(&mut self) -> Option<String> {
+        self.undo_shelf_edit_inner(true)
+    }
+
+    /// Take back the last shelf edit without touching `exploratory_moves`
+    /// (called by `Step back` after it has already popped the top `ChartTweak`).
+    pub(crate) fn undo_shelf_edit_from_step_back(&mut self) -> Option<String> {
+        self.undo_shelf_edit_inner(false)
+    }
+
+    fn undo_shelf_edit_inner(&mut self, sync_moves: bool) -> Option<String> {
         self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
@@ -1821,6 +1838,15 @@ impl ChartDoc {
                 } else {
                     let kept = self.pending_edits.len().saturating_sub(added);
                     self.pending_edits.truncate(kept);
+                }
+                if sync_moves {
+                    if let Some(pos) = self
+                        .exploratory_moves
+                        .iter()
+                        .rposition(|m| matches!(m, super::ExploratoryMove::ChartTweak { .. }))
+                    {
+                        self.exploratory_moves.remove(pos);
+                    }
                 }
                 self.canvas.invalidate();
                 Some(words)

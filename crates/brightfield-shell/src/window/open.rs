@@ -391,11 +391,14 @@ impl MeridianApp {
         self.discard_replaced_staged(prev_staged);
         match kind {
             OneSourceOpenKind::New => {
+                self.casual_file_drop =
+                    self.opening_surface == super::OpeningSurface::RawSingleFile;
                 self.record_telemetry_file_opened(&source_path);
                 self.record_telemetry_chart_made_current();
                 self.note_first_file_opened();
             }
             OneSourceOpenKind::Reopen => {
+                self.casual_file_drop = false;
                 self.record_telemetry_file_opened(&source_path);
                 self.front_the_last_recorded_step();
                 self.note_first_file_opened();

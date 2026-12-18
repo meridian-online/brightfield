@@ -107,6 +107,9 @@ pub(super) fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-alt-n" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::N))
         }
+        "cmd-alt-z" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Z))
+        }
         // C with the command key held arrives as `Event::Copy`, as for
         // cmd-shift-c below, here with ⌥ held and Shift not.
         "cmd-alt-c" => ctx.input_mut(|i| {
