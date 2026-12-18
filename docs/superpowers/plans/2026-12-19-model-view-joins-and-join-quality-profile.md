@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Deliver synced two-tier Model and Protocol joins, direct Model-view join creation across Diagram, List, and Organise joins, a collapsible 3-column Join Profile workbench with Alteryx-style `J`/`L`/`R` Grid tabs and a persistent 1-line post-commit strip, and inline pre-join key cleaning recorded as explicit upstream `arc sql record` steps.
+**Goal:** Deliver synced two-tier Model and Protocol joins, direct Model-view join creation across Diagram, List, and Organise joins, a collapsible 3-column Join Profile workbench with `All | Matched (J) | Left Unmatched (L) | Right Unmatched (R)` Grid tabs and a persistent 1-line post-commit strip, and inline pre-join key cleaning recorded as explicit upstream `arc sql record` steps.
 
-**Architecture:** Extend `brightfield-ossie` with relationship join/cleaning metadata and M1 card-column layout; add a batched DuckDB `JoinProfile` and in-process fuzzy-suggestion engine in `brightfield-engine`; render M1 column previews, `+` drag ports, and self-explaining edge pills in `brightfield-render::model_scene`; and build a shared collapsible 2B workbench widget, `arc sql rewrite`/`reorder` sync orchestration, and asynchronous profile/sub-grid worker in `brightfield-shell` wired into both Model view and Grid view.
+**Architecture:** Extend `brightfield-ossie` with relationship join/cleaning metadata and card-column layout; add a batched DuckDB `JoinProfile` and in-process fuzzy-suggestion engine in `brightfield-engine`; render card column previews, `+` drag ports, and self-explaining edge pills in `brightfield-render::model_scene`; and build a shared collapsible Join Profile workbench widget, `arc sql rewrite`/`reorder` sync orchestration, and asynchronous profile/sub-grid worker in `brightfield-shell` wired into both Model view and Grid view.
 
 **Tech Stack:** Rust workspace (`brightfield-ossie`, `brightfield-engine`, `brightfield-render`, `brightfield-keys`, `brightfield-workbench`, `brightfield-shell`), DuckDB (`duckdb` crate via `WarmPreview` and read-only Protocol DB), Vello + Kurbo (`model_scene`), egui + `meridian-design` / `meridian-egui`, and pinned `arc` CLI (`arc operation record join-tables`, `arc sql record`, `arc sql rewrite`, `arc edit-protocol`).
 
@@ -14,7 +14,7 @@
 
 - **Public repository hygiene:** Never include private planning identifiers, private repository names, local filesystem paths, or competitor-following phrasing in tracked source code, comments, commit messages, branch names, or pull request text.
 - **Design system tokens only:** Every colour, spacing, border, and status role comes from `meridian-design` via `chrome::colour` (no literal hex values; must pass `token_discipline.rs` in both Light and Dark modes).
-- **Layout taxonomy:** The collapsible 2B Join Profile lives as a docked split pane inside the Canvas (bottom split of Model view; top split of a joined table's Grid pane) and collapses to a 28 pt 1-line strip; no global window rail is added and header chrome stays 2 rows open / 1 collapsed.
+- **Layout taxonomy:** The collapsible Join Profile workbench lives as a docked split pane inside the Canvas (bottom split of Model view; top split of a joined table's Grid pane) and collapses to a 28 pt 1-line strip; no global window rail is added and header chrome stays 2 rows open / 1 collapsed.
 - **No `#[allow(clippy::too_many_arguments)]` and no file over 5,000 lines:** Use focused parameter structs and child modules per `docs/source-layout.md`.
 - **Determinism:** Never use `HashMap` on an order-bearing path; use `BTreeMap`/`BTreeSet` or explicit tie-breaking sorts.
 - **SQL and `arc` ownership:** Standard exact/left-only joins record via `arc operation record join-tables`; clean steps and symmetric-normalised or in-place rewritten join steps record via `arc sql record` / `arc sql rewrite` with Brightfield's leading `-- brightfield-clean-keys: <json>` or `-- brightfield-join: <json>` comment ahead of an explicit `CREATE OR REPLACE TABLE "<step>" AS ...` statement (never writing into `arc`'s `-- generated:` / `-- operation:` namespace).
@@ -26,7 +26,7 @@
 1. **Row multiplication hidden behind `INNER JOIN` row loss:** When duplicate right keys multiply matched rows on an `INNER JOIN` whose total `output_rows <= left_total_rows`, `left_extra_rows = matched_output_rows - left_matched_rows > 0` must still trigger the `Role::Danger` fan-out alert (pinned in Task 2).
 2. **NULL-key rows dropped by naive `NOT IN` exclusions:** Excluding a specific non-NULL unmatched key value (such as `'XK'`) must emit `WHERE "<col>" IS NULL OR "<col>" NOT IN ('XK')` so NULL-key rows are never dropped unless NULL exclusion is explicitly toggled (pinned in Task 1).
 3. **Mixed storage types on a `using` join with symmetric Quick Normalise:** Joining an `INTEGER` column `id` to a `VARCHAR` column `id` with `Trim`/`Ignore case` enabled must cast both sides to `VARCHAR` in the clean steps and emit `coalesce(CAST(t."id" AS VARCHAR), CAST(o."id" AS VARCHAR)) AS "id"` so DuckDB binds cleanly and preserves output column names (pinned in Task 1).
-4. **Multiple joins over the same table pair or shared lookup table:** Joining `flights.origin -> airports.code` and `flights.dest -> airports.code` with `K1` cleaning on both must disambiguate both join steps (`flights_joined_airports`, `flights_joined_airports_on_dest`) and both clean steps (`flights_clean_keys`, `flights_dest_clean_keys`) and append both relationships in `model.ossie.yaml` without overwriting (pinned in Task 1 and Task 6).
+4. **Multiple joins over the same table pair or shared lookup table:** Joining `flights.origin -> airports.code` and `flights.dest -> airports.code` with inline key cleaning on both must disambiguate both join steps (`flights_joined_airports`, `flights_joined_airports_on_dest`) and both clean steps (`flights_clean_keys`, `flights_dest_clean_keys`) and append both relationships in `model.ossie.yaml` without overwriting (pinned in Task 1 and Task 6).
 5. **Grid operation or Chart launch while a diagnostic tab is active:** Dropped-row and duplicate-key tabs must disable Grid shaping, foot-row recording, and Chart creation with an explicit status sentence; surviving-output ephemeral slices (`J`/`L`/`R` when retained) must clear automatically with a status notice when starting a Grid operation or switching to Chart (pinned in Task 7).
 
 ---
@@ -49,7 +49,7 @@
   - `RelationshipMeta` optional fields: `materialised_step`, `join_kind`, `prefix`, `left_clean_step`, `right_clean_step`, `key_cleaning`
   - `Edit::UpdateJoinMeta { relationship, join_kind, prefix, materialised_step, left_clean_step, right_clean_step, key_cleaning }`
   - `Edit::SyncJoin { from, to, from_columns, to_columns, join_kind, prefix, materialised_step, left_clean_step, right_clean_step, key_cleaning }`
-  - `crate::operation::{rewrite_sql, reorder_step_before, remove_step_by_name}`
+  - `crate::operation::{rewrite_sql, reorder_step_before}` (reusing existing `crate::operation::remove_step` with its manifest-race protection and SQL file cleanup)
   - `crate::join_sql::{BRIGHTFIELD_JOIN_HEADER, BRIGHTFIELD_CLEAN_KEYS_HEADER, CleanSide, BrightfieldJoinHeader, BrightfieldCleanKeysHeader, parse_brightfield_join_header, parse_brightfield_clean_keys_header, parse_join_step_metadata, normalised_key_expr, clean_step_sql, materialised_join_sql, disambiguate_join_step_name, disambiguate_clean_step_name}`
 
 - [ ] **Step 1: Write failing tests in `brightfield-ossie` and `brightfield-shell`**
@@ -78,7 +78,7 @@ Add `KeyNormalise`, `KeyMapping`, `KeyCleaning` to `crates/brightfield-ossie/src
 
 - [ ] **Step 4: Implement `arc` wrappers in `operation.rs`, `join_sql.rs`, and `generated.rs` header support**
 
-Add `rewrite_sql`, `reorder_step_before`, and `remove_step_by_name` in `crates/brightfield-shell/src/operation.rs` using `arc sql rewrite --step <step> -- <sql>`, `arc edit-protocol reorder steps name=<step> before=<before>`, and `arc edit-protocol delete steps[name=<step>]`.
+Add `rewrite_sql` and `reorder_step_before` in `crates/brightfield-shell/src/operation.rs` using `arc sql rewrite --step <step> -- <sql>` and `arc edit-protocol reorder steps name=<step> before=<before>` (both verified against the pinned `arc` binary's `--help`). Reuse existing `crate::operation::remove_step` for step deletion so manifest-race checks and model-file cleanup are preserved.
 Create `crates/brightfield-shell/src/join_sql.rs` with the header structs, parser, SQL builders, and name disambiguators, and declare `pub mod join_sql;` in `crates/brightfield-shell/src/lib.rs`.
 Update `parse_sql_step` in `crates/brightfield-shell/src/generated.rs` to allow a single leading `-- brightfield-join:` or `-- brightfield-clean-keys:` comment line ahead of `CREATE OR REPLACE TABLE "<name>" AS` (without altering `parse_generated`'s handling of `-- generated:`).
 
@@ -132,7 +132,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 
 ---
 
-### Task 3: M1 Model Layout, Diagram Cards with Columns & `+` Drag Ports, Self-Explaining Edge Pills, and Key Availability (`brightfield-ossie`, `brightfield-render`, `brightfield-keys`)
+### Task 3: Model Layout Column Previews, Diagram Drag Ports, Self-Explaining Edge Pills, and Key Availability (`brightfield-ossie`, `brightfield-render`, `brightfield-keys`, `brightfield-shell`)
 
 **Files:**
 - Modify: `crates/brightfield-ossie/src/layout.rs`
@@ -141,6 +141,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 - Modify: `crates/brightfield-render/tests/model_scene.rs`
 - Modify: `crates/brightfield-keys/src/availability.rs`
 - Modify: `crates/brightfield-keys/src/registry.rs`
+- Modify: `crates/brightfield-shell/src/window/situation.rs`
 
 **Interfaces:**
 - Consumes: `brightfield_ossie::{Model, Dataset, Relationship, Role}`, `meridian_design::{semantic, spacing, viz}`.
@@ -148,7 +149,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
   - `brightfield_ossie::{CardColumn, Card}` (`Card` adds `columns: Vec<CardColumn>`, `more_columns: usize`, `open_grid_y: Option<f64>`)
   - `brightfield_ossie::EdgeLabel` (adds `cardinality: String`, `match_pct: Option<f64>`, `warning_count: u64`, `has_fanout: bool`)
   - `brightfield_render::model_scene::{PortSide, ModelHover, DragWire, ModelHit, render_model_interactive, hit_test_detailed, card_port_point}` (preserving `render_model` and `hit_test` for backwards compatibility)
-  - `brightfield_keys::Condition::TwoModelTables` (used on `add-join` verb so header button, ribbon, palette, and menu share `"Add join needs at least two tables."`)
+  - `brightfield_keys::Condition::TwoModelTables` pushed into `Situation::conditions` whenever Model view holds at least two materialised datasets, replacing `NEEDS_MODEL_TABLE` on `add-join` with `&[Need::Selected(Selected::Model), Need::Condition(Condition::TwoModelTables)]` so the always-visible header button, ribbon, palette, and menu are enabled whenever 2+ tables exist (even without a selected card) and greyed with `"Add join needs at least two tables."` otherwise.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -160,18 +161,18 @@ In `crates/brightfield-render/tests/model_scene.rs`:
 - Update/add tests asserting `hit_test_detailed` resolves `ModelHit::CardColumn`, `ModelHit::CardPort`, `ModelHit::CardOpenGrid`, `ModelHit::Relationship`, and `ModelHit::Dataset`, and `render_model_interactive` renders cards with formatted thousands row counts (`33,237 rows`), 4 columns, `+` ports on hover, rubber-band drag wire, and edge pills cleanly in both Light and Dark modes.
 
 In `crates/brightfield-keys`:
-- Add availability test asserting `add-join` is enabled when `two_model_tables` is true and disabled with `"Add join needs at least two tables."` when false.
+- Add availability test asserting `add-join` is enabled when `Selected::Model` is active and `Condition::TwoModelTables` is in `Situation::conditions` (with no table selected), and disabled with `"Add join needs at least two tables."` when `Condition::TwoModelTables` is absent.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `cargo test -p brightfield-ossie --lib layout:: && cargo test -p brightfield-keys && cargo test -p brightfield-render --test model_scene`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement M1 layout, scene rendering/hit-testing, and `TwoModelTables` availability**
+- [ ] **Step 3: Implement card-column layout, scene rendering/hit-testing, and `TwoModelTables` availability**
 
 Update `crates/brightfield-ossie/src/layout.rs` with deterministic 4-column selection, `Card` height sizing (widening `CARD_WIDTH` to `236.0` and `BAND_GAP` to `300.0` so column names + FineType tags + self-explaining pills fit cleanly without clipping), and enriched `EdgeLabel`.
 Update `crates/brightfield-render/src/model_scene.rs` to draw thousands-separated row counts, up to 4 column rows (active/proposed join keys tinted with `sem.column_shading.source_wash`, FineType leaf suffix on right), `+<N> more columns` + `Open grid` footer row, `+` connector port circles on hovered/selected card/column edges, active rubber-band `DragWire` Bezier, and self-explaining edge pills with `Role::Warning`/`Role::Danger` badges.
-Update `crates/brightfield-keys/src/availability.rs` and `registry.rs` to declare `Condition::TwoModelTables` on `add-join` (updating `window/situation.rs` to populate `two_model_tables` from materialised dataset count >= 2).
+Update `crates/brightfield-keys/src/availability.rs` and `registry.rs` to add `Condition::TwoModelTables` and replace `NEEDS_MODEL_TABLE` on `add-join` with `NEEDS_MODEL_TWO_TABLES` (`&[Need::Selected(Selected::Model), Need::Condition(Condition::TwoModelTables)]`), and update `crates/brightfield-shell/src/window/situation.rs` to push `Condition::TwoModelTables` into `Situation::conditions` when at least two materialised model datasets exist.
 
 - [ ] **Step 4: Run tests, clippy, and commit**
 
@@ -221,13 +222,13 @@ In `crates/brightfield-shell/tests/model_pane.rs` (or a focused unit test in `mo
 Run: `cargo test -p brightfield-shell --lib organise_joins && cargo nextest run -p brightfield-shell --test shell model_pane::`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement M1 Model header, Diagram hover/drag/context-menu, List view rewrite, Organise joins inline builder, and Stage::Model sync**
+- [ ] **Step 3: Implement Model header, Diagram hover/drag/context-menu, List view rewrite, Organise joins inline builder, and Stage::Model sync**
 
 1. Add `sample_best_join_keys(&self, from: &str, to: &str)` in `model_pane.rs` / `model_inspector.rs` reusing `brightfield_engine::preview::sample_join_candidates_on_conn` (or read-only DB helper) + `operation_ui::join_tables::rank_join_keys` so `+ Add join` and card-to-card drag default to overlap-aware keys rather than blind same-name matching.
 2. Update `model_pane.rs::ui`: add always-visible `+ Add join` and `Rediscover` buttons beside `Diagram | List | Ossie file`; on `Diagram`, pass `ModelHover` and `DragWire` to `render_model_interactive`, handle `ModelHit::CardPort`, `ModelHit::CardColumn`, `ModelHit::CardOpenGrid`, and edge right-click context menu; on `List`, render `Joins (N)` above `Tables (N)` with inline action buttons.
 3. Update `organise_joins.rs` and `organise_joins_view.rs`: enrich rows with `match%`, `cardinality`, warning badge, and `Inspect profile`; render the inline `+ Add join` builder row (From table, From column, To table, To column, live overlap `%` badge, `Add` button) even on 0-join models; wire `Effect::AddJoin` and `Effect::InspectProfile` in `window/overlay.rs`.
 4. Update `window/model_pane.rs` (`open_model_pane_with` and `back_to_model`): set `self.ribbon.select_stage(Stage::Model)` when entering Model view so the title band highlights `Model` instead of stale `Shape`.
-5. Keep Model-view coexistence ready: when `Selection::Relationship(_)` is selected, suppress right-side `model_inspector` so Task 7 docks 2B below the canvas cleanly (preserve right-side `model_inspector` for `Selection::Dataset(_)`).
+5. Keep right-side `model_inspector` intact for both tables and joins in Task 4 so intermediate commits remain usable; Task 7 switches `Selection::Relationship(_)` atomically from right-side `model_inspector` to the bottom-docked Join Profile workbench.
 
 - [ ] **Step 4: Run tests, clippy, and commit**
 
@@ -237,7 +238,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 
 ---
 
-### Task 5: Collapsible 2B Join Profile Workbench Widget & Inline K1 Key Cleaning UI (`brightfield-shell`)
+### Task 5: Collapsible 3-Column Join Profile Workbench Widget & Inline Key Cleaning UI (`brightfield-shell`)
 
 **Files:**
 - Create: `crates/brightfield-shell/src/join_profile_ui.rs`
@@ -271,7 +272,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `crates/brightfield-shell/src/join_profile_ui.rs`**
 
-Implement the 3-column 2B workbench (default height 210 pt, resizable divider clamping `[165.0, 320.0]`, bounded scroll areas in Columns 2 and 3 so narrow viewports never clip sibling controls), clickable 7-kind Venn diagrams painted with `ui.painter()` in `meridian-design` tokens, clickable Included/Excluded stacked bars, Quick Normalise chips + recovery prompt badge, inline unmatched-key 1-click `Map -> <suggestion>` button + custom target / `Exclude rows with this value` popover, `NULL` summary row with `Exclude NULLs` toggle, `Pre-join key fixes` Changes bar with `Undo all`, collapsed 28 pt strip, and Alteryx `J`/`L`/`R` + Duplicates tab bar. Declare `pub mod join_profile_ui;` in `crates/brightfield-shell/src/lib.rs`.
+Implement the 3-column Join Profile workbench (default height 210 pt, resizable divider clamping `[165.0, 320.0]`, bounded scroll areas in Columns 2 and 3 so narrow viewports never clip sibling controls), clickable 7-kind Venn diagrams painted with `ui.painter()` in `meridian-design` tokens, clickable Included/Excluded stacked bars, Quick Normalise chips + recovery prompt badge, inline unmatched-key 1-click `Map -> <suggestion>` button + custom target / `Exclude rows with this value` popover, `NULL` summary row with `Exclude NULLs` toggle, `Pre-join key fixes` Changes bar with `Undo all`, collapsed 28 pt strip, and `All | Matched (J) | Left Unmatched (L) | Right Unmatched (R)` + Duplicates tab bar. Declare `pub mod join_profile_ui;` in `crates/brightfield-shell/src/lib.rs`.
 
 - [ ] **Step 4: Run tests, token discipline check, clippy, and commit**
 
@@ -281,7 +282,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 
 ---
 
-### Task 6: Synced Two-Tier Materialisation (`1A`), In-Place Rewrites with Schema Guard, and Bidirectional Grid `&` Sync (`brightfield-shell`)
+### Task 6: Synced Two-Tier Materialisation, In-Place Rewrites with Schema Guard, and Bidirectional Grid `&` Sync (`brightfield-shell`)
 
 **Files:**
 - Create: `crates/brightfield-shell/src/join_sync.rs`
@@ -291,12 +292,12 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 - Modify: `crates/brightfield-shell/src/model_pane.rs`
 
 **Interfaces:**
-- Consumes: `crate::join_sql::*`, `crate::operation::{record_step, record_sql, rewrite_sql, reorder_step_before, remove_step_by_name}`, `brightfield_ossie::{Model, Edit, apply, KeyCleaning}`, `brightfield_engine::join_profile::describe_query_columns`.
+- Consumes: `crate::join_sql::*`, `crate::operation::{record_step, record_sql, rewrite_sql, reorder_step_before, remove_step, StepRemoval}`, `brightfield_ossie::{Model, Edit, apply, KeyCleaning}`, `brightfield_engine::join_profile::describe_query_columns`.
 - Produces:
   - `MaterialiseResult { step_name, left_clean_step, right_clean_step, relationship_name }`
   - `SchemaGuardResult { Ok, NeedsConfirmation { removed_columns, affected_steps, affected_charts } }`
   - `join_sync::materialise_model_join(runner, dir, model, rel_name, cfg) -> Result<(Model, MaterialiseResult), String>`
-  - `join_sync::check_rewrite_schema_guard(dir, step_name, new_sql) -> Result<SchemaGuardResult, String>`
+  - `join_sync::check_rewrite_schema_guard(dir, step_name, cfg) -> Result<SchemaGuardResult, String>` (evaluates the candidate output columns by inlining any pending left/right clean-step SQL as CTEs over the existing source tables before running `DESCRIBE`, so adding key cleaning to a committed join with no existing clean-step tables succeeds cleanly)
   - `join_sync::rewrite_committed_join(runner, dir, model_opt, step_name, cfg) -> Result<(Option<Model>, MaterialiseResult), String>`
   - `join_sync::sync_grid_join_to_model(dir, step_name, header) -> Result<bool, String>`
   - `join_sync::drop_model_join_plan(dir, model, rel_name) -> DropJoinPlan { materialised_step, clean_steps, downstream_readers }`
@@ -307,8 +308,8 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 Add real temp-folder Protocol tests using the pinned `arc` runner (`tests/support/harness` pattern or unit test with `Runner::this_binary()` / `arc`):
 - `materialise_exact_join_records_arc_join_tables_and_updates_ossie`: materialising `world_cities.country = countries.name` with no symmetric chips records `arc operation record join-tables`, runs `arc`, creates `world_cities_joined_countries` in DuckDB, and writes `materialised_step: world_cities_joined_countries` into `model.ossie.yaml`.
 - `materialise_with_symmetric_normalise_emits_both_clean_steps_and_excludes_helper_columns`: with `Trim + Ignore case` + value map `United States -> United States of America`, records `world_cities_clean_keys`, `countries_clean_keys`, and `world_cities_joined_countries` (via `arc sql record` with `-- brightfield-join:`), runs `arc`, verifies output table contains zero `__join_key_*` columns and holds display value `'United States of America'`.
-- `in_place_rewrite_preserves_step_and_guards_schema_breaking_edits`: switching `left -> inner` passes schema guard and rewrites in place via `arc sql rewrite` preserving `-- brightfield-join:` header; changing `prefix` when a downstream filter step reads `countries_region` triggers `SchemaGuardResult::NeedsConfirmation` naming that downstream step.
-- `undo_all_key_fixes_removes_unshared_clean_steps`: rewriting a cleaned join with empty `KeyCleaning` removes `left_clean_step` and `right_clean_step` via `remove_step_by_name` and clears them on `model.ossie.yaml`.
+- `in_place_rewrite_preserves_step_and_guards_schema_breaking_edits`: switching `left -> inner` passes schema guard and rewrites in place via `arc sql rewrite` preserving `-- brightfield-join:` header; adding key cleaning (both value maps and symmetric normalise chips) to an already-committed join that has no clean steps yet passes `check_rewrite_schema_guard` with `SchemaGuardResult::Ok` (never failing on missing unrun clean tables); changing `prefix` when a downstream filter step reads `countries_region` triggers `SchemaGuardResult::NeedsConfirmation` naming that downstream step.
+- `undo_all_key_fixes_removes_unshared_clean_steps`: rewriting a cleaned join with empty `KeyCleaning` removes `left_clean_step` and `right_clean_step` via `operation::remove_step`, verifies both steps and their `models/*_clean_keys.sql` files are deleted, and clears them on `model.ossie.yaml`.
 - `grid_join_sync_appends_distinct_key_pair_and_skips_derived_step` (Review Focus #4): committing `flights.origin -> airports.code` and `flights.dest -> airports.code` writes two distinct relationships in `model.ossie.yaml`; committing a join over `flights_filtered` (not in `model.datasets`) skips `model.ossie.yaml` sync without error.
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -318,8 +319,8 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `join_sync.rs` and wire into `window/save.rs` and `window/model_pane.rs`**
 
-Create `crates/brightfield-shell/src/join_sync.rs` implementing materialisation, clean-step ordering (`reorder_step_before`), schema-guard `DESCRIBE` comparison + downstream step/chart scanner, in-place `rewrite_sql`, undo-clean-step pruning, drop-plan inspection, and Grid-to-Model sync.
-Wire `sync_grid_join_to_model` (plus optional `K1` clean-step recording on Grid `&` save) into `MeridianApp::record_pending` in `crates/brightfield-shell/src/window/save.rs` (and reload `self.model` when a synced write updates `model.ossie.yaml`, invalidating `ModelDoc` spine).
+Create `crates/brightfield-shell/src/join_sync.rs` implementing materialisation, clean-step ordering (`reorder_step_before`), schema-guard `DESCRIBE` comparison (inlining pending clean-step SQL as CTEs over existing source tables so unrun clean steps never break `DESCRIBE`) + downstream step/chart scanner, in-place `rewrite_sql`, undo-clean-step pruning via `operation::remove_step` (handling `StepRemoval::Gone`, `Removed { left_behind }`, and `NotPutBack`), drop-plan inspection, and Grid-to-Model sync.
+Wire `sync_grid_join_to_model` (plus optional inline key-cleaning step recording on Grid `&` save) into `MeridianApp::record_pending` in `crates/brightfield-shell/src/window/save.rs` (and reload `self.model` when a synced write updates `model.ossie.yaml`, invalidating `ModelDoc` spine).
 Wire `ModelAction::MaterialiseJoin` and `Selection::Relationship` in `open_model_in_grid` (`crates/brightfield-shell/src/window/model_pane.rs`) to materialise via `materialise_model_join` and open the resulting first-class Spine node via `Selection::Dataset(step_name)` (`ModelGrid::Table`, `views_are_steps = true`), replacing ephemeral `.grid/<join>.parquet` snapshots.
 
 - [ ] **Step 4: Run tests, clippy, and commit**
@@ -330,7 +331,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 
 ---
 
-### Task 7: Async Join Profile Worker, Model & Grid 2B Workbench Integration, Ephemeral/Sub-Grid Tabs, and Spine Warning Badges (`brightfield-shell`)
+### Task 7: Async Join Profile Worker, Model & Grid Workbench Integration, Ephemeral/Sub-Grid Tabs, and Spine Warning Badges (`brightfield-shell`)
 
 **Files:**
 - Create: `crates/brightfield-shell/src/join_profile_worker.rs`
@@ -352,7 +353,7 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
   - `JoinProfileWorker` + `JoinProfileCacheKey` (`(dir, key_id, sql_hash, db_mtime, db_len)`) computing `JoinProfile` and read-only diagnostic sub-grid `GridPage` asynchronously off the UI thread.
   - `MeridianApp` workbench state (cleared on `documents_changed`, `adopt_boot`, `back_to_model`, and top-of-frame `draw` resets for `drawn` records), plus test hooks: `join_workbench_drawn()`, `join_strip_text()`, `join_grid_tabs_drawn()`, `is_join_subgrid_readonly()`.
 
-- [ ] **Step 1: Write failing tests for worker caching, Grid/Model 2B wiring, and diagnostic tab guards**
+- [ ] **Step 1: Write failing tests for worker caching, Grid/Model Join Profile wiring, and diagnostic tab guards**
 
 Add unit tests in `crates/brightfield-shell/src/join_profile_worker.rs`:
 - `cache_invalidates_when_sql_hash_or_db_mtime_changes`
@@ -373,9 +374,9 @@ Expected: FAIL.
 - [ ] **Step 3: Implement `join_profile_worker.rs` and wire Model view, Grid `&`, Committed Joins, Diagnostic Sub-Grids, and Spine Marks**
 
 1. Implement `crates/brightfield-shell/src/join_profile_worker.rs` (single latest-wins worker thread for `JoinProfile` + read-only sub-grid pages over read-only Protocol DB, keyed by `(dir, key_id, sql_hash, db_mtime, db_len)`).
-2. Extend `operation_ui/reads.rs` (`DraftReads`) to compute live `JoinProfile` on its already-open `WarmPreview` whenever a `join-tables` draft changes (returning `JoinProfile` alongside `DraftAnswer`, plus computing live SQL with `K1` cleaning CTEs when chips/mappings are toggled during draft setup).
-3. In `window/operation_host.rs` & `window/rails.rs`: when `making.spec.long_name == "join-tables"`, suppress the narrow right-rail `Section::Operation` form (keeping the right rail on `Columns`) and route `making` to the top-docked 2B workbench in `window/grid_pane.rs`! Keep `operation_ui/join_tables.rs` public constants/ranker intact and sync draft edits bidirectionally between `JoinWorkbenchState` and `making.draft`.
-4. In `window/model_pane.rs` & `model_pane.rs`: when a `Selection::Relationship(name)` is selected in Model view, dock the 2B workbench at the bottom of the Model canvas (default 210 pt, resizable `[165, 320]`), feed it from `JoinProfileWorker`, update `Model` edge pills with live `match%`/warning counts, and dispatch `MaterialiseStep`, `KeepJoin`, `DropJoin` (with materialised-step confirmation warning), `ShowInFile`, and live `K1`/clause edits.
+2. Extend `operation_ui/reads.rs` (`DraftReads`) to compute live `JoinProfile` on its already-open `WarmPreview` whenever a `join-tables` draft changes (returning `JoinProfile` alongside `DraftAnswer`, plus computing live SQL with key-cleaning CTEs when chips/mappings are toggled during draft setup).
+3. In `window/operation_host.rs` & `window/rails.rs`: when `making.spec.long_name == "join-tables"`, suppress the narrow right-rail `Section::Operation` form (keeping the right rail on `Columns`) and route `making` to the top-docked Join Profile workbench in `window/grid_pane.rs`! Keep `operation_ui/join_tables.rs` public constants/ranker intact and sync draft edits bidirectionally between `JoinWorkbenchState` and `making.draft`.
+4. In `window/model_pane.rs` & `model_pane.rs`: when a `Selection::Relationship(name)` is selected in Model view, close right-side `model_inspector` and dock the Join Profile workbench at the bottom of the Model canvas (default 210 pt, resizable `[165, 320]`), feed it from `JoinProfileWorker`, update `Model` edge pills with live `match%`/warning counts, and dispatch `MaterialiseStep`, `KeepJoin`, `DropJoin` (with materialised-step confirmation warning), `ShowInFile`, and live key-cleaning/clause edits.
 5. In `window/grid_pane.rs`, `window/node_move.rs`, `window/frame.rs`:
    - Detect when the focused Grid node is a committed join step (via `parse_join_step_metadata` on its SQL file, covering both own-files and single-file Protocols!).
    - Manage default expanded/collapsed state: expanded during draft creation, edge inspection, or first open of a committed join with unresolved warnings; auto-collapsed to 28 pt 1-line strip on `Collapse`, on clean 100%-matched `N:1`/`1:1` joins, or when switching to `Chart` or `Split` view.
@@ -394,28 +395,28 @@ Commit changes and run `cargo xtask ci --step comment-citations`.
 
 ---
 
-### Task 8: End-to-End Regression Suite, Existing Test Updates, Docs Fold, Full Gate, and Story 05 Live Tart Verification
+### Task 8: End-to-End Regression Suite, Existing Test Updates, Docs Fold, Full Gate, and Multi-Table Verification
 
 **Files:**
-- Modify: `crates/brightfield-shell/tests/model_inspector.rs` (update join-open assertions for first-class materialised Spine step and 2B coexistence)
-- Modify: `crates/brightfield-shell/tests/operation_join_tables.rs` (update form-hosting assertions for top-docked 2B workbench)
+- Modify: `crates/brightfield-shell/tests/model_inspector.rs` (update join-open assertions for first-class materialised Spine step and Join Profile coexistence)
+- Modify: `crates/brightfield-shell/tests/operation_join_tables.rs` (update form-hosting assertions for top-docked Join Profile workbench)
 - Modify: `crates/brightfield-shell/tests/model_pane.rs`, `organise_joins.rs`, `open_places.rs`, `spine_beside_the_model.rs` (verify/update where touched)
 - Create: `crates/brightfield-shell/tests/model_view_join_creation.rs` (registered in `crates/brightfield-shell/tests/shell.rs`)
 - Create: `crates/brightfield-shell/tests/inline_key_cleaning.rs` (registered in `crates/brightfield-shell/tests/shell.rs`)
-- Create: `docs/model-joins.md` (folded durable feature record covering 1A, M1, collapsible 2B, K1, and all settled design rulings)
+- Create: `docs/model-joins.md` (folded durable feature record covering synced Model and Protocol joins, Diagram card columns and drag ports, the collapsible 3-column Join Profile workbench with persistent strip, and inline pre-join key cleaning)
 - Modify: `CLAUDE.md` (add `docs/model-joins.md` to Docs index)
-- Modify: `docs/operation-forms.md` (update decision 47 to describe top-docked 2B workbench and `1A`/`K1` integration)
+- Modify: `docs/operation-forms.md` (update decision 47 to describe the top-docked Join Profile workbench, bidirectional Model sync, and inline key cleaning)
 - Delete: `docs/superpowers/plans/2026-12-19-model-view-joins-and-join-quality-profile.md` (deleted on branch once folded)
 
 **Interfaces:**
 - Consumes: All modules from Tasks 1 to 7.
-- Produces: Complete verified test suite, folded documentation, clean `cargo xtask ci` run, Story 05 live Tart verification evidence, and ready pull request.
+- Produces: Complete verified test suite, folded documentation, clean `cargo xtask ci` run, multi-table GUI walk verification evidence, and ready pull request.
 
 - [ ] **Step 1: Write end-to-end tests in `model_view_join_creation.rs` and `inline_key_cleaning.rs`**
 
-Cover the complete user stories end-to-end:
-- `model_view_join_creation.rs`: multi-table `world_cities` + `countries` fixture opens in Model view with `Model` stage tab active, cards showing up to 4 prioritised columns (`country`, `name`), always-visible `+ Add join` in Diagram/List/Organise, creating a join via drag/List/Organise, inspecting 2B showing all unmatched countries (`United States`, `United Kingdom`, `Netherlands`, `'No country found for alpha-2 code: XK'`) and right-side unmatched keys (`United States of America`, `Antarctica`), clicking `Materialise as Protocol step ->` to produce a first-class clickable Spine step, filtering/charting downstream of it, and Grid `&` syncing back into `model.ossie.yaml` (upsert + distinct-key append + skipping derived steps).
-- `inline_key_cleaning.rs`: applying Quick Normalise chips + 1-click fuzzy value mapping (`United States -> United States of America`) + NULL-safe exclusion (`'No country found for alpha-2 code: XK'`) inside 2B, committing to record `world_cities_clean_keys`, `countries_clean_keys`, and `world_cities_joined_countries`, verifying zero `__join_key_*` columns in DuckDB output, verifying display case preserved, verifying single-file Protocol reopen restores 2B + `K1`, verifying in-place schema-preserving rewrite and schema-breaking downstream warning, and verifying `Undo all` removes unshared clean steps.
+Cover the complete multi-table exploration flows end-to-end:
+- `model_view_join_creation.rs`: multi-table `world_cities` + `countries` fixture opens in Model view with `Model` stage tab active, cards showing up to 4 prioritised columns (`country`, `name`), always-visible `+ Add join` in Diagram/List/Organise, creating a join via drag/List/Organise, inspecting the Join Profile showing all unmatched countries (`United States`, `United Kingdom`, `Netherlands`, `'No country found for alpha-2 code: XK'`) and right-side unmatched keys (`United States of America`, `Antarctica`), clicking `Materialise as Protocol step ->` to produce a first-class clickable Spine step, filtering/charting downstream of it, and Grid `&` syncing back into `model.ossie.yaml` (upsert + distinct-key append + skipping derived steps).
+- `inline_key_cleaning.rs`: applying Quick Normalise chips + 1-click fuzzy value mapping (`United States -> United States of America`) + NULL-safe exclusion (`'No country found for alpha-2 code: XK'`) inside the Join Profile, committing to record `world_cities_clean_keys`, `countries_clean_keys`, and `world_cities_joined_countries`, verifying zero `__join_key_*` columns in DuckDB output, verifying display case preserved, verifying single-file Protocol reopen restores the Join Profile and key cleaning, verifying in-place schema-preserving rewrite and schema-breaking downstream warning, and verifying `Undo all` removes unshared clean steps and their SQL files.
 
 - [ ] **Step 2: Run all touched `brightfield-shell` end-to-end tests**
 
@@ -440,14 +441,14 @@ Expected: PASS (0 failures).
 
 - [ ] **Step 3: Fold spec and plan into `docs/model-joins.md` and update `CLAUDE.md` / `docs/operation-forms.md`**
 
-Write `docs/model-joins.md` in plain English (no private planning refs), add its index entry to `CLAUDE.md`, update `docs/operation-forms.md` decision 47, and delete this temporary plan file before final commit.
+Write `docs/model-joins.md` in plain English (no private planning refs, no option shorthand, and no naming of external products), add its index entry to `CLAUDE.md`, update `docs/operation-forms.md` decision 47, and delete this temporary plan file before final commit.
 
-- [ ] **Step 4: Run full local gate (`cargo xtask ci`) and Story 05 live Tart walk**
+- [ ] **Step 4: Run full local gate (`cargo xtask ci`) and live multi-table GUI walk**
 
 Run: `cargo xtask ci`
 Expected: PASS across every step (`fmt`, `clippy`, `doc`, `deny`, `comment-citations`, `shell-test-suites`, `workflow-coverage`, `test-default`, `test-one-thread`).
-Verify Story 05 live Tart walk (if Tart VM is available on host) confirming `world_cities.csv` + `countries.csv` direct Model join creation, 2B unmatched countries visibility, and inline key cleaning in flow.
+Run a live multi-table GUI walk in a macOS VM confirming `world_cities.csv` + `countries.csv` direct Model join creation, unmatched country diagnostics, and inline key cleaning in flow.
 
-- [ ] **Step 5: Push branch, open PR, run `cargo xtask gate <pr>` and `roborev review --branch --wait --agent claude-code`, and run `orbit finish`**
+- [ ] **Step 5: Push branch, open PR, run `cargo xtask gate <pr>` and branch review**
 
-Ensure every roborev review closes with Pass (`P`), `local-gate` is green, and `orbit finish` succeeds.
+Ensure every review closes cleanly and `local-gate` is green on the pull request head.
