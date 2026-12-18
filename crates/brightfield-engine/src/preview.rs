@@ -2106,9 +2106,9 @@ impl WarmPreview {
     /// Returns [`PreviewRefusal::Superseded`] when `stop` fires,
     /// [`PreviewRefusal::Engine`] when either table is missing from the warm
     /// connection, or [`PreviewRefusal::TookTooLong`] if the initial schema or
-    /// uniqueness scan exceeds [`JOIN_SAMPLE_DEADLINE`] (if the deadline fires
-    /// during the pair loop, the highest-priority pairs already measured are
-    /// returned).
+    /// uniqueness scan exceeds the 5-second sampling deadline (if the deadline
+    /// fires during the pair loop, the highest-priority pairs already measured
+    /// are returned).
     pub fn sample_join_candidates(
         &self,
         req: &JoinSampleRequest<'_>,
