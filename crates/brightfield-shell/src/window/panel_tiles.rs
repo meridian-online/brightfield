@@ -188,7 +188,7 @@ impl MeridianApp {
         // validates the tile and preserves any unsaved work once before
         // mutating `panel_before_grid` or `canvas_holds`. If the remembered
         // tile can no longer open, clear `panel_before_grid` and fall back to
-        // the All Panels gallery; stay put only when Versions refuses.
+        // the panel gallery; stay put only when Versions refuses.
         if let Some(index) = self.panel_before_grid {
             match self.open_panel_with_grid_outcome(index) {
                 PanelOpenOutcome::Opened => {
