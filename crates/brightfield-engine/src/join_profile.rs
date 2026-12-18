@@ -548,7 +548,8 @@ fn normalised_key_expr(base_expr: &str, flags: JoinNormaliseFlags) -> String {
 }
 
 /// Build `CASE "<col>" WHEN '<from>' THEN '<to>' ... ELSE "<col>" END` for
-/// mappings targeting `column` (case-insensitive), or `None` when none apply.
+/// mappings targeting `column` (case-insensitive), returning `None` when
+/// `mappings` has no matching entries.
 fn value_map_case_expr(column: &str, mappings: &[JoinKeyMapping]) -> Option<String> {
     let matched: Vec<&JoinKeyMapping> = mappings
         .iter()
@@ -583,8 +584,8 @@ fn unique_columns<'a>(cols: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 }
 
 /// Build the optional `WHERE ...` clause for one side's row exclusions.
-/// Non-NULL value exclusions always preserve NULL-key rows unless `exclude_nulls`
-/// is explicitly enabled.
+/// Non-NULL value exclusions preserve NULL-key rows unless `exclude_nulls` is
+/// enabled (`cleaning_evaluation_order_maps_before_normalise_and_preserves_nulls`).
 fn build_exclusion_where(
     key_columns: &[String],
     exclude_values: &BTreeMap<String, Vec<String>>,
@@ -693,8 +694,8 @@ fn build_full_side_cte(spec: &FullSideCte<'_>) -> String {
     format!("{select} FROM {}{where_clause}", quote_ident(spec.table))
 }
 
-/// Build the key-only cleaned CTE body for equality-join profiling, projecting
-/// only the clause join keys (`__bf_jk_i`) and display values (`__bf_disp_i`).
+/// Build the cleaned CTE body for equality-join profiling, projecting the
+/// clause join keys (`__bf_jk_i`) and display values (`__bf_disp_i`).
 fn build_key_side_cte(
     table: &str,
     key_columns: &[String],
@@ -1645,7 +1646,7 @@ fn combine_and(
 /// Build an optional SQL `WHERE` predicate (without leading `WHERE`) for an
 /// ephemeral [`TabMode::SurvivingSlice`] tab over the materialised join output.
 ///
-/// Returns `None` when `tab` displays all surviving rows unfiltered (such as
+/// Returns `None` when `tab` displays the unfiltered surviving output (such as
 /// `All`, `Matched` on `Inner`/`Semi`, `LeftUnmatched` on `Anti`), when
 /// `tab_mode(kind, tab) != TabMode::SurvivingSlice`, or when no probe columns
 /// are supplied for the side needed to separate matched from unmatched rows.
