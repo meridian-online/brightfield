@@ -2096,16 +2096,19 @@ impl WarmPreview {
     /// between `req.left_table` and `req.right_table` on this warm connection.
     ///
     /// Both tables must already exist on the connection; when either is absent
-    /// this returns an empty [`JoinSampleStats`]. All scans and distinct samples
-    /// are bounded and deterministic so default join-key ranking never stalls on
-    /// wide or large tables.
+    /// this returns [`PreviewRefusal::Engine`] so callers can distinguish
+    /// unavailable sampling from measured zero overlap. All scans and distinct
+    /// samples are bounded and deterministic so default join-key ranking never
+    /// stalls on wide or large tables.
     ///
     /// # Errors
     ///
-    /// Returns [`PreviewRefusal::Superseded`] when `stop` fires, or
-    /// [`PreviewRefusal::TookTooLong`] if the initial schema or uniqueness scan
-    /// exceeds [`JOIN_SAMPLE_DEADLINE`] (if the deadline fires during the pair
-    /// loop, the highest-priority pairs already measured are returned).
+    /// Returns [`PreviewRefusal::Superseded`] when `stop` fires,
+    /// [`PreviewRefusal::Engine`] when either table is missing from the warm
+    /// connection, or [`PreviewRefusal::TookTooLong`] if the initial schema or
+    /// uniqueness scan exceeds [`JOIN_SAMPLE_DEADLINE`] (if the deadline fires
+    /// during the pair loop, the highest-priority pairs already measured are
+    /// returned).
     pub fn sample_join_candidates(
         &self,
         req: &JoinSampleRequest<'_>,
@@ -2115,7 +2118,10 @@ impl WarmPreview {
             return Err(PreviewRefusal::Superseded);
         }
         if !self.has_table(req.left_table) || !self.has_table(req.right_table) {
-            return Ok(JoinSampleStats::default());
+            return Err(PreviewRefusal::Engine(
+                "join candidate tables are not both loaded on the warm preview connection"
+                    .to_owned(),
+            ));
         }
         let bytes = self.bytes;
         let (out, stopped) = {

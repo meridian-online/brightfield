@@ -192,6 +192,13 @@ const MIN_UNCORROBORATED_BIDIRECTIONAL: f64 = 0.25;
 /// rating columns (such as `'Y'/'N'` or `1..5`) from multiplying rows.
 const MIN_UNCORROBORATED_PARENT_UNIQUENESS: f64 = 0.80;
 
+/// Minimum matched distinct values required for an alias foreign-key column
+/// (ending in `_id` or `_key`, without matching the parent table's stem) to
+/// bypass the bidirectional floor into a unique parent, rejecting small
+/// lookup/status codes (`store_id` 1..20, `status_code` 200..503) packed
+/// inside a dense unique `id` range.
+const MIN_ALIAS_FK_DISTINCT: u64 = 25;
+
 /// Simple lowercase singular stem of a table name (`customers` -> `customer`,
 /// `countries` -> `country`).
 fn table_stem(table: &str) -> String {
@@ -209,10 +216,11 @@ fn table_stem(table: &str) -> String {
     lower
 }
 
-/// Whether `col` carries a common identifier/key suffix (`id`, `*_id`, `*_key`, `*_code`).
-fn is_key_named(col: &str) -> bool {
+/// Whether `col` carries a foreign-key identifier suffix (`*_id` or `*_key`),
+/// excluding bare `id` (primary key) and `*_code` (status/zip/error codes).
+fn is_fk_suffix(col: &str) -> bool {
     let lower = col.trim().to_ascii_lowercase();
-    lower == "id" || lower.ends_with("_id") || lower.ends_with("_key") || lower.ends_with("_code")
+    (lower.ends_with("_id") && lower.len() > 3) || (lower.ends_with("_key") && lower.len() > 4)
 }
 
 /// Whether one side names the other table's stem as a foreign-key column
@@ -420,12 +428,22 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
             continue;
         }
         // Uncorroborated integer and temporal pairs require either a symmetric
-        // key-named foreign-key shape into a near-unique parent (`*_id`/`*_key`
-        // /`*_code` with >= 90% child-to-parent containment) or bidirectional
-        // overlap above a floor, rejecting numeric measures (`units`, `age`,
-        // `quantity`) packed inside a wider unique `id` range.
-        let left_to_right_fk = right_u >= 0.95 && left_in_right >= 0.90 && is_key_named(&left_col);
-        let right_to_left_fk = left_u >= 0.95 && right_in_left >= 0.90 && is_key_named(&right_col);
+        // repeating-child alias foreign-key shape into a near-unique parent
+        // (`*_id`/`*_key` repeating child with >= 90% child-to-parent
+        // containment and >= 25 matched distinct values) or bidirectional
+        // overlap above a floor, rejecting numeric measures (`units`, `age`),
+        // status/zip codes (`status_code`), and two unique sequential primary
+        // keys (`orders.id` vs `products.product_id`).
+        let left_to_right_fk = right_u >= 0.95
+            && left_u < 0.95
+            && left_in_right >= 0.90
+            && is_fk_suffix(&left_col)
+            && matched_distinct >= MIN_ALIAS_FK_DISTINCT;
+        let right_to_left_fk = left_u >= 0.95
+            && right_u < 0.95
+            && right_in_left >= 0.90
+            && is_fk_suffix(&right_col)
+            && matched_distinct >= MIN_ALIAS_FK_DISTINCT;
         let key_into_unique_parent = left_to_right_fk || right_to_left_fk;
         if !corroborated
             && !key_into_unique_parent
@@ -1306,6 +1324,41 @@ mod tests {
             pairs: vec![pair_overlap("age", "id", 73, 73, 500, 36)],
         };
         assert_eq!(rank_join_keys(&age_seed, &age_sampled), None);
+
+        // Low-cardinality `status_code` (8 HTTP codes 200..503) inside a dense
+        // unique `users.id` (1..10000) must not bypass the bidirectional floor.
+        let status_seed = JoinKeySeed {
+            left_table: "requests".into(),
+            right_table: "users".into(),
+            cursor_column: None,
+            left_columns: vec![meta("status_code", None, false)],
+            right_columns: vec![meta("id", None, true)],
+            spelled: spelled_plain(&["requests", "users", "status_code", "id"]),
+        };
+        let status_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("status_code", Integer, 5_000, 8)],
+            right_columns: vec![col_stat("id", Integer, 10_000, 10_000)],
+            pairs: vec![pair_overlap("status_code", "id", 8, 8, 500, 0)],
+        };
+        assert_eq!(rank_join_keys(&status_seed, &status_sampled), None);
+
+        // Two independent unique sequential primary keys (`orders.id` 1..1000
+        // and `products.product_id` 1..200) must not be treated as a child-to-
+        // parent foreign key.
+        let two_pk_seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "products".into(),
+            cursor_column: None,
+            left_columns: vec![meta("id", None, true)],
+            right_columns: vec![meta("product_id", None, true)],
+            spelled: spelled_plain(&["orders", "products", "id", "product_id"]),
+        };
+        let two_pk_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("id", Integer, 1_000, 1_000)],
+            right_columns: vec![col_stat("product_id", Integer, 200, 200)],
+            pairs: vec![pair_overlap("id", "product_id", 500, 100, 200, 200)],
+        };
+        assert_eq!(rank_join_keys(&two_pk_seed, &two_pk_sampled), None);
     }
 
     #[test]
