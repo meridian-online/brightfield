@@ -2736,3 +2736,419 @@ fn kittest_column_explorer_clamps_and_qualifies_approximate_distinct_counts() {
     assert_eq!(id_band.distinct, Some(ROW_COUNT));
     assert_eq!(id_band.distinct_text.as_deref(), Some("5,000 distinct"));
 }
+
+/// Regression test at 1440x900 over a wide mixed-column CSV (numeric
+/// identifier, numeric measures, constant text and numeric columns,
+/// high-cardinality text, all-null, and enough columns to scroll):
+///
+/// - Numeric columns (including an untiled sequential `id` identifier) render
+///   histogram rows (`VisualKind::NumericHistogram`) with non-zero bars and
+///   open a numeric histogram card, with no `"no tile"` or internal taxonomy
+///   exclusion string anywhere in the Columns tab.
+/// - Non-chartable and constant columns render compact single-line summaries
+///   at `ROW_HEIGHT` (`1 const`, cardinality count, `all null`) instead of
+///   tall blank bordered boxes.
+/// - The active table name in the pane header stays legible and unelided
+///   rather than collapsing to `'...'`.
+/// - Wheel-scrolling down and clicking the `Valid` sort header updates/flips
+///   the sort and resets vertical scroll to `0.0`.
+#[test]
+fn kittest_column_explorer_mixed_columns_pane_title_and_sort_scroll_reset() {
+    use std::fmt::Write as _;
+
+    use brightfield_shell::column_explorer::{CardParts, VisualKind, ROW_HEIGHT};
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_shell::text_ink::{self, DrawnText};
+    use brightfield_shell::window::{Boot, MeridianApp};
+    use brightfield_workbench::persist::{GridSort, SortField};
+    use egui_kittest::kittest::Queryable as _;
+
+    const ROW_COUNT: usize = 120;
+    const COLUMN_COUNT: usize = 34;
+
+    let dir = tempfile::tempdir().expect("tempdir for airports_explorer fixture");
+    let csv = dir.path().join("airports_explorer.csv");
+    let mut body = String::from(
+        "id,elevation_ft,latitude_deg,longitude_deg,const_region,const_flag,airport_name,\
+         unused_notes,partial_code",
+    );
+    for m in 1..=15 {
+        let _ = write!(body, ",metric_{m:02}");
+    }
+    for l in 1..=10 {
+        let _ = write!(body, ",label_{l:02}");
+    }
+    body.push('\n');
+    for i in 1..=ROW_COUNT {
+        let elev = if i % 10 == 0 {
+            String::new()
+        } else {
+            format!("{}", (i * 37) % 4500)
+        };
+        let lat = -38.0 + (i as f64) * 0.21;
+        let lon = 115.0 + (i as f64) * 0.31;
+        let partial = if i % 2 == 0 {
+            String::new()
+        } else {
+            format!("P{:02}", i % 12)
+        };
+        let _ = write!(
+            body,
+            "{i},{elev},{lat:.4},{lon:.4},AU,1,Airport {i:03},,{partial}"
+        );
+        for m in 1..=15 {
+            let v = (i * m) as f64 * 1.5;
+            let _ = write!(body, ",{v:.1}");
+        }
+        for l in 1..=10 {
+            let _ = write!(body, ",tag_{l:02}_{}", (i + l) % 7);
+        }
+        body.push('\n');
+    }
+    std::fs::write(&csv, body).expect("write airports_explorer.csv");
+
+    struct HarnessState {
+        app: MeridianApp,
+        texts: Vec<DrawnText>,
+    }
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("open airports_explorer.csv");
+    let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    app.open_queue().ask_verb("show-grid");
+
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, state: &mut HarnessState| {
+                state.app.draw(ui);
+                state.texts = text_ink::frame_text(ui.ctx());
+            },
+            HarnessState {
+                app,
+                texts: Vec::new(),
+            },
+        );
+
+    let started = std::time::Instant::now();
+    loop {
+        harness.step();
+        let ready = !harness.state().app.grid_rows_profile_under_way()
+            && harness
+                .state()
+                .app
+                .column_explorer_drawn()
+                .is_some_and(|d| d.matched == COLUMN_COUNT && !d.rows.is_empty());
+        if ready {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "Columns tab never settled over airports_explorer.csv"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    harness.step();
+    harness.step();
+
+    assert_eq!(harness.state().app.right_rail_tab(), RightRailTab::Columns);
+    assert!(
+        harness.query_by_label("id").is_some(),
+        "AccessKit exposes the Column Explorer row for id"
+    );
+
+    // 1. Active table pane title stays legible and unelided at 1440x900.
+    let header = harness
+        .state()
+        .app
+        .pane_header()
+        .expect("grid pane drew a header")
+        .clone();
+    let (table_crumb_label, table_crumb_rect) = header
+        .crumbs
+        .last()
+        .expect("pane header drew the active table crumb")
+        .clone();
+    assert_eq!(table_crumb_label, "airports_explorer");
+    if let Some(switcher) = header.switcher {
+        assert!(
+            table_crumb_rect.right() < switcher.left(),
+            "table crumb {table_crumb_rect:?} ran into switcher {switcher:?}"
+        );
+    }
+    let crumb_galley = harness
+        .state()
+        .texts
+        .iter()
+        .find(|t| t.is_visible() && table_crumb_rect.expand(2.0).contains(t.ink.center()))
+        .expect("painted text inside the active table pane header crumb");
+    assert_eq!(
+        crumb_galley.text, "airports_explorer",
+        "pane title must stay legible rather than collapsing to '...'"
+    );
+    assert!(
+        !crumb_galley.elided,
+        "pane title was elided at 1440x900: {:?}",
+        crumb_galley.text
+    );
+
+    // 2. Numeric columns (including an untiled sequential `id` identifier)
+    //    render histogram visuals, while constant and non-chartable columns
+    //    render compact single-line rows at ROW_HEIGHT without blank boxes.
+    let id_fact = harness
+        .state()
+        .app
+        .chart_doc()
+        .column_facts()
+        .get("id")
+        .cloned()
+        .expect("id column facts");
+    assert!(
+        id_fact.tile.is_none(),
+        "vacuity guard: Dashboard::of leaves sequential id untiled ({id_fact:?})"
+    );
+
+    let drawn = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    assert!(
+        drawn.content_height > drawn.list_rect.height(),
+        "vacuity guard: 34 columns must overflow the list vertically ({} <= {})",
+        drawn.content_height,
+        drawn.list_rect.height()
+    );
+
+    let row_of = |name: &str| {
+        drawn
+            .rows
+            .iter()
+            .find(|r| r.column == name)
+            .unwrap_or_else(|| panic!("missing visible row for {name}"))
+    };
+    for numeric_col in ["id", "elevation_ft", "latitude_deg", "longitude_deg"] {
+        let r = row_of(numeric_col);
+        assert_eq!(
+            r.visual,
+            VisualKind::NumericHistogram,
+            "{numeric_col} must render a numeric histogram visual"
+        );
+        assert!(
+            r.visual_marks > 0,
+            "{numeric_col} histogram must draw non-empty bars"
+        );
+        assert!(
+            (r.rect.height() - ROW_HEIGHT).abs() < 0.5,
+            "{numeric_col} closed row must stay single-line ({} != {ROW_HEIGHT})",
+            r.rect.height()
+        );
+    }
+    for constant_col in ["const_region", "const_flag"] {
+        let r = row_of(constant_col);
+        assert_eq!(
+            r.visual,
+            VisualKind::Constant,
+            "{constant_col} must render a compact constant visual"
+        );
+        assert_eq!(r.summary, "1 const");
+        assert_eq!(r.visual_marks, 1);
+        assert!(
+            (r.rect.height() - ROW_HEIGHT).abs() < 0.5,
+            "{constant_col} must render a compact single-line row"
+        );
+    }
+    let name_row = row_of("airport_name");
+    assert_eq!(name_row.visual, VisualKind::Cardinality);
+    assert_eq!(name_row.visual_marks, 1);
+    assert!((name_row.rect.height() - ROW_HEIGHT).abs() < 0.5);
+
+    let null_row = row_of("unused_notes");
+    assert_eq!(null_row.visual, VisualKind::Words);
+    assert_eq!(null_row.summary, "all null");
+    assert_eq!(null_row.share, "100%");
+    assert!((null_row.rect.height() - ROW_HEIGHT).abs() < 0.5);
+
+    // Hover `id`'s visual slot and confirm no internal taxonomy `no tile` string
+    // appears anywhere in the Columns tab or tooltip.
+    let id_visual = row_of("id").visual_rect.center();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(id_visual));
+    harness.step();
+    harness.step();
+    let explorer_rect = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .rect;
+    for t in harness.state().texts.iter().filter(|t| t.is_visible()) {
+        let in_explorer = explorer_rect.expand(4.0).intersects(t.ink);
+        let is_tooltip = t.layer.order == egui::Order::Tooltip;
+        if in_explorer || is_tooltip {
+            let lower = t.text.to_lowercase();
+            assert!(
+                !lower.contains("no tile") && !lower.contains("identifies rather than describes"),
+                "Columns tab must not show internal tile-exclusion copy: {:?}",
+                t.text
+            );
+        }
+    }
+
+    // Clicking `id` opens its numeric histogram card with drawn bars.
+    let click = |harness: &mut egui_kittest::Harness<'_, HarnessState>, pos: egui::Pos2| {
+        harness.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            crate::support::harness::button(pos, true),
+            crate::support::harness::button(pos, false),
+        ]);
+        harness.step();
+        harness.step();
+    };
+    let id_click = row_of("id").name_rect.center();
+    click(&mut harness, id_click);
+    let opened = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    let id_card = opened
+        .cards
+        .iter()
+        .find(|c| c.column == "id")
+        .expect("clicking id opens its card");
+    match &id_card.parts {
+        CardParts::Numeric(n) => {
+            assert!(
+                n.bars.iter().any(|b| b.height() > 0.0),
+                "id numeric card must draw non-empty histogram bars"
+            );
+        }
+        other => panic!("id card expected CardParts::Numeric, got {other:?}"),
+    }
+    // Close the card again before testing scroll + sort reset.
+    click(&mut harness, id_click);
+
+    // 3. Wheel-scroll down, click `Valid`, and assert vertical scroll resets to 0.
+    let scroll_down = |harness: &mut egui_kittest::Harness<'_, HarnessState>| {
+        let list_center = harness
+            .state()
+            .app
+            .column_explorer_drawn()
+            .expect("explorer drew")
+            .list_rect
+            .center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(list_center));
+        harness.step();
+        for _ in 0..5 {
+            harness.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -100.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            });
+            harness.step();
+        }
+        for _ in 0..6 {
+            harness.step();
+        }
+    };
+
+    scroll_down(&mut harness);
+    assert!(
+        harness.state().app.column_explorer_state().scroll > 0.0,
+        "wheel scroll did not move the Columns tab"
+    );
+    let scrolled_top = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .rows[0]
+        .column
+        .clone();
+    assert_ne!(
+        scrolled_top, "id",
+        "scrolling down must advance past the first row"
+    );
+
+    let valid_word = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .sort_words
+        .iter()
+        .find(|(f, _)| *f == SortField::Valid)
+        .expect("Valid sort header")
+        .1
+        .center();
+    click(&mut harness, valid_word);
+    assert_eq!(
+        harness.state().app.column_explorer_state().sort,
+        GridSort {
+            field: SortField::Valid,
+            descending: false,
+        }
+    );
+    assert_eq!(
+        harness.state().app.column_explorer_state().scroll,
+        0.0,
+        "clicking Valid must reset vertical scroll to the top"
+    );
+    let after_valid_asc = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    assert_eq!(after_valid_asc.scroll, 0.0);
+    assert_eq!(
+        after_valid_asc.rows[0].column, "unused_notes",
+        "lowest-validity column must appear at the top after ascending Valid sort"
+    );
+
+    // Scroll down a second time and flip `Valid` descending: scroll resets again.
+    scroll_down(&mut harness);
+    assert!(harness.state().app.column_explorer_state().scroll > 0.0);
+    let valid_word_again = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .sort_words
+        .iter()
+        .find(|(f, _)| *f == SortField::Valid)
+        .expect("Valid sort header")
+        .1
+        .center();
+    click(&mut harness, valid_word_again);
+    assert_eq!(
+        harness.state().app.column_explorer_state().sort,
+        GridSort {
+            field: SortField::Valid,
+            descending: true,
+        }
+    );
+    assert_eq!(
+        harness.state().app.column_explorer_state().scroll,
+        0.0,
+        "flipping Valid sort direction must also reset vertical scroll to the top"
+    );
+    let after_valid_desc = harness
+        .state()
+        .app
+        .column_explorer_drawn()
+        .expect("explorer drew")
+        .clone();
+    assert_eq!(after_valid_desc.scroll, 0.0);
+    assert_ne!(after_valid_desc.rows[0].column, "unused_notes");
+}
