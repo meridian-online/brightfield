@@ -166,8 +166,10 @@ pub struct JoinKeyMapping {
     pub to: String,
 }
 
-/// Pre-join key cleaning rules evaluated in fixed order: per-side value maps
-/// first, then NULL-safe row exclusions, then symmetric normalisation.
+/// Pre-join key cleaning rules applied in fixed SQL evaluation order:
+/// NULL-safe row exclusions filter raw (pre-map) source values first, then
+/// per-side value maps rewrite display values, then symmetric normalisation
+/// transforms the match keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JoinCleaningSpec {
     pub normalise: JoinNormaliseFlags,
@@ -1144,65 +1146,79 @@ fn compute_equality_profile(
 
     // 2. Right unmatched keys (fetched up to max(top_limit, FUZZY_RIGHT_CANDIDATE_CAP)
     //    for single-column joins so the fuzzy matcher reuses the same scan).
-    let right_fetch_limit = if arity == 1 {
-        top_limit.max(FUZZY_RIGHT_CANDIDATE_CAP)
+    let (right_unmatched, fuzzy_pool) = if right_unmatched_distinct > 0 {
+        let right_fetch_limit = if arity == 1 {
+            top_limit.max(FUZZY_RIGHT_CANDIDATE_CAP)
+        } else {
+            top_limit
+        };
+        let right_disp_l = disp_cols("r.", arity);
+        let right_unmatched_sql = format!(
+            "{base_ctes} \
+             SELECT {right_disp_l}, COUNT(*)::BIGINT AS cnt \
+             FROM __bf_r_nn r \
+             ANTI JOIN __bf_lg l ON {join_on} \
+             GROUP BY {right_disp_l} \
+             ORDER BY cnt DESC, {right_disp_l} ASC \
+             LIMIT {right_fetch_limit}"
+        );
+        let mut entries = query_unmatched_entries(conn, &right_unmatched_sql, arity)?;
+        let pool: Vec<String> = if arity == 1 {
+            entries
+                .iter()
+                .take(FUZZY_RIGHT_CANDIDATE_CAP)
+                .map(|e| e.display_value.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        entries.truncate(top_limit);
+        (entries, pool)
     } else {
-        top_limit
+        (Vec::new(), Vec::new())
     };
-    let right_disp_l = disp_cols("r.", arity);
-    let right_unmatched_sql = format!(
-        "{base_ctes} \
-         SELECT {right_disp_l}, COUNT(*)::BIGINT AS cnt \
-         FROM __bf_r_nn r \
-         ANTI JOIN __bf_lg l ON {join_on} \
-         GROUP BY {right_disp_l} \
-         ORDER BY cnt DESC, {right_disp_l} ASC \
-         LIMIT {right_fetch_limit}"
-    );
-    let mut right_unmatched = query_unmatched_entries(conn, &right_unmatched_sql, arity)?;
-    let fuzzy_pool: Vec<String> = if arity == 1 {
-        right_unmatched
-            .iter()
-            .take(FUZZY_RIGHT_CANDIDATE_CAP)
-            .map(|e| e.display_value.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    right_unmatched.truncate(top_limit);
 
     // 3. Left unmatched keys (attach in-process fuzzy suggestions for single-column keys).
     let left_disp_l = disp_cols("l.", arity);
-    let left_unmatched_sql = format!(
-        "{base_ctes} \
-         SELECT {left_disp_l}, COUNT(*)::BIGINT AS cnt \
-         FROM __bf_l_nn l \
-         ANTI JOIN __bf_rg r ON {join_on} \
-         GROUP BY {left_disp_l} \
-         ORDER BY cnt DESC, {left_disp_l} ASC \
-         LIMIT {top_limit}"
-    );
-    let mut left_unmatched = query_unmatched_entries(conn, &left_unmatched_sql, arity)?;
-    if arity == 1 && !fuzzy_pool.is_empty() {
-        for entry in &mut left_unmatched {
-            entry.suggestions = rank_fuzzy_suggestions(&entry.display_value, &fuzzy_pool);
+    let left_unmatched = if left_unmatched_distinct > 0 {
+        let left_unmatched_sql = format!(
+            "{base_ctes} \
+             SELECT {left_disp_l}, COUNT(*)::BIGINT AS cnt \
+             FROM __bf_l_nn l \
+             ANTI JOIN __bf_rg r ON {join_on} \
+             GROUP BY {left_disp_l} \
+             ORDER BY cnt DESC, {left_disp_l} ASC \
+             LIMIT {top_limit}"
+        );
+        let mut entries = query_unmatched_entries(conn, &left_unmatched_sql, arity)?;
+        if arity == 1 && !fuzzy_pool.is_empty() {
+            for entry in &mut entries {
+                entry.suggestions = rank_fuzzy_suggestions(&entry.display_value, &fuzzy_pool);
+            }
         }
-    }
+        entries
+    } else {
+        Vec::new()
+    };
 
     // 4. Top matched keys.
     let left_d = d_cols("l.", arity);
-    let matched_sql = format!(
-        "{base_ctes} \
-         SELECT {left_d}, l.cnt, r.cnt, (CAST(l.cnt AS HUGEINT) * CAST(r.cnt AS HUGEINT)) AS out_rows \
-         FROM __bf_lg l INNER JOIN __bf_rg r ON {join_on} \
-         ORDER BY out_rows DESC, {left_d} ASC \
-         LIMIT {top_limit}"
-    );
-    let matched_keys = query_matched_entries(conn, &matched_sql, arity)?;
+    let matched_keys = if matched_output > 0 {
+        let matched_sql = format!(
+            "{base_ctes} \
+             SELECT {left_d}, l.cnt, r.cnt, (CAST(l.cnt AS HUGEINT) * CAST(r.cnt AS HUGEINT)) AS out_rows \
+             FROM __bf_lg l INNER JOIN __bf_rg r ON {join_on} \
+             ORDER BY out_rows DESC, {left_d} ASC \
+             LIMIT {top_limit}"
+        );
+        query_matched_entries(conn, &matched_sql, arity)?
+    } else {
+        Vec::new()
+    };
 
     // 5. Top duplicating keys causing fan-out (empty on Semi/Anti/Cross).
     let top_duplicate_keys = match req.kind {
-        JoinKind::Left | JoinKind::Inner | JoinKind::Full => {
+        JoinKind::Left | JoinKind::Inner | JoinKind::Full if left_extra > 0 && right_dups > 0 => {
             let right_d = d_cols("r.", arity);
             let dup_sql = format!(
                 "{base_ctes} \
@@ -1215,7 +1231,7 @@ fn compute_equality_profile(
             );
             query_duplicate_entries(conn, &dup_sql, arity)?
         }
-        JoinKind::Right => {
+        JoinKind::Right if right_extra > 0 && left_dups > 0 => {
             let dup_sql = format!(
                 "{base_ctes} \
                  SELECT {left_d}, l.cnt AS mult, r.cnt AS other_rows, \
@@ -1227,7 +1243,7 @@ fn compute_equality_profile(
             );
             query_duplicate_entries(conn, &dup_sql, arity)?
         }
-        JoinKind::Semi | JoinKind::Anti | JoinKind::Cross => Vec::new(),
+        _ => Vec::new(),
     };
 
     // 6. Normalisation recovery probe: only when symmetric chips are all off
@@ -1668,12 +1684,16 @@ pub fn surviving_slice_predicate(
         (JoinKind::Left, JoinGridTab::LeftUnmatched) => all_null_expr(right_probe_columns),
         (JoinKind::Right, JoinGridTab::Matched) => any_not_null_expr(left_probe_columns),
         (JoinKind::Right, JoinGridTab::RightUnmatched) => all_null_expr(left_probe_columns),
-        (JoinKind::Full, JoinGridTab::Matched) => combine_and(
-            any_not_null_expr(left_probe_columns),
-            any_not_null_expr(right_probe_columns),
-            left_probe_columns.len(),
-            right_probe_columns.len(),
-        ),
+        (JoinKind::Full, JoinGridTab::Matched) => {
+            let left_nn = any_not_null_expr(left_probe_columns)?;
+            let right_nn = any_not_null_expr(right_probe_columns)?;
+            combine_and(
+                Some(left_nn),
+                Some(right_nn),
+                left_probe_columns.len(),
+                right_probe_columns.len(),
+            )
+        }
         (JoinKind::Full, JoinGridTab::LeftUnmatched) => {
             let right_null = all_null_expr(right_probe_columns)?;
             combine_and(
@@ -2693,5 +2713,146 @@ mod tests {
                 ("code".to_string(), "VARCHAR".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn full_join_matched_slice_requires_both_probe_sides() {
+        let empty: Vec<String> = Vec::new();
+        let left_one = vec!["l_id".to_string()];
+        let right_one = vec!["r_id".to_string()];
+        let left_two = vec!["l_a".to_string(), "l_b".to_string()];
+        let right_two = vec!["r_a".to_string(), "r_b".to_string()];
+
+        assert_eq!(
+            surviving_slice_predicate(JoinKind::Full, JoinGridTab::Matched, &empty, &right_one),
+            None
+        );
+        assert_eq!(
+            surviving_slice_predicate(JoinKind::Full, JoinGridTab::Matched, &left_one, &empty),
+            None
+        );
+        assert_eq!(
+            surviving_slice_predicate(JoinKind::Full, JoinGridTab::Matched, &left_one, &right_one),
+            Some("\"l_id\" IS NOT NULL AND \"r_id\" IS NOT NULL".to_string())
+        );
+        assert_eq!(
+            surviving_slice_predicate(JoinKind::Full, JoinGridTab::Matched, &left_two, &right_two),
+            Some(
+                "(\"l_a\" IS NOT NULL OR \"l_b\" IS NOT NULL) AND (\"r_a\" IS NOT NULL OR \"r_b\" IS NOT NULL)"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn custom_condition_and_right_join_duplicate_subgrid_queries_execute() {
+        let conn = mem_conn();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE events (id INT, ts INT);
+            INSERT INTO events VALUES (1, 10), (2, 25), (3, 50);
+            CREATE TABLE windows (start_ts INT, end_ts INT, label VARCHAR);
+            INSERT INTO windows VALUES (0, 20, 'w1'), (15, 30, 'w2'), (100, 120, 'w_unmatched');
+
+            CREATE TABLE left_items (k VARCHAR, tag VARCHAR);
+            INSERT INTO left_items VALUES ('DUP', 'L1'), ('DUP', 'L2'), ('UNIQUE', 'L3');
+            CREATE TABLE right_items (k VARCHAR, val INT);
+            INSERT INTO right_items VALUES ('DUP', 10), ('UNIQUE', 20), ('ONLY_R', 30);
+            "#,
+        )
+        .expect("seed tables");
+
+        // Custom condition: Matched (Anti join), LeftUnmatched (Inner join), RightUnmatched (Left join).
+        let cond = Some("events.ts >= windows.start_ts AND events.ts < windows.end_ts".to_string());
+
+        let mut anti_req = JoinProfileRequest::new("events", "windows", JoinKind::Anti, vec![]);
+        anti_req.custom_condition.clone_from(&cond);
+        let matched_sql =
+            diagnostic_subgrid_query(&anti_req, JoinGridTab::Matched, 50).expect("matched sql");
+        assert_eq!(
+            describe_query_columns(&conn, &matched_sql)
+                .unwrap()
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "ts"]
+        );
+        let mut stmt = conn.prepare(&matched_sql).unwrap();
+        let mut matched_ids: Vec<i32> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        matched_ids.sort_unstable();
+        assert_eq!(matched_ids, vec![1, 2]);
+
+        let mut inner_req = JoinProfileRequest::new("events", "windows", JoinKind::Inner, vec![]);
+        inner_req.custom_condition.clone_from(&cond);
+        let left_unmatched_sql =
+            diagnostic_subgrid_query(&inner_req, JoinGridTab::LeftUnmatched, 50)
+                .expect("left unmatched sql");
+        let mut lu_stmt = conn.prepare(&left_unmatched_sql).unwrap();
+        let lu_ids: Vec<i32> = lu_stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(lu_ids, vec![3]);
+
+        let mut left_req = JoinProfileRequest::new("events", "windows", JoinKind::Left, vec![]);
+        left_req.custom_condition = cond;
+        let right_unmatched_sql =
+            diagnostic_subgrid_query(&left_req, JoinGridTab::RightUnmatched, 50)
+                .expect("right unmatched sql");
+        assert_eq!(
+            describe_query_columns(&conn, &right_unmatched_sql)
+                .unwrap()
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["start_ts", "end_ts", "label"]
+        );
+        let mut ru_stmt = conn.prepare(&right_unmatched_sql).unwrap();
+        let ru_labels: Vec<String> = ru_stmt
+            .query_map([], |r| r.get(2))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ru_labels, vec!["w_unmatched"]);
+        assert_eq!(
+            diagnostic_subgrid_query(&left_req, JoinGridTab::DuplicateKeys, 50),
+            None
+        );
+
+        // Right join DuplicateKeys inspects duplicating rows on the left table.
+        let right_dup_req = JoinProfileRequest::new(
+            "left_items",
+            "right_items",
+            JoinKind::Right,
+            vec![JoinClause::new("k", "k")],
+        );
+        assert_eq!(
+            diagnostic_subgrid_source_table(&right_dup_req, JoinGridTab::DuplicateKeys),
+            Some("left_items")
+        );
+        let right_dup_sql =
+            diagnostic_subgrid_query(&right_dup_req, JoinGridTab::DuplicateKeys, 50)
+                .expect("right dup sql");
+        assert_eq!(
+            describe_query_columns(&conn, &right_dup_sql)
+                .unwrap()
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["k", "tag"]
+        );
+        let mut rd_stmt = conn.prepare(&right_dup_sql).unwrap();
+        let mut rd_tags: Vec<String> = rd_stmt
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        rd_tags.sort();
+        assert_eq!(rd_tags, vec!["L1", "L2"]);
     }
 }
