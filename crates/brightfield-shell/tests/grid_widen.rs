@@ -42,8 +42,9 @@ fn live_doc(yaml: &str) -> ChartDoc {
 }
 
 /// Independently count visible columns from drawn header rects and clips
-/// (whole columns plus partially clipped columns exposing at least
-/// `min_column_width()`, or 1 if any header slice is painted).
+/// (whole columns plus partially clipped columns exposing at least half of
+/// their width and at least `min_column_width()`, or 1 if any header slice is
+/// painted).
 fn count_visible_columns(drawn: &TableDrawn) -> usize {
     let min_w = min_column_width();
     let count = drawn
@@ -53,7 +54,8 @@ fn count_visible_columns(drawn: &TableDrawn) -> usize {
             let shown = clip.intersect(*rect);
             shown.height() > 0.5
                 && shown.width() > 0.5
-                && (clip.contains_rect(rect.shrink(0.5)) || shown.width() >= min_w)
+                && (clip.contains_rect(rect.shrink(0.5))
+                    || (shown.width() >= min_w && shown.width() * 2.0 >= rect.width()))
         })
         .count();
     if count > 0 {
@@ -366,16 +368,78 @@ Aalborg,Denmark,North Denmark,2624886
 }
 
 /// A 10-column table whose first column has long strings in a narrow viewport
-/// never reports `"0 of 10 columns"` and matches the actual visible columns.
+/// never reports `"0 of 10 columns"` - including when the pane is narrower
+/// than half of the first column's width - and matches the actual visible
+/// column readout in the full window.
 #[test]
 fn wide_first_column_in_narrow_grid_never_reports_zero_of_n_columns() {
+    // 1. Direct grid harness over a table whose first column is capped at
+    //    `NATURAL_MAX_COLUMN_WIDTH` (240 pt), laid out at 100 pt wide (< half
+    //    of 240 pt). No column satisfies `header_cell_visible`, exercising the
+    //    fallback in `TableDrawn::on_screen()` directly so it reports 1 rather
+    //    than 0.
+    const WIDE_FIRST_SPEC: &str = r#"
+data:
+  t:
+    - { model: "AWD-LSTM - 3-layer LSTM (tied) + continuous cache pointer + dynamic evaluation", org: "Salesforce", year: 2017 }
+    - { model: "AlphaFold", org: "DeepMind", year: 2020 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: year
+    y: year
+"#;
+    let doc = live_doc(WIDE_FIRST_SPEC);
+    let mut pane_harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(100.0, 220.0))
+        .build_ui_state(
+            move |ui, state: &mut (ChartDoc, DataGridItem)| {
+                brightfield_shell::design::apply(ui.ctx(), Mode::Light);
+                let (doc, item) = state;
+                let mut requests = Vec::new();
+                let mut cx = ItemCtx::new(
+                    Mode::Light,
+                    PaneKey::new(item.item_id()),
+                    egui_tiles::TileId::from_u64(1),
+                    true,
+                    &mut requests,
+                );
+                item.ui(doc, ui, &mut cx);
+            },
+            (doc, DataGridItem::new()),
+        );
+    pane_harness.run();
+    let narrow = pane_harness
+        .state()
+        .0
+        .grid_drawn()
+        .cloned()
+        .expect("narrow grid drew");
+    assert!(
+        !narrow
+            .header_cells
+            .iter()
+            .any(|(_, rect, clip)| TableDrawn::header_cell_visible(*rect, *clip)),
+        "100 pt pane over a 240 pt first column should exercise the fallback: {:?}",
+        narrow.header_cells
+    );
+    assert_eq!(
+        narrow.on_screen(),
+        1,
+        "narrow pane with a painted column slice must report 1 rather than 0"
+    );
+
+    // 2. Full window over a 10-column table with a wide first column: assert
+    //    unconditionally that the off-screen readout is drawn, never says
+    //    `0 of 10 columns`, and matches the independently counted visible
+    //    columns.
     let csv = "\
 model,organisation,domain,publication_year,parameters,compute,access,country,authors,link
 AWD-LSTM - 3-layer LSTM (tied) + continuous cache pointer + dynamic evaluation,Salesforce Research,Language,2017,24000000,1.2e19,open,USA,Merity et al.,https://example.org/awd
 AlphaFold,Google DeepMind,Biology,2020,93000000,1.4e23,open,UK,Jumper et al.,https://example.org/af
 ";
     let (_dir, mut harness) = open_csv_window("models.csv", csv);
-    harness.set_size(egui::vec2(760.0, 640.0));
+    harness.set_size(egui::vec2(900.0, 640.0));
     for _ in 0..3 {
         harness.step();
     }
@@ -386,10 +450,17 @@ AlphaFold,Google DeepMind,Biology,2020,93000000,1.4e23,open,UK,Jumper et al.,htt
         .cloned()
         .expect("10-column grid drew");
     let visible = count_visible_columns(&drawn);
-    assert!(visible >= 1, "at least one column must be visible");
+    assert!(
+        visible >= 1 && visible < 10,
+        "expected partial view of 10 columns, got {visible}"
+    );
     assert_eq!(drawn.on_screen(), visible);
-    if let Some((_, note)) = &harness.state().canvas_panes().rows_note {
-        assert_ne!(note, "0 of 10 columns", "must never report 0 of 10 columns");
-        assert_eq!(note, &format!("{visible} of 10 columns"));
-    }
+    let (_, note) = harness
+        .state()
+        .canvas_panes()
+        .rows_note
+        .clone()
+        .expect("10-column grid at 900x640 must draw its off-screen column counter");
+    assert_ne!(note, "0 of 10 columns", "must never report 0 of 10 columns");
+    assert_eq!(note, format!("{visible} of 10 columns"));
 }

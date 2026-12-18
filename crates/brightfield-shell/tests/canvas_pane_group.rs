@@ -447,8 +447,8 @@ fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::
 /// The two figures are asserted against the header cells the table drew and
 /// the clips it drew them under, which is where "visible" is a fact rather
 /// than a plan: a column counts when its header cell draws whole inside its
-/// clip or exposes at least `min_column_width()` of its width (excluding bare
-/// leading-margin slivers). The count is recomputed here from those rects
+/// clip or exposes at least half of its width and at least `min_column_width()`
+/// (excluding heavily clipped stubs and bare leading-margin slivers). The count is recomputed here from those rects
 /// rather than read from `TableDrawn::on_screen`, so a readout derived from
 /// something other than the frame (declared widths, a stale record, or a
 /// constant) comes out as a different number.
@@ -471,8 +471,8 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         .expect("the grid pane's grid laid a table out");
 
     // The frame's own answer, recomputed from the drawn header rects and
-    // clips: whole cells plus partially clipped columns showing at least
-    // `min_column_width()`.
+    // clips: whole cells plus partially clipped columns showing at least half
+    // of their width and at least `min_column_width()`.
     let min_visible = brightfield_shell::data_grid::min_column_width();
     let visible = drawn
         .header_cells
@@ -481,7 +481,8 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
             let shown = clip.intersect(*rect);
             shown.height() > 0.5
                 && shown.width() > 0.5
-                && (clip.contains_rect(rect.shrink(0.5)) || shown.width() >= min_visible)
+                && (clip.contains_rect(rect.shrink(0.5))
+                    || (shown.width() >= min_visible && shown.width() * 2.0 >= rect.width()))
         })
         .count();
     assert_eq!(
