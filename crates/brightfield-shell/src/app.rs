@@ -475,6 +475,9 @@ pub struct ChartDoc {
     /// The derive-by-example session currently open in the inspector's
     /// Operation section ([`Self::making_by_example`]).
     making_by_example: Option<crate::by_example::MakingByExample>,
+    /// The `op:` operator step form currently open in the inspector's
+    /// Operation section ([`Self::making_operator`]).
+    making_operator: Option<crate::operator_form::MakingOperator>,
     /// What a column header's parts and the operations' in-place field did
     /// and drew ([`crate::operation_ui::header`]).
     pub(crate) header: crate::operation_ui::header::HeaderState,
@@ -889,6 +892,7 @@ impl ChartDoc {
             making: None,
             making_check: None,
             making_by_example: None,
+            making_operator: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,
@@ -999,6 +1003,7 @@ impl ChartDoc {
             making: None,
             making_check: None,
             making_by_example: None,
+            making_operator: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
             editor_save_report: None,

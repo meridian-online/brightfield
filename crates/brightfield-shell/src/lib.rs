@@ -201,6 +201,7 @@ pub mod open_queue;
 pub mod operation;
 pub mod operation_panel;
 pub mod operation_ui;
+pub mod operator_form;
 pub mod operator_ui;
 pub mod organise_joins;
 pub mod organise_joins_view;

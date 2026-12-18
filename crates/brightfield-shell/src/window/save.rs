@@ -195,6 +195,14 @@ impl MeridianApp {
         if self.charts.doc.making_by_example().is_some() {
             self.keep_by_example_form(ctx);
         }
+        if self
+            .charts
+            .doc
+            .making_operator()
+            .is_some_and(|m| m.mode == crate::operator_form::OperatorFormMode::Create)
+        {
+            self.keep_operator_draft(ctx);
+        }
         if !self.anything_to_save() {
             return;
         }

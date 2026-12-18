@@ -311,7 +311,13 @@ impl MeridianApp {
         preserve_chrome: bool,
     ) {
         let prev_staged = self.staged_protocol_dir();
-        self.adopt_opened_boot_inner(ctx, Boot::of_opened_file(opened), preserve_chrome);
+        self.adopt_opened_boot_inner(
+            ctx,
+            Boot::of_opened_file(opened),
+            preserve_chrome,
+            None,
+            None,
+        );
         self.discard_replaced_staged(prev_staged);
         self.note_first_file_opened();
     }
@@ -385,9 +391,16 @@ impl MeridianApp {
             source_path,
             refused,
         } = read;
-        self.adopt_opened_boot_inner(ctx, boot, preserve_chrome);
-        self.remember_own_protocol(&protocol.dir, true);
-        self.own_protocol = Some(protocol);
+        let dir = protocol.dir.clone();
+        // A fresh raw-file open confirms the source filename the explorer opened (e.g.
+        // `airports.csv`), never the internal `.grid/<table>.parquet` copy behind `boot`.
+        // Reopens and reloads confirm the Protocol folder once `own_protocol` is attached.
+        let opened_name = match kind {
+            OneSourceOpenKind::New => Some(display_name(&source_path)),
+            OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => None,
+        };
+        self.adopt_opened_boot_inner(ctx, boot, preserve_chrome, Some(protocol), opened_name);
+        self.remember_own_protocol(&dir, true);
         self.discard_replaced_staged(prev_staged);
         match kind {
             OneSourceOpenKind::New => {
@@ -554,18 +567,32 @@ impl MeridianApp {
     }
 
     /// Take `boot`, an opened data file's, into the window and say so.
-    fn adopt_opened_boot_inner(&mut self, ctx: &egui::Context, boot: Boot, preserve_chrome: bool) {
+    ///
+    /// Attaches `own_protocol` after `adopt_boot` clears outgoing document state and before
+    /// reading [`Self::title`] for the toast and OS window title, so a single-source Protocol
+    /// does not report its internal `.grid/<table>.parquet` grid copy
+    /// (`the_window_title_names_the_open_protocol`,
+    /// `opening_a_csv_from_the_welcome_screen_toasts_the_csv_filename`). When `opened_name` is
+    /// provided, the confirmation toast names it in place of [`Self::title`].
+    fn adopt_opened_boot_inner(
+        &mut self,
+        ctx: &egui::Context,
+        boot: Boot,
+        preserve_chrome: bool,
+        own_protocol: Option<crate::own_files::OwnProtocol>,
+        opened_name: Option<String>,
+    ) {
         if preserve_chrome {
             self.adopt_boot_reloading(boot);
         } else {
             self.adopt_boot(boot);
         }
+        self.own_protocol = own_protocol;
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
-        self.toasts.push(Toast::new(
-            Severity::Success,
-            format!("Opened {}", self.title()),
-        ));
+        let label = opened_name.unwrap_or_else(|| self.title());
+        self.toasts
+            .push(Toast::new(Severity::Success, format!("Opened {label}")));
         self.retitle(ctx);
         ctx.request_repaint();
     }
