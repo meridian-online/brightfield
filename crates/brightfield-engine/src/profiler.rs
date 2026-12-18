@@ -863,10 +863,9 @@ impl<'a> Profiler<'a> {
             }
             sampled.push(e);
             // The semantic pass rides HERE, in the aggregate that is already
-            // being issued, rather than in a second scan beside it: FineType's
-            // `finetype_profile` is a true DuckDB aggregate, so one extra term per
-            // column costs one extra accumulator on the same pass over the
-            // same rows.
+            // being issued, rather than in a second scan beside it: the type
+            // source's aggregate expression collects a deterministic sample or
+            // verdict on the same single pass over the rows.
             // A label already settled is not asked again, so no typing term
             // is issued for its column.
             let given = self
@@ -890,11 +889,18 @@ impl<'a> Profiler<'a> {
             });
         }
         selects.extend(extra.iter().map(|e| format!("CAST(({e}) AS VARCHAR)")));
-        let sql = format!(
-            "SELECT {} FROM \"{}\"",
-            selects.join(", "),
-            escape_ident(name)
-        );
+        let needs_sample_key = self.type_source.is_some_and(TypeSource::needs_sample_key)
+            && typed.iter().any(Result::is_ok);
+        let source_ident = escape_ident(name);
+        let from_clause = if needs_sample_key {
+            format!(
+                "(SELECT *, {} FROM \"{source_ident}\")",
+                crate::semantic::sample_key_sql()
+            )
+        } else {
+            format!("\"{source_ident}\"")
+        };
+        let sql = format!("SELECT {} FROM {from_clause}", selects.join(", "));
         let batches = self.query(&sql).map_err(|e| e.to_string())?;
         let batch = batches
             .into_iter()

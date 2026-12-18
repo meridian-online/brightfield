@@ -293,3 +293,158 @@ fn a_given_label_is_not_asked_of_the_type_source() {
     assert_eq!(semantic("name"), given);
     assert_eq!(semantic("n"), SemanticType::NotAsked);
 }
+
+/// A type source that requests [`brightfield_engine::semantic::SAMPLE_KEY_COLUMN`]
+/// and hashes the ordered sample it receives into a label, exercising the
+/// deterministic sampling seam end-to-end without requiring a FineType bundle.
+struct SampleDigest;
+
+impl TypeSource for SampleDigest {
+    fn name(&self) -> &str {
+        "sample-digest"
+    }
+
+    fn needs_sample_key(&self) -> bool {
+        true
+    }
+
+    fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String> {
+        Ok(brightfield_engine::semantic::FinetypeBundle::sample_sql(
+            column,
+            duckdb_type,
+        ))
+    }
+
+    fn read_and_check(
+        &self,
+        _conn: &Connection,
+        _view: &str,
+        _column: &str,
+        cell: &dyn Array,
+        row: usize,
+    ) -> SemanticType {
+        let Some(list) = cell
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::ListArray>()
+        else {
+            return SemanticType::Unanswered {
+                reason: format!("expected ListArray, got {:?}", cell.data_type()),
+            };
+        };
+        if list.is_null(row) {
+            return SemanticType::Unlabelled;
+        }
+        let values = list.value(row);
+        let Some(strings) = values
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::StringArray>()
+        else {
+            return SemanticType::Unanswered {
+                reason: format!(
+                    "expected StringArray elements, got {:?}",
+                    values.data_type()
+                ),
+            };
+        };
+        let joined = (0..strings.len())
+            .map(|i| strings.value(i))
+            .collect::<Vec<_>>()
+            .join("\x1f");
+        SemanticType::Labelled {
+            label: joined,
+            confidence: 1.0,
+            check: ValueCheck::NoConstraint,
+        }
+    }
+}
+
+struct OpenSampleDigest;
+
+impl OpenTypeSource for OpenSampleDigest {
+    fn open(&self, _conn: &Connection) -> Result<Box<dyn TypeSource>, String> {
+        Ok(Box::new(SampleDigest))
+    }
+}
+
+/// A sample-keyed type source stays within [`brightfield_engine::profile::SCANS_PER_SOURCE`]
+/// and receives the exact same ordered 100-value sample across repeated cold
+/// opens of a multi-vector CSV (both materialised and view-backed).
+#[test]
+fn sample_keyed_type_source_is_deterministic_across_opens_and_within_scan_bound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let csv = dir.path().join("facilities.csv");
+    let mut text = String::from("id,name,city,country,altitude\n");
+    // 5,000 rows spans multiple DuckDB vectors (2,048 rows/vector) so parallel
+    // scans exercise multi-threaded partitioning and combine.
+    for i in 0..5_000usize {
+        text.push_str(&format!(
+            "{i},\"Regional Airport {i}\",\"City {}\",\"Country {}\",{}\n",
+            i % 250,
+            i % 40,
+            (i * 17) % 9000
+        ));
+    }
+    std::fs::write(&csv, text).expect("write facilities.csv");
+
+    let spec_yaml = format!(
+        "data:\n  facilities:\n    file: '{}'\n",
+        csv.to_string_lossy().replace('\'', "''")
+    );
+    let open_once = |materialise: bool, count_scans: bool| {
+        let parsed = parse_spec(&spec_yaml, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let options = LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(Arc::new(OpenSampleDigest))),
+            ..LoadOptions::default()
+        };
+        let mut session = Engine::new()
+            .load_spec_with(parsed.spec, analysis, None, &options)
+            .expect("load")
+            .session;
+        if materialise {
+            session
+                .materialise_source("facilities", 128 * 1024 * 1024)
+                .expect("materialise");
+        }
+        let profiles = if count_scans {
+            let (profiles, tally) = session.profile_sources_counting_scans();
+            assert!(
+                tally
+                    .scans()
+                    .is_some_and(|n| n <= brightfield_engine::profile::SCANS_PER_SOURCE),
+                "sample-keyed profile pass exceeded SCANS_PER_SOURCE: {:#?}",
+                tally.statements
+            );
+            profiles
+        } else {
+            session.profile_sources()
+        };
+        match profiles
+            .into_iter()
+            .find(|p| p.name == "facilities")
+            .expect("source")
+            .outcome
+        {
+            ProfileOutcome::Profiled { columns, .. } => columns
+                .into_iter()
+                .map(|c| (c.name, c.semantic))
+                .collect::<Vec<_>>(),
+            other => panic!("expected profiled source, got {other:?}"),
+        }
+    };
+
+    let baseline = open_once(true, true);
+    for (name, sem) in &baseline {
+        let label = sem
+            .label()
+            .unwrap_or_else(|| panic!("{name} got no sample"));
+        assert_eq!(
+            label.split('\x1f').count(),
+            brightfield_engine::semantic::SAMPLE_ROWS,
+            "{name} did not receive a full deterministic sample"
+        );
+    }
+    assert_eq!(open_once(true, false), baseline);
+    assert_eq!(open_once(false, true), baseline);
+    assert_eq!(open_once(false, false), baseline);
+}

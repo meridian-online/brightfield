@@ -52,7 +52,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use duckdb::arrow::array::{Array, Float64Array, StringArray, StructArray};
+use duckdb::arrow::array::{
+    Array, Float64Array, LargeListArray, LargeStringArray, ListArray, StringArray, StructArray,
+};
 use duckdb::Connection;
 
 use crate::extensions::Extensions;
@@ -200,6 +202,16 @@ impl ValueCheck {
 pub trait TypeSource: Send + Sync {
     /// A short name for whatever is behind the seam, for diagnostics.
     fn name(&self) -> &str;
+
+    /// Whether [`TypeSource::typing_expr`] references [`SAMPLE_KEY_COLUMN`],
+    /// asking the profiling pass to project a deterministic per-row `UBIGINT`
+    /// sample key onto its `FROM` subquery.
+    ///
+    /// Defaults to `false`, so type sources that do not sample rows pay no
+    /// window-function overhead.
+    fn needs_sample_key(&self) -> bool {
+        false
+    }
 
     /// A SQL aggregate expression typing `column`, to be folded into the
     /// caller's own single aggregate pass over the view.
@@ -546,6 +558,33 @@ pub const SCHEMA_CATALOGUE: &str = "taxonomy-schemas.json";
 /// The environment variable the FineType extension reads to find its model.
 /// Unset, the extension downloads one into the Hugging Face cache.
 pub const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
+
+/// Internal column name projected onto the profiling subquery when a
+/// [`TypeSource`] requests deterministic per-row sample keys.
+pub const SAMPLE_KEY_COLUMN: &str = "__bf_sample_key";
+
+/// Fixed 64-bit seed (golden-ratio mixing constant) used to derive a
+/// deterministic, collision-free per-row sample key from `row_number() OVER ()`.
+pub const SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Maximum number of non-empty values sampled per column for semantic
+/// classification, matching FineType's 100-value column classifier cap.
+pub const SAMPLE_ROWS: usize = 100;
+
+/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from a source's 1-based row
+/// position.
+///
+/// Bitwise XOR with [`SAMPLE_SEED`] followed by DuckDB's single-argument
+/// `hash(UBIGINT)` is a bijection on 64-bit unsigned integers, so every row
+/// receives a unique pseudorandom `UBIGINT` key regardless of table size or
+/// DuckDB thread count.
+#[must_use]
+pub fn sample_key_sql() -> String {
+    format!(
+        "hash(xor(CAST(row_number() OVER () AS UBIGINT), {SAMPLE_SEED}::UBIGINT)) \
+         AS \"{SAMPLE_KEY_COLUMN}\""
+    )
+}
 
 /// A FineType extension + model + schema catalogue, loaded into one DuckDB
 /// connection and proved to work before it is handed out.
@@ -1308,9 +1347,146 @@ fn is_nested_type(duckdb_type: &str) -> bool {
         || base.starts_with("LIST")
 }
 
+/// Whether `duckdb_type` is a plain text storage type whose blank values
+/// should be filtered out before sampling.
+fn is_string_type(duckdb_type: &str) -> bool {
+    let upper = duckdb_type.trim().to_ascii_uppercase();
+    let base = upper.split('(').next().unwrap_or(&upper).trim();
+    matches!(base, "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR")
+}
+
+impl FinetypeBundle {
+    /// Deterministic bottom-K sample aggregate for one scalar column, riding
+    /// the profiling pass's single table scan.
+    ///
+    /// Running `finetype_profile` directly as an unordered parallel DuckDB
+    /// aggregate lets worker-thread partitioning and combine order change
+    /// which 100-value reservoir reaches the classifier across identical cold
+    /// opens. Collecting the `SAMPLE_ROWS` rows with the smallest bijective
+    /// `UBIGINT` sample key via `arg_min` is associative, commutative, and
+    /// independent of DuckDB's thread count (`deterministic_sample_is_independent_of_thread_count`).
+    #[must_use]
+    pub fn sample_sql(column: &str, duckdb_type: &str) -> String {
+        let c = crate::escape_ident(column);
+        let filter = if is_string_type(duckdb_type) {
+            // Skip empty or ASCII-whitespace-only strings so blanks do not
+            // crowd out real values in the fixed-size sample.
+            format!("\"{c}\" IS NOT NULL AND trim(\"{c}\", concat(' ', chr(9), chr(10), chr(13))) <> ''")
+        } else {
+            format!("\"{c}\" IS NOT NULL")
+        };
+        format!(
+            "CAST(arg_min(\"{c}\", \"{SAMPLE_KEY_COLUMN}\", {SAMPLE_ROWS}) \
+             FILTER (WHERE {filter}) AS VARCHAR[])"
+        )
+    }
+
+    /// Classify a deterministic sample (at most [`SAMPLE_ROWS`] strings, in
+    /// key order) through `finetype_profile` without scanning the source table.
+    fn classify_sample(
+        conn: &Connection,
+        column: &str,
+        samples: &[String],
+    ) -> Result<Option<(String, f64)>, String> {
+        let placeholders = (0..samples.len())
+            .map(|i| format!("({i}, ?::VARCHAR)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT finetype_profile(v, ?::VARCHAR ORDER BY ord) \
+             FROM (VALUES {placeholders}) t(ord, v)"
+        );
+        let mut params: Vec<&dyn duckdb::ToSql> = Vec::with_capacity(samples.len() + 1);
+        params.push(&column);
+        for value in samples {
+            params.push(value);
+        }
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let batches: Vec<_> = stmt
+            .query_arrow(params.as_slice())
+            .map_err(|e| e.to_string())?
+            .collect();
+        let batch = batches
+            .into_iter()
+            .find(|b| b.num_rows() > 0)
+            .ok_or_else(|| "finetype_profile returned no rows".to_string())?;
+        let cell = batch.column(0);
+        let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
+            return Err(format!(
+                "finetype_profile returned {:?}, not the STRUCT it documents",
+                cell.data_type()
+            ));
+        };
+        let label = st
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .filter(|a| !a.is_null(0))
+            .map(|a| a.value(0).to_string());
+        let confidence = st
+            .column(1)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .filter(|a| !a.is_null(0))
+            .map_or(0.0, |a| a.value(0));
+        let Some(label) = label else {
+            return Err("finetype_profile returned no type for this column".to_string());
+        };
+        if label == "unknown" {
+            return Ok(None);
+        }
+        Ok(Some((label, confidence)))
+    }
+}
+
+/// Read the ordered sample list produced by [`FinetypeBundle::sample_sql`],
+/// preserving duplicates and element order.
+fn read_sample_list(cell: &dyn Array, row: usize) -> Result<Vec<String>, String> {
+    let values = if let Some(list) = cell.as_any().downcast_ref::<ListArray>() {
+        if list.is_null(row) {
+            return Ok(Vec::new());
+        }
+        list.value(row)
+    } else if let Some(list) = cell.as_any().downcast_ref::<LargeListArray>() {
+        if list.is_null(row) {
+            return Ok(Vec::new());
+        }
+        list.value(row)
+    } else {
+        return Err(format!(
+            "deterministic sample returned {:?}, not the VARCHAR[] list it documents",
+            cell.data_type()
+        ));
+    };
+    let mut out = Vec::with_capacity(values.len());
+    if let Some(strings) = values.as_any().downcast_ref::<StringArray>() {
+        for i in 0..strings.len() {
+            if !strings.is_null(i) {
+                out.push(strings.value(i).to_string());
+            }
+        }
+    } else if let Some(strings) = values.as_any().downcast_ref::<LargeStringArray>() {
+        for i in 0..strings.len() {
+            if !strings.is_null(i) {
+                out.push(strings.value(i).to_string());
+            }
+        }
+    } else {
+        return Err(format!(
+            "deterministic sample list elements are {:?}, not VARCHAR",
+            values.data_type()
+        ));
+    }
+    Ok(out)
+}
+
 impl TypeSource for FinetypeBundle {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn needs_sample_key(&self) -> bool {
+        true
     }
 
     fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String> {
@@ -1320,14 +1496,7 @@ impl TypeSource for FinetypeBundle {
                  what it means"
             ));
         }
-        let c = crate::escape_ident(column);
-        // The header hint feeds the model's header branch: profiling a column
-        // called `email` is a different question from profiling the same
-        // values anonymously.
-        let header = column.replace('\'', "''");
-        Ok(format!(
-            "finetype_profile(CAST(\"{c}\" AS VARCHAR), '{header}')"
-        ))
+        Ok(Self::sample_sql(column, duckdb_type))
     }
 
     fn read_and_check(
@@ -1338,34 +1507,18 @@ impl TypeSource for FinetypeBundle {
         cell: &dyn Array,
         row: usize,
     ) -> SemanticType {
-        let Some(st) = cell.as_any().downcast_ref::<StructArray>() else {
-            return SemanticType::Unanswered {
-                reason: format!(
-                    "finetype_profile returned {:?}, not the STRUCT it documents",
-                    cell.data_type()
-                ),
-            };
+        let samples = match read_sample_list(cell, row) {
+            Ok(samples) => samples,
+            Err(reason) => return SemanticType::Unanswered { reason },
         };
-        let label = st
-            .column(0)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .filter(|a| !a.is_null(row))
-            .map(|a| a.value(row).to_string());
-        let confidence = st
-            .column(1)
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .filter(|a| !a.is_null(row))
-            .map_or(0.0, |a| a.value(row));
-        let Some(label) = label else {
-            return SemanticType::Unanswered {
-                reason: "finetype_profile returned no type for this column".to_string(),
-            };
-        };
-        if label == "unknown" {
+        if samples.is_empty() {
             return SemanticType::Unlabelled;
         }
+        let (label, confidence) = match Self::classify_sample(conn, column, &samples) {
+            Ok(Some(res)) => res,
+            Ok(None) => return SemanticType::Unlabelled,
+            Err(reason) => return SemanticType::Unanswered { reason },
+        };
         // Two ways to arrive at a label nothing tested, and they are different
         // facts about the bundle: no entry at all is the model naming a type
         // this catalogue does not describe; an entry that constrains nothing is
@@ -1814,6 +1967,102 @@ mod tests {
         }
         for t in ["VARCHAR", "BIGINT", "DECIMAL(18,3)", "TIMESTAMP", "BLOB"] {
             assert!(!is_nested_type(t), "{t} should be typeable");
+        }
+    }
+
+    #[test]
+    fn sample_sql_escapes_identifiers_and_skips_blanks_on_strings_only() {
+        let text_sql = FinetypeBundle::sample_sql("col\"name", "VARCHAR");
+        assert!(text_sql.contains("\"col\"\"name\""), "{text_sql}");
+        assert!(text_sql.contains(SAMPLE_KEY_COLUMN), "{text_sql}");
+        assert!(
+            text_sql.contains(&format!(", {SAMPLE_ROWS})")),
+            "{text_sql}"
+        );
+        assert!(text_sql.contains("trim("), "{text_sql}");
+
+        let num_sql = FinetypeBundle::sample_sql("amount", "DOUBLE");
+        assert!(num_sql.contains("\"amount\" IS NOT NULL"), "{num_sql}");
+        assert!(!num_sql.contains("trim("), "{num_sql}");
+    }
+
+    #[test]
+    fn deterministic_sample_is_independent_of_thread_count() {
+        let conn = Connection::open_in_memory().expect("in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE facilities AS \
+             SELECT i AS id, \
+                    CASE \
+                        WHEN i % 100 = 0 THEN NULL \
+                        WHEN i % 100 = 1 THEN '   ' \
+                        WHEN i % 100 = 2 THEN concat(chr(9), chr(10)) \
+                        ELSE 'Station ' || (i % 700) || ' O''Hare' \
+                    END AS name, \
+                    CASE WHEN i % 270 = 0 THEN 'rare_' || i ELSE NULL END AS sparse, \
+                    NULL::VARCHAR AS all_null, \
+                    '   '::VARCHAR AS all_blank \
+             FROM range(10000) t(i);",
+        )
+        .expect("seed facilities table");
+
+        let query = |col: &str, ty: &str| {
+            format!(
+                "SELECT {} FROM (SELECT *, {} FROM facilities)",
+                FinetypeBundle::sample_sql(col, ty),
+                sample_key_sql()
+            )
+        };
+        let run = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
+            read_sample_list(batches[0].column(0).as_ref(), 0).expect("read list")
+        };
+
+        let name_sql = query("name", "VARCHAR");
+        let id_sql = query("id", "BIGINT");
+        let sparse_sql = query("sparse", "VARCHAR");
+        let all_null_sql = query("all_null", "VARCHAR");
+        let all_blank_sql = query("all_blank", "VARCHAR");
+
+        conn.execute_batch("SET threads = 1;").expect("threads=1");
+        let ref_name = run(&name_sql);
+        let ref_id = run(&id_sql);
+        let ref_sparse = run(&sparse_sql);
+        assert_eq!(ref_name.len(), SAMPLE_ROWS);
+        assert_eq!(ref_id.len(), SAMPLE_ROWS);
+        assert_eq!(
+            ref_sparse.len(),
+            38,
+            "sparse column with 38 non-null rows across 10k keeps all 38"
+        );
+        assert!(
+            ref_name.iter().all(|v| !v.trim().is_empty()),
+            "blank strings must be filtered out of the sample"
+        );
+        assert!(
+            ref_id.iter().any(|v| v.parse::<u64>().unwrap() >= 5000),
+            "hash-keyed sampling must span the table rather than taking only the head"
+        );
+        assert!(run(&all_null_sql).is_empty());
+        assert!(run(&all_blank_sql).is_empty());
+
+        conn.execute_batch("SET threads = 16;").expect("threads=16");
+        for attempt in 0..10 {
+            assert_eq!(
+                run(&name_sql),
+                ref_name,
+                "VARCHAR sample diverged on multi-threaded attempt {attempt}"
+            );
+            assert_eq!(
+                run(&id_sql),
+                ref_id,
+                "BIGINT sample diverged on multi-threaded attempt {attempt}"
+            );
+            assert_eq!(
+                run(&sparse_sql),
+                ref_sparse,
+                "sparse sample diverged on multi-threaded attempt {attempt}"
+            );
         }
     }
 
