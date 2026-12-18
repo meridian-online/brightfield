@@ -10,7 +10,7 @@ use crate::profile::{
     self, ColumnMoments, ColumnProfile, Distribution, NumericRebin, ProfileOutcome, RebinScale,
     ScanTally, SourceProfile, TemporalDistribution, TopValue,
 };
-use crate::semantic::{SemanticType, TypeSource, ValueCheck};
+use crate::semantic::{SemanticType, TypeSource, TypingContext, ValueCheck};
 
 use super::{escape_ident, Session};
 
@@ -892,14 +892,36 @@ impl<'a> Profiler<'a> {
         let needs_sample_key = self.type_source.is_some_and(TypeSource::needs_sample_key)
             && typed.iter().any(Result::is_ok);
         let source_ident = escape_ident(name);
-        let from_clause = if needs_sample_key {
-            let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
-            format!(
-                "(SELECT {alias}.*, {} FROM \"{source_ident}\" AS {alias})",
-                crate::semantic::sample_key_sql()
-            )
+        let (from_clause, row_position_keyed) = if needs_sample_key {
+            if let Some(backing) = self.session.and_then(|s| s.plain_materialised_table(name)) {
+                let backing_ident = escape_ident(&backing);
+                (
+                    format!(
+                        "(SELECT *, {} FROM \"{backing_ident}\")",
+                        crate::semantic::sample_rowid_key_sql()
+                    ),
+                    true,
+                )
+            } else if is_base_table(self.conn, name) {
+                (
+                    format!(
+                        "(SELECT *, {} FROM \"{source_ident}\")",
+                        crate::semantic::sample_rowid_key_sql()
+                    ),
+                    true,
+                )
+            } else {
+                let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
+                (
+                    format!(
+                        "(SELECT {alias}.*, {} FROM \"{source_ident}\" AS {alias})",
+                        crate::semantic::sample_row_hash_key_sql()
+                    ),
+                    false,
+                )
+            }
         } else {
-            format!("\"{source_ident}\"")
+            (format!("\"{source_ident}\""), false)
         };
         let sql = format!("SELECT {} FROM {from_clause}", selects.join(", "));
         let batches = self.query(&sql).map_err(|e| e.to_string())?;
@@ -1073,7 +1095,18 @@ impl<'a> Profiler<'a> {
                 (Ok(()), Some(src)) => {
                     let cell = batch.column(idx).clone();
                     idx += 1;
-                    src.read_and_check(self.conn, name, col, cell.as_ref(), 0)
+                    src.read_and_check_with_context(
+                        self.conn,
+                        name,
+                        col,
+                        ty,
+                        cell.as_ref(),
+                        0,
+                        TypingContext {
+                            row_position_keyed,
+                            distinct_estimate: distinct,
+                        },
+                    )
                 }
             };
             out.push(ColumnProfile {
@@ -1109,6 +1142,18 @@ impl<'a> Profiler<'a> {
             aux,
         })
     }
+}
+
+/// Whether `name` resolves unambiguously to a non-internal base table (which
+/// exposes DuckDB's built-in `rowid` column) rather than a view.
+fn is_base_table(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM duckdb_views() WHERE view_name = ? AND NOT internal) \
+         AND EXISTS (SELECT 1 FROM duckdb_tables() WHERE table_name = ? AND NOT internal)",
+        duckdb::params![name, name],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
 }
 
 /// Output of the Pass-2 aggregate scan over one chunk of columns.

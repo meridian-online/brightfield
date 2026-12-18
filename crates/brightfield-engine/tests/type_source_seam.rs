@@ -433,18 +433,76 @@ fn sample_keyed_type_source_is_deterministic_across_opens_and_within_scan_bound(
         }
     };
 
-    let baseline = open_once(true, true);
-    for (name, sem) in &baseline {
-        let label = sem
-            .label()
-            .unwrap_or_else(|| panic!("{name} got no sample"));
-        assert_eq!(
-            label.split('\x1f').count(),
-            brightfield_engine::semantic::SAMPLE_ROWS,
-            "{name} did not receive a full deterministic sample"
-        );
+    let materialised_first = open_once(true, true);
+    let view_first = open_once(false, true);
+    for sample in [&materialised_first, &view_first] {
+        for (name, sem) in sample {
+            let label = sem
+                .label()
+                .unwrap_or_else(|| panic!("{name} got no sample"));
+            assert_eq!(
+                label.split('\x1f').count(),
+                brightfield_engine::semantic::SAMPLE_ROWS,
+                "{name} did not receive a full deterministic sample"
+            );
+        }
     }
-    assert_eq!(open_once(true, false), baseline);
-    assert_eq!(open_once(false, true), baseline);
-    assert_eq!(open_once(false, false), baseline);
+    assert_eq!(open_once(true, false), materialised_first);
+    assert_eq!(open_once(false, false), view_first);
+
+    // A single-column duplicate-heavy CSV (3 values repeated across 5,000 rows)
+    // opened materialised uses `rowid` so its 100-value sample retains all 3
+    // values identically across repeated cold opens.
+    let dup_csv = dir.path().join("dup_status.csv");
+    let mut dup_text = String::from("status\n");
+    for i in 0..5_000usize {
+        dup_text.push_str(match i % 3 {
+            0 => "active\n",
+            1 => "inactive\n",
+            _ => "pending\n",
+        });
+    }
+    std::fs::write(&dup_csv, dup_text).expect("write dup_status.csv");
+    let dup_yaml = format!(
+        "data:\n  dup_status:\n    file: '{}'\n",
+        dup_csv.to_string_lossy().replace('\'', "''")
+    );
+    let open_dup = || {
+        let parsed = parse_spec(&dup_yaml, Format::Yaml).expect("parse");
+        let analysis = analyse_spec(&parsed.spec).expect("analyse");
+        let options = LoadOptions {
+            type_source: Some(TypeSourceSpec::Other(Arc::new(OpenSampleDigest))),
+            ..LoadOptions::default()
+        };
+        let mut session = Engine::new()
+            .load_spec_with(parsed.spec, analysis, None, &options)
+            .expect("load")
+            .session;
+        session
+            .materialise_source("dup_status", 128 * 1024 * 1024)
+            .expect("materialise");
+        match session
+            .profile_sources()
+            .into_iter()
+            .find(|p| p.name == "dup_status")
+            .expect("source")
+            .outcome
+        {
+            ProfileOutcome::Profiled { columns, .. } => columns[0]
+                .semantic
+                .label()
+                .expect("status sample")
+                .to_string(),
+            other => panic!("expected profiled source, got {other:?}"),
+        }
+    };
+    let dup_a = open_dup();
+    let dup_b = open_dup();
+    assert_eq!(dup_a, dup_b);
+    let distinct: std::collections::HashSet<&str> = dup_a.split('\x1f').collect();
+    assert_eq!(
+        distinct.len(),
+        3,
+        "materialised duplicate-row sample must preserve all 3 values: {distinct:?}"
+    );
 }

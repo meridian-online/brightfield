@@ -150,8 +150,17 @@ impl Session {
         self.conn
             .execute_batch(&repoint)
             .map_err(|cause| EngineError::ConnectionFailed { cause })?;
+        self.materialised_plain.insert(name.to_string());
         self.invalidate_derived_state();
         Ok(())
+    }
+
+    /// The backing base-table name when `name` is currently an unreshaped
+    /// materialised copy, allowing profiling to address `rowid` directly.
+    pub(crate) fn plain_materialised_table(&self, name: &str) -> Option<String> {
+        self.materialised_plain
+            .contains(name)
+            .then(|| format!("{name}{MATERIALISED_SUFFIX}"))
     }
 
     /// Point the view `name` at its copy ([`Session::materialise_source`])
@@ -201,6 +210,7 @@ impl Session {
         self.conn
             .execute_batch(&format!("CREATE OR REPLACE VIEW \"{quoted}\" AS {rows};"))
             .map_err(|cause| EngineError::ConnectionFailed { cause })?;
+        self.materialised_plain.remove(name);
         self.invalidate_derived_state();
         Ok(())
     }

@@ -668,43 +668,40 @@ fn repeated_cold_opens_of_an_airports_csv_produce_identical_semantic_labels() {
         "repeated materialised cold opens produced different semantic classifications"
     );
     assert_eq!(
-        third, first,
-        "view-backed cold open disagreed with materialised cold open"
-    );
-    assert_eq!(
-        fourth, first,
+        fourth, third,
         "repeated view-backed cold opens produced different semantic classifications"
     );
 
-    for (col, sem) in &first {
-        assert!(
-            !matches!(
-                sem,
-                SemanticType::NotAsked | SemanticType::Unanswered { .. }
-            ),
-            "column {col} failed to classify: {sem:?}"
-        );
-    }
+    for (mode, cols) in [("materialised", &first), ("view-backed", &third)] {
+        for (col, sem) in cols {
+            assert!(
+                !matches!(
+                    sem,
+                    SemanticType::NotAsked | SemanticType::Unanswered { .. }
+                ),
+                "{mode}: column {col} failed to classify: {sem:?}"
+            );
+        }
 
-    let label_of = |name: &str| {
-        first
-            .iter()
-            .find(|(col, _)| col == name)
-            .unwrap_or_else(|| panic!("missing column {name}"))
-            .1
-            .label()
-    };
-    assert_eq!(label_of("icao"), Some("geography.transportation.icao_code"));
-    assert_eq!(label_of("latitude"), Some("geography.coordinate.latitude"));
-    assert_eq!(
-        label_of("longitude"),
-        Some("geography.coordinate.longitude")
-    );
-    assert_eq!(label_of("country"), Some("geography.location.country"));
-    if let Some(label) = label_of("name") {
-        assert!(
-            !label.starts_with("geography.address."),
-            "airport/facility name column must not be misclassified as an address, got {label}"
+        let label_of = |name: &str| {
+            cols.iter()
+                .find(|(col, _)| col == name)
+                .unwrap_or_else(|| panic!("{mode}: missing column {name}"))
+                .1
+                .label()
+        };
+        assert_eq!(label_of("icao"), Some("geography.transportation.icao_code"));
+        assert_eq!(label_of("latitude"), Some("geography.coordinate.latitude"));
+        assert_eq!(
+            label_of("longitude"),
+            Some("geography.coordinate.longitude")
         );
+        assert_eq!(label_of("country"), Some("geography.location.country"));
+        if let Some(label) = label_of("name") {
+            assert!(
+                !label.starts_with("geography.address."),
+                "{mode}: airport/facility name column must not be misclassified as an address, got {label}"
+            );
+        }
     }
 }
