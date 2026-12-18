@@ -367,6 +367,13 @@ fn cmd_s_with_a_value_still_being_read_saves_the_step() {
     summarise_with_key(&mut win, "house_age");
     add_value_at_once(&mut win, "avg(median_income)");
     win.run(vec![key_event(egui::Key::S, egui::Modifiers::COMMAND)]);
+    // The read is still out, so the keep, and the save after it, wait for it.
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    let step = format!("{}_summarised_by_house_age", win.table());
+    assert!(
+        !win.manifest_steps().contains(&step),
+        "saved before the keep"
+    );
     win.settle_reads();
     win.settle();
     assert!(
@@ -374,7 +381,6 @@ fn cmd_s_with_a_value_still_being_read_saves_the_step() {
         "the draft was kept: {:?}",
         win.said()
     );
-    let step = format!("{}_summarised_by_house_age", win.table());
     let steps = win.manifest_steps();
     assert!(
         steps.contains(&step),
