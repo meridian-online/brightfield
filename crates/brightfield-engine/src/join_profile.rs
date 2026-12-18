@@ -548,8 +548,8 @@ fn normalised_key_expr(base_expr: &str, flags: JoinNormaliseFlags) -> String {
 }
 
 /// Build `CASE "<col>" WHEN '<from>' THEN '<to>' ... ELSE "<col>" END` for
-/// mappings targeting `column` (case-insensitive), returning `None` when
-/// `mappings` has no matching entries.
+/// mappings targeting `column` (case-insensitive) when `mappings` contains at
+/// least one matching entry.
 fn value_map_case_expr(column: &str, mappings: &[JoinKeyMapping]) -> Option<String> {
     let matched: Vec<&JoinKeyMapping> = mappings
         .iter()
