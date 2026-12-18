@@ -285,6 +285,111 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Symmetric key-normalisation flags evaluated on both sides of a join.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyNormalise {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trim_spaces: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignore_case: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strip_accents: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignore_whitespace: bool,
+}
+
+impl KeyNormalise {
+    /// Whether any symmetric normalisation flag is enabled.
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.trim_spaces || self.ignore_case || self.strip_accents || self.ignore_whitespace
+    }
+
+    /// Whether no symmetric normalisation flag is enabled.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        !self.any()
+    }
+}
+
+/// One pre-join key value mapping on a specific column (`from` -> `to`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyMapping {
+    pub column: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Pre-join key cleaning rules attached to a relationship: symmetric
+/// normalisation, per-side value maps, per-side non-NULL value exclusions,
+/// and per-side NULL-key exclusions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyCleaning {
+    #[serde(default, skip_serializing_if = "KeyNormalise::is_empty")]
+    pub normalise: KeyNormalise,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_mappings: Vec<KeyMapping>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_mappings: Vec<KeyMapping>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_exclude_values: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub right_exclude_values: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left_exclude_nulls: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub right_exclude_nulls: bool,
+}
+
+impl KeyCleaning {
+    /// Whether no cleaning rules (normalisation, value maps, or exclusions) are set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.needs_left_clean() && !self.needs_right_clean()
+    }
+
+    /// Whether the left (`from`) table needs a pre-join cleaning step.
+    #[must_use]
+    pub fn needs_left_clean(&self) -> bool {
+        self.normalise.any()
+            || !self.left_mappings.is_empty()
+            || self.left_exclude_values.values().any(|v| !v.is_empty())
+            || self.left_exclude_nulls
+    }
+
+    /// Whether the right (`to`) table needs a pre-join cleaning step.
+    #[must_use]
+    pub fn needs_right_clean(&self) -> bool {
+        self.normalise.any()
+            || !self.right_mappings.is_empty()
+            || self.right_exclude_values.values().any(|v| !v.is_empty())
+            || self.right_exclude_nulls
+    }
+
+    /// Count of active cleaning fixes (normalise chips, value maps, and exclusions).
+    #[must_use]
+    pub fn fix_count(&self) -> usize {
+        let chips = usize::from(self.normalise.trim_spaces)
+            + usize::from(self.normalise.ignore_case)
+            + usize::from(self.normalise.strip_accents)
+            + usize::from(self.normalise.ignore_whitespace);
+        let left_excl: usize = self.left_exclude_values.values().map(Vec::len).sum();
+        let right_excl: usize = self.right_exclude_values.values().map(Vec::len).sum();
+        chips
+            + self.left_mappings.len()
+            + self.right_mappings.len()
+            + left_excl
+            + right_excl
+            + usize::from(self.left_exclude_nulls)
+            + usize::from(self.right_exclude_nulls)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelationshipMeta {
     pub grade: Grade,
@@ -295,6 +400,24 @@ pub struct RelationshipMeta {
     pub decided_by: DecidedBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Protocol step name materialising this join, when one has been recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialised_step: Option<String>,
+    /// Join kind recorded for this relationship (`left`, `inner`, `right`, `full`, `semi`, `anti`, `cross`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_kind: Option<String>,
+    /// Column prefix applied to right-hand columns in the materialised join step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Upstream pre-join key-cleaning step name on the left (`from`) table, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_clean_step: Option<String>,
+    /// Upstream pre-join key-cleaning step name on the right (`to`) table, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_clean_step: Option<String>,
+    /// Pre-join key cleaning rules (symmetric normalisation, value maps, and exclusions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_cleaning: Option<KeyCleaning>,
     /// Keys Brightfield does not type, carried through a read and write unchanged.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,

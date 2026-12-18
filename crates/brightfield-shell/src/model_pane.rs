@@ -1962,6 +1962,8 @@ fn edit_said(edit: &Edit) -> String {
             field,
             finetype,
         } => format!("{dataset}.{field} is now {finetype}"),
+        Edit::UpdateJoinMeta(update) => format!("Updated join {}", update.relationship),
+        Edit::SyncJoin(sync) => format!("Synced join {} to {}", sync.from, sync.to),
     }
 }
 
