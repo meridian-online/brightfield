@@ -4440,7 +4440,7 @@ impl MeridianApp {
             .cloned()
     }
 
-    /// All table names available in the open Protocol (combining `OperationContext`
+    /// Table names available in the open Protocol (combining `OperationContext`
     /// tables and the Protocol graph's tabular nodes, deduplicated in order).
     fn available_operator_tables(&self, cx: &OperationContext) -> Vec<String> {
         let mut out: Vec<String> = cx.tables.iter().map(|(t, _)| t.clone()).collect();

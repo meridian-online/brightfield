@@ -3,7 +3,7 @@
 //! section.
 //!
 //! Under the lean launch contract, operators never execute while typing in this
-//! form. Instead, every edit builds the candidate `with:` JSON object (omitting
+//! form. Instead, each edit builds the candidate `with:` JSON object (omitting
 //! blank optional fields) and runs [`arc::spec::check_operator_with`]
 //! in-process, surfacing both JSON Schema and typed `Config::parse`/`validate`
 //! faults directly under each field path (`with.<key>`).
@@ -143,8 +143,9 @@ fn top_level_role_key(role_name: &str) -> &str {
     role_name.split('.').next().unwrap_or(role_name)
 }
 
-/// Partition every top-level key in `description.with_schema.properties` into
-/// `Reads`, `Writes`, and `Parameters` with zero duplicates.
+/// Partition top-level keys in `description.with_schema.properties` into
+/// `Reads`, `Writes`, and `Parameters` with zero duplicates
+/// (`partition_fields_handles_dual_read_write_dotted_roles_and_optional_folding`).
 ///
 /// Ownership rules:
 /// 1. **Reads**: key appears in `description.reads` OR is the top-level parent
@@ -153,8 +154,8 @@ fn top_level_role_key(role_name: &str) -> &str {
 ///    `umap_project.fit`), it stays in `Reads` with `dual_read_write: true`.
 /// 2. **Writes**: not in `Reads`, and key appears in `description.writes` OR is
 ///    the top-level parent of a dotted `writes` role.
-/// 3. **Parameters**: every remaining top-level property, required first, then
-///    up to [`OPTIONAL_VISIBLE_LIMIT`] optional properties visible and the rest
+/// 3. **Parameters**: remaining top-level properties, required first, then up
+///    to [`OPTIONAL_VISIBLE_LIMIT`] optional properties visible and the rest
 ///    folded behind *"Optional settings (N)"*.
 #[must_use]
 pub fn partition_fields(description: &OperatorDescription) -> PartitionedFields {
@@ -416,9 +417,9 @@ pub struct MakingOperator {
     pub draft: OperatorDraft,
     /// Deterministic partition of `description.with_schema.properties`.
     pub partitioned: PartitionedFields,
-    /// Kept step name this form corrects in place (`Create` mode only).
+    /// Kept step name this form corrects in place (used in `Create` mode).
     pub corrects: Option<String>,
-    /// Original step `description:` read from the manifest (`Edit` mode only).
+    /// Original step `description:` read from the manifest (used in `Edit` mode).
     pub original_description: Option<String>,
     /// Editable Protocol directory on disk (handed to `field_widget` hooks).
     pub protocol_dir: Option<PathBuf>,
@@ -653,7 +654,7 @@ impl MakingOperator {
         }
     }
 
-    /// Validate the step name in `Create` mode (always `None` in `Edit` mode,
+    /// Validate the step name in `Create` mode (returns `None` in `Edit` mode,
     /// where the step name is locked).
     #[must_use]
     pub fn step_name_fault(&self) -> Option<String> {
@@ -679,7 +680,7 @@ impl MakingOperator {
         None
     }
 
-    /// Whether the form currently passes all client-side parse checks,
+    /// Whether the form currently passes client-side parse checks,
     /// step-name/description checks, and [`arc::spec::check_operator_with`].
     #[must_use]
     pub fn can_keep(&self) -> bool {
@@ -713,8 +714,8 @@ impl MakingOperator {
         out
     }
 
-    /// All top-level / cross-field faults not matched by any rendered field
-    /// path, plus any top-level error from `check_operator_with`.
+    /// Top-level / cross-field faults not matched by a rendered field path,
+    /// plus any top-level error from `check_operator_with`.
     #[must_use]
     pub fn unmatched_faults(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -814,7 +815,7 @@ impl MakingOperator {
         true
     }
 
-    /// Remove all items from a top-level array field `key`, keeping `[]` when
+    /// Clear items from a top-level array field `key`, keeping `[]` when
     /// `keep_empty_array` is true (e.g. `minItems >= 1` or required) so live
     /// validation reports the `with.<key>` fault, and re-running validation.
     pub fn clear_array_field(&mut self, key: &str, keep_empty_array: bool) {
@@ -1486,7 +1487,7 @@ fn draw_field_faults(ui: &mut egui::Ui, meta: &PropMeta<'_>, rcx: &FieldRenderCx
     }
 }
 
-/// Recursive JSON Schema property renderer covering every shape in arc's
+/// Recursive JSON Schema property renderer covering the shapes in arc's
 /// `with_schema` contract.
 fn draw_schema_property(
     ui: &mut egui::Ui,
