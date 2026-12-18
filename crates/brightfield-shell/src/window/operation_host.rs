@@ -2096,8 +2096,10 @@ impl MeridianApp {
                         None,
                     ) {
                         // An operation with a form opens its kept step in it, to refine
-                        // it in place: a dedupe's key and order.
-                        if making.spec.form.is_some() {
+                        // it in place: a dedupe's key and order. Not when a Cmd+S waited on
+                        // it, which records the step now, as a Cmd+S over the open form
+                        // keeps and closes it.
+                        if making.spec.form.is_some() && !save_after {
                             self.begin_making(
                                 ctx,
                                 Making {
