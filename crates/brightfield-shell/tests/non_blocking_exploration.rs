@@ -821,3 +821,157 @@ fn explicit_click_on_unrun_node_over_unsaved_edits_completes_when_run_lands() {
         "unsaved chart tweak on root table was not preserved in Versions: {entries:?}"
     );
 }
+
+/// Leaving an unpicked draft that stands over an unrecorded grid order via
+/// `OpenReport` preserves the grid edit in Versions before dropping the draft.
+#[test]
+fn untouched_draft_with_grid_order_preserves_version_on_open_report() {
+    let history_root =
+        scenes::scratch().join(format!("nonblock-untouched-report-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+
+    let input_dir = scenes::scratch().join(format!(
+        "nonblock-untouched-report-csv-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&input_dir);
+    std::fs::create_dir_all(&input_dir).expect("input dir");
+    let csv = input_dir.join("prices_draft_report.csv");
+    std::fs::write(&csv, "price,beds\n10,1\n20,2\n30,3\n").expect("write csv");
+    let mut win = scenes::Window::open(
+        Boot::data_file(&csv.to_string_lossy()).expect("boot non-geo data file"),
+    );
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    let chart_file = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("Protocol source")
+        .chart_file();
+
+    win.press("cmd-alt-n");
+    win.settle();
+    let draft = win.app.draft().expect("unpicked draft open");
+    assert!(!draft.picked, "draft should start unpicked");
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: None,
+            order: Some("price".to_string()),
+        });
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+
+    let ctx = win.ctx.clone();
+    win.app.leave(
+        &ctx,
+        Leaving::OpenReport {
+            node: brightfield_protocol::graph::AssetId::from("report.test.brief"),
+        },
+    );
+    assert_eq!(win.app.open_overlay(), None);
+    assert!(
+        win.app.draft().is_none(),
+        "OpenReport should drop the unpicked draft"
+    );
+
+    let history = LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&chart_file)
+        .expect("read Versions for draft's underlying chart file");
+    assert!(
+        entries.iter().any(|e| e.kind == HistoryKind::Unsaved),
+        "grid order over an untouched draft was not kept in Versions: {entries:?}"
+    );
+}
+
+/// When `Cmd+S` parks the canvas on a newly saved unrun step and the user makes
+/// a new unsaved chart edit before the Protocol run lands, the landing run
+/// keeps the user on the original table with their unsaved edit intact.
+#[test]
+fn save_parked_unrun_step_does_not_evict_subsequent_unsaved_edits_when_run_lands() {
+    use std::time::{Duration, Instant};
+
+    let history_root =
+        scenes::scratch().join(format!("nonblock-save-parked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history_root);
+
+    let input_dir =
+        scenes::scratch().join(format!("nonblock-save-parked-csv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&input_dir);
+    std::fs::create_dir_all(&input_dir).expect("input dir");
+    let csv = input_dir.join("prices_parked.csv");
+    std::fs::write(&csv, "price,beds\n10,1\n20,2\n30,3\n").expect("write csv");
+    let mut win = scenes::Window::open(
+        Boot::data_file(&csv.to_string_lossy()).expect("boot non-geo data file"),
+    );
+    win.app
+        .set_history(Some(HistoryStore::At(history_root.clone())));
+    let root_node = win
+        .app
+        .protocol_model()
+        .table()
+        .cloned()
+        .expect("root table node");
+
+    // Save a filter with ⌘S so the canvas parks on the newly saved unrun step.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("price > 10".to_string()),
+            order: None,
+        });
+    win.settle();
+    win.press("cmd-s");
+    assert!(
+        !win.app.has_unsaved_work(),
+        "⌘S did not save filter step: {}",
+        win.said()
+    );
+    assert_eq!(
+        win.app.protocol_model().table(),
+        Some(&root_node),
+        "window should still hold the root table while the saved filter step is unrun"
+    );
+
+    // Make a new unsaved chart tweak while the run is in flight, then let the
+    // Protocol run land: the `save_parked_node` hold keeps the window on the
+    // original table with the unsaved edit intact.
+    let profiles = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("Protocol source")
+        .profiles
+        .clone();
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .keep_shelf_column(0, ShelfChannel::Colour, "beds", &profiles),
+        "shelf tweak failed"
+    );
+    assert!(win.app.has_unsaved_work());
+    assert!(win.app.run_protocol(&win.ctx), "Protocol run did not start");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while win.app.run_outstanding() {
+        assert!(
+            Instant::now() < deadline,
+            "Protocol run did not land in time: {}",
+            win.said()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(vec![Vec::new()]);
+    }
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table(),
+        Some(&root_node),
+        "landing run must not jump away from the root table over subsequent unsaved edits"
+    );
+    assert!(
+        win.app.has_unsaved_work(),
+        "subsequent unsaved chart edit must stay intact when the parked run lands"
+    );
+}

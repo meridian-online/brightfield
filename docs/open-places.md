@@ -8,7 +8,7 @@ The navigator rail lists the places the reader has been, above the spine, the wa
 
 - `Place::Graph` is the asset graph. It names no one node, so its tab reads `Protocol · Graph`.
 - `Place::Grid(node)` is a table or view listed as rows, `<node> · Grid`.
-- `Place::Chart { node, table }` is a chart or dashboard drawn over `table`, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work for that chart over that table (and no draft is open). Clicking, walking, or closing onto a chart place whose chart or table is not yet held opens it through `follow_the_canvas` -> `open_chart_node`, asking before replacing unsaved work.
+- `Place::Chart { node, table }` is a chart or dashboard drawn over `table`, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work for that chart over that table (and no draft is open). Clicking, walking, or closing onto a chart place whose chart or table is not yet held opens it through `follow_the_canvas` -> `open_chart_node`, keeping evicted unsaved edits in Versions and moving at once (refusing with the `Could not keep unsaved edits in Versions` banner if Versions cannot record them).
 
 A bare chart opened with no Protocol behind it, and the Protocol's panel gallery or open panel view, are no place, since neither is a node of the Protocol that a click could put back. When a panel-tile Protocol leaves the panel view for its workflow graph, a standalone table Grid, or a Report preview, open places appear above the spine for those views. `MeridianApp::places_shown` is the one test for these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
 
@@ -20,7 +20,7 @@ The model swaps the window's documents to open a table's rows in the grid: the g
 - `ModelPlace::Table(name)` is a model table's rows in the grid, `<table> · Grid`.
 - `ModelPlace::Join(name)` is a join's joined rows in the grid, `<join> · Grid`.
 
-The rows are one place whichever of their own activities the grid's document shows: a click on their spine row, the rows' chart and the grid's graph are still that table's rows over the model. A click on a model place goes the model's own ways, as a click on its spine does: back to the pane (`MeridianApp::back_to_model`), then on to the rows it names (`MeridianApp::open_model_in_grid`). Unsaved edits in the grid's dashboard hold the way back, so a click on another place, or ⌘W on the rows, raises the unsaved-edits banner and leaves the canvas and the list as they were; the rows' tab carries the dot while they hold.
+The rows are one place whichever of their own activities the grid's document shows: a click on their spine row, the rows' chart and the grid's graph are still that table's rows over the model. A click on a model place goes the model's own ways, as a click on its spine does: back to the pane (`MeridianApp::back_to_model`), then on to the rows it names (`MeridianApp::open_model_in_grid`). Unsaved edits in the grid's dashboard are kept in Versions on the way back so a click on another place, or ⌘W on the rows, moves at once; if Versions cannot record them, the way back raises the `Could not keep unsaved edits in Versions` banner and leaves the canvas and the list as they were, and the rows' tab carries the dot while they remain unsaved.
 
 The list goes with the model, when another document is opened over it. A place whose table or join the model no longer has is closed. The Protocol's own list is not opened while the window holds the model.
 

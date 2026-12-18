@@ -466,8 +466,9 @@ impl MeridianApp {
             self.close_model_place(ctx, index);
             return;
         }
-        // A draft's place closes with the draft. A draft that holds work no
-        // file does asks first, as any way out of it does.
+        // A draft's place closes with the draft. A draft that holds evictable
+        // work routes through `leave(Leaving::CloseDraft)` so uncommitted edits
+        // are kept in Versions before closing.
         let draft = matches!(
             self.places.places().get(index),
             Some(crate::spine::Place::Draft { .. })

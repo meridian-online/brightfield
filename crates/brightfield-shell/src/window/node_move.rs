@@ -770,7 +770,7 @@ impl MeridianApp {
             && !self.grid_needs_table_session(node)
         {
             if keep_first {
-                if self.charts.draft.as_ref().is_some_and(|d| d.picked)
+                if self.draft_holds_work()
                     && !self.keep_unsaved_for_internal_focus(Some(ctx), node, false)
                 {
                     return;

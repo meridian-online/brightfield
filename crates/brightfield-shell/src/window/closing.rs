@@ -363,10 +363,11 @@ impl MeridianApp {
                     self.focus_now_internal(ctx, &node, then);
                 }
                 // `OpenReport` leaves `charts.doc` and any YAML editor buffer
-                // in place, dismissing an open picked draft if present.
+                // in place when no draft is open, and dismisses an open draft
+                // after keeping evictable chart or editor work in Versions.
                 Leaving::OpenReport { node } => {
                     let banner = NotificationId::new("internal-move-unsaved");
-                    if self.charts.draft.as_ref().is_some_and(|d| d.picked) {
+                    if self.draft_holds_work() {
                         if let Err(why) = self.keep_unsaved_chart_and_editor() {
                             self.put_the_canvas_back(&node);
                             self.notifications.raise(
