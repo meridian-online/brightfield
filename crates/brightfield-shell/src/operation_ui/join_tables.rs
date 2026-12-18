@@ -179,6 +179,12 @@ const MIN_CONTAINMENT: f64 = 0.15;
 /// Minimum composite score required to pre-select a candidate pair.
 const MIN_COMPOSITE_SCORE: f64 = 0.15;
 
+/// Minimum bidirectional overlap (`min(left_in_right, right_in_left)`) required
+/// for integer and temporal pairs when neither column names nor specific
+/// semantic types agree, preventing low-cardinality measures (such as `units`
+/// in 1..12) from falsely matching a wider unique `id` range (1..200).
+const MIN_UNCORROBORATED_BIDIRECTIONAL: f64 = 0.25;
+
 /// Whether `label` is a generic FineType representation label (text, numeric, or
 /// boolean) rather than a specific domain or identifier type.
 fn is_generic_representation_label(label: &str) -> bool {
@@ -331,6 +337,31 @@ pub fn rank_join_keys(seed: &JoinKeySeed, sampled: &JoinSampleStats) -> Option<K
         let left_col = l_meta.map_or_else(|| pair.left_column.clone(), |m| m.name.clone());
         let right_col = r_meta.map_or_else(|| pair.right_column.clone(), |m| m.name.clone());
         let same_name = left_col.eq_ignore_ascii_case(&right_col);
+        let corroborated = same_name || semantic_score >= 0.8;
+
+        // Floating-point / decimal pairs require name or semantic corroboration
+        // and bidirectional overlap so coincidental numeric ranges are never
+        // pre-selected as join keys.
+        if l_stat.family == brightfield_engine::JoinStorageFamily::Numeric
+            && (!corroborated || bidirectional < MIN_CONTAINMENT)
+        {
+            continue;
+        }
+        // Uncorroborated integer and temporal pairs require bidirectional
+        // overlap above a floor so small measure ranges (e.g. `units` 1..12
+        // inside `products.id` 1..200, or narrow dates inside a wider date
+        // column) do not pass on one-sided range containment alone.
+        if !corroborated
+            && !matches!(
+                l_stat.family,
+                brightfield_engine::JoinStorageFamily::Text
+                    | brightfield_engine::JoinStorageFamily::Uuid
+            )
+            && bidirectional < MIN_UNCORROBORATED_BIDIRECTIONAL
+        {
+            continue;
+        }
+
         let name_bonus = if same_name { 0.06 } else { 0.0 };
         let cursor_match = seed
             .cursor_column
@@ -1072,6 +1103,60 @@ mod tests {
             rank_join_keys(&seed, &with_code),
             Some(Keys::Using(vec!["country_code".to_string()]))
         );
+    }
+
+    #[test]
+    fn rank_join_keys_rejects_uncorroborated_range_containment_in_numeric_and_date_columns() {
+        use brightfield_engine::JoinStorageFamily::{Date, Integer, Numeric};
+        // Low-cardinality integer measure `units` (1..12) contained inside a
+        // unique `products.id` (1..200) with no matching name or semantic type.
+        let int_seed = JoinKeySeed {
+            left_table: "sales".into(),
+            right_table: "products".into(),
+            cursor_column: None,
+            left_columns: vec![meta("units", None, false)],
+            right_columns: vec![meta("id", None, true)],
+            spelled: spelled_plain(&["sales", "products", "units", "id"]),
+        };
+        let int_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("units", Integer, 1_000, 12)],
+            right_columns: vec![col_stat("id", Integer, 200, 200)],
+            pairs: vec![pair_overlap("units", "id", 12, 12, 200, 12)],
+        };
+        assert_eq!(rank_join_keys(&int_seed, &int_sampled), None);
+
+        // Narrow `order_date` contained inside wider `signup_date` with no
+        // matching name or semantic agreement.
+        let date_seed = JoinKeySeed {
+            left_table: "orders".into(),
+            right_table: "users".into(),
+            cursor_column: None,
+            left_columns: vec![meta("order_date", None, false)],
+            right_columns: vec![meta("signup_date", None, false)],
+            spelled: spelled_plain(&["orders", "users", "order_date", "signup_date"]),
+        };
+        let date_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("order_date", Date, 200, 10)],
+            right_columns: vec![col_stat("signup_date", Date, 365, 365)],
+            pairs: vec![pair_overlap("order_date", "signup_date", 10, 10, 365, 10)],
+        };
+        assert_eq!(rank_join_keys(&date_seed, &date_sampled), None);
+
+        // Uncorroborated floating-point measures sharing values are rejected.
+        let float_seed = JoinKeySeed {
+            left_table: "sales".into(),
+            right_table: "products".into(),
+            cursor_column: None,
+            left_columns: vec![meta("discount", None, false)],
+            right_columns: vec![meta("weight", None, false)],
+            spelled: spelled_plain(&["sales", "products", "discount", "weight"]),
+        };
+        let float_sampled = JoinSampleStats {
+            left_columns: vec![col_stat("discount", Numeric, 100, 5)],
+            right_columns: vec![col_stat("weight", Numeric, 5, 5)],
+            pairs: vec![pair_overlap("discount", "weight", 5, 5, 5, 5)],
+        };
+        assert_eq!(rank_join_keys(&float_seed, &float_sampled), None);
     }
 
     #[test]

@@ -2103,7 +2103,9 @@ impl WarmPreview {
     /// # Errors
     ///
     /// Returns [`PreviewRefusal::Superseded`] when `stop` fires, or
-    /// [`PreviewRefusal::TookTooLong`] if sampling exceeds [`JOIN_SAMPLE_DEADLINE`].
+    /// [`PreviewRefusal::TookTooLong`] if the initial schema or uniqueness scan
+    /// exceeds [`JOIN_SAMPLE_DEADLINE`] (if the deadline fires during the pair
+    /// loop, the highest-priority pairs already measured are returned).
     pub fn sample_join_candidates(
         &self,
         req: &JoinSampleRequest<'_>,
@@ -2116,18 +2118,18 @@ impl WarmPreview {
             return Ok(JoinSampleStats::default());
         }
         let bytes = self.bytes;
-        let (out, fired) = {
+        let (out, stopped) = {
             let watch = Watchdog::start(&self.conn, JOIN_SAMPLE_DEADLINE, stop.clone());
             let refused = |e: duckdb::Error| {
                 watch
                     .refusal(JOIN_SAMPLE_DEADLINE)
                     .unwrap_or_else(|| refusal(&e.to_string(), bytes))
             };
-            let out = sample_join_candidates_watched(&self.conn, req, &watch, &refused);
-            (out, watch.refusal(JOIN_SAMPLE_DEADLINE))
+            let out = sample_join_candidates_watched(&self.conn, req, stop, &watch, &refused);
+            (out, stop.is_stopped())
         };
-        if let Some(why) = fired {
-            return Err(why);
+        if stopped {
+            return Err(PreviewRefusal::Superseded);
         }
         out
     }
@@ -2407,6 +2409,7 @@ fn sample_table_uniqueness(
 fn sample_join_candidates_watched(
     conn: &Connection,
     req: &JoinSampleRequest<'_>,
+    stop: &PreviewStop,
     watch: &Watchdog,
     refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
 ) -> Result<JoinSampleStats, PreviewRefusal> {
@@ -2475,8 +2478,13 @@ fn sample_join_candidates_watched(
     let right_q = quote(req.right_table);
     let mut pairs = Vec::with_capacity(candidate_pairs.len());
     for (_, li, ri) in candidate_pairs {
-        if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
-            return Err(why);
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
+        if watch.refusal(JOIN_SAMPLE_DEADLINE).is_some() {
+            // Preserve the highest-priority pairs already measured if the
+            // sampling deadline expires partway through a wide table.
+            break;
         }
         let left = &left_columns[li];
         let right = &right_columns[ri];
@@ -2541,8 +2549,11 @@ fn sample_join_candidates_watched(
                 });
             }
             Err(_) => {
-                if let Some(why) = watch.refusal(JOIN_SAMPLE_DEADLINE) {
-                    return Err(why);
+                if stop.is_stopped() {
+                    return Err(PreviewRefusal::Superseded);
+                }
+                if watch.refusal(JOIN_SAMPLE_DEADLINE).is_some() {
+                    break;
                 }
                 // Skip an individual pair that DuckDB cannot compare directly
                 // while keeping all remaining candidate pairs.
