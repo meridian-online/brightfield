@@ -257,14 +257,20 @@ impl MeridianApp {
     /// **Leave the Protocol this window holds for `to`, asking first when a
     /// draft is pending**: the one door every way out goes through.
     ///
-    /// Over a window that carries the unsaved mark the close question opens,
-    /// and `to` waits for its answer ([`Self::answer_close_question`]): *Save*
-    /// saves and then goes, *Close without saving* keeps the drafts as a
-    /// version and then goes, and *Keep editing* stays and drops `to`. A way
-    /// out asked for while the question is up takes the place of the one it
-    /// was asked for, so the latest choice is the one that goes; an open from
-    /// the queue is held behind the question instead, and taken after it. Without
-    /// the mark, `to` goes at once.
+    /// Internal navigation (`to.is_internal_navigation()`) keeps unsaved edits
+    /// in Versions history and moves at once without opening the close question;
+    /// if keeping in Versions fails, the move is refused with a warning banner
+    /// so edits are not dropped silently. Casual exploration of an unsaved
+    /// dropped file closes without prompting (keeping unsaved edits in Versions
+    /// when a store is available). For saved Protocols and standalone saved
+    /// charts carrying the unsaved mark, the close question opens and `to`
+    /// waits for its answer ([`Self::answer_close_question`]): *Save* saves and
+    /// then goes, *Close without saving* keeps the drafts as a version and then
+    /// goes, and *Keep editing* stays and drops `to`. A way out asked for while
+    /// the question is up takes the place of the one it was asked for, so the
+    /// latest choice is the one that goes; an open from the queue is held behind
+    /// the question instead, and taken after it. Without the mark, `to` goes at
+    /// once.
     ///
     /// Going is `Self::open_home` for Home and for the window's close, the
     /// open itself for an open, and the app's end for a quit, which waits for
@@ -342,23 +348,47 @@ impl MeridianApp {
             return;
         }
         // Internal navigation (switching tables, views, charts, dashboards,
-        // reports, or closing an open place) never raises a blocking Save
-        // modal; evicted uncommitted chart edits are preserved quietly in
-        // Versions history before moving on.
+        // reports, or closing an open place) preserves uncommitted edits in
+        // Versions history and moves without raising a blocking Save modal. If
+        // Versions cannot keep the edits (for example, no history store or a
+        // moved Protocol folder), refuse the switch with a warning so edits are
+        // not silently dropped.
         if to.is_internal_navigation() {
+            let banner = NotificationId::new("internal-move-unsaved");
             if self.has_unsaved_work() {
-                let _ = self.keep_unsaved();
+                if let Err(why) = self.keep_unsaved() {
+                    self.put_back_for_refused_navigation(&to);
+                    self.notifications.raise(
+                        Notification::new(
+                            banner,
+                            Severity::Warning,
+                            "Could not keep unsaved edits in Versions",
+                        )
+                        .body(format!(
+                            "{why} Save with Cmd+S or Step back before switching."
+                        )),
+                    );
+                    ctx.request_repaint();
+                    return;
+                }
                 self.drop_editor_buffer();
             }
+            self.notifications.dismiss(banner);
             self.go(ctx, to);
             return;
         }
-        // Casual exploration on an unsaved dropped file never prompts on
-        // window close, quit, or going Home; prompts apply only once saved
-        // into a Protocol or over an already-saved Protocol or saved chart.
+        // Casual exploration on an unsaved dropped file closes without
+        // prompting on window close, quit, or going Home, while still recording
+        // uncommitted edits in Versions history when a store is available.
         if matches!(to, Leaving::Close | Leaving::Quit | Leaving::Home)
             && self.is_casual_unsaved_drop()
         {
+            if self.has_unsaved_work() {
+                if let Err(why) = self.keep_unsaved() {
+                    eprintln!("could not keep casual exploratory edits in Versions: {why}");
+                }
+                self.drop_editor_buffer();
+            }
             let staged = matches!(to, Leaving::Close | Leaving::Home)
                 .then(|| self.staged_protocol_dir())
                 .flatten();
@@ -375,6 +405,20 @@ impl MeridianApp {
             ctx.request_repaint();
         } else {
             self.go(ctx, to);
+        }
+    }
+
+    /// Put the canvas back onto what the window holds after an internal switch
+    /// was refused because unsaved edits could not be preserved in Versions.
+    fn put_back_for_refused_navigation(&mut self, to: &Leaving) {
+        match to {
+            Leaving::Focus { node, .. } | Leaving::OpenReport { node } => {
+                self.put_the_canvas_back(node);
+            }
+            Leaving::OpenChart { chart, .. } => {
+                self.put_the_canvas_back(chart);
+            }
+            _ => {}
         }
     }
 
@@ -949,12 +993,19 @@ impl MeridianApp {
     /// Why it could not be kept: a window with no Protocol to keep the
     /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
     pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
-        self.keep_editor_buffer()?;
-        self.keep_model_draft()?;
+        // Attempt each unsaved surface so a failure on one (for example, an
+        // editor buffer) does not skip keeping the others in Versions.
+        let mut first_err: Option<String> = None;
+        if let Err(err) = self.keep_editor_buffer() {
+            first_err.get_or_insert(err);
+        }
+        if let Err(err) = self.keep_model_draft() {
+            first_err.get_or_insert(err);
+        }
         // A column kept while its page loaded is one of the edits kept.
         self.charts.doc.settle_shelf_keep();
         if !self.charts.doc.has_unsaved_work() {
-            return Ok(());
+            return first_err.map_or(Ok(()), Err);
         }
         // A Protocol's panel open from its tile is kept as a version of its
         // own file, the file its Save records versions against.
@@ -964,12 +1015,16 @@ impl MeridianApp {
                 .doc
                 .keep_unsaved_at(&file, self.history.as_ref());
             self.charts.doc.versions_mut().invalidate();
-            return kept;
+            if let Err(err) = kept {
+                first_err.get_or_insert(err);
+            }
+            return first_err.map_or(Ok(()), Err);
         }
         let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
         if !own_file_alone {
             if let Some(why) = self.moved_save_refusal() {
-                return Err(why);
+                first_err.get_or_insert(why);
+                return first_err.map_or(Ok(()), Err);
             }
         }
         let file = if let Some(source) = self.protocol.doc.model.source() {
@@ -988,7 +1043,8 @@ impl MeridianApp {
                 .or_else(|| self.saved_chart_file())
                 .unwrap_or_else(|| dir.join(".brightfield-unsaved-steps.yaml"))
         } else {
-            return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
+            first_err.get_or_insert_with(|| NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
+            return first_err.map_or(Ok(()), Err);
         };
         let kept = self
             .charts
@@ -996,7 +1052,10 @@ impl MeridianApp {
             .keep_unsaved_at(&file, self.history.as_ref());
         // A version may have been recorded; the panel reads the store again.
         self.charts.doc.versions_mut().invalidate();
-        kept
+        if let Err(err) = kept {
+            first_err.get_or_insert(err);
+        }
+        first_err.map_or(Ok(()), Err)
     }
 
     /// Keep the YAML editor's unsaved buffer as a version of the file it

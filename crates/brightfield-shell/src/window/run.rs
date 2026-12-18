@@ -952,7 +952,7 @@ impl MeridianApp {
                     .flatten();
                 self.hold_moved_node(true);
                 if let Some(node) = hold_for_unsaved {
-                    self.move_refused = Some(node);
+                    self.put_the_canvas_back(&node);
                 }
                 self.read_run_table_again();
                 self.say_folder_refused();

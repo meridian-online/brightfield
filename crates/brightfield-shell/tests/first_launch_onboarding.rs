@@ -958,9 +958,11 @@ fn save_and_close_on_staged_protocol_reopens_synchronously_for_add_source_and_fo
     let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
     let panel_b = LateProtocolsPanel::default();
     let focus_csv = make_csv("worker-focus", "metrics.csv");
+    let focus_history = scratch().join("focus-history");
     let app_b = MeridianApp::headless(Boot::empty(), Mode::Light)
         .opening_protocols_on_a_worker()
         .running_with(Some(runner()))
+        .keeping_history(Some(brightfield_protocol::HistoryStore::At(focus_history)))
         .asking_protocols_folder_by_panel_with(panel_b.raiser());
 
     let (mut harness_b, _frames_b) = build_harness(app_b, Some(panel_b.clone()));

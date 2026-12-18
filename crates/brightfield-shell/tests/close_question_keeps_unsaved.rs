@@ -736,7 +736,8 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
 
 /// **AC3, before any Save.** Casual exploration of an unsaved dropped file
 /// (no chart file and no `arcform.yaml`) closes straight to the front door
-/// without prompting and writes no file in the data folder.
+/// without prompting, writes no file in the data folder, and still records a
+/// Versions entry against the chart file the first Save would write.
 #[test]
 fn close_without_saving_before_any_save_writes_no_file_and_records_a_version() {
     let mut s = Session::open("ac3-first");
@@ -748,6 +749,12 @@ fn close_without_saving_before_any_save_writes_no_file_and_records_a_version() {
     assert!(s.app.front_door_is_live());
     assert_eq!(files(&s.folder), on_disk, "a file was written");
     assert!(!s.chart_file().exists() && !s.arcform_file().exists());
+    let entries = s.entries();
+    assert_eq!(
+        entries.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [HistoryKind::Unsaved],
+        "the close kept no version of the chart file"
+    );
 }
 
 // ---------------------------------------------------------------------------

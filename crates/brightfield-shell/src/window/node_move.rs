@@ -547,11 +547,12 @@ impl MeridianApp {
     /// its generated dashboard. The spine, the selection, the open places and
     /// the split are kept.
     ///
-    /// It goes as a way out of what the window shows ([`Leaving::Focus`]):
-    /// over work no file holds, an edited draft's included, the close question
-    /// asks first, and Keep editing puts the canvas back on what it held. A node no
-    /// run reached is previewed (`MeridianApp::preview_unreached`), and the
-    /// move completes when the preview lands.
+    /// It goes through [`Self::leave`] as [`Leaving::Focus`]: internal switches
+    /// preserve unsaved edits in Versions history and move at once without a
+    /// blocking Save modal (refusing with a warning banner if Versions cannot
+    /// record them). A node no run reached is previewed
+    /// (`MeridianApp::preview_unreached`), and the move completes when the
+    /// preview lands.
     pub fn move_to_node(
         &mut self,
         ctx: &egui::Context,

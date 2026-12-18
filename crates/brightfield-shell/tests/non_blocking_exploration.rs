@@ -471,11 +471,68 @@ fn step_back_peels_exploratory_moves_in_reverse_via_button_and_shortcut_without_
         "Step back pill must disappear once all exploratory moves are peeled"
     );
 
-    // Saved Protocol on disk was never modified.
+    // Saved Protocol on disk was not modified.
     let manifest_after =
         std::fs::read_to_string(dir.join("arcform.yaml")).expect("read arcform.yaml");
     assert_eq!(
         manifest_after, manifest_before,
-        "Step back must never modify the saved Protocol on disk"
+        "Step back must not modify the saved Protocol on disk"
+    );
+}
+
+/// If Versions history cannot record uncommitted edits (for example, when no
+/// history store is configured), an internal table switch refuses cleanly with
+/// a warning banner and leaves the edits held instead of dropping them.
+#[test]
+fn internal_switch_refuses_with_warning_when_versions_store_is_unavailable() {
+    let mut win = scenes::two_tables(
+        "nonblock_no_history",
+        &[("charts/a.yaml", PLOT_OVER_PRICES)],
+    );
+    win.app.set_history(None);
+
+    let prices = win
+        .app
+        .protocol_model()
+        .node_of_step_table("prices")
+        .cloned()
+        .expect("prices node");
+
+    // Make an uncommitted grid filter on `prices`.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("price > 10".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.has_unsaved_work());
+
+    // Attempting to switch to `price_bands` with no Versions store refuses the
+    // switch, raises a warning banner, and keeps the filter held on `prices`.
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "refusing an unkeepable switch does not open a blocking Save modal"
+    );
+    assert_eq!(
+        win.app.protocol_model().table(),
+        Some(&prices),
+        "window stays on prices when edits cannot be kept in Versions"
+    );
+    assert_eq!(
+        win.app.chart_doc().grid_view().condition.as_deref(),
+        Some("price > 10"),
+        "unsaved filter must remain held"
+    );
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "expected refusal warning banner; got: {}",
+        win.said()
     );
 }

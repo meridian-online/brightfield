@@ -1007,7 +1007,19 @@ impl MeridianApp {
         }
         let banner = NotificationId::new("model-grid-unsaved");
         if self.has_unsaved_work() {
-            let _ = self.keep_unsaved();
+            if let Err(why) = self.keep_unsaved() {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not keep unsaved edits in Versions",
+                    )
+                    .body(format!(
+                        "{why} Save with Cmd+S or Step back before returning to the model."
+                    )),
+                );
+                return false;
+            }
             self.drop_editor_buffer();
         }
         self.notifications.dismiss(banner);
