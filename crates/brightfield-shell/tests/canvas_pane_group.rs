@@ -442,23 +442,23 @@ fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::
     }
 }
 
-/// **AC2 — the grid pane says how many of the table's columns are on screen.**
+/// **The grid pane says how many of the table's columns are visible on screen.**
 ///
 /// The two figures are asserted against the header cells the table drew and
-/// the clips it drew them under, which is where "on screen" is a fact rather
-/// than a plan: a column whose header cell is not wholly inside its own clip
-/// is a column the reader is seeing part of. The count is recomputed here from
-/// those rects rather than read from `TableDrawn::on_screen`, so a readout
-/// derived from something other than the frame — the declared widths, a stale
-/// record, a constant — comes out as a different number.
+/// the clips it drew them under, which is where "visible" is a fact rather
+/// than a plan: a column counts when its header cell draws whole inside its
+/// clip or exposes at least `min_column_width()` of its width (excluding bare
+/// leading-margin slivers). The count is recomputed here from those rects
+/// rather than read from `TableDrawn::on_screen`, so a readout derived from
+/// something other than the frame (declared widths, a stale record, or a
+/// constant) comes out as a different number.
 ///
-/// **A clipped column with no readout is the failure this exists for**, and it
-/// is the second assertion: the first establishes that at this window some
-/// column really is off screen, so the `expect` below is a claim about a note
-/// that is missing rather than about a window where none was due.
+/// **An off-screen column with no readout is the failure this exists for**,
+/// and it is the second assertion: the first establishes that at this window
+/// some column really is off screen, so the `expect` below is a claim about a
+/// note that is missing rather than about a window where none was due.
 ///
-/// At the baseline window — the one the committed picture is taken in, and the
-/// one the criterion names.
+/// At the baseline window, the one the committed picture is taken in.
 #[test]
 fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
     let app = settled(baseline_screen());
@@ -470,12 +470,19 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         .cloned()
         .expect("the grid pane's grid laid a table out");
 
-    // The frame's own answer, recomputed: a header cell wholly inside the clip
-    // it was drawn under is a column the reader can read the head of.
-    let whole = drawn
+    // The frame's own answer, recomputed from the drawn header rects and
+    // clips: whole cells plus partially clipped columns showing at least
+    // `min_column_width()`.
+    let min_visible = brightfield_shell::data_grid::min_column_width();
+    let visible = drawn
         .header_cells
         .iter()
-        .filter(|(_, rect, clip)| clip.contains_rect(rect.shrink(0.5)))
+        .filter(|(_, rect, clip)| {
+            let shown = clip.intersect(*rect);
+            shown.height() > 0.5
+                && shown.width() > 0.5
+                && (clip.contains_rect(rect.shrink(0.5)) || shown.width() >= min_visible)
+        })
         .count();
     assert_eq!(
         drawn.columns, HOUSING_COLUMNS,
@@ -484,7 +491,7 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         drawn.columns
     );
     assert!(
-        whole < drawn.columns,
+        visible < drawn.columns,
         "every one of the {} columns fits the grid pane at the baseline \
          window, so there is no readout due and this test would hold with the \
          readout deleted. The pane's content rect is {:?} and the header cells \
@@ -493,13 +500,13 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
         rows.body,
         drawn.header_cells
     );
-    // …and some of them do fit, which is what stops the readout and this
-    // test agreeing on a record that says nothing drew at all. Watched fail
-    // with `widest_per_column` keeping the first offer `egui_table` makes for
-    // each header cell — the one under the zero-width corner region's clip.
+    // And some of them do fit, which is what stops the readout and this test
+    // agreeing on a record that says nothing drew at all. Watched fail with
+    // `widest_per_column` keeping the first offer `egui_table` makes for each
+    // header cell (the one under the zero-width corner region's clip).
     assert!(
-        whole > 0,
-        "no column of the table drew whole inside the clip it was drawn \
+        visible > 0,
+        "no column of the table drew visibly inside the clip it was drawn \
          under, so the record the readout is built from says the grid put \
          nothing on screen: {:?}",
         drawn.header_cells
@@ -507,17 +514,17 @@ fn the_rows_pane_says_how_many_of_the_tables_columns_are_on_screen() {
 
     let (rect, note) = group.rows_note.clone().unwrap_or_else(|| {
         panic!(
-            "{whole} of the table's {} columns drew whole and the grid pane \
-             said nothing — a reader sees a table cut off at the pane's edge \
+            "{visible} of the table's {} columns drew visibly and the grid pane \
+             said nothing - a reader sees a table cut off at the pane's edge \
              with no sign there is more of it",
             drawn.columns
         )
     });
     assert_eq!(
         note,
-        format!("{whole} of {} columns", drawn.columns),
-        "the grid pane's readout says {note:?} where the frame drew {whole} of \
-         {} columns whole",
+        format!("{visible} of {} columns", drawn.columns),
+        "the grid pane's readout says {note:?} where the frame drew {visible} of \
+         {} columns visibly",
         drawn.columns
     );
     assert!(
