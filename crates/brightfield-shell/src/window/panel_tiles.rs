@@ -75,21 +75,41 @@ impl MeridianApp {
         Some(said)
     }
 
-    /// Deselect an open panel tile when it has no unsaved edits; raises the
-    /// unsaved-edits banner and returns `false` otherwise.
+    /// Keep uncommitted edits in Versions history before a panel-tile
+    /// transition; refuses with a warning banner and returns `false` only if
+    /// Versions cannot record them.
+    fn keep_unsaved_for_panel_transition(&mut self, action: &str) -> bool {
+        let banner = NotificationId::new("panel-unsaved");
+        if self.has_unsaved_work() {
+            if let Err(why) = self.keep_unsaved() {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not keep unsaved edits in Versions",
+                    )
+                    .body(format!(
+                        "{why} Save with Cmd+S or Step back before {action}."
+                    )),
+                );
+                return false;
+            }
+            self.drop_editor_buffer();
+        }
+        self.notifications.dismiss(banner);
+        true
+    }
+
+    /// Deselect an open panel tile, keeping any uncommitted edits in Versions
+    /// history; raises a warning banner and returns `false` only if Versions
+    /// cannot record them.
     pub(super) fn deselect_panel_tile_cleanly(&mut self) -> bool {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return true;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
-                    .body("Save the panel, or undo its edits, before leaving the panel."),
-            );
+        if !self.keep_unsaved_for_panel_transition("leaving the panel") {
             return false;
         }
-        self.notifications.dismiss(banner);
         self.open_chart(Composed::empty());
         self.landing_reload = None;
         if let Some(tiles) = self.tiles.as_mut() {
@@ -126,15 +146,14 @@ impl MeridianApp {
         {
             return true;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This table has unsaved edits")
-                    .body("Save the Protocol, or undo its edits, before returning to the panel."),
-            );
-            return false;
+        if self.protocol.doc.model.source().is_some() {
+            if !self.keep_unsaved_for_panel_transition("returning to the panel") {
+                return false;
+            }
+        } else {
+            self.notifications
+                .dismiss(NotificationId::new("panel-unsaved"));
         }
-        self.notifications.dismiss(banner);
         if self.protocol.doc.model.source().is_some() {
             self.run_table_copy = None;
             self.moved = None;
@@ -261,12 +280,9 @@ impl MeridianApp {
     /// Answers whether the tile opened. A panel that will not load live says
     /// why in a banner, and the tiles stay.
     pub fn open_panel_with_grid(&mut self, index: usize) -> bool {
-        if self.protocol.doc.model.source().is_some() && self.charts.doc.has_unsaved_work() {
-            let banner = NotificationId::new("panel-unsaved");
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This table has unsaved edits")
-                    .body("Save the Protocol, or undo its edits, before opening a panel."),
-            );
+        if self.protocol.doc.model.source().is_some()
+            && !self.keep_unsaved_for_panel_transition("opening a panel")
+        {
             return false;
         }
         let opened = {
@@ -327,9 +343,9 @@ impl MeridianApp {
 
     /// **Go back from a tile open as the chart to every tile**, starting a
     /// background reload from the Protocol's newest run so a panel saved
-    /// meanwhile shows as saved without freezing the window. Held while the
-    /// open panel has edits no file holds, with a banner saying so: going back
-    /// would drop them unsaid.
+    /// meanwhile shows as saved without freezing the window. Uncommitted edits
+    /// on the open panel are preserved in Versions history; going back is
+    /// refused with a warning banner only if Versions cannot record them.
     pub fn back_to_panel_tiles(&mut self) -> bool {
         self.back_to_panel_tiles_with(None)
     }
@@ -338,15 +354,9 @@ impl MeridianApp {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return false;
         }
-        let banner = NotificationId::new("panel-unsaved");
-        if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(banner, Severity::Warning, "This panel has unsaved edits")
-                    .body("Save the panel, or undo its edits, before going back to every panel."),
-            );
+        if !self.keep_unsaved_for_panel_transition("going back to all panels") {
             return false;
         }
-        self.notifications.dismiss(banner);
         self.panel_before_grid = None;
         self.graph_reached_from = None;
         self.canvas_holds = super::CanvasHolds::Chart;

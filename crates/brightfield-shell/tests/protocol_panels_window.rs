@@ -893,8 +893,9 @@ fn frames_until(win: &mut Window, what: &str, done: &dyn Fn(&Window) -> bool) {
     }
 }
 
-/// Going back to every tile would drop an edit no file holds, so the window
-/// stays on the open tile and says why.
+/// Going back to all panels over an unsaved panel edit refuses cleanly with a
+/// warning banner when no Versions store is configured, and moves at once after
+/// recording an unsaved Versions entry once a store is available.
 #[test]
 fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
     let ran = ran_fixture(CO2);
@@ -910,11 +911,47 @@ fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
     assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
     win.settle();
 
+    // Without a Versions store, going back refuses and keeps the edit held.
     assert!(!win.app.back_to_panel_tiles(), "it went back over the edit");
     win.settle();
     assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(at));
     assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "expected Versions refusal banner"
+    );
     assert!(win.drew("All panels"), "the way back is still drawn");
+
+    // Once a Versions store is configured, going back succeeds without blocking
+    // and records an unsaved entry for the panel file.
+    let history_root = ran.dir.join(".versions-test");
+    let store = brightfield_protocol::HistoryStore::At(history_root.clone());
+    let panel_file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("open panel path");
+    win.app.set_history(Some(store));
+    assert!(
+        win.app.back_to_panel_tiles(),
+        "going back with a Versions store must succeed without blocking"
+    );
+    win.settle();
+    assert_eq!(win.app.panel_tiles().unwrap().selected(), None);
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&panel_file)
+        .expect("versions read");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.kind == brightfield_protocol::chart_history::HistoryKind::Unsaved),
+        "expected an Unsaved version entry for {panel_file:?}: {entries:?}"
+    );
 }
 
 /// A run that lands while a tile is open waits: the open tile's session reads
@@ -1135,7 +1172,8 @@ fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
     assert_eq!(win.selected(), None, "the next Esc did not go back");
 }
 
-/// Each way back stands down while the open panel holds an edit no file does.
+/// Each way back stands down when no Versions store can keep the open panel's
+/// unsaved edit, and moves non-blockingly once a Versions store is present.
 #[test]
 fn every_way_back_is_refused_over_an_unsaved_edit() {
     let ran = ran_fixture(CO2);
@@ -1149,6 +1187,7 @@ fn every_way_back_is_refused_over_an_unsaved_edit() {
     assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
     win.settle();
 
+    // Without a Versions store, Esc, crumb, and the All panels control all refuse.
     win.key(egui::Key::Escape);
     assert_eq!(win.selected(), Some(at), "Esc went back over the edit");
     let crumb = win.app.crumb_link_rect().expect("the crumb");
@@ -1166,6 +1205,25 @@ fn every_way_back_is_refused_over_an_unsaved_edit() {
         "the control went back over the edit"
     );
     assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "expected Versions refusal banner"
+    );
+
+    // With a Versions store configured, Esc returns to All panels at once.
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(
+            ran.dir.join(".versions-way-back"),
+        )));
+    win.key(egui::Key::Escape);
+    assert_eq!(
+        win.selected(),
+        None,
+        "Esc with a Versions store must return to All panels"
+    );
 }
 
 /// The rail reads the steps' outcomes from the Protocol's newest run, as a
