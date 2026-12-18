@@ -367,7 +367,7 @@ impl MeridianApp {
                 Leaving::OpenReport { node } => {
                     let banner = NotificationId::new("internal-move-unsaved");
                     if self.charts.draft.as_ref().is_some_and(|d| d.picked) {
-                        if let Err(why) = self.keep_unsaved() {
+                        if let Err(why) = self.keep_unsaved_chart_and_editor() {
                             self.put_the_canvas_back(&node);
                             self.notifications.raise(
                                 Notification::new(
@@ -388,8 +388,8 @@ impl MeridianApp {
                 }
                 other => {
                     let banner = NotificationId::new("internal-move-unsaved");
-                    if self.has_unsaved_work() {
-                        if let Err(why) = self.keep_unsaved() {
+                    if self.has_evictable_chart_or_editor_work() {
+                        if let Err(why) = self.keep_unsaved_chart_and_editor() {
                             self.put_back_for_refused_navigation(&other);
                             self.notifications.raise(
                                 Notification::new(
@@ -1020,6 +1020,13 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the chart document or YAML editor holds uncommitted work that an
+    /// internal view/table/panel/model transition would evict (excluding the
+    /// model pane's own draft, which stays intact in `self.model`).
+    pub(super) fn has_evictable_chart_or_editor_work(&self) -> bool {
+        self.charts.doc.has_unsaved_work() || self.editor_unsaved()
+    }
+
     /// Keep the chart as a Save would write it as a version of its chart file,
     /// writing no file: the first half of a close without saving.
     ///
@@ -1028,14 +1035,27 @@ impl MeridianApp {
     /// Why it could not be kept: a window with no Protocol to keep the
     /// chart's versions beside, and [`crate::app::ChartDoc::keep_unsaved_at`]'s.
     pub(super) fn keep_unsaved(&mut self) -> Result<(), String> {
+        self.keep_unsaved_inner(true)
+    }
+
+    /// Keep uncommitted chart and YAML-editor edits in Versions without
+    /// touching the model pane's own draft, for internal transitions that leave
+    /// `self.model` intact.
+    pub(super) fn keep_unsaved_chart_and_editor(&mut self) -> Result<(), String> {
+        self.keep_unsaved_inner(false)
+    }
+
+    fn keep_unsaved_inner(&mut self, include_model: bool) -> Result<(), String> {
         // Attempt each unsaved surface so a failure on one (for example, an
         // editor buffer) does not skip keeping the others in Versions.
         let mut first_err: Option<String> = None;
         if let Err(err) = self.keep_editor_buffer() {
             first_err.get_or_insert(err);
         }
-        if let Err(err) = self.keep_model_draft() {
-            first_err.get_or_insert(err);
+        if include_model {
+            if let Err(err) = self.keep_model_draft() {
+                first_err.get_or_insert(err);
+            }
         }
         // A column kept while its page loaded is one of the edits kept.
         self.charts.doc.settle_shelf_keep();

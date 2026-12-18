@@ -479,6 +479,85 @@ fn unsaved_grid_edits_hold_the_spine_click() {
 }
 
 #[test]
+fn returning_to_model_over_clean_grid_ignores_models_own_unsaved_draft() {
+    let mut win = Window::over_fixture();
+    let model_file = win
+        .app
+        .model_pane()
+        .expect("model pane open")
+        .protocol
+        .dir
+        .join("model.ossie.yaml");
+
+    // Create a refused file edit on the model pane itself so file_edit_unsaved()
+    // stays true across frames.
+    win.app.set_history(None);
+    let pane = win.app.model_pane_mut().expect("model pane open");
+    let broken = pane.file_text().replace("\ndatasets:\n", "\ndatasets: :\n");
+    assert_ne!(broken, pane.file_text(), "the model YAML should be broken");
+    pane.set_file_draft(broken);
+    let _ = pane.tick_file_edit(0);
+    let _ = pane.tick_file_edit(brightfield_shell::model_pane::FILE_PAUSE_MS);
+    assert!(
+        pane.file_error().is_some(),
+        "broken model YAML should be refused"
+    );
+    assert!(
+        win.app.model_pane().unwrap().file_edit_unsaved(),
+        "refused model draft should remain unsaved"
+    );
+    win.frame(Vec::new());
+
+    // Without a Versions store, opening a clean grid and returning to the model
+    // must succeed and leave the model's own draft intact.
+    let row = win.drawn_row("customers");
+    win.click(row.rect.center());
+    assert!(win.app.is_model_behind_grid());
+    assert!(!win.app.chart_doc().has_unsaved_work());
+
+    let model = win.drawn_row(MODEL_STEP);
+    win.click(model.rect.center());
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "returning over a clean grid must not be blocked by the model's own draft"
+    );
+    assert!(
+        win.app.model_pane().unwrap().file_edit_unsaved(),
+        "the model's own unsaved draft must return intact"
+    );
+
+    // With a Versions store attached, a clean grid round-trip must also record
+    // no new Unsaved version of model.ossie.yaml.
+    let history_dir = scratch().join("model-roundtrip-history");
+    let _ = std::fs::remove_dir_all(&history_dir);
+    std::fs::create_dir_all(&history_dir).expect("history dir");
+    let store = brightfield_protocol::HistoryStore::At(history_dir);
+    win.app.set_history(Some(store.clone()));
+
+    let row = win.drawn_row("customers");
+    win.click(row.rect.center());
+    assert!(win.app.is_model_behind_grid());
+    let model = win.drawn_row(MODEL_STEP);
+    win.click(model.rect.center());
+    assert!(!win.app.is_model_behind_grid());
+    assert!(win.app.model_pane().unwrap().file_edit_unsaved());
+
+    let unsaved_model_versions = store
+        .versions(&model_file)
+        .map(|list| {
+            list.versions
+                .into_iter()
+                .filter(|v| v.kind == brightfield_protocol::chart_history::HistoryKind::Unsaved)
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        unsaved_model_versions, 0,
+        "returning to the model over a clean grid must not write a model.yaml version"
+    );
+}
+
+#[test]
 fn a_collapsed_navigator_beside_the_model_records_no_rows() {
     let mut win = Window::over_fixture();
     assert!(!win.app.spine_rows().is_empty());

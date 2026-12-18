@@ -1006,8 +1006,8 @@ impl MeridianApp {
             return false;
         }
         let banner = NotificationId::new("model-grid-unsaved");
-        if self.has_unsaved_work() {
-            if let Err(why) = self.keep_unsaved() {
+        if self.has_evictable_chart_or_editor_work() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.notifications.raise(
                     Notification::new(
                         banner,

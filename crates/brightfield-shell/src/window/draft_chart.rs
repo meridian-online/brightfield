@@ -656,7 +656,7 @@ impl MeridianApp {
     /// leaving it would drop: a cell was picked or a column put on it, or the
     /// window holds other unsaved work. Leaving such a draft asks first.
     pub(super) fn draft_holds_work(&self) -> bool {
-        self.charts.draft.is_some() && self.has_unsaved_work()
+        self.charts.draft.is_some() && self.has_evictable_chart_or_editor_work()
     }
 
     /// **Drop the draft**, as a way out of it goes once the close question is

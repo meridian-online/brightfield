@@ -704,8 +704,8 @@ impl MeridianApp {
         drop_editor: bool,
     ) -> bool {
         let banner = NotificationId::new("internal-move-unsaved");
-        if self.has_unsaved_work() {
-            if let Err(why) = self.keep_unsaved() {
+        if self.has_evictable_chart_or_editor_work() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.put_the_canvas_back(node);
                 self.notifications.raise(
                     Notification::new(
@@ -1362,7 +1362,7 @@ impl MeridianApp {
         let Some(name) = self.charts.draft.as_ref().map(|d| d.name.clone()) else {
             return;
         };
-        let said = match self.keep_unsaved() {
+        let said = match self.keep_unsaved_chart_and_editor() {
             Ok(()) => format!(
                 "The node {name} was drawn over is no longer in the Protocol, so the new \
                  chart was kept in Versions."

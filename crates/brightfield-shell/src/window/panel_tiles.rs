@@ -92,8 +92,8 @@ impl MeridianApp {
     /// Versions cannot record them.
     fn keep_unsaved_for_panel_transition(&mut self, action: &str) -> bool {
         let banner = NotificationId::new("panel-unsaved");
-        if self.has_unsaved_work() {
-            if let Err(why) = self.keep_unsaved() {
+        if self.has_evictable_chart_or_editor_work() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.notifications.raise(
                     Notification::new(
                         banner,
