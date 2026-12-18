@@ -316,3 +316,257 @@ fn a_card_in_words_dark_baseline() {
     let image = capture(Open::Words, Mode::Dark, "column_explorer_words_dark");
     egui_kittest::image_snapshot(&image, "column_explorer_words_dark");
 }
+
+/// Write a mixed-type airports-style CSV for real-pixel capture verification:
+/// untiled numeric `id`, numeric measures, constant text and numeric columns,
+/// high-cardinality text, and an all-null column.
+fn mixed_explorer_fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().expect("tempdir for mixed explorer fixture");
+    let csv = dir.path().join(name);
+    let mut body = String::from(
+        "id,elevation_ft,latitude_deg,longitude_deg,const_region,const_flag,airport_name,\
+         unused_notes\n",
+    );
+    for i in 1..=60usize {
+        let elev = if i % 10 == 0 {
+            String::new()
+        } else {
+            format!("{}", (i * 37) % 4500)
+        };
+        let lat = -38.0 + (i as f64) * 0.21;
+        let lon = 115.0 + (i as f64) * 0.31;
+        let _ = writeln!(body, "{i},{elev},{lat:.4},{lon:.4},AU,1,Airport {i:03},");
+    }
+    std::fs::write(&csv, body).expect("write mixed explorer fixture");
+    (dir, csv)
+}
+
+/// Count pixels in `rect` (in logical points at `scale == 1.0`) whose RGB
+/// differs noticeably from `ground`, confirming real visual marks or glyphs
+/// were rasterised rather than a blank box.
+fn non_ground_pixels(image: &image::RgbaImage, rect: egui::Rect, ground: [u8; 3]) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let x0 = (rect.min.x.floor().max(0.0) as u32).min(image.width());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let y0 = (rect.min.y.floor().max(0.0) as u32).min(image.height());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let x1 = (rect.max.x.ceil().max(0.0) as u32).min(image.width());
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let y1 = (rect.max.y.ceil().max(0.0) as u32).min(image.height());
+    let mut count = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = image.get_pixel(x, y);
+            let diff = u16::from(p[0].abs_diff(ground[0]))
+                + u16::from(p[1].abs_diff(ground[1]))
+                + u16::from(p[2].abs_diff(ground[2]));
+            if diff > 12 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Verify through both the real `brightfield-shot` binary and a `1440x900` GPU
+/// capture that numeric columns (including untiled `id`) paint histogram ink,
+/// constant and high-cardinality text columns paint compact single-line
+/// visuals without blank boxes, and the active table pane title renders across
+/// its full width rather than collapsing to `'...'`.
+#[test]
+fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_title() {
+    use brightfield_shell::column_explorer::{VisualKind, ROW_HEIGHT};
+    use meridian_design::chrome::INK_LIGHT;
+    use meridian_design::semantic;
+
+    let (dir, csv) = mixed_explorer_fixture("airports_explorer.csv");
+    let config = dir.path().join("config");
+    let protocols = dir.path().join("protocols");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::create_dir_all(&protocols).expect("protocols dir");
+
+    let ground_rgb = [
+        (INK_LIGHT.page.r * 255.0).round() as u8,
+        (INK_LIGHT.page.g * 255.0).round() as u8,
+        (INK_LIGHT.page.b * 255.0).round() as u8,
+    ];
+    let header_bg = semantic(false).surfaces.header;
+    let header_rgb = [
+        (header_bg.r * 255.0).round() as u8,
+        (header_bg.g * 255.0).round() as u8,
+        (header_bg.b * 255.0).round() as u8,
+    ];
+
+    let measure = |size: (f32, f32)| {
+        let boot = Boot::data_file(&csv.to_string_lossy()).expect("open fixture");
+        let mut app = MeridianApp::headless_with_layout(
+            boot,
+            brightfield_shell::startup::default_layout(),
+            Mode::Light,
+        );
+        app.set_shelf_band_drawn(false);
+        let ctx = egui::Context::default();
+        let started = std::time::Instant::now();
+        loop {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(size.0, size.1),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+            if settled(&app) {
+                break;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "headless frame at {size:?} never settled"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(size.0, size.1),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+        }
+        let id_fact = app
+            .chart_doc()
+            .column_facts()
+            .get("id")
+            .cloned()
+            .expect("id column facts");
+        assert!(
+            id_fact.tile.is_none(),
+            "vacuity guard: sequential id must be untiled ({id_fact:?})"
+        );
+        let header = app.pane_header().expect("pane header drew").clone();
+        let explorer = app.column_explorer_drawn().expect("explorer drew").clone();
+        (header, explorer)
+    };
+
+    let check_pixels =
+        |label: &str,
+         image: &image::RgbaImage,
+         header: &brightfield_workbench::chrome::HeaderDrawn,
+         explorer: &brightfield_shell::column_explorer::ColumnExplorerDrawn| {
+            let (crumb_text, crumb_rect) =
+                header.crumbs.last().expect("pane header drew table crumb");
+            assert_eq!(crumb_text, "airports_explorer", "{label}");
+            assert!(
+                crumb_rect.width() > 60.0,
+                "{label}: pane title rect {crumb_rect:?} is too narrow to be legible"
+            );
+            let mid = crumb_rect.center().x;
+            let left_half =
+                egui::Rect::from_min_max(crumb_rect.min, egui::pos2(mid, crumb_rect.max.y));
+            let right_half =
+                egui::Rect::from_min_max(egui::pos2(mid, crumb_rect.min.y), crumb_rect.max);
+            assert!(
+                non_ground_pixels(image, left_half, header_rgb) > 10
+                    && non_ground_pixels(image, right_half, header_rgb) > 10,
+                "{label}: active table title must paint ink across its full width, not collapse to '...'"
+            );
+
+            for (col, kind) in [
+                ("id", VisualKind::NumericHistogram),
+                ("elevation_ft", VisualKind::NumericHistogram),
+                ("const_region", VisualKind::Constant),
+                ("const_flag", VisualKind::Constant),
+                ("airport_name", VisualKind::Cardinality),
+            ] {
+                let row = explorer
+                    .rows
+                    .iter()
+                    .find(|r| r.column == col)
+                    .unwrap_or_else(|| panic!("{label}: missing row for {col}"));
+                assert_eq!(row.visual, kind, "{label}: {col} visual kind");
+                assert!(
+                    (row.rect.height() - ROW_HEIGHT).abs() < 0.5,
+                    "{label}: {col} must render at compact ROW_HEIGHT"
+                );
+                let ink = non_ground_pixels(image, row.visual_rect, ground_rgb);
+                assert!(
+                    ink > 10,
+                    "{label}: {col} visual slot {:?} rendered only {ink} non-ground pixels (blank box)",
+                    row.visual_rect
+                );
+            }
+            let null_row = explorer
+                .rows
+                .iter()
+                .find(|r| r.column == "unused_notes")
+                .unwrap_or_else(|| panic!("{label}: missing row for unused_notes"));
+            assert_eq!(null_row.visual, VisualKind::Words);
+            assert!(
+                non_ground_pixels(image, null_row.summary_rect, ground_rgb) > 10,
+                "{label}: all-null summary must paint legible text ink"
+            );
+        };
+
+    // 1. Real `brightfield-shot` binary over the mixed CSV.
+    let shot_boot = Boot::data_file(&csv.to_string_lossy()).expect("open fixture for shot size");
+    let shot_size = shot_boot.window_size();
+    let (shot_header, shot_explorer) = measure(shot_size);
+    let shot_out = dir.path().join("brightfield_shot_columns.png");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_brightfield-shot"))
+        .args([
+            "--spec",
+            csv.to_str().expect("utf-8 csv path"),
+            "--scale",
+            "1",
+            "--theme",
+            "light",
+            "--out",
+            shot_out.to_str().expect("utf-8 out path"),
+        ])
+        .env(brightfield_shell::startup::CONFIG_DIR_VAR, &config)
+        .env(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            &protocols,
+        )
+        .env_remove(brightfield_shell::devtools::DEVTOOLS_VAR)
+        .output()
+        .expect("run brightfield-shot");
+    assert!(
+        output.status.success(),
+        "brightfield-shot failed ({}):\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let shot_img = image::open(&shot_out)
+        .expect("read brightfield-shot PNG")
+        .to_rgba8();
+    check_pixels("brightfield-shot", &shot_img, &shot_header, &shot_explorer);
+
+    // 2. Exact 1440x900 GPU capture through the same offscreen capture path.
+    let (header_1440, explorer_1440) = measure(WINDOW);
+    let out_1440 = capture_path("column_explorer_mixed_1440x900");
+    let (w, h) = brightfield_shell::capture::capture_png_awaiting(
+        brightfield_shell::capture::WindowCapture {
+            boot: Boot::data_file(&csv.to_string_lossy()).expect("open fixture at 1440x900"),
+            layout: brightfield_shell::startup::default_layout(),
+            mode: Mode::Light,
+            scale: 1.0,
+            size: WINDOW,
+            out: &out_1440,
+            script: vec![Vec::new(), Vec::new(), Vec::new()],
+        },
+        |app| app.set_shelf_band_drawn(false),
+        settled,
+    )
+    .expect("capture 1440x900 mixed columns PNG");
+    assert_eq!((w, h), (1440, 900));
+    let img_1440 = image::open(&out_1440)
+        .expect("read 1440x900 capture PNG")
+        .to_rgba8();
+    check_pixels("1440x900 capture", &img_1440, &header_1440, &explorer_1440);
+}
