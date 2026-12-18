@@ -92,7 +92,8 @@ pub struct MiniMapCardDrawn {
     pub title: String,
     /// Whether the card drew in its collapsed 1-line state.
     pub collapsed: bool,
-    /// Every click-sensing control drawn by the card, for `named_controls`.
+    /// Click-sensing controls drawn by the card, forwarded to `named_controls`
+    /// (`mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line`).
     pub controls: Vec<chrome::NamedControl>,
 }
 
@@ -113,7 +114,8 @@ pub fn preview_size(rail_width: f32) -> egui::Vec2 {
 }
 
 /// Drop internal synthetic column names (such as `__bf_count` or
-/// `__source_row`) so header titles only show user-facing columns.
+/// `__source_row`) so header titles name user-facing columns
+/// (`visible_col_filters_synthetic_names`).
 fn visible_col(col: Option<&str>) -> Option<&str> {
     col.filter(|name| !name.starts_with("__"))
 }

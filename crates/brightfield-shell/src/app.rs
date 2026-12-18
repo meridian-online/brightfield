@@ -1545,12 +1545,11 @@ impl ChartDoc {
     }
 
     /// [`Self::compose_hero_mini`] resolving scene ink for `mode` in the same
-    /// composition pass so a dark window never composes twice on its first
-    /// Grid frame.
+    /// composition pass so a dark window composes once on its first Grid frame.
     pub(crate) fn compose_hero_mini_in(&mut self, width: f32, height: f32, mode: Mode) -> bool {
         /// Smallest mini-card axis dimension accepted before composing,
         /// deliberately below [`MIN_CHART_EXTENT`] so the ~125 pt preview
-        /// height is never inflated.
+        /// height stays compact (`mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line`).
         const MIN_MINI_EXTENT: f32 = 48.0;
 
         #[cfg(feature = "bench-hooks")]

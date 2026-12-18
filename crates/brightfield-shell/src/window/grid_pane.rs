@@ -488,7 +488,7 @@ pub(super) struct GridContent<'a> {
     pub(super) has_preview: bool,
     /// Whether the Column Explorer's expanded auto-chart mini-map card owns
     /// `HERO_PLOT` on this frame, so this pane leaves `MiniHero` placement in
-    /// place instead of resetting all plots to `Skip`.
+    /// place instead of resetting plots to `Skip`.
     pub(super) mini_map_active: bool,
     /// Optional failed-rows quarantine badge or back link for the Grid header.
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
