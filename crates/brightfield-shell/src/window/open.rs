@@ -570,7 +570,9 @@ impl MeridianApp {
     ///
     /// Attaches `own_protocol` after `adopt_boot` clears outgoing document state and before
     /// reading [`Self::title`] for the toast and OS window title, so a single-source Protocol
-    /// never flashes its internal `.grid/<table>.parquet` grid copy. When `opened_name` is
+    /// does not report its internal `.grid/<table>.parquet` grid copy
+    /// (`the_window_title_names_the_open_protocol`,
+    /// `opening_a_csv_from_the_welcome_screen_toasts_the_csv_filename`). When `opened_name` is
     /// provided, the confirmation toast names it in place of [`Self::title`].
     fn adopt_opened_boot_inner(
         &mut self,
