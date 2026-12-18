@@ -181,6 +181,12 @@ impl MeridianApp {
                 }
             } else {
                 self.keep_making(ctx);
+                // A draft whose read is still out is kept once it is read, and the save
+                // follows it, so the step is saved with the rest.
+                if self.operation.pending_keep.is_some() {
+                    self.operation.pending_keep_save = true;
+                    return;
+                }
             }
         }
         self.save_everything_after_making(ctx);

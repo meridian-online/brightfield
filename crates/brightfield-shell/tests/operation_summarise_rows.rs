@@ -11,6 +11,7 @@ use crate::support::operations;
 
 use brightfield_shell::operation_ui::header::COUNT_EACH_VALUE;
 use brightfield_shell::operation_ui::summarise_rows::{AGGREGATES_FIELD, GROUP_BY_FIELD};
+use brightfield_shell::window::KEEPING_ONCE_READ;
 use operations::OpWindow;
 
 const SAMPLE: &str = "california_housing_sample.csv";
@@ -269,16 +270,52 @@ fn count_each_value_heads_the_header_menu_and_begins_the_frequency_table() {
     assert_eq!(sum_of(&win, "n"), SAMPLE_ROWS);
 }
 
+/// Add the value `call` from *+ value* in one frame, with no frame after it,
+/// so its read is still out when the next event comes.
+fn add_value_at_once(win: &mut OpWindow, call: &str) {
+    win.click_text("+ value");
+    win.settle();
+    let at = win
+        .text_rects
+        .iter()
+        .find(|(drawn, _)| drawn == call)
+        .unwrap_or_else(|| panic!("no offer {call:?} was drawn: {:?}", win.texts))
+        .1
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    win.run(vec![
+        egui::Event::PointerMoved(at),
+        button(true),
+        button(false),
+    ]);
+}
+
+/// A key press, as one frame's event.
+fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
 #[test]
 fn a_value_added_and_kept_at_once_is_kept_once_read() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     summarise_with_key(&mut win, "house_age");
-    win.click_text("+ value");
-    win.settle();
-    click_exact(&mut win, "avg(median_income)");
     // Enter at once, as a person adding a value and keeping it does, with the
-    // value's read still out.
-    win.key(egui::Key::Enter);
+    // value's read still out: the window says it will keep it.
+    add_value_at_once(&mut win, "avg(median_income)");
+    win.run(vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    assert!(win.kept().is_empty(), "nothing is kept before the read");
     win.settle_reads();
     win.settle();
     let kept = win.kept();
@@ -290,6 +327,63 @@ fn a_value_added_and_kept_at_once_is_kept_once_read() {
             .contains("avg(median_income) AS avg_median_income"),
         "the kept step holds the added value: {}",
         kept[0].statement
+    );
+}
+
+#[test]
+fn an_edit_after_enter_withdraws_the_keep_it_waited_on() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    add_value_at_once(&mut win, "avg(median_income)");
+    win.run(vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    // The value's function changes before its read is in: what was asked to be
+    // kept is no longer what is being made, so nothing is kept.
+    let draft = win.making().expect("still being made");
+    if let Some(making) = win.app.chart_doc_mut().making_mut() {
+        making.draft.set(
+            "aggregates",
+            "count(*) AS n, sum(median_income) AS sum_median_income".to_string(),
+        );
+    }
+    assert_ne!(win.making(), Some(draft));
+    win.settle_reads();
+    win.settle();
+    assert!(win.kept().is_empty(), "the edit withdrew the keep");
+    assert_eq!(
+        win.making().expect("still being made").value("aggregates"),
+        Some("count(*) AS n, sum(median_income) AS sum_median_income")
+    );
+    // Enter now keeps what is shown.
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    win.settle();
+    assert_eq!(win.kept().len(), 1, "{:?}", win.said());
+}
+
+#[test]
+fn cmd_s_with_a_value_still_being_read_saves_the_step() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    add_value_at_once(&mut win, "avg(median_income)");
+    win.run(vec![key_event(egui::Key::S, egui::Modifiers::COMMAND)]);
+    win.settle_reads();
+    win.settle();
+    assert!(
+        win.making().is_none(),
+        "the draft was kept: {:?}",
+        win.said()
+    );
+    let step = format!("{}_summarised_by_house_age", win.table());
+    let steps = win.manifest_steps();
+    assert!(
+        steps.contains(&step),
+        "the save waited for the keep and recorded {step}: {steps:?}"
+    );
+    assert!(
+        win.model_of(&step).contains("avg_median_income"),
+        "{}",
+        win.model_of(&step)
     );
 }
 

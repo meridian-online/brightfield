@@ -376,7 +376,10 @@ pub(super) struct OperationHost {
     /// The draft as it stood when Enter asked to keep it while its read was still
     /// out: the draft is kept once that read answers, and the ask lapses if the
     /// draft is edited, dropped or refused first.
-    pending_keep: Option<operation_ui::Draft>,
+    pub(super) pending_keep: Option<operation_ui::Draft>,
+    /// Whether `save_everything` (Cmd+S) armed `pending_keep` and should finish
+    /// saving the Protocol once the deferred keep is made or refused.
+    pub(super) pending_keep_save: bool,
     /// Whether `save_everything` (Cmd+S) triggered `pending_patch_keep` and
     /// should finish saving the Protocol once the deferred keep succeeds.
     pub(super) pending_patch_save: bool,
@@ -416,6 +419,7 @@ impl OperationHost {
             reads_tables: Vec::new(),
             pending_patch_keep: None,
             pending_keep: None,
+            pending_keep_save: false,
             pending_patch_save: false,
             patch_guard_sent: false,
             patch_sent_insert_ids: Vec::new(),
@@ -433,6 +437,7 @@ impl OperationHost {
         self.reads_tables.clear();
         self.pending_patch_keep = None;
         self.pending_keep = None;
+        self.pending_keep_save = false;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
         self.patch_sent_insert_ids.clear();
@@ -2023,15 +2028,22 @@ impl MeridianApp {
         }
         // A keep asked for while the draft was being read, once the read answers the
         // draft as it was then.
+        // A Cmd+S that asked for it saves once it is made, or once the draft is
+        // refused or edited, as a Cmd+S over a draft that cannot be kept saves the rest.
         if let Some(armed) = &self.operation.pending_keep {
-            if *armed != making.draft {
+            let edited = *armed != making.draft;
+            if edited || current.is_some() || refusal.is_some() {
+                let save = std::mem::take(&mut self.operation.pending_keep_save);
                 self.operation.pending_keep = None;
-            } else if current.is_some() {
-                self.operation.pending_keep = None;
-                self.keep_making(ctx);
-                return;
-            } else if refusal.is_some() {
-                self.operation.pending_keep = None;
+                if !edited && current.is_some() {
+                    self.keep_making(ctx);
+                }
+                if save {
+                    self.save_everything_after_making(ctx);
+                }
+                if self.charts.doc.making().is_none() {
+                    return;
+                }
             }
         }
         // A correction of a step kept at once is kept on Enter, from its form.

@@ -499,11 +499,17 @@ pub fn header_pass(
                         });
                         ui.close();
                     }
+                    // Greyed, it says why under itself, as the list's rows do.
+                    if let Some(sentence) = &row.sentence {
+                        ui.label(
+                            egui::RichText::new(sentence).color(chrome::colour(sem.text.muted)),
+                        );
+                    }
                     ui.separator();
                 }
                 out.pinned = pinned.map(|(_, row)| row);
                 // The list scrolls in what the screen leaves under the pinned row.
-                let above = if out.pinned.is_some() { 48.0 } else { 0.0 };
+                let above = ui.min_rect().height();
                 let max_h = (ui.ctx().content_rect().height() - 24.0 - above).max(240.0);
                 egui::ScrollArea::vertical()
                     .id_salt(("header-menu", name.as_str()))
