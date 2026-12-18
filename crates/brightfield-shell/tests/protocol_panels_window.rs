@@ -954,6 +954,64 @@ fn going_back_is_refused_while_the_open_tile_has_unsaved_edits() {
     );
 }
 
+/// Attempting to open an out-of-range panel tile while unsaved work is held
+/// leaves the current edits untouched, records no Versions entry, and raises
+/// no Versions-refusal banner.
+#[test]
+fn failed_panel_open_leaves_unsaved_work_and_versions_untouched() {
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    let history_root = ran.dir.join(".versions-failed-open");
+    win.app
+        .set_history(Some(brightfield_protocol::HistoryStore::At(
+            history_root.clone(),
+        )));
+    let at = win.tile_index(CHANGE);
+    assert!(win.app.open_panel_with_grid(at));
+    win.settle();
+    let panel_file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("open panel path");
+    let title = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("kept across failed open".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work());
+
+    let bogus_index = win.panels().tiles.len() + 5;
+    assert!(
+        !win.app.open_panel_with_grid(bogus_index),
+        "opening an out-of-range tile must fail"
+    );
+    win.settle();
+    assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(at));
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "unsaved edits must stay held after a failed tile open"
+    );
+    assert!(
+        !win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not keep unsaved edits in Versions"),
+        "a failed tile open must not raise a Versions refusal banner"
+    );
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(history_root);
+    let entries = history
+        .entries_for_file(&panel_file)
+        .expect("versions read");
+    assert!(
+        entries.is_empty(),
+        "a failed tile open must not write a spurious Versions entry: {entries:?}"
+    );
+}
+
 /// A run that lands while a tile is open waits: the open tile's session reads
 /// the snapshot a reload would replace. Going back draws the newer run.
 #[test]

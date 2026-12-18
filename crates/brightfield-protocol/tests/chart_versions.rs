@@ -674,3 +674,24 @@ fn an_unsaved_chart_that_cannot_be_recorded_takes_away_the_folder_it_made() {
         "the folder made to key the version by was left behind"
     );
 }
+
+/// Nested missing folders (such as `dashboards/tables/` for a model table's
+/// chart) are created to key the version by without creating the chart file.
+#[test]
+fn an_unsaved_chart_with_nested_missing_folders_records_a_version() {
+    let scratch = Scratch::new("unsaved_nested");
+    let file = scratch
+        .0
+        .join("dashboards")
+        .join("tables")
+        .join("customers.yaml");
+
+    brightfield_protocol::record_unsaved(&scratch.store(), &file, "a: 1\n", &[])
+        .expect("the nested unsaved chart is recorded");
+
+    assert!(file.parent().expect("a folder").is_dir());
+    assert!(!file.exists(), "the chart file was made");
+    let list = scratch.store().versions(&file).expect("versions list");
+    assert_eq!(list.versions.len(), 1);
+    assert_eq!(list.versions[0].kind, HistoryKind::Unsaved);
+}
