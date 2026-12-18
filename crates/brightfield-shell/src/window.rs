@@ -3731,15 +3731,17 @@ mod tests {
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];
-        // The model pane's reshape verbs: three act on a join, the rest on a
-        // table.
+        // The model pane's reshape verbs: three act on a join, `add-join`
+        // needs at least two materialised tables, and the rest act on a table.
         for verb in crate::model_pane::RESHAPE_VERBS {
-            let on = if matches!(verb, "keep-join" | "drop-join" | "change-join-keys") {
-                Selected::ModelJoin
+            let need = if matches!(verb, "keep-join" | "drop-join" | "change-join-keys") {
+                Need::Selected(Selected::ModelJoin)
+            } else if verb == "add-join" {
+                Need::Condition(Condition::TwoModelTables)
             } else {
-                Selected::ModelTable
+                Need::Selected(Selected::ModelTable)
             };
-            pairs.push((verb, Need::Selected(on)));
+            pairs.push((verb, need));
         }
         for (verb, need) in pairs {
             let said = declared_sentence(verb, need);

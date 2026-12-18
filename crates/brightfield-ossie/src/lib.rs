@@ -22,7 +22,8 @@ pub use edit::{
     JoinSync,
 };
 pub use layout::{
-    edge_text, is_proposal, layout, list_rows, summary, Band, Card, EdgeLabel, ListRow, ModelLayout,
+    edge_text, is_proposal, layout, list_rows, summary, Band, Card, CardColumn, EdgeLabel, ListRow,
+    ModelLayout,
 };
 pub use merge::merge_discovery;
 pub use model::{

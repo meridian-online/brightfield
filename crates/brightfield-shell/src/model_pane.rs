@@ -697,7 +697,7 @@ impl ModelPane {
     /// verb with no join selected, say. `None` when `longname` is not a reshape verb.
     #[must_use]
     pub fn reshape_action(&self, longname: &str) -> Option<Result<ModelAction, String>> {
-        use brightfield_keys::{Need, Selected};
+        use brightfield_keys::{Condition, Need, Selected};
         if !RESHAPE_VERBS.contains(&longname) {
             return None;
         }
@@ -714,11 +714,34 @@ impl ModelPane {
             Some(Selection::Dataset(name)) => Ok(name.clone()),
             _ => Err(declared(Selected::ModelTable)),
         };
+        let add_join_table = || {
+            let mut materialised = self
+                .model
+                .datasets
+                .iter()
+                .filter(|d| model_inspector::materialised(&self.model, &d.name))
+                .map(|d| d.name.as_str());
+            let first = materialised.next();
+            let second = materialised.next();
+            if first.is_none() || second.is_none() {
+                return Err(brightfield_keys::sentence(
+                    "add-join",
+                    Need::Condition(Condition::TwoModelTables),
+                )
+                .unwrap_or_default());
+            }
+            if let Some(Selection::Dataset(name)) = &self.focus.selected {
+                if model_inspector::materialised(&self.model, name) {
+                    return Ok(name.clone());
+                }
+            }
+            Ok(first.unwrap_or_default().to_string())
+        };
         Some(match longname {
             "keep-join" => join().map(ModelAction::Keep),
             "drop-join" => join().map(ModelAction::Drop),
             "change-join-keys" => join().map(ModelAction::ChangeKeys),
-            "add-join" => table().map(ModelAction::AddJoin),
+            "add-join" => add_join_table().map(ModelAction::AddJoin),
             "set-role" => table().map(ModelAction::PickRole),
             "fold-table" => table().map(ModelAction::FoldInto),
             "unfold-table" => table().and_then(|name| {
@@ -2030,4 +2053,78 @@ pub fn skipped_line_of(skipped: &[(std::path::PathBuf, String)]) -> Option<Strin
         if skipped.len() == 1 { "file" } else { "files" },
         named.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_pane() -> (ModelPane, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("bf-model-pane-test-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp model dir");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../brightfield-ossie/fixtures/retail_extract/model.ossie.yaml");
+        std::fs::copy(&fixture, dir.join(MODEL_FILE)).expect("copy model fixture");
+        let protocol = OwnProtocol {
+            dir: dir.clone(),
+            sources: brightfield_engine::sources::SourceSet {
+                tables: Vec::new(),
+                skipped: Vec::new(),
+            },
+            profiles: Vec::new(),
+        };
+        let pane = ModelPane::open(protocol, Runner::at("arc")).expect("open model pane");
+        (pane, dir)
+    }
+
+    #[test]
+    fn reshape_action_add_join_works_without_selected_card_and_refuses_single_table() {
+        let (mut pane, dir) = test_pane();
+        let first_materialised = pane
+            .model
+            .datasets
+            .iter()
+            .find(|d| model_inspector::materialised(&pane.model, &d.name))
+            .expect("first materialised dataset")
+            .name
+            .clone();
+
+        // With nothing selected, add-join falls back to the first materialised dataset.
+        pane.focus.selected = None;
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin(first_materialised.clone())))
+        );
+
+        // With a relationship selected, add-join still falls back cleanly.
+        pane.focus.selected = Some(Selection::Relationship("transactions_customers".into()));
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin(first_materialised.clone())))
+        );
+
+        // With a materialised table selected, add-join uses that table.
+        pane.focus.selected = Some(Selection::Dataset("stores".into()));
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin("stores".into())))
+        );
+
+        // With fewer than two materialised tables, add-join refuses with the declared sentence.
+        for d in pane.model.datasets.iter_mut().skip(1) {
+            d.meta.excluded = true;
+        }
+        pane.focus.selected = None;
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Err("Add join needs at least two tables.".into()))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

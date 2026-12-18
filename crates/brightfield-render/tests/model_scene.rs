@@ -9,7 +9,10 @@ use std::path::PathBuf;
 
 use brightfield_ossie::{layout, read, Model, ModelLayout};
 use brightfield_render::ink::ink;
-use brightfield_render::model_scene::{hit_test, render_model, ModelFocus, Selection};
+use brightfield_render::model_scene::{
+    card_port_point, hit_test, hit_test_detailed, render_model, render_model_interactive, DragWire,
+    ModelFocus, ModelHit, ModelHover, PortSide, Selection,
+};
 use brightfield_render::vello_renderer::VelloRenderer;
 use vello::Scene;
 
@@ -181,6 +184,159 @@ fn a_kept_possible_join_draws_solid_not_as_a_proposal() {
         assert!(
             kept_ink < proposed_ink,
             "dark={dark}: {kept_ink} proposal-ink pixels kept, {proposed_ink} proposed"
+        );
+    }
+}
+
+#[test]
+fn hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset() {
+    let model = retail();
+    let l = layout(&model);
+    let card = l
+        .cards
+        .iter()
+        .find(|c| c.dataset == "transactions")
+        .expect("transactions card");
+    assert!(
+        !card.columns.is_empty(),
+        "transactions card has preview columns"
+    );
+
+    // Header midpoint hits the dataset card itself.
+    assert_eq!(
+        hit_test_detailed(&l, card.x + card.width / 2.0, card.y + 10.0),
+        Some(ModelHit::Dataset("transactions".into()))
+    );
+
+    // Column preview row midpoint hits CardColumn.
+    let first_col = &card.columns[0].name;
+    let (_, col_y) = card_port_point(card, Some(first_col), PortSide::Right);
+    assert_eq!(
+        hit_test_detailed(&l, card.x + card.width / 2.0, col_y),
+        Some(ModelHit::CardColumn {
+            dataset: "transactions".into(),
+            column: first_col.clone(),
+        })
+    );
+
+    // Right column port hits CardPort with column name and PortSide::Right.
+    let (px, py) = card_port_point(card, Some(first_col), PortSide::Right);
+    assert_eq!(
+        hit_test_detailed(&l, px, py),
+        Some(ModelHit::CardPort {
+            dataset: "transactions".into(),
+            column: Some(first_col.clone()),
+            side: PortSide::Right,
+        })
+    );
+
+    // Left header port hits CardPort with column None and PortSide::Left.
+    let (hx, hy) = card_port_point(card, None, PortSide::Left);
+    assert_eq!(
+        hit_test_detailed(&l, hx, hy),
+        Some(ModelHit::CardPort {
+            dataset: "transactions".into(),
+            column: None,
+            side: PortSide::Left,
+        })
+    );
+
+    // Open grid footer link hits CardOpenGrid.
+    let open_y = card.open_grid_y.expect("open_grid_y on materialised card");
+    assert_eq!(
+        hit_test_detailed(&l, card.x + card.width - 20.0, open_y + 10.0),
+        Some(ModelHit::CardOpenGrid("transactions".into()))
+    );
+
+    // At least one relationship pill is hit as ModelHit::Relationship.
+    let rel = &l.edges[0].relationship;
+    let found_rel = (0..l.height as i32 / 6)
+        .flat_map(|y| (0..l.width as i32 / 6).map(move |x| (x * 6, y * 6)))
+        .any(|(x, y)| {
+            hit_test_detailed(&l, f64::from(x), f64::from(y))
+                == Some(ModelHit::Relationship(rel.clone()))
+        });
+    assert!(found_rel, "no point hit relationship {rel}");
+}
+
+#[test]
+fn render_model_interactive_draws_ports_drag_wire_and_badges_in_light_and_dark() {
+    let mut model = retail();
+    model
+        .datasets
+        .iter_mut()
+        .find(|d| d.name == "transactions")
+        .unwrap()
+        .meta
+        .rows = Some(33_237);
+    model
+        .relationships
+        .iter_mut()
+        .find(|r| r.name == "transactions_customers")
+        .unwrap()
+        .meta
+        .evidence
+        .parent_duplicates = 2;
+
+    let l = layout(&model);
+    let tx = l
+        .cards
+        .iter()
+        .find(|c| c.dataset == "transactions")
+        .unwrap();
+    let cust = l.cards.iter().find(|c| c.dataset == "customers").unwrap();
+    let col = tx.columns[0].name.clone();
+    let from_pos = card_port_point(tx, Some(&col), PortSide::Right);
+    let target_col = cust.columns[0].name.clone();
+    let to_pos = card_port_point(cust, Some(&target_col), PortSide::Left);
+
+    let hover = ModelHover {
+        hovered: Some(ModelHit::CardPort {
+            dataset: "transactions".into(),
+            column: Some(col.clone()),
+            side: PortSide::Right,
+        }),
+    };
+    let drag = DragWire {
+        from_dataset: "transactions".into(),
+        from_column: Some(col),
+        from_pos,
+        cursor_pos: to_pos,
+        hover_target: Some(("customers".into(), Some(target_col))),
+    };
+
+    let (w, h) = size(&l);
+    for dark in [false, true] {
+        let resting = render(&model, &l, &ModelFocus::default(), dark);
+        let mut scene = Scene::new();
+        render_model_interactive(
+            &mut scene,
+            &model,
+            &l,
+            &ModelFocus::default(),
+            &hover,
+            Some(&drag),
+            dark,
+        );
+        let canvas = ink(meridian_design::semantic(dark).surfaces.app);
+        let interactive = VelloRenderer::new()
+            .lock()
+            .unwrap()
+            .render_to_pixels_with_base(&scene, w, h, canvas);
+
+        assert_ne!(
+            resting, interactive,
+            "dark={dark}: hover ports and drag wire must change rendered pixels"
+        );
+        let danger = ink(meridian_design::semantic(dark)
+            .role(meridian_design::Role::Danger)
+            .background
+            .base)
+        .to_rgba8()
+        .to_u8_array();
+        assert!(
+            count_of(&interactive, danger) > 0,
+            "dark={dark}: fan-out join should draw a Danger badge"
         );
     }
 }
