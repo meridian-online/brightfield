@@ -60,7 +60,7 @@ pub struct BrightfieldJoinHeader {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_cleaning: Option<KeyCleaning>,
     /// Whether the join uses a `USING`-compatible single coalesced key column
-    /// layout (when all key pairs share the same column name and no custom
+    /// layout (when each key pair shares the same column name and no custom
     /// condition is set).
     #[serde(default, skip_serializing_if = "is_false")]
     pub using_layout: bool,
@@ -441,7 +441,7 @@ pub fn normalised_key_expr(base_expr: &str, normalise: KeyNormalise) -> String {
 }
 
 /// Build the `CASE "<col>" WHEN ... ELSE "<col>" END` expression for one column's
-/// value mappings, returning `None` when `mappings` is empty.
+/// value mappings when `mappings` is non-empty.
 fn value_map_case_expr(column: &str, mappings: &[&KeyMapping]) -> Option<String> {
     if mappings.is_empty() {
         return None;
