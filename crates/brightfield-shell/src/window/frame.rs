@@ -2770,25 +2770,35 @@ impl MeridianApp {
             .or_else(|| self.charts.doc.operation_table().map(str::to_owned))
             .or_else(|| self.protocol.doc.model.table_label().map(str::to_owned))
             .unwrap_or_default();
-        self.charts
-            .doc
-            .exploratory_moves()
+        let moves = self.charts.doc.exploratory_moves();
+        let last_filter = moves
             .iter()
-            .filter_map(|mv| match mv {
-                crate::app::ExploratoryMove::GridFilter { summary, .. } => {
+            .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridFilter { .. }));
+        let last_sort = moves
+            .iter()
+            .rposition(|mv| matches!(mv, crate::app::ExploratoryMove::GridSort { .. }));
+        moves
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, mv)| match mv {
+                crate::app::ExploratoryMove::GridFilter { summary, .. }
+                    if last_filter == Some(idx) =>
+                {
                     Some(crate::spine::PendingSpineStep {
                         kind: crate::spine::PendingStepKind::Filter,
                         summary: summary.clone(),
                         parent_table: parent_table.clone(),
                     })
                 }
-                crate::app::ExploratoryMove::GridSort { summary, .. } => {
+                crate::app::ExploratoryMove::GridSort { summary, .. } if last_sort == Some(idx) => {
                     Some(crate::spine::PendingSpineStep {
                         kind: crate::spine::PendingStepKind::Sort,
                         summary: summary.clone(),
                         parent_table: parent_table.clone(),
                     })
                 }
+                crate::app::ExploratoryMove::GridFilter { .. }
+                | crate::app::ExploratoryMove::GridSort { .. } => None,
                 crate::app::ExploratoryMove::ChartTweak { summary }
                 | crate::app::ExploratoryMove::PlotEdit { summary }
                 | crate::app::ExploratoryMove::DraftPicked { summary } => {

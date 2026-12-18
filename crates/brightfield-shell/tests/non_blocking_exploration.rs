@@ -367,6 +367,30 @@ fn step_back_peels_exploratory_moves_in_reverse_via_button_and_shortcut_without_
         btn1.tooltip
     );
 
+    // Superseding the filter (`price > 20`) keeps the undo chain for Step back
+    // while drawing a single pending filter mark naming the active clause.
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("price > 20".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert_eq!(pending_marks(&win), 1);
+    assert!(
+        win.app
+            .thin_marks()
+            .iter()
+            .any(|m| m.kind == ThinMarkKind::Pending && m.tooltip.contains("filter price > 20")),
+        "pending filter mark must name the active filter"
+    );
+    win.press("cmd-alt-z");
+    assert_eq!(
+        win.app.chart_doc().grid_view().condition.as_deref(),
+        Some("price > 10")
+    );
+    assert_eq!(pending_marks(&win), 1);
+
     // Move 2: grid sort (`order by beds`).
     win.app
         .chart_doc_mut()
@@ -618,13 +642,19 @@ fn moved_table_plot_edit_switches_without_trapping_and_steps_back() {
     assert!(win.app.chart_doc().exploratory_moves().is_empty());
     assert!(!win.app.has_unsaved_work());
 
-    // 2. Move to the second table (`price_bands`), switch its generated
-    //    dashboard's axis scale to log directly on the moved node (no draft
-    //    opened), and navigate back to `prices`: must not get trapped and must
-    //    keep the moved table's edit in Versions.
+    // 2. Move to the second table (`price_bands`), verify `draft_text` stays
+    //    `None` (so `park_moved_session` caches the live session), switch its
+    //    generated dashboard's axis scale to log directly on the moved node,
+    //    and navigate back to `prices`: must not get trapped and must keep the
+    //    moved table's edit in Versions.
     scenes::click_grid_under(&mut win, "price_bands");
     win.settle();
     assert_eq!(win.app.protocol_model().table(), Some(&bands));
+    assert_eq!(
+        win.app.chart_doc().draft_text,
+        None,
+        "ran moved table checkout must leave draft_text as None so TableSessions parks it"
+    );
     let switched = win
         .app
         .chart_doc_mut()

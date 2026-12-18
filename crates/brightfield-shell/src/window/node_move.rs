@@ -1111,7 +1111,7 @@ impl MeridianApp {
             };
         self.adopt_chart_of(boot, active_selections);
         if let Some(spec) = moved_spec {
-            self.charts.doc.draft_text = Some(spec);
+            self.charts.doc.moved_spec_text = Some(spec);
         }
         let model = &mut self.protocol.doc.model;
         let (opened_as, opened_columns, opened_tiles) = match self.moved.take() {

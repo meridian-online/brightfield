@@ -323,6 +323,8 @@ impl ChartDoc {
                 } else if let Some(draft) = &self.draft_text {
                     // A draft's first Save writes the text it was loaded from.
                     (draft.clone(), false)
+                } else if let Some(moved_spec) = &self.moved_spec_text {
+                    (moved_spec.clone(), false)
                 } else {
                     let Some(from) = self.spec_path.clone() else {
                         // Nothing to write when nothing was edited; an edit

@@ -679,6 +679,10 @@ pub struct ChartDoc {
     /// the first Save of it places its edits into. Set by the window as it
     /// loads a draft; cleared by [`ChartDoc::open`].
     pub draft_text: Option<String>,
+    /// Generated dashboard YAML for a moved-to ran table session checked out
+    /// from `TableSessions`, kept separate from [`Self::draft_text`] so
+    /// `park_moved_session` still caches and reuses the live session.
+    pub(crate) moved_spec_text: Option<String>,
     /// Whether this document is a draft chart a cell was picked on, which no
     /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window
     /// through [`Self::mark_draft_edited`]; cleared by [`ChartDoc::open`].
@@ -929,6 +933,7 @@ impl ChartDoc {
             protocol_tables: Vec::new(),
             drawn_over: None,
             draft_text: None,
+            moved_spec_text: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -1038,6 +1043,7 @@ impl ChartDoc {
             protocol_tables: Vec::new(),
             drawn_over: None,
             draft_text: None,
+            moved_spec_text: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -1131,6 +1137,7 @@ impl ChartDoc {
         self.protocol_tables.clear();
         self.drawn_over = None;
         self.draft_text = None;
+        self.moved_spec_text = None;
         self.draft_edited = false;
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
