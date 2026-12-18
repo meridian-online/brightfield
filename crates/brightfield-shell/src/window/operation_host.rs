@@ -68,6 +68,10 @@ pub const OPERATION_STATUS_ID: &str = "operation";
 /// What an operation that removes duplicate rows says of a table that has no such rows.
 pub const NO_DUPLICATE_ROWS: &str = "The table has no duplicate rows, so no step was kept.";
 
+/// What the status band says when Enter asks to keep a draft whose read is still
+/// out: the draft is kept once the read answers.
+pub const KEEPING_ONCE_READ: &str = "Keeping the step once it is read.";
+
 /// What the status band says once an operation that asks nothing has kept its
 /// step `name`: what it did, and the key that takes it back. Hiding a column
 /// says which column it hid; any other says the step it kept.
@@ -395,6 +399,13 @@ pub(super) struct OperationHost {
     /// `keep_making` once the read answers at that same revision, and disarms if
     /// another edit changes `revision` in the meantime.
     pub(super) pending_patch_keep: Option<u64>,
+    /// The draft as it stood when Enter asked to keep it while its read was still
+    /// out: the draft is kept once that read answers, and the ask lapses if the
+    /// draft is edited, dropped or refused first.
+    pub(super) pending_keep: Option<operation_ui::Draft>,
+    /// Whether `save_everything` (Cmd+S) armed `pending_keep` and should finish
+    /// saving the Protocol once the deferred keep is made or refused.
+    pub(super) pending_keep_save: bool,
     /// Whether `save_everything` (Cmd+S) triggered `pending_patch_keep` and
     /// should finish saving the Protocol once the deferred keep succeeds.
     pub(super) pending_patch_save: bool,
@@ -436,6 +447,8 @@ impl OperationHost {
             by_example_began_over: None,
             reads_tables: Vec::new(),
             pending_patch_keep: None,
+            pending_keep: None,
+            pending_keep_save: false,
             pending_patch_save: false,
             patch_guard_sent: false,
             patch_sent_insert_ids: Vec::new(),
@@ -449,10 +462,23 @@ impl OperationHost {
         self.picking.is_some()
     }
 
+    /// Take [`KEEPING_ONCE_READ`] off the status band once the keep it promised
+    /// is made, refused or withdrawn, so it neither lingers nor hides a refusal.
+    fn unsay_keeping(&mut self) {
+        if self.said.as_deref() == Some(KEEPING_ONCE_READ) {
+            self.said = None;
+            self.said_now = false;
+        }
+    }
+
     /// Clear `patch-rows` and pending join-key proposal host state without touching the open making.
     pub(super) fn clear_patch_state(&mut self) {
         self.reads_tables.clear();
         self.pending_patch_keep = None;
+        if self.pending_keep.take().is_some() {
+            self.unsay_keeping();
+        }
+        self.pending_keep_save = false;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
         self.patch_sent_insert_ids.clear();
@@ -1606,10 +1632,16 @@ impl MeridianApp {
             return false;
         };
         let Some(answer) = reads.current().cloned() else {
-            let why = reads.refusal().map_or_else(
-                || "Still reading the step: press Enter again once it is shown.".to_string(),
-                str::to_string,
-            );
+            // Enter while the edit before it is still being read keeps the draft once
+            // that read answers, so a value added and kept in one breath is kept
+            // (`a_value_added_and_kept_at_once_is_kept_once_read`).
+            let why = match reads.refusal() {
+                Some(why) => why.to_string(),
+                None => {
+                    self.operation.pending_keep = Some(making.draft.clone());
+                    KEEPING_ONCE_READ.to_string()
+                }
+            };
             self.say_operation(ctx, why);
             return false;
         };
@@ -2069,11 +2101,41 @@ impl MeridianApp {
                 }
             }
         }
+        // A keep asked for while the draft was being read, once the read answers the
+        // draft as it was then. A Cmd+S that asked for it saves once it is made, or
+        // once the draft is refused or edited, as a Cmd+S over a draft that cannot be
+        // kept saves the rest. The first draft of an operation kept at once is kept by
+        // its own handler below, which says what it did or declines a dedupe that
+        // found nothing, so the save waits for that.
+        let at_once = making.spec.keeps == Keeps::AtOnce && making.corrects.is_none();
+        let mut save_after = false;
+        if let Some(armed) = &self.operation.pending_keep {
+            let edited = *armed != making.draft;
+            if edited || current.is_some() || refusal.is_some() {
+                save_after = std::mem::take(&mut self.operation.pending_keep_save);
+                self.operation.pending_keep = None;
+                self.operation.unsay_keeping();
+                if !at_once {
+                    if !edited && current.is_some() {
+                        self.keep_making(ctx);
+                    }
+                    if std::mem::take(&mut save_after) {
+                        self.save_everything_after_making(ctx);
+                    }
+                    if self.charts.doc.making().is_none() {
+                        return;
+                    }
+                }
+            }
+        }
         // A correction of a step kept at once is kept on Enter, from its form.
-        if making.spec.keeps == Keeps::AtOnce && making.corrects.is_none() {
+        if at_once {
             if let Some(why) = refusal {
                 self.drop_making(ctx);
                 self.say_operation(ctx, why);
+                if save_after {
+                    self.save_everything_after_making(ctx);
+                }
                 return;
             }
             if let Some(answer) = current {
@@ -2098,8 +2160,10 @@ impl MeridianApp {
                         None,
                     ) {
                         // An operation with a form opens its kept step in it, to refine
-                        // it in place: a dedupe's key and order.
-                        if making.spec.form.is_some() {
+                        // it in place: a dedupe's key and order. Not when a Cmd+S waited on
+                        // it, which records the step now, as a Cmd+S over the open form
+                        // keeps and closes it.
+                        if making.spec.form.is_some() && !save_after {
                             self.begin_making(
                                 ctx,
                                 Making {
@@ -2114,6 +2178,9 @@ impl MeridianApp {
                         self.say_operation(ctx, done);
                     }
                 }
+            }
+            if save_after {
+                self.save_everything_after_making(ctx);
             }
             return;
         }
