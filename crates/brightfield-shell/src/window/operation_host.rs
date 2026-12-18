@@ -432,11 +432,22 @@ impl OperationHost {
         self.picking.is_some()
     }
 
+    /// Take [`KEEPING_ONCE_READ`] off the status band once the keep it promised
+    /// is made, refused or withdrawn, so it neither lingers nor hides a refusal.
+    fn unsay_keeping(&mut self) {
+        if self.said.as_deref() == Some(KEEPING_ONCE_READ) {
+            self.said = None;
+            self.said_now = false;
+        }
+    }
+
     /// Clear `patch-rows` and pending join-key proposal host state without touching the open making.
     pub(super) fn clear_patch_state(&mut self) {
         self.reads_tables.clear();
         self.pending_patch_keep = None;
-        self.pending_keep = None;
+        if self.pending_keep.take().is_some() {
+            self.unsay_keeping();
+        }
         self.pending_keep_save = false;
         self.pending_patch_save = false;
         self.patch_guard_sent = false;
@@ -2027,30 +2038,40 @@ impl MeridianApp {
             }
         }
         // A keep asked for while the draft was being read, once the read answers the
-        // draft as it was then.
-        // A Cmd+S that asked for it saves once it is made, or once the draft is
-        // refused or edited, as a Cmd+S over a draft that cannot be kept saves the rest.
+        // draft as it was then. A Cmd+S that asked for it saves once it is made, or
+        // once the draft is refused or edited, as a Cmd+S over a draft that cannot be
+        // kept saves the rest. The first draft of an operation kept at once is kept by
+        // its own handler below, which says what it did or declines a dedupe that
+        // found nothing, so the save waits for that.
+        let at_once = making.spec.keeps == Keeps::AtOnce && making.corrects.is_none();
+        let mut save_after = false;
         if let Some(armed) = &self.operation.pending_keep {
             let edited = *armed != making.draft;
             if edited || current.is_some() || refusal.is_some() {
-                let save = std::mem::take(&mut self.operation.pending_keep_save);
+                save_after = std::mem::take(&mut self.operation.pending_keep_save);
                 self.operation.pending_keep = None;
-                if !edited && current.is_some() {
-                    self.keep_making(ctx);
-                }
-                if save {
-                    self.save_everything_after_making(ctx);
-                }
-                if self.charts.doc.making().is_none() {
-                    return;
+                self.operation.unsay_keeping();
+                if !at_once {
+                    if !edited && current.is_some() {
+                        self.keep_making(ctx);
+                    }
+                    if std::mem::take(&mut save_after) {
+                        self.save_everything_after_making(ctx);
+                    }
+                    if self.charts.doc.making().is_none() {
+                        return;
+                    }
                 }
             }
         }
         // A correction of a step kept at once is kept on Enter, from its form.
-        if making.spec.keeps == Keeps::AtOnce && making.corrects.is_none() {
+        if at_once {
             if let Some(why) = refusal {
                 self.drop_making(ctx);
                 self.say_operation(ctx, why);
+                if save_after {
+                    self.save_everything_after_making(ctx);
+                }
                 return;
             }
             if let Some(answer) = current {
@@ -2091,6 +2112,9 @@ impl MeridianApp {
                         self.say_operation(ctx, done);
                     }
                 }
+            }
+            if save_after {
+                self.save_everything_after_making(ctx);
             }
             return;
         }

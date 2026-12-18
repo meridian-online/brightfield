@@ -321,6 +321,11 @@ fn a_value_added_and_kept_at_once_is_kept_once_read() {
     let kept = win.kept();
     assert_eq!(kept.len(), 1, "the Enter was kept to: {:?}", win.said());
     assert!(win.making().is_none(), "the form closes once kept");
+    assert_ne!(
+        win.said().as_deref(),
+        Some(KEEPING_ONCE_READ),
+        "the promise goes once it is kept"
+    );
     assert!(
         kept[0]
             .statement
@@ -359,6 +364,47 @@ fn an_edit_after_enter_withdraws_the_keep_it_waited_on() {
     win.settle_reads();
     win.settle();
     assert_eq!(win.kept().len(), 1, "{:?}", win.said());
+}
+
+#[test]
+fn a_keep_waited_on_shows_the_refusal_of_its_read() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    summarise_with_key(&mut win, "house_age");
+    // A constant grouped by, kept at once: arc refuses it once it is read.
+    if let Some(making) = win.app.chart_doc_mut().making_mut() {
+        making.draft.set("group_by", "2".to_string());
+    }
+    win.run(vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)]);
+    assert_eq!(win.said().as_deref(), Some(KEEPING_ONCE_READ));
+    win.settle_reads();
+    win.settle();
+    let said = win.said().unwrap_or_default();
+    assert!(said.contains("constant"), "arc's reason is shown: {said:?}");
+    assert!(win.kept().is_empty(), "a refused draft keeps nothing");
+    assert!(win.making().is_some(), "the form stays open on a refusal");
+}
+
+#[test]
+fn a_dedupe_saved_before_its_read_still_declines_a_table_without_duplicates() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    win.cursor_on("house_age");
+    until_making(&mut win, |win| win.press("shift-u"));
+    // Cmd+S while the dedupe is still read: its own handler decides, and
+    // finds no duplicate, so nothing is kept or saved.
+    win.run(vec![key_event(egui::Key::S, egui::Modifiers::COMMAND)]);
+    win.settle_reads();
+    win.settle();
+    assert!(win.making().is_none());
+    assert!(win.kept().is_empty(), "{:?}", win.kept());
+    assert_eq!(
+        win.said().as_deref(),
+        Some(brightfield_shell::window::NO_DUPLICATE_ROWS)
+    );
+    assert!(
+        !win.manifest_steps().iter().any(|s| s.contains("deduped")),
+        "{:?}",
+        win.manifest_steps()
+    );
 }
 
 #[test]
