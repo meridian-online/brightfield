@@ -499,7 +499,7 @@ fn brightfield_shot_columns_tab_renders_histograms_compact_rows_and_legible_titl
             let hist_interior = |rect: egui::Rect| rect.shrink2(egui::vec2(2.0, 6.0));
             // Inset inside an 8 pt centred bar (`BAR_HEIGHT`, spanning
             // `center.y ± 4.0`), staying strictly above `Cardinality`'s bottom
-            // hairline at `center.y + 4.0` so only bar fill ink falls inside.
+            // hairline at `center.y + 4.0` so the sample reads bar fill pixels.
             let bar_interior = |rect: egui::Rect| {
                 egui::Rect::from_center_size(
                     rect.center(),
