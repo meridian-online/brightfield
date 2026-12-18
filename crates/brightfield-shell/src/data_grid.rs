@@ -509,9 +509,9 @@ impl TableDrawn {
     /// `clip` to count as visible on screen rather than as a bare padding
     /// sliver at the viewport edge.
     ///
-    /// A column drawn wholly inside `clip` (within [`CLIP_SLACK`]) always
-    /// counts; a partially clipped column counts once at least
-    /// [`min_column_width`] of its width is visible.
+    /// A column drawn wholly inside `clip` (within [`CLIP_SLACK`]) counts, and
+    /// a partially clipped column counts once at least [`min_column_width`] of
+    /// its width is visible (`on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers`).
     #[must_use]
     pub fn header_cell_visible(rect: egui::Rect, clip: egui::Rect) -> bool {
         let shown = clip.intersect(rect);
@@ -521,11 +521,12 @@ impl TableDrawn {
         clip.contains_rect(rect.shrink(CLIP_SLACK)) || shown.width() >= min_column_width()
     }
 
-    /// How many columns are visible on screen: every column whose header cell
-    /// drew whole inside its clip or exposes at least [`min_column_width`] of
-    /// its width. When the viewport is narrower than [`min_column_width`] yet
-    /// still paints part of a column, returns `1` rather than reporting zero
-    /// visible columns.
+    /// How many columns are visible on screen: columns whose header cell drew
+    /// whole inside its clip or exposes at least [`min_column_width`] of its
+    /// width (`on_screen_counts_partially_clipped_columns_and_ignores_bare_slivers`).
+    /// When the viewport is narrower than [`min_column_width`] yet still
+    /// paints part of a column, returns `1` rather than reporting zero visible
+    /// columns.
     #[must_use]
     pub fn on_screen(&self) -> usize {
         let count = self
