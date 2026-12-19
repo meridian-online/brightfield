@@ -137,7 +137,7 @@ Add to dashboard (`add-chart-to-dashboard`, ⇧⌘D, File menu) puts the saved c
 - **How the dashboard's controls reach it.** Nothing is written for them. When the dashboard is drawn, a named chart's `params:` join the dashboard's, and a name the dashboard already holds is the dashboard's, so a chart that names a dashboard's selection or control by the same name answers to it, and one that names its own stays its own.
 - **New dashboard** writes `dashboards/<chart>_dashboard.yaml` arranging the chart alone, adding `_2`, `_3` and so on until no dashboard file and no table or view has the name, and never writes over a file.
 - **After the write.** The text the dashboard held is kept as a version of its file first, as a Save keeps it, so the add can be stepped back from the dashboard's Versions. The Protocol is read again from its folder, so the graph draws the chart's edge to the dashboard and the spine lists it, and the chart stays on the canvas.
-- **What it leaves alone.** Plots that come from named charts take no shelf edits on the dashboard, as before, so adding a chart to a dashboard of inline plots leaves those plots without shelf edits until that refusal is lifted.
+- **What it leaves alone.** Plots that come from named charts still take no shelf edits on the dashboard, while the dashboard's own inline plots keep taking shelf edits and save in place beside the added `chart:` entry.
 
 ## Standalone chart files (no Protocol behind them)
 
@@ -150,7 +150,6 @@ A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `
 
 ## Not done here
 
-- Shelf edits on a dashboard that names charts: edits to its inline plots would need to be placed into a file holding `chart:` entries.
 - Holding several nodes live at once.
 - arc's side of the folders.
 - Moving an existing `panels/` folder.
