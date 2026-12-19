@@ -840,6 +840,19 @@ impl ModelPane {
             .any(|d| d.name == name && d.meta.excluded)
     }
 
+    /// Whether performing reshape verb `longname` on the current selection can
+    /// open the Protocol database for writing.
+    #[must_use]
+    pub fn reshape_writes_protocol_db(&self, longname: &str) -> bool {
+        if longname == REDISCOVER_MODEL {
+            return true;
+        }
+        matches!(
+            self.reshape_action(longname),
+            Some(Ok(action)) if action.writes_protocol_db()
+        )
+    }
+
     /// Perform reshape verb `longname` on the selection, or Rediscover on the whole model, and
     /// answer what came of it; `None` when `longname` is neither.
     pub fn perform_reshape(&mut self, longname: &str) -> Option<Dispatched> {

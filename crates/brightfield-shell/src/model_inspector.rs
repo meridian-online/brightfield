@@ -114,6 +114,24 @@ impl ModelAction {
             ModelAction::Edit(_) => "Apply".into(),
         }
     }
+
+    /// Whether carrying out this action can open the Protocol database for
+    /// writing (via saving and running loads, rediscovering the model, or
+    /// removing recorded steps).
+    #[must_use]
+    pub const fn writes_protocol_db(&self) -> bool {
+        matches!(
+            self,
+            Self::Keep(_)
+                | Self::Drop(_)
+                | Self::ChangeRole { .. }
+                | Self::Unfold(_)
+                | Self::LeaveOut(_)
+                | Self::Include(_)
+                | Self::Rediscover
+                | Self::Edit(_)
+        )
+    }
 }
 
 /// Whether `dataset` has tables of its own in the Protocol's database: it is neither left out,

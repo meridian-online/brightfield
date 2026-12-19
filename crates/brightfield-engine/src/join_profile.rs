@@ -842,6 +842,26 @@ pub fn compute_join_profile_on_conn(
     req: &JoinProfileRequest,
     scope: ProfileScope,
 ) -> Result<JoinProfile, String> {
+    compute_join_profile_on_conn_stoppable(conn, req, scope, &crate::PreviewStop::default())
+}
+
+/// Like [`compute_join_profile_on_conn`], aborting promptly between queries when
+/// `stop` has been tripped.
+///
+/// # Errors
+///
+/// Returns an error string when `stop` is tripped, when no join clauses or
+/// custom condition are provided for a non-`Cross` join, or when DuckDB fails
+/// to execute the profiling queries.
+pub fn compute_join_profile_on_conn_stoppable(
+    conn: &Connection,
+    req: &JoinProfileRequest,
+    scope: ProfileScope,
+    stop: &crate::PreviewStop,
+) -> Result<JoinProfile, String> {
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_owned());
+    }
     if req.kind == JoinKind::Cross {
         return compute_cross_profile(conn, req, scope);
     }
@@ -853,7 +873,7 @@ pub fn compute_join_profile_on_conn(
             "join profile requires at least one equality clause or a custom condition".to_owned(),
         );
     }
-    compute_equality_profile(conn, req, scope)
+    compute_equality_profile(conn, req, scope, stop)
 }
 
 fn compute_cross_profile(
@@ -1030,6 +1050,7 @@ fn compute_equality_profile(
     conn: &Connection,
     req: &JoinProfileRequest,
     scope: ProfileScope,
+    stop: &crate::PreviewStop,
 ) -> Result<JoinProfile, String> {
     let arity = req.clauses.len();
     let top_limit = req.effective_top_limit();
@@ -1146,6 +1167,9 @@ fn compute_equality_profile(
 
     // 2. Right unmatched keys (fetched up to max(top_limit, FUZZY_RIGHT_CANDIDATE_CAP)
     //    for single-column joins so the fuzzy matcher reuses the same scan).
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_owned());
+    }
     let (right_unmatched, fuzzy_pool) = if right_unmatched_distinct > 0 {
         let right_fetch_limit = if arity == 1 {
             top_limit.max(FUZZY_RIGHT_CANDIDATE_CAP)
@@ -1179,6 +1203,9 @@ fn compute_equality_profile(
     };
 
     // 3. Left unmatched keys (attach in-process fuzzy suggestions for single-column keys).
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_owned());
+    }
     let left_disp_l = disp_cols("l.", arity);
     let left_unmatched = if left_unmatched_distinct > 0 {
         let left_unmatched_sql = format!(
@@ -1202,6 +1229,9 @@ fn compute_equality_profile(
     };
 
     // 4. Top matched keys.
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_owned());
+    }
     let left_d = d_cols("l.", arity);
     let matched_keys = if matched_output > 0 {
         let matched_sql = format!(
@@ -1217,6 +1247,9 @@ fn compute_equality_profile(
     };
 
     // 5. Top duplicating keys causing fan-out (empty on Semi/Anti/Cross).
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_owned());
+    }
     let top_duplicate_keys = match req.kind {
         JoinKind::Left | JoinKind::Inner | JoinKind::Full if left_extra > 0 && right_dups > 0 => {
             let right_d = d_cols("r.", arity);
@@ -1248,6 +1281,9 @@ fn compute_equality_profile(
 
     // 6. Normalisation recovery probe: only when symmetric chips are all off
     //    and non-NULL unmatched left rows exist.
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_owned());
+    }
     let non_null_left_unmatched = left_unmatched_rows.saturating_sub(left_nulls);
     let normalise_recovery_rows = if req.cleaning.normalise.is_empty()
         && non_null_left_unmatched > 0

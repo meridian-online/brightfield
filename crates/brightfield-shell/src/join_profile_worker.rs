@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use arrow::array::RecordBatch;
 use brightfield_engine::join_profile::{
-    compute_join_profile_on_conn, describe_query_columns, diagnostic_subgrid_query, JoinGridTab,
-    JoinKind, JoinProfile, JoinProfileRequest, ProfileScope,
+    compute_join_profile_on_conn_stoppable, describe_query_columns, diagnostic_subgrid_query,
+    JoinGridTab, JoinKind, JoinProfile, JoinProfileRequest, ProfileScope,
 };
 use brightfield_engine::{PreviewOp, PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES};
 
@@ -408,24 +408,75 @@ fn query_sql_page_on_conn(conn: &duckdb::Connection, sql: &str) -> Result<GridPa
     })
 }
 
+struct ActiveJob {
+    dir: PathBuf,
+    stop: PreviewStop,
+    interrupt: Option<Arc<duckdb::InterruptHandle>>,
+}
+
+struct ActiveJobGuard {
+    slot: Arc<Mutex<Option<ActiveJob>>>,
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        *self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+fn set_active_interrupt(
+    slot: &Mutex<Option<ActiveJob>>,
+    handle: Arc<duckdb::InterruptHandle>,
+    stop: &PreviewStop,
+) {
+    {
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(job) = guard.as_mut() {
+            job.interrupt = Some(Arc::clone(&handle));
+        }
+    }
+    if stop.is_stopped() {
+        handle.interrupt();
+    }
+}
+
 fn compute_profile_with_fallback(
     dir: &Path,
     db_override: Option<&Path>,
     req: &JoinProfileRequest,
     fallback: Option<&TypedSource>,
     hooks: &PreviewHooks,
+    stop: &PreviewStop,
+    active: &Mutex<Option<ActiveJob>>,
 ) -> Result<JoinProfile, String> {
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_string());
+    }
     let db_path = db_override
         .map(Path::to_path_buf)
         .or_else(|| arc::spec::protocol_db_path(dir).ok());
     if let Some(db) = db_path.as_deref().filter(|p| p.is_file()) {
         if let Ok(conn) = attach_read_only_db(db) {
-            match compute_join_profile_on_conn(&conn, req, ProfileScope::VerifiedFullData) {
+            set_active_interrupt(active, conn.interrupt_handle(), stop);
+            match compute_join_profile_on_conn_stoppable(
+                &conn,
+                req,
+                ProfileScope::VerifiedFullData,
+                stop,
+            ) {
                 Ok(profile) => return Ok(profile),
-                Err(err) if fallback.is_none() => return Err(err),
+                Err(err) if stop.is_stopped() || fallback.is_none() => return Err(err),
                 Err(_) => {}
             }
         }
+    }
+    if stop.is_stopped() {
+        return Err("join profile cancelled".to_string());
     }
     let Some(source) = fallback else {
         return Err("the Protocol database has not been run yet".to_string());
@@ -433,14 +484,13 @@ fn compute_profile_with_fallback(
     let tables = vec![req.left_table.clone(), req.right_table.clone()];
     let (root, upstream) = source.read_over(source.chain_reading(&tables));
     let exts = source.extensions_for_chain(&upstream, &[], None);
-    let stop = PreviewStop::default();
     let ensure_ctx = source.ensure_context();
     let warm_res = crate::extensions_ensure::run_inside_gate_with_ensure(
         hooks,
         &source.extensions.coordinator,
         &ensure_ctx,
         &exts,
-        &stop,
+        stop,
         &mut |_| {},
         |preview_exts| {
             WarmPreview::open_stoppable(
@@ -449,7 +499,7 @@ fn compute_profile_with_fallback(
                 &root,
                 &upstream,
                 PREVIEW_FILE_LIMIT_BYTES,
-                &stop,
+                stop,
                 preview_exts,
             )
         },
@@ -457,11 +507,15 @@ fn compute_profile_with_fallback(
     .ok_or_else(|| "join profile preview stopped".to_string())?;
     let warm = warm_res.map_err(|e| e.to_string())?;
     hooks
-        .read_inside_until(|| false, || warm.compute_join_profile(req, &stop))
+        .read_inside_until(
+            || stop.is_stopped(),
+            || warm.compute_join_profile(req, stop),
+        )
         .ok_or_else(|| "join profile preview stopped".to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn query_subgrid_with_fallback(
     dir: &Path,
     db_override: Option<&Path>,
@@ -470,7 +524,12 @@ fn query_subgrid_with_fallback(
     limit: u64,
     fallback: Option<&TypedSource>,
     hooks: &PreviewHooks,
+    stop: &PreviewStop,
+    active: &Mutex<Option<ActiveJob>>,
 ) -> Result<GridPage, String> {
+    if stop.is_stopped() {
+        return Err("sub-grid query cancelled".to_string());
+    }
     let sql = diagnostic_subgrid_query(req, tab, limit)
         .ok_or_else(|| "this tab does not use a read-only diagnostic sub-grid".to_string())?;
     let db_path = db_override
@@ -478,12 +537,16 @@ fn query_subgrid_with_fallback(
         .or_else(|| arc::spec::protocol_db_path(dir).ok());
     if let Some(db) = db_path.as_deref().filter(|p| p.is_file()) {
         if let Ok(conn) = attach_read_only_db(db) {
+            set_active_interrupt(active, conn.interrupt_handle(), stop);
             match query_sql_page_on_conn(&conn, &sql) {
                 Ok(page) => return Ok(page),
-                Err(err) if fallback.is_none() => return Err(err),
+                Err(err) if stop.is_stopped() || fallback.is_none() => return Err(err),
                 Err(_) => {}
             }
         }
+    }
+    if stop.is_stopped() {
+        return Err("sub-grid query cancelled".to_string());
     }
     let Some(source) = fallback else {
         return Err("the Protocol database has not been run yet".to_string());
@@ -491,14 +554,13 @@ fn query_subgrid_with_fallback(
     let tables = vec![req.left_table.clone(), req.right_table.clone()];
     let (root, upstream) = source.read_over(source.chain_reading(&tables));
     let exts = source.extensions_for_chain(&upstream, &[], None);
-    let stop = PreviewStop::default();
     let ensure_ctx = source.ensure_context();
     let warm_res = crate::extensions_ensure::run_inside_gate_with_ensure(
         hooks,
         &source.extensions.coordinator,
         &ensure_ctx,
         &exts,
-        &stop,
+        stop,
         &mut |_| {},
         |preview_exts| {
             WarmPreview::open_stoppable(
@@ -507,7 +569,7 @@ fn query_subgrid_with_fallback(
                 &root,
                 &upstream,
                 PREVIEW_FILE_LIMIT_BYTES,
-                &stop,
+                stop,
                 preview_exts,
             )
         },
@@ -518,8 +580,8 @@ fn query_subgrid_with_fallback(
     let op = PreviewOp::Model(ctas);
     let page = hooks
         .read_inside_until(
-            || false,
-            || warm.read("__bf_subgrid", None, &op, limit.max(1), &stop),
+            || stop.is_stopped(),
+            || warm.read("__bf_subgrid", None, &op, limit.max(1), stop),
         )
         .ok_or_else(|| "sub-grid preview stopped".to_string())?
         .map_err(|e| e.to_string())?;
@@ -573,6 +635,7 @@ enum WorkerReply {
 pub struct JoinProfileWorker {
     tx: Option<Sender<WorkerAsk>>,
     rx: Receiver<WorkerReply>,
+    active: Arc<Mutex<Option<ActiveJob>>>,
     handle: Option<std::thread::JoinHandle<()>>,
     profile_seq: u64,
     subgrid_seq: u64,
@@ -606,13 +669,16 @@ impl JoinProfileWorker {
     pub fn new() -> Self {
         let (ask_tx, ask_rx) = channel::<WorkerAsk>();
         let (rep_tx, rep_rx) = channel::<WorkerReply>();
+        let active: Arc<Mutex<Option<ActiveJob>>> = Arc::new(Mutex::new(None));
+        let worker_active = Arc::clone(&active);
         let handle = std::thread::Builder::new()
             .name("join-profile-worker".to_string())
-            .spawn(move || worker_loop(ask_rx, rep_tx))
+            .spawn(move || worker_loop(ask_rx, rep_tx, worker_active))
             .ok();
         Self {
             tx: Some(ask_tx),
             rx: rep_rx,
+            active,
             handle,
             profile_seq: 0,
             subgrid_seq: 0,
@@ -834,9 +900,11 @@ impl JoinProfileWorker {
             || !self.in_flight_background.is_empty()
     }
 
-    /// Block briefly until any in-flight query on the worker thread has closed
-    /// its read-only DuckDB connection and drop queued queries targeting `dir`,
-    /// so an imminent `arc run` can acquire an exclusive write lock cleanly.
+    /// Cancel any in-flight query targeting `dir` (via [`PreviewStop`] and
+    /// DuckDB's interrupt handle), drop queued queries targeting `dir`, and
+    /// wait for the worker to close its read-only connection so an imminent
+    /// Protocol write (`arc run` / `save_model`) can acquire a write lock
+    /// cleanly without stalling on a long scan.
     pub fn drain_dir(&mut self, dir: &Path) {
         self.in_flight_background.retain(|k, _| k.dir != dir);
         if self
@@ -852,6 +920,18 @@ impl JoinProfileWorker {
             .is_some_and(|(_, k)| k.profile_key.dir == dir)
         {
             self.in_flight_subgrid = None;
+        }
+        {
+            let guard = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(job) = guard.as_ref().filter(|j| j.dir == dir) {
+                job.stop.stop();
+                if let Some(handle) = &job.interrupt {
+                    handle.interrupt();
+                }
+            }
         }
         if let Some(tx) = &self.tx {
             let (done_tx, done_rx) = channel();
@@ -900,6 +980,18 @@ impl JoinProfileWorker {
 
 impl Drop for JoinProfileWorker {
     fn drop(&mut self) {
+        {
+            let guard = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(job) = guard.as_ref() {
+                job.stop.stop();
+                if let Some(handle) = &job.interrupt {
+                    handle.interrupt();
+                }
+            }
+        }
         self.tx.take();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -907,7 +999,11 @@ impl Drop for JoinProfileWorker {
     }
 }
 
-fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
+fn worker_loop(
+    ask_rx: Receiver<WorkerAsk>,
+    rep_tx: Sender<WorkerReply>,
+    active: Arc<Mutex<Option<ActiveJob>>>,
+) {
     let mut pending_bg: Vec<WorkerAsk> = Vec::new();
     let mut latest_profile: Option<WorkerAsk> = None;
     let mut latest_subgrid: Option<WorkerAsk> = None;
@@ -1010,20 +1106,35 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
                 hooks,
                 wake,
             } => {
+                let stop = PreviewStop::default();
+                *active
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ActiveJob {
+                    dir: key.dir.clone(),
+                    stop: stop.clone(),
+                    interrupt: None,
+                });
+                let _guard = ActiveJobGuard {
+                    slot: Arc::clone(&active),
+                };
                 let result = compute_profile_with_fallback(
                     &key.dir,
                     db_override.as_deref(),
                     &req,
                     fallback.as_deref(),
                     &hooks,
+                    &stop,
+                    &active,
                 );
-                let _ = rep_tx.send(WorkerReply::Profile {
-                    seq,
-                    background,
-                    key,
-                    result,
-                });
-                wake();
+                if !stop.is_stopped() {
+                    let _ = rep_tx.send(WorkerReply::Profile {
+                        seq,
+                        background,
+                        key,
+                        result,
+                    });
+                    wake();
+                }
             }
             WorkerAsk::SubGrid {
                 seq,
@@ -1036,6 +1147,17 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
                 hooks,
                 wake,
             } => {
+                let stop = PreviewStop::default();
+                *active
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ActiveJob {
+                    dir: key.profile_key.dir.clone(),
+                    stop: stop.clone(),
+                    interrupt: None,
+                });
+                let _guard = ActiveJobGuard {
+                    slot: Arc::clone(&active),
+                };
                 let result = query_subgrid_with_fallback(
                     &key.profile_key.dir,
                     db_override.as_deref(),
@@ -1044,9 +1166,13 @@ fn worker_loop(ask_rx: Receiver<WorkerAsk>, rep_tx: Sender<WorkerReply>) {
                     limit,
                     fallback.as_deref(),
                     &hooks,
+                    &stop,
+                    &active,
                 );
-                let _ = rep_tx.send(WorkerReply::SubGrid { seq, key, result });
-                wake();
+                if !stop.is_stopped() {
+                    let _ = rep_tx.send(WorkerReply::SubGrid { seq, key, result });
+                    wake();
+                }
             }
         }
     }
@@ -1320,5 +1446,99 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drain_dir_cancels_in_flight_job_without_caching_cancelled_error() {
+        let dir =
+            std::env::temp_dir().join(format!("bf-join-worker-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db = dir.join("protocol.duckdb");
+        let conn = duckdb::Connection::open(&db).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE big_l AS SELECT i AS k FROM range(0, 50000) t(i); \
+             CREATE TABLE big_r AS SELECT i AS k FROM range(0, 50000) t(i);",
+        )
+        .expect("seed big tables");
+        drop(conn);
+
+        let mut req = JoinProfileRequest::new(
+            "big_l",
+            "big_r",
+            JoinKind::Left,
+            vec![JoinClause::new("k", "k")],
+        );
+        // Deliberately expensive custom cross-inequality condition so the
+        // query is still running when `drain_dir` arrives.
+        req.custom_condition = Some("big_l.k != big_r.k".to_string());
+        let key = JoinProfileCacheKey::for_db_path(&dir, &db, "slow", &req);
+
+        let mut worker = JoinProfileWorker::new();
+        assert!(worker
+            .request_profile_with_db(
+                key.clone(),
+                Some(db.clone()),
+                req,
+                None,
+                PreviewHooks::default(),
+                || {},
+            )
+            .is_none());
+
+        // Wait briefly until the worker has registered the active job.
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < Duration::from_secs(2) {
+            let has_active = worker
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if has_active {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let drain_start = Instant::now();
+        worker.drain_dir(&dir);
+        assert!(
+            drain_start.elapsed() < Duration::from_secs(5),
+            "drain_dir must interrupt an in-flight profile query promptly (took {:?})",
+            drain_start.elapsed()
+        );
+        let events = worker.poll();
+        assert!(
+            events.is_empty(),
+            "cancelled query must not emit a spurious error event"
+        );
+        assert!(
+            worker.cached_profile(&key).is_none(),
+            "cancelled query must not pollute the profile cache"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_action_writes_protocol_db_excludes_read_only_actions() {
+        use crate::model_inspector::ModelAction;
+        use brightfield_render::model_scene::Selection;
+
+        assert!(!ModelAction::ShowInFile.writes_protocol_db());
+        assert!(!ModelAction::InspectJoin("j".into()).writes_protocol_db());
+        assert!(!ModelAction::OpenAddJoin {
+            from: None,
+            to: None
+        }
+        .writes_protocol_db());
+        assert!(!ModelAction::OpenInGrid(Selection::Dataset("a".into())).writes_protocol_db());
+        assert!(!ModelAction::AddJoin("a".into()).writes_protocol_db());
+        assert!(!ModelAction::ChangeKeys("j".into()).writes_protocol_db());
+        assert!(!ModelAction::PickRole("a".into()).writes_protocol_db());
+
+        assert!(ModelAction::Keep("j".into()).writes_protocol_db());
+        assert!(ModelAction::Drop("j".into()).writes_protocol_db());
+        assert!(ModelAction::Rediscover.writes_protocol_db());
     }
 }

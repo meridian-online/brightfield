@@ -122,6 +122,7 @@ mod inline_key_cleaning;
 mod inspector_contract;
 mod interval_slider;
 mod join_profile_workbench;
+mod join_sync;
 mod keep_brush_as_filter;
 mod keys_answered;
 mod layout_flaws;

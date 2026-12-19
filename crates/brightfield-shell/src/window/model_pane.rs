@@ -503,10 +503,6 @@ impl MeridianApp {
     /// Perform one of the model pane's verbs: a view verb changes the view, and a reshape verb
     /// acts on the selection and says what came of it in a toast.
     pub(super) fn perform_model_verb(&mut self, ctx: &egui::Context, longname: &str) {
-        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
-            return;
-        };
-        self.join_workbench.worker.drain_dir(&dir);
         let Some(model) = self.model.as_mut() else {
             return;
         };
@@ -514,6 +510,16 @@ impl MeridianApp {
         if model.doc.perform(longname) {
             return;
         }
+        let drain_dir = model
+            .doc
+            .reshape_writes_protocol_db(longname)
+            .then(|| model.doc.protocol.dir.clone());
+        if let Some(dir) = drain_dir {
+            self.join_workbench.worker.drain_dir(&dir);
+        }
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
         if let Some(dispatched) = model.doc.perform_reshape(longname) {
             self.report_model_dispatch(ctx, dispatched);
         }
@@ -876,10 +882,11 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
-            return;
-        };
-        self.join_workbench.worker.drain_dir(&dir);
+        if action.writes_protocol_db() {
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                self.join_workbench.worker.drain_dir(&dir);
+            }
+        }
         let Some(model) = self.model.as_mut() else {
             return;
         };
@@ -898,10 +905,14 @@ impl MeridianApp {
         if actions.is_empty() || self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) else {
-            return;
-        };
-        self.join_workbench.worker.drain_dir(&dir);
+        if actions
+            .iter()
+            .any(crate::model_inspector::ModelAction::writes_protocol_db)
+        {
+            if let Some(dir) = self.model.as_ref().map(|m| m.doc.protocol.dir.clone()) {
+                self.join_workbench.worker.drain_dir(&dir);
+            }
+        }
         let Some(model) = self.model.as_mut() else {
             return;
         };
@@ -970,9 +981,14 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
-        self.join_workbench
-            .worker
-            .drain_dir(&model.doc.protocol.dir);
+        if matches!(
+            target,
+            brightfield_render::model_scene::Selection::Relationship(_)
+        ) {
+            self.join_workbench
+                .worker
+                .drain_dir(&model.doc.protocol.dir);
+        }
         let resolved_table: Result<String, String> = match target {
             brightfield_render::model_scene::Selection::Dataset(name) => Ok(name.clone()),
             brightfield_render::model_scene::Selection::Relationship(rel_name) => {
