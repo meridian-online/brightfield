@@ -303,7 +303,8 @@ pub(crate) struct ChartStash {
     moved_spec_text: Option<String>,
     draft_text: Option<String>,
     /// The chart's own Step back moves, its tweaks and plot edits, in order;
-    /// the grid's moves go with the grid state [`ChartDoc::open`] clears.
+    /// the table's moves travel with the table's work through
+    /// [`ChartDoc::take_protocol_work`] and [`ChartDoc::put_protocol_work`].
     chart_moves: Vec<ExploratoryMove>,
 }
 
