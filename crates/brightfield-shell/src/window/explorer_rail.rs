@@ -122,6 +122,9 @@ pub(super) struct ShownRows {
     excluding: Vec<(String, Option<String>)>,
     /// The list as drawn, built on the first frame that draws it.
     listed: Option<Arc<[ColumnProfile]>>,
+    /// The table's facts they were narrowed from, and the facts narrowed to
+    /// the list as drawn.
+    facts: Option<(Rc<ColumnBandFacts>, Rc<ColumnBandFacts>)>,
 }
 
 impl ShownRows {
@@ -131,7 +134,33 @@ impl ShownRows {
             own: Arc::clone(&answer.own),
             excluding,
             listed: None,
+            facts: None,
         }
+    }
+
+    /// **The facts of the list as drawn**, `whole` being the table's and
+    /// `band` the grid's header band's. The band's are measured over the
+    /// rows the whole condition keeps, which a filtered column's row and
+    /// card do not describe, so with a column filtered the table's facts are
+    /// narrowed to the listed profiles and each column's share of values not
+    /// valid is carried to the rows its own row shows.
+    fn facts(
+        &mut self,
+        whole: &Rc<ColumnBandFacts>,
+        band: Rc<ColumnBandFacts>,
+        held: &[ColumnProfile],
+    ) -> Rc<ColumnBandFacts> {
+        if self.excluding.is_empty() {
+            return band;
+        }
+        if let Some((from, facts)) = &self.facts {
+            if Rc::ptr_eq(from, whole) {
+                return Rc::clone(facts);
+            }
+        }
+        let facts = Rc::new(whole.narrowed(&self.listed(held)));
+        self.facts = Some((Rc::clone(whole), Rc::clone(&facts)));
+        facts
     }
 
     /// Whether this is the list of `answer` under `excluding`.
@@ -666,25 +695,30 @@ impl MeridianApp {
         // under, so its picture and its figures describe the same rows: no
         // condition while the whole table's are listed.
         let listed = match (&mut self.explorer.shown, doc.grid_rows_profiles()) {
-            (Some(shown), Some(_)) if filtered => {
-                Some((shown.listed(inputs.held), shown.excluding.clone()))
-            }
+            (Some(shown), Some(_)) if filtered => Some((
+                shown.listed(inputs.held),
+                shown.facts(&doc.column_facts(), doc.grid_band_facts(), inputs.held),
+                shown.excluding.clone(),
+            )),
             _ => None,
         };
-        let (listed, own) = listed.map_or((None, Vec::new()), |(rows, own)| (Some(rows), own));
+        let (listed, own) = listed.map_or((None, Vec::new()), |(rows, facts, own)| {
+            (Some((rows, facts)), own)
+        });
         self.explorer.own_fed.clone_from(&own);
         let filter = FilterFeed { own, ..filter };
         let feed = match listed {
-            Some(profiles) => ExplorerFeed::Columns {
+            Some((profiles, facts)) => ExplorerFeed::Columns {
                 profiles,
-                facts: self.charts.doc.grid_band_facts(),
+                facts,
                 notice: (status == FilterProfileStatus::Loading).then_some(FILTER_READING),
                 rebin: self.held_rebin(self.charts.doc.grid_band_condition()),
                 filter,
             },
             None => ExplorerFeed::Columns {
                 profiles: Arc::clone(inputs.held),
-                facts: self.charts.doc.grid_band_facts(),
+                // The whole table's profiles, so the whole table's facts.
+                facts: self.charts.doc.column_facts(),
                 notice: if !filtered {
                     None
                 } else if status == FilterProfileStatus::LimitFallback {
@@ -1077,6 +1111,97 @@ fn draw_notice(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn profile(name: &str, non_null: u64) -> ColumnProfile {
+        ColumnProfile {
+            name: name.to_owned(),
+            type_name: "BIGINT".to_owned(),
+            non_null,
+            nulls: 0,
+            distinct: non_null,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+            example: None,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+        }
+    }
+
+    fn facts(column: &str, rows: u64, invalid: u64) -> crate::one_step::ColumnFacts {
+        crate::one_step::ColumnFacts {
+            column: column.to_owned(),
+            label: None,
+            leaf: "BIGINT".to_owned(),
+            storage: "BIGINT".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows,
+            nulls: 0,
+            invalid,
+            min: None,
+            max: None,
+            moments: None,
+            distinct: rows,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        }
+    }
+
+    /// **A filtered column's facts describe the rows its own row shows**: its
+    /// share of values not valid is carried to the rows the other conditions
+    /// keep, not to the few its own filter keeps, while a column the explorer
+    /// does not filter keeps the band's.
+    #[test]
+    fn a_filtered_columns_facts_follow_the_rows_its_row_shows() {
+        let whole: Arc<[ColumnProfile]> = vec![profile("a", 100), profile("b", 100)].into();
+        let table = Rc::new(ColumnBandFacts::new(&[
+            facts("a", 100, 40),
+            facts("b", 100, 20),
+        ]));
+        // `a` is filtered to ten rows, and nothing else narrows the table.
+        let answer = FilterAnswer {
+            rows: vec![profile("a", 10), profile("b", 10)].into(),
+            own: Arc::new(std::collections::BTreeMap::new()),
+        };
+        let band = Rc::new(table.narrowed(&answer.rows));
+        assert_eq!(band.get("a").expect("a").invalid, 4);
+
+        let mut shown = ShownRows::new(&answer, vec![("a".to_owned(), None)]);
+        let listed = shown.facts(&table, Rc::clone(&band), &whole);
+        let a = listed.get("a").expect("a");
+        assert_eq!(
+            (a.rows, a.invalid),
+            (100, 40),
+            "the whole table's, as its row is"
+        );
+        let b = listed.get("b").expect("b");
+        assert_eq!(
+            (b.rows, b.invalid),
+            (10, 2),
+            "the kept rows', as the band's"
+        );
+        assert!(Rc::ptr_eq(
+            &listed,
+            &shown.facts(&table, Rc::clone(&band), &whole)
+        ));
+
+        // With no column filtered the list is the band's own.
+        let mut plain = ShownRows::new(&answer, Vec::new());
+        assert!(Rc::ptr_eq(
+            &plain.facts(&table, Rc::clone(&band), &whole),
+            &band
+        ));
+    }
 
     fn grid(node: &str) -> TabSeen {
         TabSeen {

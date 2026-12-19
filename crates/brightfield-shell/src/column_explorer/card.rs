@@ -973,14 +973,19 @@ fn draw_numeric(
         |first, last| numeric_bins_range(&name, moments, rebin, first, last),
         ctx.drawn,
     );
-    let brush = held.as_ref().map(|range| {
-        paint_brush(
+    // A range whose upper bound the scale cannot place, one at or below
+    // zero on a `log` picture, covers none of the bins drawn: no brush is
+    // painted. One that only starts below the scale is painted from its
+    // left edge.
+    let brush = held.as_ref().and_then(|range| {
+        let hi = mapper.t(range.hi)?;
+        Some(paint_brush(
             &painter,
             plot,
             mapper.t(range.lo).unwrap_or(0.0),
-            mapper.t(range.hi).unwrap_or(1.0),
+            hi,
             &palette,
-        )
+        ))
     });
     let bars = step_histogram(
         &painter,
