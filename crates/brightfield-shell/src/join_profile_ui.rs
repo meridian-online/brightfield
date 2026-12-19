@@ -1700,7 +1700,11 @@ fn draw_clause_editor(
     if active_custom {
         state.show_advanced_condition = true;
     }
-    let show_advanced = state.show_advanced_condition;
+    let allow_advanced = !matches!(ctx.mode_ctx, JoinWorkbenchMode::ModelEdge { .. });
+    if !allow_advanced {
+        state.show_advanced_condition = false;
+    }
+    let show_advanced = allow_advanced && state.show_advanced_condition;
 
     for (idx, clause) in state.clauses.iter_mut().enumerate() {
         let is_last = idx + 1 == clause_count;
@@ -1749,26 +1753,28 @@ fn draw_clause_editor(
                 {
                     add_clause = true;
                 }
-                let arrow = if show_advanced {
-                    "\u{25be}"
-                } else {
-                    "\u{25b8}"
-                };
-                let toggle_label = format!("{arrow} Advanced SQL condition");
-                if ui
-                    .add(
-                        egui::Button::new(egui::RichText::new(toggle_label).small().color(
-                            if active_custom {
-                                pal.accent_ink
-                            } else {
-                                pal.text_secondary
-                            },
-                        ))
-                        .frame(false),
-                    )
-                    .clicked()
-                {
-                    toggle_advanced = true;
+                if allow_advanced {
+                    let arrow = if show_advanced {
+                        "\u{25be}"
+                    } else {
+                        "\u{25b8}"
+                    };
+                    let toggle_label = format!("{arrow} Advanced SQL condition");
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(toggle_label).small().color(
+                                if active_custom {
+                                    pal.accent_ink
+                                } else {
+                                    pal.text_secondary
+                                },
+                            ))
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        toggle_advanced = true;
+                    }
                 }
             }
         });
@@ -1815,32 +1821,34 @@ fn draw_clause_editor(
                 state.clauses.push(JoinClause::new(next_left, next_right));
                 updated = true;
             }
-            let arrow = if state.show_advanced_condition {
-                "\u{25be}"
-            } else {
-                "\u{25b8}"
-            };
-            let toggle_label = format!("{arrow} Advanced SQL condition");
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(toggle_label).small().color(
-                        if active_custom {
-                            pal.accent_ink
-                        } else {
-                            pal.text_secondary
-                        },
-                    ))
-                    .frame(false),
-                )
-                .clicked()
-            {
-                state.show_advanced_condition = !state.show_advanced_condition;
-                state.mapping_popover = None;
+            if allow_advanced {
+                let arrow = if state.show_advanced_condition {
+                    "\u{25be}"
+                } else {
+                    "\u{25b8}"
+                };
+                let toggle_label = format!("{arrow} Advanced SQL condition");
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(toggle_label).small().color(
+                            if active_custom {
+                                pal.accent_ink
+                            } else {
+                                pal.text_secondary
+                            },
+                        ))
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    state.show_advanced_condition = !state.show_advanced_condition;
+                    state.mapping_popover = None;
+                }
             }
         });
     }
 
-    if state.show_advanced_condition {
+    if allow_advanced && state.show_advanced_condition {
         let mut buf = state.advanced_condition.clone().unwrap_or_default();
         let resp = ui.add(
             egui::TextEdit::singleline(&mut buf)
@@ -4738,6 +4746,40 @@ mod tests {
                 .any(|(label, _)| label == "Open orders in Grid"),
             "expected Open orders in Grid button, got {:?}",
             drawn.banner_buttons
+        );
+    }
+
+    #[test]
+    fn model_edge_mode_hides_advanced_sql_condition_toggle() {
+        let ctx = egui::Context::default();
+        let mut state = JoinWorkbenchState::new(
+            "events",
+            "sessions",
+            JoinKind::Left,
+            vec![JoinClause::new("user_id", "user_id")],
+        );
+        state.show_advanced_condition = true;
+        let model_mode = JoinWorkbenchMode::ModelEdge {
+            relationship: "events_sessions".into(),
+            is_proposal: false,
+            materialised_step: None,
+            schema_warning: None,
+        };
+        let left_cols = vec!["user_id".to_string(), "ts".to_string()];
+        let right_cols = vec!["user_id".to_string(), "start_ts".to_string()];
+        let _ = run_frame_with_events(&ctx, egui::vec2(1280.0, 320.0), Vec::new(), |ui| {
+            draw_workbench(
+                ui,
+                &mut state,
+                &model_mode,
+                &left_cols,
+                &right_cols,
+                Mode::Light,
+            )
+        });
+        assert!(
+            !state.show_advanced_condition,
+            "ModelEdge mode must suppress the unsaved Advanced SQL condition input"
         );
     }
 }

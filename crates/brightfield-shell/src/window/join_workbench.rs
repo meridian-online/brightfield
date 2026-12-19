@@ -1076,8 +1076,8 @@ fn apply_key_filter_toggle(state: &mut JoinWorkbenchState, kf: Option<KeyFilter>
             && matched_mode == TabMode::SurvivingSlice);
         if !stay_here {
             state.active_tab = JoinGridTab::Matched;
-            state.bar_filter = None;
         }
+        state.bar_filter = None;
         state.key_filter = Some(filter);
     } else {
         let target = match filter.side {
@@ -1098,8 +1098,8 @@ fn apply_key_filter_toggle(state: &mut JoinWorkbenchState, kf: Option<KeyFilter>
             && filter.value.is_some();
         if state.active_tab != target && !stay_on_all {
             state.active_tab = target;
-            state.bar_filter = None;
         }
+        state.bar_filter = None;
         state.key_filter = Some(filter);
     }
     was_subgrid || state.effective_tab_mode(state.active_tab) == TabMode::ReadOnlySubGrid
@@ -3664,5 +3664,27 @@ mod tests {
             live_pred.contains("lower("),
             "expected lower(...) in live normalised key filter predicate, got: {live_pred}"
         );
+
+        // 8. Clicking a matched key clears a conflicting `LeftExcluded` bar
+        //    filter on `JoinGridTab::All` so the live predicate is non-empty.
+        let mut bar_conflict = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        bar_conflict.active_tab = JoinGridTab::All;
+        bar_conflict.bar_filter = Some(BarSlice::LeftExcluded);
+        apply_key_filter_toggle(
+            &mut bar_conflict,
+            Some(KeyFilter {
+                side: CleanSide::Left,
+                value: Some("France".into()),
+                key_values: vec!["France".into()],
+                matched: true,
+            }),
+        );
+        assert_eq!(bar_conflict.bar_filter, None);
+        assert!(bar_conflict.key_filter.is_some());
     }
 }
