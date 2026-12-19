@@ -868,8 +868,8 @@ fn relative_chart_label(dir: &Path, folder: &str, path: &Path) -> String {
         })
 }
 
-/// Return `(relative_label, yaml_text)` for every saved chart or dashboard
-/// under `charts/` or `dashboards/` that reads `step_name`.
+/// Return `(relative_label, yaml_text)` for saved charts and dashboards under
+/// `charts/` or `dashboards/` that read `step_name`.
 fn step_chart_readers(dir: &Path, step_name: &str) -> Vec<(String, String)> {
     let mut readers = Vec::new();
     let expected_table_dash = table_dashboard_file(dir, step_name);

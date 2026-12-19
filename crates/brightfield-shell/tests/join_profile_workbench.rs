@@ -1116,7 +1116,7 @@ fn saving_cleaned_grid_join_with_corrupt_model_yaml_records_once_clears_draft_an
         "join step recorded once: {steps_after_first:?}"
     );
 
-    // A second Save must record nothing new (no duplicate `_2` clean steps or collision).
+    // A second Save leaves the recorded step list unchanged without adding duplicate clean steps.
     win.save().expect("second Save succeeds cleanly");
     win.settle();
     let steps_after_second: Vec<String> = arc::spec::Manifest::load(&proto_dir)
