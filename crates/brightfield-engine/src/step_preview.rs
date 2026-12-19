@@ -130,8 +130,10 @@ impl ProtocolDbGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Mark a Protocol run active, signal every registered preview stop, and
-    /// wait for any in-flight preview `ATTACH`/copy/`DETACH` to release `attach_mu`.
+    /// Mark a Protocol run active, signal every registered preview stop
+    /// (`protocol_db_gate_stops_all_concurrent_registered_stops` in
+    /// `tests/warm_preview.rs`), and wait for any in-flight preview
+    /// `ATTACH`/copy/`DETACH` to release `attach_mu`.
     pub fn begin_run(&self) {
         self.run_active.fetch_add(1, Ordering::SeqCst);
         let stops: Vec<PreviewStop> = self
