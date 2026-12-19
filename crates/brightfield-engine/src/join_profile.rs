@@ -1750,6 +1750,25 @@ pub fn diagnostic_subgrid_query(
     if tab_mode(req.kind, tab) != TabMode::ReadOnlySubGrid {
         return None;
     }
+    diagnostic_subgrid_query_for_tab(req, tab, limit)
+}
+
+/// Build the read-only diagnostic sub-grid SQL over the source tables for any
+/// visible non-`All` diagnostic tab (`Matched`, `LeftUnmatched`,
+/// `RightUnmatched`, or `DuplicateKeys`).
+///
+/// Used both by [`diagnostic_subgrid_query`] (for rows dropped by the join
+/// kind) and by `USING`-layout joins whose merged output schema has no
+/// separate right-key probe column.
+#[must_use]
+pub fn diagnostic_subgrid_query_for_tab(
+    req: &JoinProfileRequest,
+    tab: JoinGridTab,
+    limit: u64,
+) -> Option<String> {
+    if tab == JoinGridTab::All || tab_mode(req.kind, tab) == TabMode::Hidden {
+        return None;
+    }
 
     let limit_clause = if limit > 0 {
         format!(" LIMIT {limit}")
@@ -2877,5 +2896,66 @@ mod tests {
             .collect();
         rd_tags.sort();
         assert_eq!(rd_tags, vec!["L1", "L2"]);
+    }
+
+    #[test]
+    fn diagnostic_subgrid_query_for_tab_handles_using_key_only_and_null_payload_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Right table has a single key column (code list) and another table
+        // has NULL payload on a matched row: SEMI/ANTI sub-grid queries stay
+        // exact without needing a non-key probe column.
+        conn.execute_batch(
+            "CREATE TABLE orders (code VARCHAR, amount INT); \
+             INSERT INTO orders VALUES ('US', 10), ('GB', 20), ('XX', 30); \
+             CREATE TABLE codes (code VARCHAR); \
+             INSERT INTO codes VALUES ('US'), ('GB'); \
+             CREATE TABLE labels (code VARCHAR, label VARCHAR); \
+             INSERT INTO labels VALUES ('US', NULL), ('GB', 'United Kingdom');",
+        )
+        .unwrap();
+
+        let code_req = JoinProfileRequest::new(
+            "orders",
+            "codes",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        let matched_sql =
+            diagnostic_subgrid_query_for_tab(&code_req, JoinGridTab::Matched, 100).unwrap();
+        let mut stmt = conn.prepare(&matched_sql).unwrap();
+        let matched: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(matched, vec!["US", "GB"]);
+
+        let unmatched_sql =
+            diagnostic_subgrid_query_for_tab(&code_req, JoinGridTab::LeftUnmatched, 100).unwrap();
+        let mut stmt = conn.prepare(&unmatched_sql).unwrap();
+        let unmatched: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(unmatched, vec!["XX"]);
+
+        // Even when the matched right row carries NULL in its only non-key column,
+        // `Matched` still includes it and `LeftUnmatched` excludes it.
+        let label_req = JoinProfileRequest::new(
+            "orders",
+            "labels",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        let matched_null_sql =
+            diagnostic_subgrid_query_for_tab(&label_req, JoinGridTab::Matched, 100).unwrap();
+        let mut stmt = conn.prepare(&matched_null_sql).unwrap();
+        let matched_null: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(matched_null, vec!["US", "GB"]);
     }
 }

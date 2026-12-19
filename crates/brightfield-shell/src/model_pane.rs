@@ -984,10 +984,10 @@ impl ModelPane {
                 answers.push(Dispatched::Failed(e));
             } else {
                 for plan in &drop_plans {
-                    match self.cleanup_dropped_join_steps(plan) {
-                        Ok(None) => {}
-                        Ok(Some(note)) => answers.push(Dispatched::Done(note)),
-                        Err(e) => answers.push(Dispatched::Failed(e)),
+                    if let Some(step) = plan.materialised_step.as_deref() {
+                        answers.push(Dispatched::Done(format!(
+                            "kept step {step} in the Protocol"
+                        )));
                     }
                 }
             }
@@ -1195,14 +1195,11 @@ impl ModelPane {
         }
         match saved {
             Ok(()) => {
-                if let Some(plan) = drop_plan {
-                    match self.cleanup_dropped_join_steps(&plan) {
-                        Ok(None) => Dispatched::Done(said),
-                        Ok(Some(note)) => Dispatched::Done(format!("{said}; {note}")),
-                        Err(e) => Dispatched::Failed(format!(
-                            "{said}, but could not remove its step: {e}"
-                        )),
-                    }
+                if let Some(step) = drop_plan
+                    .as_ref()
+                    .and_then(|plan| plan.materialised_step.as_deref())
+                {
+                    Dispatched::Done(format!("{said}; kept step {step} in the Protocol"))
                 } else {
                     Dispatched::Done(said)
                 }
@@ -1665,27 +1662,6 @@ impl ModelPane {
         self.generation += 1;
         self.forget_raster();
         true
-    }
-
-    /// Clean up any unshared materialised join and clean steps for a dropped
-    /// relationship. Keeps the step in place with a status note when downstream
-    /// steps still read it.
-    fn cleanup_dropped_join_steps(
-        &self,
-        plan: &crate::join_sync::DropJoinPlan,
-    ) -> Result<Option<String>, String> {
-        let Some(step) = plan.materialised_step.as_deref() else {
-            return Ok(None);
-        };
-        if !plan.downstream_readers.is_empty() {
-            return Ok(Some(format!(
-                "kept step {step} because downstream steps or charts read it ({})",
-                plan.downstream_readers.join(", ")
-            )));
-        }
-        self.drain_before_run();
-        crate::join_sync::remove_materialised_join_steps(&self.runner, &self.protocol.dir, plan)?;
-        Ok(None)
     }
 
     /// Reload `model.ossie.yaml` from disk after an external or Grid-side sync

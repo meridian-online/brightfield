@@ -13,8 +13,9 @@ use std::time::SystemTime;
 
 use arrow::array::RecordBatch;
 use brightfield_engine::join_profile::{
-    compute_join_profile_on_conn_stoppable, describe_query_columns, diagnostic_subgrid_query,
-    JoinGridTab, JoinKind, JoinProfile, JoinProfileRequest, ProfileScope,
+    compute_join_profile_on_conn_stoppable, describe_query_columns,
+    diagnostic_subgrid_query_for_tab, JoinGridTab, JoinKind, JoinProfile, JoinProfileRequest,
+    ProfileScope,
 };
 use brightfield_engine::{PreviewOp, PreviewStop, WarmPreview, PREVIEW_FILE_LIMIT_BYTES};
 
@@ -379,7 +380,7 @@ pub fn query_subgrid_in_db(
     tab: JoinGridTab,
     limit: u64,
 ) -> Result<GridPage, String> {
-    let sql = diagnostic_subgrid_query(req, tab, limit)
+    let sql = diagnostic_subgrid_query_for_tab(req, tab, limit)
         .ok_or_else(|| "this tab does not use a read-only diagnostic sub-grid".to_string())?;
     let conn = attach_read_only_db(db_path)?;
     query_sql_page_on_conn(&conn, &sql)
@@ -530,7 +531,7 @@ fn query_subgrid_with_fallback(
     if stop.is_stopped() {
         return Err("sub-grid query cancelled".to_string());
     }
-    let sql = diagnostic_subgrid_query(req, tab, limit)
+    let sql = diagnostic_subgrid_query_for_tab(req, tab, limit)
         .ok_or_else(|| "this tab does not use a read-only diagnostic sub-grid".to_string())?;
     let db_path = db_override
         .map(Path::to_path_buf)

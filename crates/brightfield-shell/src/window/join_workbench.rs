@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use brightfield_engine::join_profile::{
-    diagnostic_subgrid_query, surviving_slice_predicate, tab_mode, JoinClause, JoinCleaningSpec,
-    JoinGridTab, JoinKeyMapping, JoinKind, JoinProfile, JoinProfileRequest, TabMode,
+    diagnostic_subgrid_query_for_tab, surviving_slice_predicate, tab_mode, JoinClause,
+    JoinCleaningSpec, JoinGridTab, JoinKeyMapping, JoinKind, JoinProfile, JoinProfileRequest,
+    TabMode,
 };
 use brightfield_ossie::{apply, DecidedBy, Edit, Grade, JoinMetaUpdate, Relationship};
 use brightfield_protocol::graph::StepId;
@@ -863,6 +864,34 @@ fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenc
     }
 }
 
+/// Whether `state` uses DuckDB's `USING` layout (all equality clauses join on
+/// identically named columns, merging left and right keys into one column).
+fn state_uses_using_layout(state: &JoinWorkbenchState) -> bool {
+    state.advanced_condition.is_none()
+        && !state.clauses.is_empty()
+        && state
+            .clauses
+            .iter()
+            .all(|c| c.left_column.eq_ignore_ascii_case(&c.right_column))
+}
+
+/// Effective Grid tab mode for `state`.
+///
+/// For `USING`-layout joins, non-`All` surviving tabs (`Matched`,
+/// `LeftUnmatched`, `RightUnmatched`) route through exact `SEMI`/`ANTI`
+/// read-only sub-grids over the source tables rather than probing non-key
+/// output columns, so key-only right tables and matched rows with all-`NULL`
+/// non-key columns stay exact.
+fn effective_tab_mode(state: &JoinWorkbenchState, tab: JoinGridTab) -> TabMode {
+    let base = tab_mode(state.kind, tab);
+    if base == TabMode::SurvivingSlice && tab != JoinGridTab::All && state_uses_using_layout(state)
+    {
+        TabMode::ReadOnlySubGrid
+    } else {
+        base
+    }
+}
+
 /// Resolve output probe columns on the left and right sides of a join output
 /// table for [`surviving_slice_predicate`].
 fn resolve_probe_columns(
@@ -1000,7 +1029,7 @@ fn build_ephemeral_where(
     left_source_cols: &[String],
     right_source_cols: &[String],
 ) -> Option<String> {
-    if tab_mode(state.kind, state.active_tab) != TabMode::SurvivingSlice {
+    if effective_tab_mode(state, state.active_tab) != TabMode::SurvivingSlice {
         return None;
     }
     let (left_probes, right_probes) =
@@ -1236,7 +1265,7 @@ pub(super) fn draw_grid_join_in_body(
 
     // 3. Read-only diagnostic sub-grid replaces the live Grid table rows when
     //    the active tab operates over a source table (`TabMode::ReadOnlySubGrid`).
-    if tab_mode(overlay.state.kind, overlay.state.active_tab) == TabMode::ReadOnlySubGrid {
+    if effective_tab_mode(overlay.state, overlay.state.active_tab) == TabMode::ReadOnlySubGrid {
         draw_readonly_subgrid(
             ui,
             rest,
@@ -1382,7 +1411,7 @@ impl MeridianApp {
         self.join_workbench
             .state
             .as_ref()
-            .is_some_and(|s| tab_mode(s.kind, s.active_tab) == TabMode::ReadOnlySubGrid)
+            .is_some_and(|s| effective_tab_mode(s, s.active_tab) == TabMode::ReadOnlySubGrid)
     }
 
     /// Reset active diagnostic tabs and ephemeral filters when the canvas
@@ -1433,7 +1462,7 @@ impl MeridianApp {
         );
         in_grid
             && self.join_workbench.state.as_ref().is_some_and(|s| {
-                tab_mode(s.kind, s.active_tab) == TabMode::SurvivingSlice
+                effective_tab_mode(s, s.active_tab) == TabMode::SurvivingSlice
                     && (s.active_tab != JoinGridTab::All
                         || s.bar_filter.is_some()
                         || s.key_filter.is_some())
@@ -1532,11 +1561,12 @@ impl MeridianApp {
             &state.clauses,
         );
         let slice_where = build_ephemeral_where(&state, &output_cols, &left_cols, &right_cols);
-        let subgrid_sql = if tab_mode(state.kind, state.active_tab) == TabMode::ReadOnlySubGrid {
-            diagnostic_subgrid_query(&profile_req, state.active_tab, SUBGRID_ROW_LIMIT)
-        } else {
-            None
-        };
+        let subgrid_sql =
+            if effective_tab_mode(&state, state.active_tab) == TabMode::ReadOnlySubGrid {
+                diagnostic_subgrid_query_for_tab(&profile_req, state.active_tab, SUBGRID_ROW_LIMIT)
+            } else {
+                None
+            };
         Some((
             prelude,
             JoinDraftRead {
@@ -2481,12 +2511,14 @@ impl MeridianApp {
             self.join_workbench.subgrid_last_key = None;
         }
 
-        let req_and_tab = self
-            .join_workbench
-            .state
-            .as_ref()
-            .map(|s| (build_profile_request(s), s.kind, s.active_tab));
-        if let Some((req, kind, active_tab)) = req_and_tab {
+        let req_and_tab = self.join_workbench.state.as_ref().map(|s| {
+            (
+                build_profile_request(s),
+                effective_tab_mode(s, s.active_tab),
+                s.active_tab,
+            )
+        });
+        if let Some((req, active_mode, active_tab)) = req_and_tab {
             let mut cache_key = JoinProfileCacheKey::for_request(&dir, &step_name, &req);
             let run_busy = self.runs_folder(&dir) || self.node_preview.runs_in(&dir);
             let fallback = if !run_busy && cache_key.db_len.is_none() {
@@ -2538,7 +2570,7 @@ impl MeridianApp {
                 }
             }
 
-            if tab_mode(kind, active_tab) == TabMode::ReadOnlySubGrid {
+            if active_mode == TabMode::ReadOnlySubGrid {
                 self.charts.doc.ephemeral_grid_condition = None;
                 let subgrid_cache_key = SubGridCacheKey {
                     profile_key: cache_key,
@@ -3076,5 +3108,42 @@ mod tests {
         assert!(!profile_has_any_warning(&base, JoinKind::Cross));
         assert!(profile_has_any_warning(&base, JoinKind::Left));
         assert!(profile_has_any_warning(&base, JoinKind::Right));
+    }
+
+    #[test]
+    fn using_layout_non_all_tabs_route_to_exact_subgrid() {
+        let using_state = JoinWorkbenchState::new(
+            "orders",
+            "codes",
+            JoinKind::Left,
+            vec![JoinClause::new("code", "code")],
+        );
+        assert_eq!(
+            effective_tab_mode(&using_state, JoinGridTab::All),
+            TabMode::SurvivingSlice
+        );
+        assert_eq!(
+            effective_tab_mode(&using_state, JoinGridTab::Matched),
+            TabMode::ReadOnlySubGrid
+        );
+        assert_eq!(
+            effective_tab_mode(&using_state, JoinGridTab::LeftUnmatched),
+            TabMode::ReadOnlySubGrid
+        );
+
+        let on_state = JoinWorkbenchState::new(
+            "world_cities",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "name")],
+        );
+        assert_eq!(
+            effective_tab_mode(&on_state, JoinGridTab::Matched),
+            TabMode::SurvivingSlice
+        );
+        assert_eq!(
+            effective_tab_mode(&on_state, JoinGridTab::LeftUnmatched),
+            TabMode::SurvivingSlice
+        );
     }
 }

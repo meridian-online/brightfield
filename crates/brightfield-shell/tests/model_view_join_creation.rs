@@ -995,3 +995,69 @@ fn drop_relationship_and_step_refused_by_fold_leaves_protocol_step_intact() {
         "expected error toast mentioning unfold, got: {toast_text}"
     );
 }
+
+#[test]
+fn dropping_materialised_join_from_model_action_keeps_protocol_step() {
+    let dir = fresh_dir("drop-keeps-step");
+    write_world_cities_countries_folder(&dir);
+    let mut win = TestWin::open_model_folder(&dir);
+    let proto_dir = win.app.model_pane().unwrap().protocol.dir.clone();
+
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::AddJoin {
+            from: "world_cities".into(),
+            to: "countries".into(),
+            from_columns: vec!["country".into()],
+            to_columns: vec!["name".into()],
+        }),
+    );
+    win.frame(Vec::new());
+    let rel_name = win.app.model_pane().unwrap().model.relationships[0]
+        .name
+        .clone();
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::MaterialiseJoin(rel_name.clone()),
+    );
+    win.frame(Vec::new());
+    let step_name = win
+        .app
+        .model_grid_table()
+        .expect("materialised join step name")
+        .to_string();
+    assert!(win.app.back_to_model());
+    win.frame(Vec::new());
+
+    // Dropping a materialised join via ModelAction::Drop (edge context menu,
+    // List view, drop-join key, or Organise joins) removes only the
+    // relationship and leaves the Protocol step intact unless the analyst
+    // explicitly removes it in the workbench confirmation bar.
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::Drop(rel_name.clone()),
+    );
+    win.frame(Vec::new());
+
+    let disk_model = brightfield_ossie::read(
+        &std::fs::read_to_string(proto_dir.join("model.ossie.yaml")).expect("read model.ossie"),
+    )
+    .expect("parse model.ossie");
+    assert!(
+        !disk_model.relationships.iter().any(|r| r.name == rel_name),
+        "relationship must be removed from model.ossie.yaml"
+    );
+
+    let manifest = arc::spec::Manifest::load(&proto_dir).expect("manifest after drop");
+    let step = manifest
+        .steps
+        .iter()
+        .find(|s| s.name == step_name)
+        .expect("materialised step must remain in arcform.yaml on non-workbench Drop");
+    assert!(
+        proto_dir
+            .join(step.sql.as_deref().expect("sql path"))
+            .is_file(),
+        "materialised join SQL file must stay on disk"
+    );
+}
