@@ -580,4 +580,29 @@ fn an_unknown_operator_is_refused_calmly() {
     );
     assert!(win.app.making_operator().is_none(), "no form opens");
     assert_eq!(manifest_text(&dir), before);
+
+    // The write-nothing step's row carries the step menu and its mark; hovering
+    // it still says the mark's words.
+    let marks = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|r| r.role == SpineRole::Step && r.label == "later")
+        .map(|r| r.marks)
+        .unwrap_or_default();
+    let first = marks
+        .first()
+        .cloned()
+        .expect("the unknown operator's step is marked");
+    let row = win.step_row("later");
+    // A tooltip waits for the pointer to rest, so it moves once and then stays.
+    win.run(vec![egui::Event::PointerMoved(row.center())]);
+    for _ in 0..6 {
+        win.run(Vec::new());
+    }
+    assert!(
+        win.texts.iter().any(|(_, text)| text.contains(&first)),
+        "hovering the row shows its mark's words {first:?}"
+    );
 }

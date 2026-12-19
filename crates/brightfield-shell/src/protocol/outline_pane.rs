@@ -1154,18 +1154,16 @@ fn spine_row(
     let (fold_rect, name_rect) = (drawn.fold_rect, drawn.name_rect);
     // A saved operator step's row opens a menu on a secondary click, whether
     // or not the row is a control: a step that writes nothing makes no node,
-    // so this menu is the one way to its form.
+    // so this menu is the one way to its form. An inert row's own response
+    // takes the click sense, so one widget holds both the menu and its marks'
+    // words below (`an_unknown_operator_is_refused_calmly` hovers such a row).
+    let response = if edit_menu.is_some() && !drawn.response.sense.senses_click() {
+        drawn.response.interact(egui::Sense::click())
+    } else {
+        drawn.response.clone()
+    };
     let mut edit = false;
     if let Some(refusal) = edit_menu {
-        let response = if drawn.response.sense.senses_click() {
-            drawn.response.clone()
-        } else {
-            ui.interact(
-                rect,
-                drawn.response.id.with("step-menu"),
-                egui::Sense::click(),
-            )
-        };
         response.context_menu(|ui| {
             if ui
                 .add_enabled(refusal.is_none(), egui::Button::new(super::EDIT_STEP))
@@ -1187,10 +1185,10 @@ fn spine_row(
         // The words are on hover over the whole row, whether or not the row
         // had room for the flag, and on a row a pick has disabled as well.
         let words = row.marks.join("\n\n");
-        if drawn.response.enabled() {
-            drawn.response.clone().on_hover_text(words);
+        if response.enabled() {
+            response.clone().on_hover_text(words);
         } else {
-            drawn.response.clone().on_disabled_hover_text(words);
+            response.clone().on_disabled_hover_text(words);
         }
         let room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
         step_row_flag(ui, rect, name_rect, room_right, mode)
