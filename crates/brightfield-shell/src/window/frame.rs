@@ -1124,7 +1124,6 @@ impl MeridianApp {
             let asked = self.charts.inspector_inspected.take_asked();
             let inspected = self.inspected_table(asked);
             self.charts.inspector_inspected.set(inspected);
-            self.follow_grid_condition(ui.ctx());
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
@@ -1154,6 +1153,11 @@ impl MeridianApp {
             let ledger_collapsed = self.collapsed.contains(&ledger.id);
             let navigator_collapsed = self.collapsed.contains(&navigator.id);
             let inspector_collapsed = self.collapsed.contains(&inspector.id);
+            // The rows a condition keeps are profiled for the grid's header
+            // band and the Columns tab, so only while one of them is drawn.
+            let figures_drawn = self.tab_seen_now().grid
+                || (!inspector_collapsed && self.explorer.tab == RightRailTab::Columns);
+            self.follow_grid_condition(ui.ctx(), figures_drawn);
 
             // The Versions panel reads the store when it is shown after not
             // being shown, and after a Save; the rest of the time this is a

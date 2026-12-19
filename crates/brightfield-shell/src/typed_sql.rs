@@ -656,7 +656,7 @@ struct ProfileOf {
 /// loaded and the steps a statement reads made, from the first read until the
 /// form closes: the root table and the steps it was opened over, and the
 /// connection, or why it could not be opened.
-struct Warm {
+pub(crate) struct Warm {
     root: String,
     upstream: Vec<(String, PreviewOp)>,
     extensions: Vec<PreviewExtensionRequest>,
@@ -665,18 +665,20 @@ struct Warm {
 
 /// Where a reader keeps its [`Warm`] connection, shared with its workers. A
 /// worker takes it inside the preview gate, so one read uses it at a time.
-type WarmSlot = Arc<Mutex<Option<Warm>>>;
+pub(crate) type WarmSlot = Arc<Mutex<Option<Warm>>>;
 
-struct WarmAsk<'a> {
-    hooks: &'a PreviewHooks,
-    slot: &'a WarmSlot,
-    source: &'a TypedSource,
-    root: &'a str,
-    upstream: &'a [(String, PreviewOp)],
-    required_extensions: &'a [PreviewExtensionRequest],
-    over: &'a PreviewStop,
-    stop: &'a PreviewStop,
-    only_if_empty: bool,
+pub(crate) struct WarmAsk<'a> {
+    pub(crate) hooks: &'a PreviewHooks,
+    pub(crate) slot: &'a WarmSlot,
+    pub(crate) source: &'a TypedSource,
+    pub(crate) root: &'a str,
+    pub(crate) upstream: &'a [(String, PreviewOp)],
+    pub(crate) required_extensions: &'a [PreviewExtensionRequest],
+    pub(crate) over: &'a PreviewStop,
+    pub(crate) stop: &'a PreviewStop,
+    pub(crate) only_if_empty: bool,
+    /// The largest data file the connection is opened over, in bytes.
+    pub(crate) file_limit: u64,
 }
 
 /// **Run `read` on the warm connection over `ask.root` and `ask.upstream`**,
@@ -686,7 +688,7 @@ struct WarmAsk<'a> {
 /// `arc extensions ensure` runs, then re-acquired for a single retry. An open
 /// refused for any reason other than `stop` or a refusal from `ensure` is kept,
 /// so each read of the same tables answers with it at once.
-fn on_warm<T>(
+pub(crate) fn on_warm<T>(
     ask: &WarmAsk<'_>,
     mut read: impl FnMut(&mut WarmPreview) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
@@ -732,7 +734,7 @@ fn on_warm<T>(
                         ask.source.reader,
                         ask.root,
                         ask.upstream,
-                        PREVIEW_FILE_LIMIT_BYTES,
+                        ask.file_limit,
                         ask.stop,
                         preview_exts,
                     );
@@ -908,6 +910,7 @@ impl TypedReads {
                     over: &over,
                     stop: &over,
                     only_if_empty: true,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
                 |_| Ok(()),
             );
@@ -1411,6 +1414,7 @@ fn profile_rows(
             over,
             stop,
             only_if_empty: false,
+            file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
         |preview| preview.chain_profile(statement, &of.table, stop),
     ) {
@@ -1463,6 +1467,7 @@ fn read_typed(
             over,
             stop,
             only_if_empty: false,
+            file_limit: PREVIEW_FILE_LIMIT_BYTES,
         },
         |preview| preview.chain_page(statement, PREVIEW_ROWS, stop),
     ) {
@@ -1507,6 +1512,7 @@ fn read_typed(
                     over,
                     stop,
                     only_if_empty: false,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
                 |preview| preview.chain_row_count(steps, stop),
             ) {
@@ -1538,6 +1544,7 @@ fn read_typed(
                     over,
                     stop,
                     only_if_empty: false,
+                    file_limit: PREVIEW_FILE_LIMIT_BYTES,
                 },
                 |preview| preview.chain_page(steps, PREVIEW_ROWS, stop),
             ) {

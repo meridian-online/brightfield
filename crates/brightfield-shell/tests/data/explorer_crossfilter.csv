@@ -1,0 +1,101 @@
+airport,iata,country,altitude,opened
+Field 057,SYD,Australia,472,1992-09-01
+Field 069,NRT,United States,116,2006-09-13
+Field 051,ORD,United States,250,1950-03-23
+Field 042,JFK,United States,717,1957-06-14
+Field 034,JFK,France,421,1971-10-06
+Field 084,DXB,United States,671,1971-12-28
+Field 094,A01,United States,241,1971-10-10
+Field 099,A06,United States,426,2006-03-15
+Field 031,LHR,Japan,310,1950-07-03
+Field 007,\N,Papua New Guinea,1782,1992-07-07
+Field 067,NRT,Japan,42,1992-07-11
+Field 021,\N,Canada,2440,1950-09-21
+Field 013,\N,Papua New Guinea,2064,1964-01-13
+Field 024,LHR,France,51,1971-12-24
+Field 082,DXB,France,597,1957-10-26
+Field 002,\N,Papua New Guinea,1547,1957-02-02
+Field 017,\N,Canada,2252,1992-05-17
+Field 087,GRU,Japan,782,1992-03-03
+Field 052,ORD,Australia,287,1957-04-24
+Field 030,LHR,United States,273,2013-06-02
+Field 095,A02,Australia,278,1978-11-11
+Field 089,GRU,United States,56,2006-05-05
+Field 091,YYZ,Canada,130,1950-07-07
+Field 062,SYD,United States,657,1957-02-06
+Field 005,\N,Papua New Guinea,1688,1978-05-05
+Field 033,LHR,Canada,384,1964-09-05
+Field 070,NRT,Japan,153,2013-10-14
+Field 047,ORD,United States,102,1992-11-19
+Field 038,JFK,United States,569,1999-02-10
+Field 068,NRT,Australia,79,1999-08-12
+Field 043,JFK,United States,754,1964-07-15
+Field 093,YYZ,Japan,204,1964-09-09
+Field 001,\N,Papua New Guinea,1500,1950-01-01
+Field 078,CDG,France,449,1999-06-22
+Field 088,GRU,United States,19,1999-04-04
+Field 039,JFK,Japan,606,2006-03-11
+Field 079,DXB,Japan,486,2006-07-23
+Field 053,ORD,United States,324,1964-05-25
+Field 090,YYZ,United States,93,2013-06-06
+Field 065,NRT,Canada,768,1978-05-09
+Field 025,LHR,France,88,1978-01-25
+Field 023,LHR,United States,14,1964-11-23
+Field 027,LHR,Canada,162,1992-03-27
+Field 073,CDG,France,264,1964-01-17
+Field 049,ORD,Japan,176,2006-01-21
+Field 028,LHR,United States,199,1999-04-28
+Field 081,DXB,Australia,560,1950-09-25
+Field 018,\N,Canada,2299,1999-06-18
+Field 036,JFK,Australia,495,1985-12-08
+Field 055,SYD,Australia,398,1978-07-27
+Field 029,LHR,Japan,236,2006-05-01
+Field 011,\N,Papua New Guinea,1970,1950-11-11
+Field 092,YYZ,United States,167,1957-08-08
+Field 032,LHR,United States,347,1957-08-04
+Field 056,SYD,Australia,435,1985-08-28
+Field 026,LHR,Canada,125,1985-02-26
+Field 100,A07,France,463,2013-04-16
+Field 048,ORD,Australia,139,1999-12-20
+Field 076,CDG,United States,375,1985-04-20
+Field 019,\N,Canada,2346,2006-07-19
+Field 071,NRT,Canada,190,1950-11-15
+Field 014,\N,Papua New Guinea,2111,1971-02-14
+Field 004,\N,Papua New Guinea,1641,1971-04-04
+Field 083,DXB,United States,634,1964-11-27
+Field 015,\N,Papua New Guinea,2158,1978-03-15
+Field 097,A04,United States,352,1992-01-13
+Field 046,ORD,France,65,1985-10-18
+Field 060,SYD,France,583,2013-12-04
+Field 003,\N,Papua New Guinea,1594,1964-03-03
+Field 085,GRU,United States,708,1978-01-01
+Field 050,ORD,United States,213,2013-02-22
+Field 037,JFK,France,532,1992-01-09
+Field 058,SYD,Japan,509,1999-10-02
+Field 040,JFK,United States,643,2013-04-12
+Field 008,\N,Papua New Guinea,1829,1999-08-08
+Field 080,DXB,United States,523,2013-08-24
+Field 061,SYD,Australia,620,1950-01-05
+Field 035,JFK,France,458,1978-11-07
+Field 012,\N,Papua New Guinea,2017,1957-12-12
+Field 009,\N,Papua New Guinea,1876,2006-09-09
+Field 059,SYD,Canada,546,2006-11-03
+Field 075,CDG,France,338,1978-03-19
+Field 064,NRT,Canada,731,1971-04-08
+Field 077,CDG,Australia,412,1992-05-21
+Field 045,ORD,France,28,1978-09-17
+Field 096,A03,United States,315,1985-12-12
+Field 041,JFK,United States,680,1950-05-13
+Field 074,CDG,Australia,301,1971-02-18
+Field 072,CDG,Canada,227,1957-12-16
+Field 010,\N,Papua New Guinea,1923,2013-10-10
+Field 086,GRU,Japan,745,1985-02-02
+Field 006,\N,Papua New Guinea,1735,1985-06-06
+Field 098,A05,Japan,389,1999-02-14
+Field 063,SYD,United States,694,1964-03-07
+Field 020,\N,Canada,2393,2013-08-20
+Field 044,JFK,Canada,791,1971-08-16
+Field 022,LHR,France,777,1957-10-22
+Field 054,ORD,Australia,361,1971-06-26
+Field 066,NRT,United States,5,1985-06-10
+Field 016,\N,Canada,2205,1985-04-16

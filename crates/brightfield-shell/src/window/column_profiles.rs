@@ -1,7 +1,8 @@
 //! Column profiles: the columns of a table as the inspector and the grid's header band read them,
 //! the worker read behind each, and the profile of the rows the grid's `where` keeps.
 
-use crate::column_profiles::{ColumnProfiles, PreviewProfilesRead, ProfileRead};
+use crate::column_profiles::{ColumnProfiles, ProfileRead};
+use crate::filter_profiles::{FilterAsk, FilterProfileStatus, FilterRead};
 use crate::inspector::InspectedTable;
 
 use super::MeridianApp;
@@ -23,12 +24,6 @@ enum ProfileAsk {
         for_inspector: bool,
     },
 }
-
-/// The name the rows the grid's `where` keeps are made under, on the preview
-/// connection that measures them for the header band
-/// ([`MeridianApp::follow_grid_condition`]). Chosen to stay clear of a step's
-/// name: arc names a step after its table, in plain words.
-const GRID_ROWS_TABLE: &str = "__brightfield_grid_rows";
 
 impl MeridianApp {
     /// **The columns of `table`, profiled**: the file's own table's from its
@@ -146,42 +141,54 @@ impl MeridianApp {
         }
     }
 
-    /// **Measure the grid's columns over the rows its `where` keeps**, so the
-    /// header band's counts, ranges and histograms describe the rows the grid
-    /// shows. The rows are read as a preview reads a step's table: the data
-    /// file loaded on a connection of its own, the condition kept as one more
-    /// step, and that table profiled on a worker, under the preview's limits.
-    /// After a move to another node, the file loaded is the copy of that
-    /// node's rows the grid reads, under the casts its session read it
-    /// through ([`Self::moved_source`]).
-    /// An answer is kept against the condition and the file, so returning to
-    /// a condition already read reads nothing.
+    /// **Measure the grid's columns over the rows the grid shows**, so the
+    /// header band's and the Columns tab's counts, ranges and histograms
+    /// describe those rows while something narrows them: the grid's `where`,
+    /// a brush on a chart, or a value or range chosen in the column explorer
+    /// ([`crate::app::ChartDoc::rows_condition`]).
     ///
-    /// With no condition, the band describes the whole table again. A read
-    /// that cannot be made (a file over the preview's size, a condition
-    /// DuckDB refuses, a read that runs out of time) leaves the band on the
-    /// whole table's figures, and is not read again until the condition or
-    /// the file changes.
-    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context) {
-        let condition = self
-            .charts
-            .doc
-            .grid_view()
-            .condition
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned);
-        let Some(condition) = condition else {
-            self.explorer.rows_refused = false;
+    /// The rows are profiled on a worker over a connection kept warm between
+    /// reads ([`crate::filter_profiles`]): the data file is loaded once, and
+    /// each condition is run over the loaded table. After a move to another
+    /// node, the file loaded is the copy of that node's rows the grid reads,
+    /// under the casts its session read it through ([`Self::moved_source`]).
+    /// Each column the explorer filters is profiled once more, over the rows
+    /// every condition but its own keeps, and takes that profile's place in
+    /// what the Columns tab lists, so its other values stay to compare.
+    ///
+    /// An ask made while a pointer button is down waits out the drag; one
+    /// made with none down is read at once. An answer is kept against the
+    /// condition and the file, so returning to a condition already read reads
+    /// nothing, and with no condition the band describes the whole table
+    /// again at once.
+    ///
+    /// A read that cannot be made (a file over the preview's size, a
+    /// condition DuckDB refuses, a read that runs out of time) leaves the
+    /// band on the whole table's figures, and is not read again until the
+    /// condition or the file changes.
+    ///
+    /// With `drawn` false neither the header band nor the Columns tab is on
+    /// screen, so no read is started and one under way is stopped; the
+    /// answers kept stay, and the frame that draws either again asks.
+    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context, drawn: bool) {
+        // A session put back, or rebuilt, is brought up to what the explorer
+        // holds before the condition is read off it.
+        self.charts.doc.publish_explorer_filter();
+        if !drawn {
+            self.charts.grid_rows_profiles.rest();
+            return;
+        }
+        let Some(condition) = self.charts.doc.rows_condition() else {
+            self.explorer.filter_status = FilterProfileStatus::Current;
+            self.explorer.shown = None;
             self.charts.doc.clear_grid_rows_facts();
             // A condition kept again after this is a fresh ask, and a read
             // of the one cleared stops rather than holding the preview gate.
-            self.charts.grid_rows_profiles.stop_the_inspectors();
+            self.charts.grid_rows_profiles.rest();
             return;
         };
         if self.charts.doc.column_facts().is_empty() {
-            self.explorer.rows_refused = false;
+            self.explorer.filter_status = FilterProfileStatus::Current;
             return;
         }
         // The rows the grid reads: the file's own table under the window's
@@ -195,39 +202,54 @@ impl MeridianApp {
             self.typed_source(None)
         };
         let Some(source) = source else {
-            self.explorer.rows_refused = true;
+            self.explorer.filter_status = FilterProfileStatus::LimitFallback;
+            self.explorer.shown = None;
             self.charts.doc.clear_grid_rows_facts();
-            self.charts.grid_rows_profiles.stop_the_inspectors();
+            self.charts.grid_rows_profiles.rest();
             return;
         };
-        let mut key = ColumnProfiles::root_key(&source);
-        key.chain.1.push((
-            GRID_ROWS_TABLE.to_string(),
-            brightfield_engine::PreviewOp::Where(condition.clone()),
-        ));
-        key.table = GRID_ROWS_TABLE.to_string();
+        let excluding = self.charts.doc.rows_conditions_excluding();
+        let ask = FilterAsk {
+            condition: condition.clone(),
+            own: excluding
+                .iter()
+                .filter_map(|(column, other)| Some((column.clone(), other.clone()?)))
+                .collect(),
+        };
         let hooks = self.charts.doc.preview_hooks().beside_the_grid();
-        // Asked as the inspector asks, once per frame for what it shows: a
-        // refusal that may pass, such as running out of time, is read again
-        // only when the condition or the file changes, not on every frame.
-        match self.charts.grid_rows_profiles.read_profiles(
-            key,
-            &source,
-            &hooks,
-            true,
-            Some(ctx.clone()),
-        ) {
-            PreviewProfilesRead::Read(table) => {
-                self.explorer.rows_refused = false;
-                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
+        let immediate = !ctx.input(|i| i.pointer.any_down());
+        let request = crate::filter_profiles::FilterRequest {
+            source_key: ColumnProfiles::root_key(&source),
+            ask,
+            source: &source,
+            file_limit: self.charts.doc.preview_file_limit,
+            hooks: &hooks,
+            immediate,
+            now: std::time::Instant::now(),
+            wake: Some(ctx),
+        };
+        match self.charts.grid_rows_profiles.read(request) {
+            FilterRead::Read(answer) => {
+                self.explorer.filter_status = FilterProfileStatus::Current;
+                let fresh = !self
+                    .explorer
+                    .shown
+                    .as_ref()
+                    .is_some_and(|shown| shown.of(&answer, &excluding));
+                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) || fresh {
                     self.charts
                         .doc
-                        .set_grid_rows_profile(condition, std::sync::Arc::clone(&table.profiles));
+                        .set_grid_rows_profile(condition, std::sync::Arc::clone(&answer.rows));
+                }
+                if fresh {
+                    self.explorer.shown =
+                        Some(super::explorer_rail::ShownRows::new(&answer, excluding));
                 }
             }
-            PreviewProfilesRead::Reading => self.explorer.rows_refused = false,
-            PreviewProfilesRead::Failed(_) => {
-                self.explorer.rows_refused = true;
+            FilterRead::Reading => self.explorer.filter_status = FilterProfileStatus::Loading,
+            FilterRead::Refused(_) => {
+                self.explorer.filter_status = FilterProfileStatus::LimitFallback;
+                self.explorer.shown = None;
                 self.charts.doc.clear_grid_rows_facts();
             }
         }
@@ -239,6 +261,21 @@ impl MeridianApp {
     #[must_use]
     pub const fn grid_rows_profile_under_way(&self) -> bool {
         self.charts.grid_rows_profiles.is_reading()
+    }
+
+    /// How many reads of the rows a filter keeps the window has started.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn filter_profiles_started(&self) -> usize {
+        self.charts.grid_rows_profiles.started()
+    }
+
+    /// How many reads of the rows a filter keeps were stopped before their
+    /// answer was kept.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn filter_profiles_discarded(&self) -> usize {
+        self.charts.grid_rows_profiles.discarded()
     }
 
     /// Whether the inspector is describing a step's table whose columns it

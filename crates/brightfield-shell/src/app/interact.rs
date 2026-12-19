@@ -291,19 +291,24 @@ impl ChartDoc {
         }
         let live = self.live.as_ref()?;
         let allowed = conjunctive_selection_names(live.spec());
-        let held: Vec<_> = live
-            .gesture_selection_clauses()
+        // The column explorer publishes one condition into every conjunctive
+        // selection, so it is read once from its own state rather than once
+        // per selection holding it.
+        let mut held: Vec<brightfield_engine::SqlPredicate> = live
+            .chart_gesture_clauses()
             .into_iter()
             .filter(|(name, _)| allowed.iter().any(|a| a == name))
+            .map(|(_, clause)| unwrap_single(&clause).clone())
             .collect();
+        if !allowed.is_empty() {
+            if let Some(own) = self.explorer_filter.combined_sql(None, None) {
+                held.push(brightfield_engine::SqlPredicate::Expr(own));
+            }
+        }
         match held.as_slice() {
             [] => None,
-            [(_, clause)] => Some(unwrap_single(clause).to_string()),
-            many => {
-                let predicates: Vec<_> =
-                    many.iter().map(|(_, c)| unwrap_single(c).clone()).collect();
-                Some(brightfield_engine::SqlPredicate::And(predicates).to_string())
-            }
+            [clause] => Some(clause.to_string()),
+            _ => Some(brightfield_engine::SqlPredicate::And(held).to_string()),
         }
     }
 
@@ -319,6 +324,8 @@ impl ChartDoc {
             .into_iter()
             .partition(|(name, c)| c.0 != GRID_CONTRIBUTOR && allowed.iter().any(|a| a == name));
         self.active_selections = keep;
+        // The explorer's condition is one of the gestures retired here.
+        self.explorer_filter.clear();
         for (name, contributor) in to_clear {
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }
@@ -428,6 +435,7 @@ impl ChartDoc {
             .into_iter()
             .partition(|(_, c)| c.0 == GRID_CONTRIBUTOR);
         self.active_selections = grid;
+        self.explorer_filter.clear();
         for (name, contributor) in gestures {
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
         }

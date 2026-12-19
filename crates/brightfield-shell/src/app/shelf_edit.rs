@@ -690,6 +690,7 @@ impl ChartDoc {
     pub(super) fn forget_gestures(&mut self) {
         self.active_selections
             .retain(|(_, c)| c.0 == GRID_CONTRIBUTOR);
+        self.explorer_filter.clear();
     }
 
     /// **The plots a page loaded from `spec` composes on its first `present`**:
