@@ -8,7 +8,9 @@
 //! locks configuration. [`WarmPreview::preview_step_script`] then caches and
 //! replays validated DDL/session prefix statements with pristine base-table
 //! shadowing and executes the active query inside a rolled-back transaction so
-//! repeated previews never drift or leak mutations.
+//! repeated previews do not drift or leak mutations
+//! (`multi_statement_self_referential_script_does_not_drift_across_repeated_previews`
+//! in `tests/warm_preview.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -100,7 +102,7 @@ impl ProtocolDbGate {
         *slot = Some(stop.clone());
     }
 
-    /// Clear `active_stop` only if it still refers to `stop`.
+    /// Clear `active_stop` when it still refers to `stop`.
     fn clear_stop_if_same(&self, stop: &PreviewStop) {
         let mut slot = self
             .active_stop
@@ -144,7 +146,10 @@ impl ProtocolDbGate {
     }
 
     /// Acquire an RAII token that calls [`Self::begin_run`] now and
-    /// [`Self::end_run`] on drop so cancelled or failed runs never leak state.
+    /// [`Self::end_run`] on drop so cancelled or failed runs release the active
+    /// run count
+    /// (`protocol_db_warm_preview_skips_attach_when_run_active_and_handles_external_lock`
+    /// in `tests/warm_preview.rs`).
     #[must_use]
     pub fn begin_run_guard(self: &Arc<Self>) -> ProtocolRunGuard {
         self.begin_run();
@@ -1314,8 +1319,8 @@ fn copy_protocol_db_tables(
         (res, watch.refusal(PREVIEW_DEADLINE))
     };
 
-    // Drop the watchdog before detaching so a fired stop/deadline never
-    // interrupts `DETACH`, and complete `DETACH` while still holding `attach_mu`.
+    // Drop the watchdog before detaching so a fired stop/deadline does not
+    // interrupt `DETACH`, and complete `DETACH` while still holding `attach_mu`.
     let detach_res = if attached {
         conn.execute_batch(&format!("DETACH {SRC_DB_ALIAS};"))
     } else {
