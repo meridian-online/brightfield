@@ -23,7 +23,7 @@ Mosaic has no include, so Brightfield's composer does the work.
 - A layout entry `chart: <name>` may stand anywhere a component may, including inside `hconcat:` or `vconcat:`.
 - Before parsing, `dashboard_file::resolve` replaces each such entry with the named chart's root component, and merges the chart's `data:` and `params:` into the dashboard's. On a clash, the dashboard's own entries win.
 - A missing chart draws as a one-mark text plot that reads *No chart named <name> in charts/.*
-- Plots that come from named charts draw and cross-filter, but take no shelf edits. The shelf reads an inline plot only.
+- Plots that come from named charts draw and cross-filter, but take no shelf edits (`NAMED_CHARTS_REFUSAL`). Inline plots sitting beside `chart:` entries keep their component paths across `dashboard_file::resolve`, offer the shelf when the hero is inline, and save edits in place through `brightfield_protocol::write_chart_edit` while preserving every `chart:` entry byte for byte.
 - What resolve drops: a named chart's `config` and `plotDefaults`. A relative `file:` in a named chart is resolved against the dashboard's folder.
 
 ## Chart over any table or view

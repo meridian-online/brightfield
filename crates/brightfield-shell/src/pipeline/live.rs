@@ -163,7 +163,10 @@ pub struct LiveDashboard {
     /// when the spec is reloaded, as the tables may have been made again.
     unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
     /// Whether the dashboard names saved charts, whose plots it does not edit.
-    names_charts: bool,
+    /// Component paths of `chart:` entries resolved when this dashboard was
+    /// loaded. Plots at or inside these paths come from saved chart files and
+    /// take no edits here.
+    named_chart_paths: Vec<String>,
     /// Per-plot placement override that composes the hero alone (`None` uses
     /// the full spec layout).
     plot_placements: Option<Vec<PlotPlacement>>,
@@ -353,7 +356,7 @@ impl LiveDashboard {
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
-                names_charts: false,
+                named_chart_paths: Vec::new(),
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
@@ -456,7 +459,7 @@ impl LiveDashboard {
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
-                names_charts: false,
+                named_chart_paths: Vec::new(),
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
@@ -1327,16 +1330,30 @@ impl LiveDashboard {
         self.region_columns = columns;
     }
 
-    /// Record whether the dashboard names saved charts. Such a dashboard takes
-    /// no edits: its file holds an entry for a chart, not the plot's own text.
-    pub fn set_names_charts(&mut self, named: bool) {
-        self.names_charts = named;
+    /// Record the component paths of the `chart:` entries resolved when this
+    /// dashboard was loaded. Plots at or inside these paths come from saved
+    /// chart files and take no edits here.
+    pub fn set_named_chart_paths(&mut self, paths: Vec<String>) {
+        self.named_chart_paths = paths;
     }
 
-    /// Whether the dashboard names saved charts.
+    /// Component paths of the `chart:` entries this dashboard resolved.
+    #[must_use]
+    pub fn named_chart_paths(&self) -> &[String] {
+        &self.named_chart_paths
+    }
+
+    /// Whether `plot_path` comes from a named chart entry (at or inside one of
+    /// [`Self::named_chart_paths`]).
+    #[must_use]
+    pub fn is_named_chart_path(&self, plot_path: &str) -> bool {
+        crate::dashboard_file::path_is_named_chart(&self.named_chart_paths, plot_path)
+    }
+
+    /// Whether the dashboard names any saved charts.
     #[must_use]
     pub fn names_charts(&self) -> bool {
-        self.names_charts
+        !self.named_chart_paths.is_empty()
     }
 
     /// What [`Self::set_region_columns`] was last given.

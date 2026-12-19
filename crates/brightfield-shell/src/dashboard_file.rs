@@ -22,9 +22,35 @@ pub struct Resolved {
     pub text: String,
     /// The names that had no file, in layout order, each once.
     pub missing: Vec<String>,
-    /// Whether the dashboard names any chart, so some of its plots have no
-    /// text of their own in the file for an edit to be placed into.
-    pub names_charts: bool,
+    /// Component paths of the `chart:` entries replaced in place (such as
+    /// `root/hconcat[1]`), in layout order. Plots at or inside these paths come
+    /// from named charts rather than from this file's own text.
+    pub named_chart_paths: Vec<String>,
+}
+
+impl Resolved {
+    /// Whether the dashboard names any chart.
+    #[must_use]
+    pub fn names_charts(&self) -> bool {
+        !self.named_chart_paths.is_empty()
+    }
+}
+
+/// Whether `plot_path` is at or inside one of the `named_chart_paths` returned
+/// by [`resolve`].
+///
+/// A named chart whose root is a concat (for instance a plot with a colour
+/// legend below it) expands under its entry path (such as
+/// `root/hconcat[1]/vconcat[0]` under `root/hconcat[1]`), so descendants of an
+/// entry path belong to that named chart too.
+#[must_use]
+pub fn path_is_named_chart(named_chart_paths: &[String], plot_path: &str) -> bool {
+    named_chart_paths.iter().any(|entry| {
+        plot_path == entry
+            || plot_path
+                .strip_prefix(entry.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Replace each `chart: <name>` entry of the dashboard `text` with the root
@@ -46,7 +72,7 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
         return Ok(Resolved {
             text: text.to_string(),
             missing: Vec::new(),
-            names_charts: false,
+            named_chart_paths: Vec::new(),
         });
     }
     let Some(root) = doc.as_mapping_mut() else {
@@ -66,8 +92,8 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     };
     for key in LAYOUT_KEYS {
         if let Some(list) = root.get_mut(key).and_then(Value::as_sequence_mut) {
-            for child in list {
-                replace(child, charts_dir, &mut joined);
+            for (i, child) in list.iter_mut().enumerate() {
+                replace(child, &format!("root/{key}[{i}]"), charts_dir, &mut joined);
             }
         }
     }
@@ -96,7 +122,7 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     Ok(Resolved {
         text,
         missing: joined.missing,
-        names_charts: true,
+        named_chart_paths: joined.named_paths,
     })
 }
 
@@ -143,13 +169,17 @@ struct Joined {
     data: Mapping,
     params: Mapping,
     missing: Vec<String>,
+    /// Component paths of the `chart:` entries replaced in place, in layout
+    /// order.
+    named_paths: Vec<String>,
     /// The dashboard's own table names, which a generated one must not take.
     taken: Vec<String>,
 }
 
-fn replace(node: &mut Value, charts_dir: &Path, joined: &mut Joined) {
+fn replace(node: &mut Value, path: &str, charts_dir: &Path, joined: &mut Joined) {
     if let Some(name) = node.get("chart").and_then(Value::as_str) {
         let name = name.to_string();
+        joined.named_paths.push(path.to_string());
         *node = match read_chart(&name, charts_dir) {
             Some(mut chart) => {
                 let mut component = Mapping::new();
@@ -176,8 +206,8 @@ fn replace(node: &mut Value, charts_dir: &Path, joined: &mut Joined) {
     }
     for key in LAYOUT_KEYS {
         if let Some(list) = node.get_mut(key).and_then(Value::as_sequence_mut) {
-            for child in list {
-                replace(child, charts_dir, joined);
+            for (i, child) in list.iter_mut().enumerate() {
+                replace(child, &format!("{path}/{key}[{i}]"), charts_dir, joined);
             }
         }
     }
@@ -386,13 +416,25 @@ mod tests {
     #[test]
     fn a_dashboard_that_names_a_chart_says_so() {
         let dir = charts(&[("a", CHART_A)]);
-        assert!(
-            resolve("hconcat:\n  - hspace: 10\n  - chart: a\n", dir.path())
-                .expect("ok")
-                .names_charts
-        );
+        let named = resolve("hconcat:\n  - hspace: 10\n  - chart: a\n", dir.path()).expect("ok");
+        assert!(named.names_charts());
+        assert_eq!(named.named_chart_paths, ["root/hconcat[1]"]);
         let inline = "hconcat:\n  - plot: [{mark: dot, data: [{a: 1}], x: a, y: a}]\n    width: 100\n    height: 100\n";
-        assert!(!resolve(inline, dir.path()).expect("ok").names_charts);
+        let resolved_inline = resolve(inline, dir.path()).expect("ok");
+        assert!(!resolved_inline.names_charts());
+        assert!(resolved_inline.named_chart_paths.is_empty());
+    }
+
+    #[test]
+    fn path_is_named_chart_matches_exact_and_descendant_paths_only() {
+        let paths = vec!["root/hconcat[1]".to_string()];
+        assert!(super::path_is_named_chart(&paths, "root/hconcat[1]"));
+        assert!(super::path_is_named_chart(
+            &paths,
+            "root/hconcat[1]/vconcat[0]"
+        ));
+        assert!(!super::path_is_named_chart(&paths, "root/hconcat[0]"));
+        assert!(!super::path_is_named_chart(&paths, "root/hconcat[10]"));
     }
 
     #[test]

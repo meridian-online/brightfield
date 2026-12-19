@@ -205,8 +205,30 @@ fn a_dashboard_naming_two_charts_draws_both_and_they_cross_filter() {
     );
 }
 
+/// A saved chart whose root is a `vconcat` (plot with its colour legend below
+/// it), so its resolved plot path sits underneath its `chart:` entry path.
+const BELOW_CHART: &str = "\
+data:
+  pts:
+    - { a: 1,  b: 3, c: 10 }
+    - { a: 20, b: 22, c: 20 }
+    - { a: 50, b: 60, c: 30 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: pts }
+        x: a
+        y: b
+        fill: c
+    name: saved_below
+    width: 300
+    height: 240
+  - legend: color
+    for: saved_below
+";
+
 /// A window over a saved Protocol whose dashboard file is `dashboard`, with the
-/// two charts in `charts/`, the hero pane's shelf band switched on.
+/// saved charts in `charts/`, the hero pane's shelf band switched on.
 fn window_over(dashboard: &str) -> (MeridianApp, egui::Context, TempDir) {
     let root = TempDir::new();
     let folder = root.0.join("data");
@@ -223,6 +245,7 @@ fn window_over(dashboard: &str) -> (MeridianApp, egui::Context, TempDir) {
     std::fs::create_dir_all(&charts).expect("the charts folder");
     std::fs::write(charts.join("pick.yaml"), PICK).expect("a chart is written");
     std::fs::write(charts.join("view.yaml"), VIEW).expect("a chart is written");
+    std::fs::write(charts.join("below.yaml"), BELOW_CHART).expect("a chart is written");
     let manifest = folder.join("arcform.yaml");
     let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
         .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
@@ -234,47 +257,182 @@ fn window_over(dashboard: &str) -> (MeridianApp, egui::Context, TempDir) {
 }
 
 #[test]
-fn a_dashboard_that_names_a_chart_offers_no_shelf_and_refuses_an_edit() {
+fn inline_plot_beside_named_chart_takes_shelf_edits_and_saves_keeping_chart_entry() {
     // The first plot is the dashboard's own text; the second is a named chart.
     let inline_first = "\
+# Dashboard mixing inline and saved charts
+data:
+  own:
+    - { a: 1, b: 2 }
+    - { a: 3, b: 4 }
+    - { a: 10, b: 20 }
 hconcat:
   - plot:
       - mark: dot
-        data: [{ a: 1, b: 2 }, { a: 3, b: 4 }]
+        data: { from: own }
         x: a
         y: b
     width: 300
     height: 240
-  - chart: view
+  - chart: view   # kept byte for byte
 ";
     let (mut app, ctx, root) = window_over(inline_first);
     let file = root
         .0
         .join("data/dashboards/california_housing_sample.yaml");
+
+    assert!(
+        app.shelf_drawn().is_some(),
+        "an inline hero beside a named chart offers its shelf"
+    );
+
+    // Editing the named chart's plot (plot 1) is still refused.
+    assert!(
+        !app.chart_doc_mut().set_plot_scale(
+            1,
+            brightfield_spec::layout::PlotAxis::X,
+            brightfield_spec::layout::ScaleType::Log,
+        ),
+        "editing a named chart's plot is refused"
+    );
+    assert_eq!(
+        app.chart_doc().chart_fault().map(|f| f.title),
+        Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
+    );
+    assert!(!app.chart_doc().has_unsaved_work(), "no edit was recorded");
+
+    // Editing the inline hero (plot 0) succeeds via settings row and mark edit.
+    let row = brightfield_shell::shelf::RowEdit {
+        channel: brightfield_workbench::channel::ShelfChannel::X,
+        row: "scale",
+        value: brightfield_shell::shelf::SettingValue::Word("log".to_string()),
+    };
+    assert!(
+        app.chart_doc_mut().set_axis_row(0, &row),
+        "axis settings row edit on inline hero succeeds"
+    );
+    assert!(
+        app.chart_doc_mut()
+            .keep_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line),
+        "mark edit on inline hero succeeds"
+    );
+    assert!(app.chart_doc().has_unsaved_work(), "edits are recorded");
+
+    // After rebuilding for the inline edits, editing the named chart's plot
+    // (plot 1) must STILL be refused.
+    assert!(
+        !app.chart_doc_mut().set_axis_row(1, &row),
+        "named chart's plot stays refused after inline edits rebuild the page"
+    );
+    assert_eq!(
+        app.chart_doc().chart_fault().map(|f| f.title),
+        Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
+    );
+
+    // Save writes the inline edits into the dashboard file and keeps the
+    // `chart:` entry and its trailing comment byte for byte.
+    app.chart_doc_mut()
+        .save_chart_at(&file, None)
+        .expect("saving inline edits into a dashboard with chart entries succeeds");
+    settle(&mut app, &ctx);
+    assert!(!app.chart_doc().has_unsaved_work(), "edits are saved");
+
+    let saved = std::fs::read_to_string(&file).expect("the saved dashboard reads");
+    assert!(saved.contains("xScale: log"), "{saved}");
+    assert!(saved.contains("mark: line"), "{saved}");
+    assert!(
+        saved.contains("  - chart: view   # kept byte for byte\n"),
+        "the chart entry and its comment survive byte for byte:\n{saved}"
+    );
+    assert!(
+        saved.starts_with("# Dashboard mixing inline and saved charts\n"),
+        "the header comment survives:\n{saved}"
+    );
+
+    // Reopening the saved dashboard draws both plots with the saved edits.
+    let manifest = root.0.join("data/arcform.yaml");
+    let reopened = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
+    let mut app2 = MeridianApp::headless(reopened, Mode::Light);
+    app2.set_shelf_band_drawn(true);
+    let ctx2 = egui::Context::default();
+    settle(&mut app2, &ctx2);
+    assert_eq!(app2.chart_doc().composed.plots.len(), 2);
+    assert!(app2.shelf_drawn().is_some());
+    assert!(!app2.chart_doc_mut().set_plot_scale(
+        1,
+        brightfield_spec::layout::PlotAxis::X,
+        brightfield_spec::layout::ScaleType::Linear,
+    ));
+}
+
+#[test]
+fn a_named_chart_hero_offers_no_shelf_and_refuses_edits_even_when_wrapped_in_vconcat() {
+    // Plot 0 comes from a named chart; plot 1 is inline; plot 2 comes from a
+    // named chart whose root is a vconcat (`root/hconcat[2]/vconcat[0]`).
+    let named_first = "\
+data:
+  own:
+    - { a: 1, b: 2 }
+    - { a: 3, b: 4 }
+hconcat:
+  - chart: pick
+  - plot:
+      - mark: dot
+        data: { from: own }
+        x: a
+        y: b
+    width: 300
+    height: 240
+  - chart: below
+";
+    let (mut app, ctx, root) = window_over(named_first);
+    let file = root
+        .0
+        .join("data/dashboards/california_housing_sample.yaml");
     let before = std::fs::read(&file).expect("the dashboard file reads");
+
     assert!(
         app.shelf_drawn().is_none(),
-        "a dashboard that names a chart offers no shelf, whichever plot is first"
+        "a dashboard whose hero comes from a named chart offers no shelf"
     );
+
+    // Editing plot 0 (direct named chart) is refused.
     assert!(
         !app.chart_doc_mut().set_plot_scale(
             0,
             brightfield_spec::layout::PlotAxis::X,
             brightfield_spec::layout::ScaleType::Log,
         ),
-        "the edit is refused"
+        "edit on named chart hero is refused"
     );
     assert_eq!(
         app.chart_doc().chart_fault().map(|f| f.title),
         Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
     );
-    // The settings rows' write is refused the same way.
     let row = brightfield_shell::shelf::RowEdit {
         channel: brightfield_workbench::channel::ShelfChannel::X,
         row: "scale",
         value: brightfield_shell::shelf::SettingValue::Word("log".to_string()),
     };
     assert!(!app.chart_doc_mut().set_axis_row(0, &row));
+    assert!(!app
+        .chart_doc_mut()
+        .keep_shelf_mark(0, brightfield_spec::vocab::MarkKind::Line,));
+
+    // Editing plot 2 (a plot nested inside a vconcat named chart) is also refused.
+    assert!(
+        !app.chart_doc_mut().set_plot_scale(
+            2,
+            brightfield_spec::layout::PlotAxis::X,
+            brightfield_spec::layout::ScaleType::Log,
+        ),
+        "edit on plot inside a vconcat named chart is refused"
+    );
+    assert_eq!(
+        app.chart_doc().chart_fault().map(|f| f.title),
+        Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
+    );
     settle(&mut app, &ctx);
     assert_eq!(
         std::fs::read(&file).expect("the dashboard file reads"),
@@ -282,6 +440,101 @@ hconcat:
         "nothing was written"
     );
     assert!(!app.chart_doc().has_unsaved_work(), "no edit was recorded");
+
+    // Plot 1 (inline plot beside named charts) still takes edits and saves cleanly.
+    assert!(
+        app.chart_doc_mut().set_plot_scale(
+            1,
+            brightfield_spec::layout::PlotAxis::X,
+            brightfield_spec::layout::ScaleType::Log,
+        ),
+        "inline plot beside named charts accepts scale edit"
+    );
+    app.chart_doc_mut()
+        .save_chart_at(&file, None)
+        .expect("saving inline edit beside named charts succeeds");
+    let saved = std::fs::read_to_string(&file).expect("saved dashboard reads");
+    assert!(saved.contains("xScale: log"), "{saved}");
+    assert!(saved.contains("  - chart: pick\n"), "{saved}");
+    assert!(saved.contains("  - chart: below\n"), "{saved}");
+}
+
+#[test]
+fn moving_inline_below_legend_above_a_chart_entry_keeps_named_chart_refusal_and_undo() {
+    let vconcat_below = "\
+data:
+  own:
+    - { a: 1, b: 2, c: 10 }
+    - { a: 3, b: 4, c: 20 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: own }
+        x: a
+        y: b
+        fill: c
+    name: inline_hero
+    width: 300
+    height: 240
+  - legend: color
+    for: inline_hero
+  - chart: view   # shifted from vconcat[2] to vconcat[1]
+";
+    let (mut app, _ctx, root) = window_over(vconcat_below);
+    let file = root
+        .0
+        .join("data/dashboards/california_housing_sample.yaml");
+
+    let to_right = brightfield_shell::shelf::RowEdit {
+        channel: brightfield_workbench::channel::ShelfChannel::Colour,
+        row: "legend",
+        value: brightfield_shell::shelf::SettingValue::Word("right".to_string()),
+    };
+    assert!(
+        app.chart_doc_mut().set_axis_row(0, &to_right),
+        "moving inline hero's below legend to right succeeds"
+    );
+    assert_eq!(
+        app.chart_doc().composed.plots[1].path,
+        "root/vconcat[1]",
+        "named chart shifted from vconcat[2] to vconcat[1]"
+    );
+    assert!(
+        !app.chart_doc_mut().set_plot_scale(
+            1,
+            brightfield_spec::layout::PlotAxis::X,
+            brightfield_spec::layout::ScaleType::Log,
+        ),
+        "named chart remains refused at its shifted path"
+    );
+    assert_eq!(
+        app.chart_doc().chart_fault().map(|f| f.title),
+        Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
+    );
+
+    // Undo restores the legend below and keeps the refusal at vconcat[2].
+    assert!(app.chart_doc_mut().undo_shelf_edit().is_some());
+    assert_eq!(app.chart_doc().composed.plots[1].path, "root/vconcat[2]");
+    assert!(
+        !app.chart_doc_mut().set_plot_scale(
+            1,
+            brightfield_spec::layout::PlotAxis::X,
+            brightfield_spec::layout::ScaleType::Log,
+        ),
+        "named chart remains refused after undo"
+    );
+
+    // Re-apply and save: `chart: view` and its comment stay byte for byte.
+    assert!(app.chart_doc_mut().set_axis_row(0, &to_right));
+    app.chart_doc_mut()
+        .save_chart_at(&file, None)
+        .expect("saving legend move above chart entry succeeds");
+    let saved = std::fs::read_to_string(&file).expect("saved dashboard reads");
+    assert!(
+        saved.contains("  - chart: view   # shifted from vconcat[2] to vconcat[1]\n"),
+        "{saved}"
+    );
+    assert!(saved.contains("- legend: color"), "{saved}");
 }
 
 #[test]

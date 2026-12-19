@@ -66,8 +66,7 @@ use arc::spec::{
 };
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_spec::{
-    parse_spec, serialise_value, Component, Format, Mark, PlotNode, Spec, SpecValue,
-    ValueOrParamRef,
+    serialise_value, Component, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
 use sha2::{Digest, Sha256};
 
@@ -1222,8 +1221,8 @@ fn time_of(at: &str) -> Option<SystemTime> {
 #[must_use]
 pub fn changes_between(before: &str, after: &str) -> Vec<ChartChange> {
     let parsed = (
-        parse_spec(before, Format::Yaml),
-        parse_spec(after, Format::Yaml),
+        crate::chart_text::parse_for_edit(before),
+        crate::chart_text::parse_for_edit(after),
     );
     let (Ok(old), Ok(new)) = parsed else {
         return outside(before, after);
