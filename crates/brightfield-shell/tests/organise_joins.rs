@@ -344,3 +344,23 @@ fn o_while_a_text_field_has_the_keys_opens_nothing() {
     win.o();
     assert_eq!(win.app.open_overlay(), Some("palette"));
 }
+
+#[test]
+fn organise_sheet_opens_over_zero_join_model_with_builder() {
+    let mut win = Window::over_retail();
+    {
+        let pane = win.app.model_pane_mut().unwrap();
+        let mut cleared = pane.model.clone();
+        cleared.relationships.clear();
+        for d in &mut cleared.datasets {
+            d.meta.folded_into = None;
+        }
+        pane.save_model(cleared).expect("zero-join model saves");
+    }
+    win.frame(Vec::new());
+    win.o();
+    assert_eq!(win.app.open_overlay(), Some("organise-joins"));
+    assert_eq!(win.rows(), Vec::<(String, bool)>::new());
+    win.key(egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None);
+}

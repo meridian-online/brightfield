@@ -491,10 +491,9 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return;
         }
-        match self
-            .model_pane()
-            .and_then(|pane| crate::organise_joins::Organise::over(&pane.model))
-        {
+        match self.model_pane().and_then(|pane| {
+            crate::organise_joins::Organise::over_with_dir(&pane.model, Some(&pane.protocol.dir))
+        }) {
             Some(sheet) => self.overlay = Some(Overlay::OrganiseJoins(Box::new(sheet))),
             None => self.toasts.push(Toast::new(
                 Severity::Info,
@@ -621,6 +620,8 @@ impl MeridianApp {
             places: crate::spine::OpenPlaces::default(),
             spine: None,
         });
+        self.ribbon
+            .select_stage(brightfield_keys::ribbon::Stage::Model);
         self.discard_replaced_staged(prev_staged);
         self.remember_own_protocol(&dir, false);
         if record_open {
@@ -866,6 +867,13 @@ impl MeridianApp {
                 self.open_model_in_grid(ctx, &target);
                 return;
             }
+            crate::model_pane::Dispatched::MaterialiseJoin(name) => {
+                self.open_model_in_grid(
+                    ctx,
+                    &brightfield_render::model_scene::Selection::Relationship(name),
+                );
+                return;
+            }
         };
         self.toasts.push(Toast::new(severity, said));
         ctx.request_repaint();
@@ -1032,6 +1040,8 @@ impl MeridianApp {
         model.grid_join = None;
         model.doc.forget_raster();
         self.model = Some(model);
+        self.ribbon
+            .select_stage(brightfield_keys::ribbon::Stage::Model);
         true
     }
 

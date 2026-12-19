@@ -11,9 +11,11 @@
 //! and a join left as it opened is not touched, so a proposal the analyst looked past is not
 //! rejected and kept out of later discovery.
 
+use std::path::{Path, PathBuf};
+
 use brightfield_ossie::{is_proposal, Model};
 
-use crate::model_inspector::ModelAction;
+use crate::model_inspector::{self, ModelAction};
 use crate::sources_browser::{
     browser_verb, ADD, CLOSE, GO_IN_OR_ADD, MARK_OR_ACCEPT, MOVE_DOWN, MOVE_UP,
 };
@@ -34,26 +36,239 @@ pub struct Row {
     pub was_kept: bool,
     /// Whether it is ticked now.
     pub kept: bool,
+    /// Formatted match percentage when measured (e.g. `"98%"`), or `None` when unmeasured.
+    pub match_pct: Option<String>,
+    /// Cardinality recorded on the join (e.g. `"N:1"`).
+    pub cardinality: String,
+    /// Warning carried by the join, if any.
+    pub warning: Option<String>,
 }
 
-/// What a key asks of the window.
+/// Inline `+ Add join` builder at the foot of the organise sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrganiseBuilder {
+    /// Materialised tables in the model and their non-lineage columns, in model order.
+    pub tables: Vec<(String, Vec<String>)>,
+    /// Selected left (`from`) table.
+    pub from_table: String,
+    /// Selected left (`from`) column.
+    pub from_col: String,
+    /// Selected right (`to`) table.
+    pub to_table: String,
+    /// Selected right (`to`) column.
+    pub to_col: String,
+    /// Cached distinct-value overlap percentage (`0.0..=100.0`) for [`Self::overlap_for`].
+    pub overlap_pct: Option<f64>,
+    /// The `(from_table, from_col, to_table, to_col)` key [`Self::overlap_pct`] was sampled for.
+    pub overlap_for: Option<(String, String, String, String)>,
+}
+
+impl OrganiseBuilder {
+    /// Build an inline `+ Add join` builder from `model`'s materialised tables. Returns `None`
+    /// when fewer than two materialised tables exist.
+    #[must_use]
+    pub fn from_model(model: &Model) -> Option<Self> {
+        let tables: Vec<(String, Vec<String>)> = model
+            .datasets
+            .iter()
+            .filter(|d| model_inspector::materialised(model, &d.name))
+            .map(|d| (d.name.clone(), model_inspector::columns(model, &d.name)))
+            .collect();
+        if tables.len() < 2 {
+            return None;
+        }
+        let from_table = tables[0].0.clone();
+        let to_table = tables[1].0.clone();
+        let (from_col, to_col) = pick_default_pair(&tables[0].1, &tables[1].1);
+        Some(Self {
+            tables,
+            from_table,
+            from_col,
+            to_table,
+            to_col,
+            overlap_pct: None,
+            overlap_for: None,
+        })
+    }
+
+    /// Columns available on `table`.
+    #[must_use]
+    pub fn columns_for(&self, table: &str) -> &[String] {
+        self.tables
+            .iter()
+            .find(|(t, _)| t == table)
+            .map_or(&[], |(_, cols)| cols.as_slice())
+    }
+
+    /// Table names available on the `to` side (every materialised table except `from_table`).
+    #[must_use]
+    pub fn to_table_choices(&self) -> Vec<&str> {
+        self.tables
+            .iter()
+            .filter(|(t, _)| t != &self.from_table)
+            .map(|(t, _)| t.as_str())
+            .collect()
+    }
+
+    /// Change the left (`from`) table, keeping `to_table` distinct and updating columns to valid
+    /// defaults.
+    pub fn set_from_table(&mut self, table: String) {
+        if self.from_table == table || !self.tables.iter().any(|(t, _)| t == &table) {
+            return;
+        }
+        self.from_table = table;
+        if self.to_table == self.from_table {
+            if let Some(other) = self
+                .tables
+                .iter()
+                .find(|(t, _)| t != &self.from_table)
+                .map(|(t, _)| t.clone())
+            {
+                self.to_table = other;
+            }
+        }
+        let from_cols = self.columns_for(&self.from_table).to_vec();
+        let to_cols = self.columns_for(&self.to_table).to_vec();
+        let (fc, tc) = pick_default_pair(&from_cols, &to_cols);
+        self.from_col = fc;
+        self.to_col = tc;
+        self.invalidate_overlap();
+    }
+
+    /// Change the right (`to`) table (must differ from `from_table`) and pick a matching or first
+    /// column on it.
+    pub fn set_to_table(&mut self, table: String) {
+        if self.to_table == table
+            || table == self.from_table
+            || !self.tables.iter().any(|(t, _)| t == &table)
+        {
+            return;
+        }
+        self.to_table = table;
+        let to_cols = self.columns_for(&self.to_table);
+        self.to_col = if to_cols.contains(&self.from_col) {
+            self.from_col.clone()
+        } else {
+            to_cols.first().cloned().unwrap_or_default()
+        };
+        self.invalidate_overlap();
+    }
+
+    /// Change the left (`from`) column.
+    pub fn set_from_col(&mut self, col: String) {
+        if self.from_col != col {
+            self.from_col = col;
+            self.invalidate_overlap();
+        }
+    }
+
+    /// Change the right (`to`) column.
+    pub fn set_to_col(&mut self, col: String) {
+        if self.to_col != col {
+            self.to_col = col;
+            self.invalidate_overlap();
+        }
+    }
+
+    /// Whether the builder holds two distinct tables and non-empty columns on both sides.
+    #[must_use]
+    pub fn can_submit(&self) -> bool {
+        !self.from_table.is_empty()
+            && !self.to_table.is_empty()
+            && self.from_table != self.to_table
+            && !self.from_col.is_empty()
+            && !self.to_col.is_empty()
+    }
+
+    /// Emit [`Effect::AddJoin`] for the currently selected endpoints, or [`Effect::None`] if
+    /// incomplete.
+    #[must_use]
+    pub fn submit(&self) -> Effect {
+        if !self.can_submit() {
+            return Effect::None;
+        }
+        Effect::AddJoin {
+            from: self.from_table.clone(),
+            from_col: self.from_col.clone(),
+            to: self.to_table.clone(),
+            to_col: self.to_col.clone(),
+        }
+    }
+
+    /// Sample and cache distinct-value overlap for the currently selected pair over `dir`'s
+    /// Protocol database whenever the selection changes.
+    pub fn refresh_overlap(&mut self, dir: &Path) {
+        if !self.can_submit() {
+            self.invalidate_overlap();
+            return;
+        }
+        let key = (
+            self.from_table.clone(),
+            self.from_col.clone(),
+            self.to_table.clone(),
+            self.to_col.clone(),
+        );
+        if self.overlap_for.as_ref() == Some(&key) {
+            return;
+        }
+        self.overlap_pct = crate::model_pane::sample_pair_overlap_pct(
+            dir,
+            &self.from_table,
+            &self.from_col,
+            &self.to_table,
+            &self.to_col,
+        );
+        self.overlap_for = Some(key);
+    }
+
+    fn invalidate_overlap(&mut self) {
+        self.overlap_pct = None;
+        self.overlap_for = None;
+    }
+}
+
+fn pick_default_pair(from: &[String], to: &[String]) -> (String, String) {
+    match from.iter().find(|c| to.contains(c)) {
+        Some(c) => (c.clone(), c.clone()),
+        None => (
+            from.first().cloned().unwrap_or_default(),
+            to.first().cloned().unwrap_or_default(),
+        ),
+    }
+}
+
+/// What a key or button asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Nothing beyond the sheet.
     None,
     /// Perform these edits, in order, and close the sheet.
     Apply(Vec<ModelAction>),
+    /// Add a new join from the inline `+ Add join` builder.
+    AddJoin {
+        from: String,
+        from_col: String,
+        to: String,
+        to_col: String,
+    },
+    /// Close the sheet and inspect this join's profile in the model view.
+    InspectProfile(String),
     /// Close the sheet and change nothing.
     Close,
 }
 
-/// The organise sheet: its rows and the cursor among them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The organise sheet: its rows, the cursor among them, and the inline `+ Add join` builder.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Organise {
     /// The model's joins, in the model's order.
     pub rows: Vec<Row>,
     /// The row the keys act on.
     pub cursor: usize,
+    /// Inline `+ Add join` builder at the foot of the list (present whenever 2+ materialised
+    /// tables exist, including on 0-join models).
+    pub builder: Option<OrganiseBuilder>,
+    /// Protocol folder for live overlap sampling in the inline builder, when open over a run.
+    pub protocol_dir: Option<PathBuf>,
 }
 
 impl Organise {
@@ -61,6 +276,13 @@ impl Organise {
     /// no joins to organise.
     #[must_use]
     pub fn over(model: &Model) -> Option<Self> {
+        Self::over_with_dir(model, None)
+    }
+
+    /// [`Self::over`] with an optional Protocol folder so the inline `+ Add join` builder seeds
+    /// overlap-ranked default keys and computes live overlap percentages.
+    #[must_use]
+    pub fn over_with_dir(model: &Model, dir: Option<&Path>) -> Option<Self> {
         if model.datasets.len() < 2 {
             return None;
         }
@@ -82,10 +304,40 @@ impl Organise {
                     ),
                     was_kept: kept,
                     kept,
+                    match_pct: crate::model_pane::format_relationship_match_pct(r),
+                    cardinality: r.meta.cardinality.clone(),
+                    warning: r.meta.warning.clone(),
                 }
             })
             .collect();
-        Some(Self { rows, cursor: 0 })
+        let mut builder = OrganiseBuilder::from_model(model);
+        if let (Some(d), Some(b)) = (dir, builder.as_mut()) {
+            if let Some((fc, tc)) =
+                crate::model_pane::sample_best_join_keys_in(d, model, &b.from_table, &b.to_table)
+            {
+                if b.columns_for(&b.from_table).contains(&fc)
+                    && b.columns_for(&b.to_table).contains(&tc)
+                {
+                    b.from_col = fc;
+                    b.to_col = tc;
+                }
+            }
+            b.refresh_overlap(d);
+        }
+        Some(Self {
+            rows,
+            cursor: 0,
+            builder,
+            protocol_dir: dir.map(Path::to_path_buf),
+        })
+    }
+
+    /// Trigger inspecting the join profile for the row at `at`.
+    #[must_use]
+    pub fn inspect(&self, at: usize) -> Effect {
+        self.rows.get(at).map_or(Effect::None, |r| {
+            Effect::InspectProfile(r.relationship.clone())
+        })
     }
 
     /// Answer the Browser-context verb `verb`. A verb the sheet does not answer does nothing.
@@ -295,5 +547,57 @@ mod tests {
             Effect::Apply(vec![ModelAction::Drop("a_to_b".into())])
         );
         assert_eq!(s.press("escape"), Effect::Close);
+    }
+
+    #[test]
+    fn organise_builder_present_when_model_has_zero_joins_and_adds_join() {
+        let mut m = model();
+        m.datasets.truncate(2);
+        m.relationships.clear();
+        let mut s = Organise::over(&m).expect("two tables open the organise sheet");
+        assert!(s.rows.is_empty());
+        let builder = s
+            .builder
+            .as_mut()
+            .expect("inline add-join builder is present even with zero joins");
+        assert_eq!(builder.tables.len(), 2);
+        assert_ne!(builder.from_table, builder.to_table);
+        assert!(!builder.from_col.is_empty());
+        assert!(!builder.to_col.is_empty());
+        assert!(builder.can_submit());
+        assert_eq!(
+            builder.submit(),
+            Effect::AddJoin {
+                from: builder.from_table.clone(),
+                from_col: builder.from_col.clone(),
+                to: builder.to_table.clone(),
+                to_col: builder.to_col.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn organise_rows_carry_match_pct_cardinality_warning_and_inspect_profile() {
+        let mut m = model();
+        m.relationships[0].meta.verified = brightfield_ossie::Verified::Full;
+        m.relationships[0].meta.evidence.value_overlap = 0.94;
+        m.relationships[0].meta.evidence.child_rows = 100;
+        m.relationships[0].meta.evidence.orphans = 6;
+        m.relationships[0].meta.cardinality = "N:1".to_string();
+        m.relationships[0].meta.warning = Some("6 unmatched rows".to_string());
+        m.relationships[1].meta.verified = brightfield_ossie::Verified::Unmeasured;
+        m.relationships[1].meta.evidence.child_rows = 0;
+        m.relationships[1].meta.cardinality = "1:1".to_string();
+        m.relationships[1].meta.warning = None;
+
+        let s = Organise::over(&m).expect("sheet opens");
+        assert_eq!(s.rows[0].match_pct.as_deref(), Some("94%"));
+        assert_eq!(s.rows[0].cardinality, "N:1");
+        assert_eq!(s.rows[0].warning.as_deref(), Some("6 unmatched rows"));
+        assert_eq!(s.rows[1].match_pct, None);
+        assert_eq!(s.rows[1].cardinality, "1:1");
+        assert_eq!(s.rows[1].warning, None);
+        assert_eq!(s.inspect(0), Effect::InspectProfile("a_to_b".into()));
+        assert_eq!(s.inspect(99), Effect::None);
     }
 }

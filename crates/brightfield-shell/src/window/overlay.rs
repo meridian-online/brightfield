@@ -625,6 +625,8 @@ impl MeridianApp {
         let mut question_dismissed = false;
         let mut browser_effect = None;
         let mut organise_apply = None;
+        let mut organise_add_join = None;
+        let mut organise_inspect = None;
         let mut default_app_answer = None;
         let mut asset_answer = None;
         let mut downloaded_assets_action = None;
@@ -929,8 +931,22 @@ impl MeridianApp {
                 });
                 close =
                     shown.dismissed || !matches!(shown.inner, crate::organise_joins::Effect::None);
-                if let crate::organise_joins::Effect::Apply(actions) = shown.inner {
-                    organise_apply = Some(actions);
+                match shown.inner {
+                    crate::organise_joins::Effect::Apply(actions) => {
+                        organise_apply = Some(actions);
+                    }
+                    crate::organise_joins::Effect::AddJoin {
+                        from,
+                        from_col,
+                        to,
+                        to_col,
+                    } => {
+                        organise_add_join = Some((from, from_col, to, to_col));
+                    }
+                    crate::organise_joins::Effect::InspectProfile(rel) => {
+                        organise_inspect = Some(rel);
+                    }
+                    crate::organise_joins::Effect::None | crate::organise_joins::Effect::Close => {}
                 }
             }
             Overlay::Preferences(sheet) => {
@@ -1169,6 +1185,23 @@ impl MeridianApp {
         }
         if let Some(actions) = organise_apply {
             self.apply_organised_joins(ctx, &actions);
+        }
+        if let Some((from, from_col, to, to_col)) = organise_add_join {
+            self.perform_model_action(
+                ctx,
+                crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::AddJoin {
+                    from,
+                    from_columns: vec![from_col],
+                    to,
+                    to_columns: vec![to_col],
+                }),
+            );
+        }
+        if let Some(rel) = organise_inspect {
+            if self.model_behind_grid() {
+                self.back_to_model();
+            }
+            self.perform_model_action(ctx, crate::model_inspector::ModelAction::InspectJoin(rel));
         }
         if question_dismissed {
             self.dismiss_close_question(ctx);

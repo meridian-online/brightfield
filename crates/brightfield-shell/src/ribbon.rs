@@ -266,6 +266,12 @@ impl RibbonState {
         self.selected = pick;
     }
 
+    /// Highlight `stage`'s tab without dropping a collapsed ribbon's command row.
+    pub fn select_stage(&mut self, stage: Stage) {
+        self.selected = RibbonPick::Stage(stage);
+        self.dropdown = false;
+    }
+
     /// Put a dropped row of commands away, leaving the ribbon collapsed.
     pub fn close_dropdown(&mut self) {
         self.dropdown = false;
