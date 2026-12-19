@@ -15,7 +15,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::operator_form::OperatorFormMode;
 use brightfield_shell::protocol::{SpineRole, StepValuesView, EDIT_STEP, OFFLINE_VAR};
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::window::{Boot, MeridianApp, EDIT_WAITS_FOR_RUN};
 use brightfield_shell::{operator_ui, protocols_dir, startup, trust};
 
 use crate::support::agent_protocol;
@@ -409,7 +409,9 @@ fn esc_discards_an_edit_and_leaves_the_manifest_untouched() {
 
 /// **Run saves an open edit before it runs, and an edit that cannot be saved
 /// holds the run**: a value the schema refuses leaves the form open with its
-/// fault, writes nothing and starts no run.
+/// fault, writes nothing and starts no run. A press while a run is under way
+/// leaves the edit open and unsaved, and Run in full saves it once the run
+/// has landed.
 #[test]
 fn run_saves_a_valid_edit_first_and_refuses_an_invalid_one() {
     let (_held, root) = isolate("edit_run");
@@ -454,9 +456,53 @@ fn run_saves_a_valid_edit_first_and_refuses_an_invalid_one() {
         manifest_text(&dir).contains("metric: euclidean"),
         "the edit was saved before the run"
     );
+
+    // A press while that run is under way leaves a new edit open and unsaved,
+    // rather than rewriting the manifest under the run, and says so.
+    assert!(
+        win.app.run_in_progress(),
+        "the run Run started is still under way"
+    );
+    let during = manifest_text(&dir);
+    assert!(win.app.start_edit_operator_step("project", &ctx));
+    win.wait_for_edit_form();
+    win.set_number("neighbors", 7);
+    assert!(win.app.run_protocol(&ctx), "the press is the run under way");
+    assert!(win.app.run_in_full(&ctx), "Run in full is the same press");
+    assert!(win.app.making_operator().is_some(), "the edit stays open");
+    assert_eq!(win.app.operation_said(), Some(EDIT_WAITS_FOR_RUN));
+    assert_eq!(
+        manifest_text(&dir),
+        during,
+        "nothing is written under the run"
+    );
+
     let start = Instant::now();
     while win.app.run_in_progress() {
         assert!(start.elapsed() < PATIENCE, "the run did not finish");
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+
+    // Once it has landed, Run in full saves the open edit before it runs.
+    assert!(
+        win.app.making_operator().is_some(),
+        "the edit outlived the run"
+    );
+    win.app.run_in_full(&ctx);
+    win.settle();
+    assert!(
+        win.app.making_operator().is_none(),
+        "Run in full saved the edit; said={:?}",
+        win.app.operation_said()
+    );
+    assert!(
+        manifest_text(&dir).contains("neighbors: 7"),
+        "Run in full wrote the edit before running"
+    );
+    let start = Instant::now();
+    while win.app.run_in_progress() {
+        assert!(start.elapsed() < PATIENCE, "the second run did not finish");
         std::thread::sleep(Duration::from_millis(25));
         win.run(Vec::new());
     }

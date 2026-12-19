@@ -713,7 +713,7 @@ impl MeridianApp {
     }
 
     /// Put `sentence` on the status band until the next key or pointer press.
-    fn say_operation(&mut self, ctx: &egui::Context, sentence: String) {
+    pub(super) fn say_operation(&mut self, ctx: &egui::Context, sentence: String) {
         self.operation.said = Some(sentence);
         self.operation.said_now = true;
         ctx.request_repaint();
