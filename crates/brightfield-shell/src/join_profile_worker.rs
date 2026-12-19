@@ -26,10 +26,10 @@ pub const DEFAULT_SUBGRID_LIMIT: u64 = crate::data_grid::PREVIEW_ROWS;
 
 /// Cache key for one join profile over a Protocol database.
 ///
-/// Captures every output-affecting input (`dir`, `key_id`, deterministic
-/// `sql_hash` over the join request, and Protocol DB `mtime` + `len`) so edits
-/// to clauses, join kind, key cleaning, or a fresh Protocol run invalidate
-/// cached results immediately.
+/// Captures `dir`, `key_id`, deterministic `sql_hash` over the join request,
+/// and Protocol DB `mtime` + `len` so edits to clauses, join kind, key
+/// cleaning, or a fresh Protocol run invalidate cached results
+/// (`cache_invalidates_when_sql_hash_or_db_mtime_changes`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JoinProfileCacheKey {
     pub dir: PathBuf,
@@ -120,8 +120,9 @@ pub enum JoinProfileEvent {
     },
 }
 
-/// Deterministic FNV-1a 64-bit hash over every output-affecting field of
-/// [`JoinProfileRequest`].
+/// Deterministic FNV-1a 64-bit hash over the output-affecting fields of
+/// [`JoinProfileRequest`]
+/// (`cache_invalidates_when_sql_hash_or_db_mtime_changes`).
 #[must_use]
 pub fn hash_join_request(req: &JoinProfileRequest) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

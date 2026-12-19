@@ -744,8 +744,8 @@ fn build_draft_cleaned_override(
 ///
 /// Note that [`draw_workbench`] updates the corresponding field of `state` in
 /// place before emitting edit actions, so this function applies each edit
-/// idempotently and returns `true` for every definition-changing action so the
-/// host always re-syncs the draft, persists model edits, and re-profiles.
+/// idempotently and returns `true` for definition-changing actions so the
+/// host re-syncs the draft, persists model edits, and re-profiles.
 fn apply_state_edit_action(state: &mut JoinWorkbenchState, action: &JoinWorkbenchAction) -> bool {
     match action {
         JoinWorkbenchAction::SetKind(kind) => {

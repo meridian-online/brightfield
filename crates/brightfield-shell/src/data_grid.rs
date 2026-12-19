@@ -4365,8 +4365,8 @@ impl Item<ChartDoc> for DataGridItem {
         };
         // The view the rows are read through: the one applied, or while a
         // field is edited, the last text of it that parsed, combined with any
-        // ephemeral diagnostic join slice (never written into `grid_view` or
-        // `grid_foot`).
+        // ephemeral diagnostic join slice kept outside `grid_view` and
+        // `grid_foot`.
         let mut view = doc.grid_read_view().clone();
         if let Some(ephemeral) = doc
             .ephemeral_grid_condition

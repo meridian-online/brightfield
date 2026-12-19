@@ -58,8 +58,8 @@ pub struct JoinDraftRead {
     /// key cleaning is active on the draft.
     pub override_sql: Option<String>,
     /// Optional ephemeral `WHERE` predicate for an active
-    /// `TabMode::SurvivingSlice` tab (applied to preview rows only, never to
-    /// `DraftAnswer::model`).
+    /// `TabMode::SurvivingSlice` tab, applied to preview rows without altering
+    /// `DraftAnswer::model`.
     pub slice_where: Option<String>,
     /// Optional read-only diagnostic sub-grid query evaluated when a
     /// `TabMode::ReadOnlySubGrid` tab is active.

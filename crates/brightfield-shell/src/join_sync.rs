@@ -1495,8 +1495,9 @@ pub fn header_from_recorded_step(dir: &Path, step_name: &str) -> Option<Brightfi
 ///
 /// Returns `true` when the recorded step carries no parseable join metadata
 /// (hand-edited SQL) or uses a custom SQL `ON` condition that the Ossie
-/// relationship cannot represent, so reopening from Model view never silently
-/// overwrites hand-authored SQL.
+/// relationship cannot represent, so reopening from Model view leaves
+/// hand-authored SQL untouched
+/// (`reopening_hand_edited_materialised_join_sql_preserves_file_untouched`).
 #[must_use]
 pub fn recorded_step_matches_relationship(dir: &Path, step_name: &str, rel: &Relationship) -> bool {
     let Some(recorded) = header_from_recorded_step(dir, step_name) else {

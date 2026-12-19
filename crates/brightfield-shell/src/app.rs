@@ -426,8 +426,9 @@ pub struct ChartDoc {
     /// since a view recorded whole leaves the row.
     grid_condition_held: Option<String>,
     /// Ephemeral diagnostic `WHERE` slice applied by the Join Profile Grid tabs
-    /// (`TabMode::SurvivingSlice`, bar/key cross-filters). Never recorded into
-    /// `grid_foot` or `PendingWork` on Save.
+    /// (`TabMode::SurvivingSlice`, bar/key cross-filters), kept outside
+    /// `grid_foot` and `PendingWork` on Save
+    /// (`diagnostic_subgrid_disables_shaping_and_chart_while_ephemeral_slice_clears_on_op`).
     pub(crate) ephemeral_grid_condition: Option<String>,
     /// Set when the applied view has just become fully recorded, or a kept
     /// statement has been recorded, so the window takes on the Protocol the
