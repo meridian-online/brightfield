@@ -618,7 +618,7 @@ fn draw_card(
         return;
     };
     let rect = card_rect(c);
-    let lit = card_lit(model, interaction.sel, &c.dataset);
+    let lit = card_is_lit(model, interaction, &c.dataset);
     let chosen = is_selected(interaction.sel, &Selection::Dataset(c.dataset.clone()));
     let card_is_drop_target = interaction.drag.is_some_and(|w| {
         w.hover_target
@@ -905,19 +905,20 @@ fn draw_card(
     }
 
     // Interactive `+` connector ports on hovered, selected, or drag-involved cards.
-    draw_card_ports(scene, c, interaction, lit, chosen, pal);
+    draw_card_ports(scene, model, c, interaction, pal);
 }
 
-fn draw_card_ports(
-    scene: &mut Scene,
-    c: &Card,
-    interaction: &Interaction<'_>,
-    lit: bool,
-    chosen: bool,
-    pal: &Palette,
-) {
-    if !lit {
-        return;
+/// Whether `dataset` is lit during rendering: during an active drag every card stays
+/// lit so unconnected drop targets remain legible and show drop feedback and ports.
+fn card_is_lit(model: &Model, interaction: &Interaction<'_>, dataset: &str) -> bool {
+    interaction.drag.is_some() || card_lit(model, interaction.sel, dataset)
+}
+
+/// Whether `c`'s header `+` ports are visible under `interaction`. Shared between
+/// [`draw_card_ports`] and [`hit_test_detailed`] so hidden ports are never hit-tested.
+fn header_ports_visible(model: &Model, c: &Card, interaction: &Interaction<'_>) -> bool {
+    if !card_is_lit(model, interaction, &c.dataset) {
+        return false;
     }
     let card_hovered = interaction
         .hover
@@ -925,7 +926,54 @@ fn draw_card_ports(
         .as_ref()
         .and_then(ModelHit::dataset_name)
         == Some(c.dataset.as_str());
-    let drag_active = interaction.drag.is_some();
+    let chosen = is_selected(interaction.sel, &Selection::Dataset(c.dataset.clone()));
+    card_hovered || chosen || interaction.drag.is_some()
+}
+
+/// Whether preview column `col_name` on `c` shows `+` ports under `interaction`.
+/// Shared between [`draw_card_ports`] and [`hit_test_detailed`].
+fn column_ports_visible(
+    model: &Model,
+    c: &Card,
+    col_name: &str,
+    interaction: &Interaction<'_>,
+) -> bool {
+    if !header_ports_visible(model, c, interaction) {
+        return false;
+    }
+    let hovered_column = match interaction.hover.hovered.as_ref() {
+        Some(
+            ModelHit::CardColumn { dataset, column }
+            | ModelHit::CardPort {
+                dataset,
+                column: Some(column),
+                ..
+            },
+        ) if dataset == &c.dataset => Some(column.as_str()),
+        _ => None,
+    };
+    let source_column = interaction
+        .drag
+        .filter(|w| w.from_dataset == c.dataset)
+        .and_then(|w| w.from_column.as_deref());
+    let is_drag_target = interaction.drag.is_some_and(|w| {
+        w.hover_target
+            .as_ref()
+            .is_some_and(|(ds, _)| ds == &c.dataset)
+    });
+    hovered_column == Some(col_name) || source_column == Some(col_name) || is_drag_target
+}
+
+fn draw_card_ports(
+    scene: &mut Scene,
+    model: &Model,
+    c: &Card,
+    interaction: &Interaction<'_>,
+    pal: &Palette,
+) {
+    if !header_ports_visible(model, c, interaction) {
+        return;
+    }
     let is_drag_source = interaction
         .drag
         .is_some_and(|w| w.from_dataset == c.dataset);
@@ -934,10 +982,6 @@ fn draw_card_ports(
             .as_ref()
             .is_some_and(|(ds, _)| ds == &c.dataset)
     });
-
-    if !(card_hovered || chosen || drag_active) {
-        return;
-    }
 
     let is_port_active = |column: Option<&str>, side: PortSide| -> bool {
         let hovered_port = matches!(
@@ -968,27 +1012,8 @@ fn draw_card_ports(
     }
 
     // Column-level `+` ports for a hovered column, active drag source column, or drop-target card.
-    let hovered_column = match interaction.hover.hovered.as_ref() {
-        Some(
-            ModelHit::CardColumn { dataset, column }
-            | ModelHit::CardPort {
-                dataset,
-                column: Some(column),
-                ..
-            },
-        ) if dataset == &c.dataset => Some(column.as_str()),
-        _ => None,
-    };
-    let source_column = interaction
-        .drag
-        .filter(|w| w.from_dataset == c.dataset)
-        .and_then(|w| w.from_column.as_deref());
-
     for col in &c.columns {
-        let show = hovered_column == Some(col.name.as_str())
-            || source_column == Some(col.name.as_str())
-            || is_drag_target;
-        if show {
+        if column_ports_visible(model, c, &col.name, interaction) {
             for side in [PortSide::Left, PortSide::Right] {
                 let pos = card_port_point(c, Some(&col.name), side);
                 draw_port(scene, pos, is_port_active(Some(&col.name), side), pal);
@@ -1021,12 +1046,21 @@ pub fn hit_test(layout: &ModelLayout, x: f64, y: f64) -> Option<Selection> {
 
 /// Fine-grained hit test under `(x, y)` in layout coordinates:
 /// 1. Join label pills (reverse draw order, since pills sit over cards),
-/// 2. `+` connector ports on card headers and preview column rows,
+/// 2. Visible `+` connector ports on card headers and preview column rows (matching
+///    [`render_model_interactive`]'s visibility predicate so hidden ports never match),
 /// 3. Card `Open grid` footer links,
 /// 4. Card preview column rows,
 /// 5. Card bodies.
 #[must_use]
-pub fn hit_test_detailed(layout: &ModelLayout, x: f64, y: f64) -> Option<ModelHit> {
+pub fn hit_test_detailed(
+    model: &Model,
+    layout: &ModelLayout,
+    focus: &ModelFocus,
+    hover: &ModelHover,
+    drag: Option<&DragWire>,
+    x: f64,
+    y: f64,
+) -> Option<ModelHit> {
     let at = Point::new(x, y);
     if let Some((e, _)) = layout
         .edges
@@ -1038,6 +1072,11 @@ pub fn hit_test_detailed(layout: &ModelLayout, x: f64, y: f64) -> Option<ModelHi
         return Some(ModelHit::Relationship(e.relationship.clone()));
     }
 
+    let interaction = Interaction {
+        sel: focus.selected.as_ref(),
+        hover,
+        drag,
+    };
     let in_port = |pos: (f64, f64)| -> bool {
         let dx = x - pos.0;
         let dy = y - pos.1;
@@ -1045,6 +1084,9 @@ pub fn hit_test_detailed(layout: &ModelLayout, x: f64, y: f64) -> Option<ModelHi
     };
 
     for c in &layout.cards {
+        if !header_ports_visible(model, c, &interaction) {
+            continue;
+        }
         for side in [PortSide::Left, PortSide::Right] {
             if in_port(card_port_point(c, None, side)) {
                 return Some(ModelHit::CardPort {
@@ -1054,7 +1096,9 @@ pub fn hit_test_detailed(layout: &ModelLayout, x: f64, y: f64) -> Option<ModelHi
                 });
             }
             for col in &c.columns {
-                if in_port(card_port_point(c, Some(&col.name), side)) {
+                if column_ports_visible(model, c, &col.name, &interaction)
+                    && in_port(card_port_point(c, Some(&col.name), side))
+                {
                     return Some(ModelHit::CardPort {
                         dataset: c.dataset.clone(),
                         column: Some(col.name.clone()),

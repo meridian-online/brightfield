@@ -390,8 +390,17 @@ fn card_columns<'a>(model: &'a Model, d: &'a Dataset) -> (Vec<CardColumn>, usize
     (columns, more_columns)
 }
 
-fn format_match_pct(pct: f64) -> String {
-    let rounded = (pct * 10.0).round() / 10.0;
+fn format_match_pct(pct: f64, complete: bool) -> String {
+    let clamped = if complete {
+        pct.clamp(0.0, 100.0)
+    } else {
+        pct.clamp(0.0, 99.9)
+    };
+    let rounded = if complete {
+        (clamped * 10.0).round() / 10.0
+    } else {
+        ((clamped * 10.0).round() / 10.0).min(99.9)
+    };
     if (rounded - rounded.round()).abs() < 0.05 {
         format!("{rounded:.0}%")
     } else {
@@ -402,11 +411,12 @@ fn format_match_pct(pct: f64) -> String {
 fn edge_pill_text(r: &Relationship, match_pct: Option<f64>) -> String {
     let left = r.from_columns.join(", ");
     let right = r.to_columns.join(", ");
+    let complete = r.meta.evidence.value_overlap >= 1.0 && r.meta.evidence.orphans == 0;
     match match_pct {
         Some(pct) => format!(
             "{left} = {right} \u{b7} {} \u{b7} {}",
             r.meta.cardinality,
-            format_match_pct(pct)
+            format_match_pct(pct, complete)
         ),
         None => format!("{left} = {right} \u{b7} {}", r.meta.cardinality),
     }
@@ -980,5 +990,10 @@ mod tests {
         assert_eq!(unmeasured_edge.match_pct, None);
         assert_eq!(unmeasured_edge.warning_count, 0);
         assert!(!unmeasured_edge.has_fanout);
+
+        // Near-complete overlap or positive orphan count must never round up to 100%.
+        assert_eq!(format_match_pct(100.0, true), "100%");
+        assert_eq!(format_match_pct(99.97, false), "99.9%");
+        assert_eq!(format_match_pct(100.0, false), "99.9%");
     }
 }

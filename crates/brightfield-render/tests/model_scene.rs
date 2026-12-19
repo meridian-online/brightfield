@@ -202,27 +202,65 @@ fn hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset() {
         "transactions card has preview columns"
     );
 
+    let none_focus = ModelFocus::default();
+    let none_hover = ModelHover::default();
+
     // Header midpoint hits the dataset card itself.
     assert_eq!(
-        hit_test_detailed(&l, card.x + card.width / 2.0, card.y + 10.0),
+        hit_test_detailed(
+            &model,
+            &l,
+            &none_focus,
+            &none_hover,
+            None,
+            card.x + card.width / 2.0,
+            card.y + 10.0,
+        ),
         Some(ModelHit::Dataset("transactions".into()))
     );
 
     // Column preview row midpoint hits CardColumn.
     let first_col = &card.columns[0].name;
-    let (_, col_y) = card_port_point(card, Some(first_col), PortSide::Right);
+    let (px, py) = card_port_point(card, Some(first_col), PortSide::Right);
     assert_eq!(
-        hit_test_detailed(&l, card.x + card.width / 2.0, col_y),
+        hit_test_detailed(
+            &model,
+            &l,
+            &none_focus,
+            &none_hover,
+            None,
+            card.x + card.width / 2.0,
+            py,
+        ),
         Some(ModelHit::CardColumn {
             dataset: "transactions".into(),
             column: first_col.clone(),
         })
     );
 
-    // Right column port hits CardPort with column name and PortSide::Right.
-    let (px, py) = card_port_point(card, Some(first_col), PortSide::Right);
+    // When ports are hidden (unselected, unhovered, no drag), port points do not report CardPort.
+    let (hx, hy) = card_port_point(card, None, PortSide::Left);
     assert_eq!(
-        hit_test_detailed(&l, px, py),
+        hit_test_detailed(&model, &l, &none_focus, &none_hover, None, hx - 2.0, hy),
+        None
+    );
+    assert_eq!(
+        hit_test_detailed(&model, &l, &none_focus, &none_hover, None, px - 2.0, py),
+        Some(ModelHit::CardColumn {
+            dataset: "transactions".into(),
+            column: first_col.clone(),
+        })
+    );
+
+    // Once the column is hovered, its right port is visible and hits CardPort.
+    let col_hover = ModelHover {
+        hovered: Some(ModelHit::CardColumn {
+            dataset: "transactions".into(),
+            column: first_col.clone(),
+        }),
+    };
+    assert_eq!(
+        hit_test_detailed(&model, &l, &none_focus, &col_hover, None, px, py),
         Some(ModelHit::CardPort {
             dataset: "transactions".into(),
             column: Some(first_col.clone()),
@@ -230,10 +268,12 @@ fn hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset() {
         })
     );
 
-    // Left header port hits CardPort with column None and PortSide::Left.
-    let (hx, hy) = card_port_point(card, None, PortSide::Left);
+    // Once the card is selected, its left header port is visible and hits CardPort.
+    let card_focus = ModelFocus {
+        selected: Some(Selection::Dataset("transactions".into())),
+    };
     assert_eq!(
-        hit_test_detailed(&l, hx, hy),
+        hit_test_detailed(&model, &l, &card_focus, &none_hover, None, hx, hy),
         Some(ModelHit::CardPort {
             dataset: "transactions".into(),
             column: None,
@@ -244,7 +284,15 @@ fn hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset() {
     // Open grid footer link hits CardOpenGrid.
     let open_y = card.open_grid_y.expect("open_grid_y on materialised card");
     assert_eq!(
-        hit_test_detailed(&l, card.x + card.width - 20.0, open_y + 10.0),
+        hit_test_detailed(
+            &model,
+            &l,
+            &none_focus,
+            &none_hover,
+            None,
+            card.x + card.width - 20.0,
+            open_y + 10.0,
+        ),
         Some(ModelHit::CardOpenGrid("transactions".into()))
     );
 
@@ -253,10 +301,101 @@ fn hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset() {
     let found_rel = (0..l.height as i32 / 6)
         .flat_map(|y| (0..l.width as i32 / 6).map(move |x| (x * 6, y * 6)))
         .any(|(x, y)| {
-            hit_test_detailed(&l, f64::from(x), f64::from(y))
-                == Some(ModelHit::Relationship(rel.clone()))
+            hit_test_detailed(
+                &model,
+                &l,
+                &none_focus,
+                &none_hover,
+                None,
+                f64::from(x),
+                f64::from(y),
+            ) == Some(ModelHit::Relationship(rel.clone()))
         });
     assert!(found_rel, "no point hit relationship {rel}");
+}
+
+#[test]
+fn active_drag_lights_unconnected_target_card_and_shows_drop_highlight_and_ports() {
+    let model = retail();
+    let l = layout(&model);
+    // `promo_codes` has no relationship with `transactions`, so selecting `transactions`
+    // normally dims `promo_codes`.
+    let focus = ModelFocus {
+        selected: Some(Selection::Dataset("transactions".into())),
+    };
+    let tx = l
+        .cards
+        .iter()
+        .find(|c| c.dataset == "transactions")
+        .unwrap();
+    let promo = l.cards.iter().find(|c| c.dataset == "promo_codes").unwrap();
+    let target_col = promo.columns[0].name.clone();
+    let from_pos = card_port_point(tx, None, PortSide::Right);
+    let to_pos = card_port_point(promo, Some(&target_col), PortSide::Left);
+    let drag = DragWire {
+        from_dataset: "transactions".into(),
+        from_column: None,
+        from_pos,
+        cursor_pos: to_pos,
+        hover_target: Some(("promo_codes".into(), Some(target_col.clone()))),
+    };
+
+    // During drag, the unconnected target card's column port is visible and hit-testable.
+    assert_eq!(
+        hit_test_detailed(
+            &model,
+            &l,
+            &focus,
+            &ModelHover::default(),
+            Some(&drag),
+            to_pos.0,
+            to_pos.1,
+        ),
+        Some(ModelHit::CardPort {
+            dataset: "promo_codes".into(),
+            column: Some(target_col),
+            side: PortSide::Left,
+        })
+    );
+
+    let (w, h) = size(&l);
+    for dark in [false, true] {
+        let dimmed = ink(meridian_design::semantic(dark).text.disabled)
+            .to_rgba8()
+            .to_u8_array();
+        let drag_border = ink(meridian_design::semantic(dark).drag_drop.drag_border)
+            .to_rgba8()
+            .to_u8_array();
+
+        let mut scene = Scene::new();
+        render_model_interactive(
+            &mut scene,
+            &model,
+            &l,
+            &focus,
+            &ModelHover::default(),
+            Some(&drag),
+            dark,
+        );
+        let canvas = ink(meridian_design::semantic(dark).surfaces.app);
+        let pixels = VelloRenderer::new()
+            .lock()
+            .unwrap()
+            .render_to_pixels_with_base(&scene, w, h, canvas);
+
+        // `promo_codes` is no longer flattened to the dimmed plate while dragging.
+        let body_pixel = pixel(&pixels, w, promo.x + promo.width / 2.0, promo.y + 4.0);
+        assert_ne!(
+            body_pixel, dimmed,
+            "dark={dark}: unconnected drop target must stay lit during drag"
+        );
+        // The drop-target border colour appears along the target card's top edge.
+        let border_pixel = pixel(&pixels, w, promo.x + promo.width / 2.0, promo.y);
+        assert_eq!(
+            border_pixel, drag_border,
+            "dark={dark}: unconnected drop target must draw drag_border"
+        );
+    }
 }
 
 #[test]

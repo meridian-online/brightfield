@@ -730,12 +730,12 @@ impl ModelPane {
                 )
                 .unwrap_or_default());
             }
-            if let Some(Selection::Dataset(name)) = &self.focus.selected {
-                if model_inspector::materialised(&self.model, name) {
-                    return Ok(name.clone());
+            match &self.focus.selected {
+                Some(Selection::Dataset(name)) => Ok(name.clone()),
+                None | Some(Selection::Relationship(_)) => {
+                    Ok(first.unwrap_or_default().to_string())
                 }
             }
-            Ok(first.unwrap_or_default().to_string())
         };
         Some(match longname {
             "keep-join" => join().map(ModelAction::Keep),
@@ -2113,6 +2113,14 @@ mod tests {
         assert_eq!(
             pane.reshape_action("add-join"),
             Some(Ok(ModelAction::AddJoin("stores".into())))
+        );
+
+        // With an explicitly selected non-materialised (folded) dataset, preserve that target so
+        // `add_join_picker` refuses cleanly instead of silently jumping to another table.
+        pane.focus.selected = Some(Selection::Dataset("categories".into()));
+        assert_eq!(
+            pane.reshape_action("add-join"),
+            Some(Ok(ModelAction::AddJoin("categories".into())))
         );
 
         // With fewer than two materialised tables, add-join refuses with the declared sentence.
