@@ -16,6 +16,7 @@
 mod support;
 
 mod activity_switcher;
+mod add_chart_to_dashboard;
 mod arc_child_way;
 mod arrangement;
 mod assets_bridge;

@@ -125,6 +125,10 @@ impl Leaving {
     }
 }
 
+/// The banner that says a move inside the window was refused because Versions
+/// could not keep the unsaved work it would drop.
+const UNSAVED_NOT_KEPT_BANNER: &str = "internal-move-unsaved";
+
 /// The banner that says the window closes once the runs it started land.
 const CLOSING_AFTER_RUN_BANNER: &str = "closing-after-run";
 
@@ -364,50 +368,32 @@ impl MeridianApp {
                 }
                 // `OpenReport` leaves `charts.doc` and any YAML editor buffer
                 // in place when no draft is open, and dismisses an open draft
-                // after keeping evictable chart or editor work in Versions.
+                // after keeping the draft's own work and an edited YAML buffer
+                // in Versions; the table's own work stays live on the chart
+                // put back.
                 Leaving::OpenReport { node } => {
-                    let banner = NotificationId::new("internal-move-unsaved");
                     if self.draft_holds_work() {
                         if let Err(why) = self.keep_unsaved_chart_and_editor() {
                             self.put_the_canvas_back(&node);
-                            self.notifications.raise(
-                                Notification::new(
-                                    banner,
-                                    Severity::Warning,
-                                    "Could not keep unsaved edits in Versions",
-                                )
-                                .body(format!(
-                                    "{why} Save with Cmd+S or Step back before switching."
-                                )),
-                            );
+                            self.say_unsaved_not_kept(&why);
                             ctx.request_repaint();
                             return;
                         }
                     }
-                    self.notifications.dismiss(banner);
+                    self.unsaved_kept();
                     self.go(ctx, Leaving::OpenReport { node });
                 }
                 other => {
-                    let banner = NotificationId::new("internal-move-unsaved");
                     if self.has_evictable_chart_or_editor_work() {
                         if let Err(why) = self.keep_unsaved_chart_and_editor() {
                             self.put_back_for_refused_navigation(&other);
-                            self.notifications.raise(
-                                Notification::new(
-                                    banner,
-                                    Severity::Warning,
-                                    "Could not keep unsaved edits in Versions",
-                                )
-                                .body(format!(
-                                    "{why} Save with Cmd+S or Step back before switching."
-                                )),
-                            );
+                            self.say_unsaved_not_kept(&why);
                             ctx.request_repaint();
                             return;
                         }
                         self.drop_editor_buffer();
                     }
-                    self.notifications.dismiss(banner);
+                    self.unsaved_kept();
                     self.go(ctx, other);
                 }
             }
@@ -1026,6 +1012,30 @@ impl MeridianApp {
     /// model pane's own draft, which stays intact in `self.model`).
     pub(super) fn has_evictable_chart_or_editor_work(&self) -> bool {
         self.charts.doc.has_unsaved_work() || self.editor_unsaved()
+    }
+
+    /// **Say that a move inside the window was refused** because Versions
+    /// could not keep the unsaved work it would drop, `why` being the store's
+    /// reason: the one banner switching views, leaving a draft and New chart
+    /// raise.
+    pub(super) fn say_unsaved_not_kept(&mut self, why: &str) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(UNSAVED_NOT_KEPT_BANNER),
+                Severity::Warning,
+                "Could not keep unsaved edits in Versions",
+            )
+            .body(format!(
+                "{why} Save with Cmd+S or Step back before switching."
+            )),
+        );
+    }
+
+    /// Take down [`Self::say_unsaved_not_kept`]'s banner, once a move it
+    /// refused has gone through.
+    pub(super) fn unsaved_kept(&mut self) {
+        self.notifications
+            .dismiss(NotificationId::new(UNSAVED_NOT_KEPT_BANNER));
     }
 
     /// Keep the chart as a Save would write it as a version of its chart file,

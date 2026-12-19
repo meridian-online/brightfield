@@ -146,6 +146,7 @@ pub mod column_record;
 pub mod credentials_sheet;
 pub mod dashboard;
 pub mod dashboard_file;
+pub mod dashboard_place;
 pub mod data_file;
 pub mod data_grid;
 pub mod default_app;
