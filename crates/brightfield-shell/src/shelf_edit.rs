@@ -1246,8 +1246,8 @@ pub fn offer_marks(plot: &PlotNode, table: &[ColumnProfile]) -> Vec<ListMark> {
     offer_marks_for_layer(plot, 0, table)
 }
 
-/// Every Mosaic mark judged against the marks of `layer_index` in
-/// [`shelf_layers`] and that layer's table profiles (`table`).
+/// Mosaic marks judged against the marks of `layer_index` in [`shelf_layers`]
+/// and that layer's table profiles (`table`).
 #[must_use]
 pub fn offer_marks_for_layer(
     plot: &PlotNode,
