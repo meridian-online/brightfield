@@ -202,6 +202,14 @@ fn a_named_maps_picture_has_its_title_and_legend_and_not_the_panes_empty_space()
         rect.height
     );
     let (box_w, box_h) = (band.x + band.width - rect.x, rect.height);
+    // The legend stands beside the map it describes, its band starting level
+    // with the map's top rather than under the heading, above empty space.
+    assert!(
+        (band.y - (rect.y + top)).abs() < 0.5,
+        "the legend band starts at {} and the map at {}",
+        band.y,
+        rect.y + top
+    );
 
     win.choose("export-chart-picture");
     let path = exports.join(format!("{name}.png"));
