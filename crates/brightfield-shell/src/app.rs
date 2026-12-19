@@ -292,6 +292,37 @@ pub(crate) struct ChartStash {
     protocol_tables: Vec<String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
     active_selections: Vec<(String, ComponentPath)>,
+    /// The edits the stashed chart draws and its file does not hold, with
+    /// their undo, so the chart put back reads Edited as it draws.
+    pending_edits: Vec<ChartEdit>,
+    stepped_back: Option<SteppedBack>,
+    shelf_undo: ShelfUndo,
+    plot_edit_undo: Vec<PlotEditSnapshot>,
+    /// The texts a Save of the stashed chart writes from when no file of its
+    /// own is on disk: a moved-to node's generated chart, and a draft's.
+    moved_spec_text: Option<String>,
+    draft_text: Option<String>,
+    /// The chart's own Step back moves, its tweaks and plot edits, in order;
+    /// the table's moves travel with the table's work through
+    /// [`ChartDoc::take_protocol_work`] and [`ChartDoc::put_protocol_work`].
+    chart_moves: Vec<ExploratoryMove>,
+}
+
+/// **The work a document holds for the Protocol rather than for its chart**:
+/// the grid view not yet recorded, the statements kept from the palette, the
+/// steps being removed, and their Step back moves. It belongs to the table,
+/// not to the chart drawn over it, so [`ChartDoc::take_protocol_work`] and
+/// [`ChartDoc::put_protocol_work`] carry it across a draft's swap of the
+/// chart over the same table, which [`ChartDoc::open`] would otherwise clear.
+pub(crate) struct ProtocolWork {
+    grid_view: brightfield_engine::RowsView,
+    grid_condition_held: Option<String>,
+    views_are_steps: bool,
+    typed: Vec<crate::typed_sql::TypedStep>,
+    typed_stamps: Vec<u64>,
+    removing: Vec<(String, u64)>,
+    grid_view_stamp: u64,
+    moves: Vec<ExploratoryMove>,
 }
 
 /// What the grid's band reads while a `where` holds: the condition, the
@@ -1269,8 +1300,9 @@ impl ChartDoc {
     }
 
     /// **Take this document's chart out**, so a draft can be drawn in its place
-    /// and the chart put back as it was by [`Self::unstash`]. The document is
-    /// left empty, for [`ChartDoc::open`] to fill.
+    /// and the chart put back as it was by [`Self::unstash`], its unsaved
+    /// edits, their undo and their Step back moves with it. The document is left empty, for
+    /// [`ChartDoc::open`] to fill.
     pub(crate) fn stash(&mut self) -> ChartStash {
         // A column kept while its page loads is the stashed chart's edit.
         self.settle_shelf_keep();
@@ -1285,6 +1317,23 @@ impl ChartDoc {
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             drawn_over: self.drawn_over.take(),
             active_selections: std::mem::take(&mut self.active_selections),
+            pending_edits: std::mem::take(&mut self.pending_edits),
+            stepped_back: self.stepped_back.take(),
+            shelf_undo: std::mem::take(&mut self.shelf_undo),
+            plot_edit_undo: std::mem::take(&mut self.plot_edit_undo),
+            moved_spec_text: self.moved_spec_text.take(),
+            draft_text: self.draft_text.take(),
+            chart_moves: self
+                .exploratory_moves
+                .iter()
+                .filter(|mv| {
+                    matches!(
+                        mv,
+                        ExploratoryMove::ChartTweak { .. } | ExploratoryMove::PlotEdit { .. }
+                    )
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1299,7 +1348,61 @@ impl ChartDoc {
         self.protocol_tables = stash.protocol_tables;
         self.drawn_over = stash.drawn_over;
         self.active_selections = stash.active_selections;
+        self.pending_edits = stash.pending_edits;
+        self.stepped_back = stash.stepped_back;
+        self.shelf_undo = stash.shelf_undo;
+        self.plot_edit_undo = stash.plot_edit_undo;
+        self.moved_spec_text = stash.moved_spec_text;
+        self.draft_text = stash.draft_text;
+        self.exploratory_moves = stash.chart_moves;
         self.wire_watch();
+    }
+
+    /// **Take out the work this document holds for the Protocol**, its grid
+    /// view, kept statements, steps being removed and their Step back moves,
+    /// to be put on the document that replaces this one over the same table
+    /// with [`Self::put_protocol_work`].
+    pub(crate) fn take_protocol_work(&mut self) -> ProtocolWork {
+        let (moves, chart_moves) = std::mem::take(&mut self.exploratory_moves)
+            .into_iter()
+            .partition(|mv| {
+                matches!(
+                    mv,
+                    ExploratoryMove::GridFilter { .. }
+                        | ExploratoryMove::GridSort { .. }
+                        | ExploratoryMove::KeptStep { .. }
+                )
+            });
+        self.exploratory_moves = chart_moves;
+        ProtocolWork {
+            grid_view: std::mem::take(&mut self.grid_view),
+            grid_condition_held: self.grid_condition_held.take(),
+            views_are_steps: self.views_are_steps,
+            typed: std::mem::take(&mut self.typed),
+            typed_stamps: std::mem::take(&mut self.typed_stamps),
+            removing: std::mem::take(&mut self.removing),
+            grid_view_stamp: self.grid_view_stamp,
+            moves,
+        }
+    }
+
+    /// **Put back the work [`Self::take_protocol_work`] took out**, after
+    /// [`Self::open`] or [`Self::unstash`] filled this document and its live
+    /// session is attached, and send the grid view's condition to that
+    /// session. Its Step back moves go after the chart's own, so Step back
+    /// peels the Protocol's work first.
+    pub(crate) fn put_protocol_work(&mut self, work: ProtocolWork) {
+        self.grid_view = work.grid_view;
+        self.grid_condition_held = work.grid_condition_held;
+        self.views_are_steps = work.views_are_steps;
+        self.typed = work.typed;
+        self.typed_stamps = work.typed_stamps;
+        self.removing = work.removing;
+        self.grid_view_stamp = work.grid_view_stamp;
+        self.exploratory_moves.extend(work.moves);
+        // The session behind this document holds the clause it was last
+        // given, which a grid view changed under another document is not.
+        self.publish_grid_condition();
     }
 
     /// Put a live, session-holding dashboard behind this document — the boot
