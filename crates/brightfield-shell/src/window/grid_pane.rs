@@ -500,7 +500,20 @@ pub(super) fn draw_header_buttons(
             };
             (rest, record, clicked)
         } else {
-            draw_header_pill(ui, room, &pill, mode)
+            // Step back keeps clear of the note where it fits beside it, and
+            // takes the room it always had where it does not.
+            let mut short = room;
+            short.max.x = (room.max.x - note).max(room.min.x);
+            let (rest, record, clicked) = draw_header_pill(ui, short, &pill, mode);
+            if record.is_some() {
+                (
+                    egui::Rect::from_min_max(rest.min, room.max),
+                    record,
+                    clicked,
+                )
+            } else {
+                draw_header_pill(ui, room, &pill, mode)
+            }
         };
         room = rest;
         if clicked {

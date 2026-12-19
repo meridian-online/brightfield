@@ -751,8 +751,8 @@ pub struct MeridianApp {
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
-    /// Where the visible exploratory `Step back` button drew in the pane header
-    /// on the last frame. Cleared at the head of each frame.
+    /// Where the pane header's New chart and Step back buttons drew on the
+    /// last frame. Cleared at the head of each frame.
     header_buttons_drawn: HeaderButtonsDrawn,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,

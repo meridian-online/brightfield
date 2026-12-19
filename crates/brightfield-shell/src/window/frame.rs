@@ -409,9 +409,11 @@ impl MeridianApp {
         // canvas shows is added once and made current.
         self.sync_places();
         self.protocol.doc.places = self.place_tabs();
-        self.protocol.doc.new_chart_offer = self
-            .new_chart_header_control()
-            .map(|control| control.tooltip());
+        // New chart's button and the spine's chip read one control a frame.
+        let new_chart_control = self.new_chart_header_control();
+        self.protocol.doc.new_chart_offer = new_chart_control
+            .as_ref()
+            .map(NewChartHeaderControl::tooltip);
         self.protocol.doc.places_drawn.clear();
         let graph_on_canvas = self.graph_on_canvas();
         let canvas_holds = self.canvas_holds.clone();
@@ -1502,7 +1504,7 @@ impl MeridianApp {
             let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
             let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
             let header_buttons = HeaderButtons {
-                new_chart: self.new_chart_header_control(),
+                new_chart: new_chart_control,
                 step_back: self.step_back_header_control(),
             };
             let mut buttons_drawn = HeaderButtonsDrawn::default();
