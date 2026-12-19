@@ -212,7 +212,7 @@ pub(super) fn draw_canvas_chart_pane(
         egui::vec2(body.width(), chrome::header_band_height()),
     );
     let room = super::grid_pane::grid_trailing_room(header, drawn.leading_end(), drawn.size_note);
-    super::grid_pane::draw_header_buttons(ui, room, buttons, mode, requests).1
+    super::grid_pane::draw_header_buttons(ui, room, buttons, (mode, 0.0), requests).1
 }
 
 // ---------------------------------------------------------------------------
@@ -762,7 +762,7 @@ pub(super) fn draw_canvas_pane_group(
         let map_room =
             super::grid_pane::grid_trailing_room(map_header, hero_leading_end, hero_size_note);
         buttons_drawn =
-            super::grid_pane::draw_header_buttons(ui, map_room, buttons, mode, requests).1;
+            super::grid_pane::draw_header_buttons(ui, map_room, buttons, (mode, 0.0), requests).1;
     }
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
     let map_pane = CanvasPane {
@@ -836,8 +836,9 @@ pub(super) fn draw_canvas_pane_group(
     let grid_header = pane_header_of(grid_rect, grid_body);
     let mut room = grid_trailing_room(grid_header, grid_right, grid_size_note);
     if !buttons_drawn.any() && !buttons.is_empty() {
+        let keep = super::grid_pane::rows_note_reserve(ui, charts);
         let (rest, drawn) =
-            super::grid_pane::draw_header_buttons(ui, room, buttons, mode, requests);
+            super::grid_pane::draw_header_buttons(ui, room, buttons, (mode, keep), requests);
         room = rest;
         buttons_drawn = drawn;
     }

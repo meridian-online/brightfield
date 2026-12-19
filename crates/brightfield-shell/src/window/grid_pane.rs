@@ -445,21 +445,56 @@ pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f3
         .sum()
 }
 
+/// The width a grid's `N of M columns` note takes at the trailing end of its
+/// header band, its margins included, or `0.0` when every column is on
+/// screen and no note is drawn.
+pub(super) fn rows_note_reserve(ui: &egui::Ui, charts: &ChartView) -> f32 {
+    charts
+        .doc
+        .grid_drawn()
+        .filter(|drawn| drawn.some_column_is_off_screen())
+        .map_or(0.0, |drawn| {
+            let text = format!("{} of {} columns", drawn.on_screen(), drawn.columns);
+            ui.painter()
+                .layout_no_wrap(text, ui_font(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+                + 2.0 * spacing::SPACE_4
+        })
+}
+
 /// Draw the pane header's buttons at the leading end of `room`, right beside
 /// the `[Grid | Chart]` switcher (and after any quarantine badge), queueing
 /// the verb of a button clicked this frame. Returns the remaining room and
 /// what was drawn.
+///
+/// `keep` is the width at the trailing end of `room` that New chart leaves
+/// alone: the grid's `N of M columns` note, which says the grid is not
+/// showing every column and so outranks a button that is always one key
+/// away. New chart drops its keycap first, then itself.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,
     buttons: &HeaderButtons,
-    mode: Mode,
+    (mode, keep): (Mode, f32),
     requests: &mut Vec<Request>,
 ) -> (egui::Rect, HeaderButtonsDrawn) {
     let mut drawn = HeaderButtonsDrawn::default();
     for pill in buttons.pills() {
         let verb = pill.verb;
-        let (rest, record, clicked) = draw_header_pill(ui, room, &pill, mode);
+        let (rest, record, clicked) = if verb == brightfield_keys::activity::NEW_CHART {
+            let mut short = room;
+            short.max.x = (room.max.x - keep).max(room.min.x);
+            let (rest, record, clicked) = draw_header_pill(ui, short, &pill, mode);
+            let rest = if record.is_some() {
+                egui::Rect::from_min_max(rest.min, room.max)
+            } else {
+                room
+            };
+            (rest, record, clicked)
+        } else {
+            draw_header_pill(ui, room, &pill, mode)
+        };
         room = rest;
         if clicked {
             requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
@@ -701,7 +736,8 @@ pub(super) fn draw_canvas_grid_pane(
     let room = grid_trailing_room(header, header_drawn_right, size_note);
     let (room, quarantine_badge, quarantine_clicked) =
         draw_quarantine_header_control(ui, room, quarantine, mode);
-    let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, mode, requests);
+    let keep = rows_note_reserve(ui, charts);
+    let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, (mode, keep), requests);
     // …and what the grid could not fit, inside what the node's size note
     // leaves of the band. Read off the cells the table drew this frame,
     // matching the dashboard's grid pane.
