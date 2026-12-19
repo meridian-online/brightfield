@@ -9,7 +9,8 @@
 //! - the page and every plot composed lie inside the pane, and a press and a
 //!   drag in the grid pane select and commit nothing;
 //! - a sweep that starts on the hero and ends in the grid pane commits what
-//!   its ink covers, which stops at the hero's data edge, zoomed in or not;
+//!   its ink covers (its bounds cut outward to a pixel's digits), which stops
+//!   at the hero's data edge, zoomed in or not;
 //! - a pan that crosses into the grid pane moves the hero by the hand's whole
 //!   travel, as the same pan made inside the pane does.
 

@@ -3255,7 +3255,16 @@ fn resolve_gesture(
             }
             let a = kurbo::Point::new(inked.x, inked.y);
             let b = kurbo::Point::new(inked.x + inked.width, inked.y + inked.height);
-            let predicate = interval_predicate(binding, plot, a, b)?;
+            // A sweep's bounds are cut outward, so the clause covers the ink.
+            // A move's rectangle is the stored clause's own, already on its
+            // digits, shifted: cut to the nearest digit it keeps its width,
+            // where an outward cut would widen the brush on every move.
+            let cut = if drag.move_from.is_some() {
+                Cut::Nearest
+            } else {
+                Cut::Outward
+            };
+            let predicate = interval_predicate(binding, plot, a, b, cut)?;
             Some(Interaction::Select {
                 name: binding.selection.clone(),
                 contributor: binding.contributor.clone(),
@@ -3305,6 +3314,7 @@ fn interval_predicate(
     plot: &PlotHandle,
     a: kurbo::Point,
     b: kurbo::Point,
+    cut: Cut,
 ) -> Option<SqlPredicate> {
     let mut clauses = Vec::new();
     if matches!(binding.kind, BrushKind::IntervalX | BrushKind::IntervalXY) {
@@ -3317,6 +3327,7 @@ fn interval_predicate(
             Channel::X,
             a.x - plot.rect.x,
             b.x - plot.rect.x,
+            cut,
         )?);
     }
     if matches!(binding.kind, BrushKind::IntervalY | BrushKind::IntervalXY) {
@@ -3329,6 +3340,7 @@ fn interval_predicate(
             Channel::Y,
             a.y - plot.rect.y,
             b.y - plot.rect.y,
+            cut,
         )?);
     }
     match clauses.len() {
@@ -3389,6 +3401,7 @@ fn axis_interval(
     axis: Channel,
     p0: f64,
     p1: f64,
+    cut: Cut,
 ) -> Option<SqlPredicate> {
     let globe = match (projection, axis) {
         (Some(Projection::Equirectangular | Projection::Mercator), Channel::Y) => {
@@ -3418,31 +3431,56 @@ fn axis_interval(
         (Some(a), Some(b)) => (b - a).abs(),
         _ => f64::NAN,
     };
-    let bound = |v: f64, px: f64, up: bool| match scale {
+    let bound = |v: f64, px: f64, toward: Toward| match scale {
         Scale::Time { .. } => ScalarValue::TimestampMicros(v.round() as i64),
-        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), up)),
+        _ => ScalarValue::Float(snap_to_pixel(v, pixel_at(px), toward)),
+    };
+    let (down, up) = match cut {
+        Cut::Outward => (Toward::Down, Toward::Up),
+        Cut::Nearest => (Toward::Nearest, Toward::Nearest),
     };
     Some(SqlPredicate::Interval {
         column: field.clause(crate::sql_ident::quote),
-        lo: bound(lo, lo_px, false),
-        hi: bound(hi, hi_px, true),
+        lo: bound(lo, lo_px, down),
+        hi: bound(hi, hi_px, up),
         meta: None,
     })
 }
 
+/// How a brush's bounds are cut to a pixel's digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// A fresh sweep: the low bound down and the high bound up, so the clause
+    /// covers every row the ink does.
+    Outward,
+    /// A committed brush moved: each bound to its nearest digit, so the brush
+    /// keeps its width however often it is moved.
+    Nearest,
+}
+
+/// Which way [`snap_to_pixel`] cuts one bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toward {
+    Down,
+    Up,
+    Nearest,
+}
+
 /// `v` cut to the decimal digits a pixel spanning `pixel` (in `v`'s units) can
-/// tell apart: down when `up` is false, up when it is true, so a bound only
-/// ever widens, and by less than one pixel. The result is parsed from its
+/// tell apart, in the direction `toward` names: down or up moves it by less
+/// than one pixel, nearest by at most half of one. The result is parsed from its
 /// decimal spelling, so it prints as those digits and no float noise after
 /// them (`117.6`, not `117.60000000000001`). `v` is returned as it was when
 /// `pixel` is not a finite, positive span.
-fn snap_to_pixel(v: f64, pixel: f64, up: bool) -> f64 {
+fn snap_to_pixel(v: f64, pixel: f64, toward: Toward) -> f64 {
     if !(v.is_finite() && pixel.is_finite() && pixel > 0.0) {
         return v;
     }
     // The fewest digits whose last place is no wider than a pixel. Held under
     // f64's own precision, past which there is nothing left to cut.
-    let digits = ((-pixel.log10()).ceil() as i32).min(15);
+    // The log of a power of ten can land a hair past its integer, which would
+    // ask for one digit more than the pixel tells apart.
+    let digits = ((-pixel.log10() - 1e-9).ceil() as i32).min(15);
     let scaled = v * 10f64.powi(digits);
     if !scaled.is_finite() {
         return v;
@@ -3453,10 +3491,12 @@ fn snap_to_pixel(v: f64, pixel: f64, up: bool) -> f64 {
     let near = scaled.round();
     let whole = if (scaled - near).abs() < 1e-6 {
         near
-    } else if up {
-        scaled.ceil()
     } else {
-        scaled.floor()
+        match toward {
+            Toward::Down => scaled.floor(),
+            Toward::Up => scaled.ceil(),
+            Toward::Nearest => near,
+        }
     } + 0.0;
     format!("{whole}e{}", -digits).parse().unwrap_or(v)
 }
@@ -3627,6 +3667,7 @@ mod tests {
             &plot,
             kurbo::Point::new(20.0, 5.0),
             kurbo::Point::new(80.0, 60.0),
+            Cut::Outward,
         )
         .expect("a sweep inverts");
         let SqlPredicate::Interval { column, lo, hi, .. } = &predicate else {
@@ -3654,6 +3695,7 @@ mod tests {
             &plot,
             kurbo::Point::new(80.0, 0.0),
             kurbo::Point::new(20.0, 0.0),
+            Cut::Outward,
         )
         .expect("inverts") else {
             panic!("structured clause");
@@ -3677,6 +3719,7 @@ mod tests {
             &plot,
             kurbo::Point::new(10.0, 10.0),
             kurbo::Point::new(90.0, 90.0),
+            Cut::Outward,
         )
         .expect("inverts");
         let SqlPredicate::And(clauses) = &predicate else {
@@ -3724,6 +3767,7 @@ mod tests {
             &plot,
             kurbo::Point::new(0.0, 20.0),
             kurbo::Point::new(0.0, 80.0),
+            Cut::Outward,
         )
         .expect("a sweep over a separable projection inverts") else {
             panic!("structured clause");
@@ -3771,6 +3815,7 @@ mod tests {
             &plot,
             kurbo::Point::new(0.0, 0.0),
             kurbo::Point::new(63.0, 41.0),
+            Cut::Outward,
         )
         .expect("inverts");
         let SqlPredicate::And(clauses) = &predicate else {
@@ -3808,25 +3853,80 @@ mod tests {
         }
     }
 
+    /// **A moved brush keeps its width.** A move's rectangle is the stored
+    /// clause's bounds put back through the scale and shifted, so cutting it
+    /// outward again would widen the brush a digit at each end on every move.
+    /// Moved by 7.3 pixels and back, it holds its width both times and comes
+    /// back to the bounds the sweep committed.
+    #[test]
+    fn a_brush_moved_there_and_back_keeps_its_width_and_its_bounds() {
+        let mut scales = ScaleSet::new();
+        // A pixel is 0.1 of the column, so bounds are cut to one decimal.
+        scales.insert(Channel::X, linear((0.0, 100.0), (0.0, 10.0)));
+        scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));
+        let plot = plot(scales, BrushKind::IntervalX);
+        let binding = plot.gesture.clone().expect("bound");
+        let bounds = |a: f64, b: f64, cut: Cut| {
+            let SqlPredicate::Interval { lo, hi, .. } = interval_predicate(
+                &binding,
+                &plot,
+                kurbo::Point::new(a, 0.0),
+                kurbo::Point::new(b, 0.0),
+                cut,
+            )
+            .expect("inverts") else {
+                panic!("structured clause");
+            };
+            let (ScalarValue::Float(lo), ScalarValue::Float(hi)) = (lo, hi) else {
+                panic!("linear bounds are floats");
+            };
+            (lo, hi)
+        };
+        let swept = bounds(13.37, 47.21, Cut::Outward);
+        assert_eq!(swept, (1.3, 4.8), "a sweep is cut outward");
+        // The stored bounds back in pixels, shifted as a move shifts them.
+        let px = |v: f64| v * 10.0;
+        let moved = bounds(px(swept.0) + 7.3, px(swept.1) + 7.3, Cut::Nearest);
+        assert!(
+            ((moved.1 - moved.0) - (swept.1 - swept.0)).abs() < 1e-9,
+            "a move widened the brush from {swept:?} to {moved:?}"
+        );
+        let back = bounds(px(moved.0) - 7.3, px(moved.1) - 7.3, Cut::Nearest);
+        assert_eq!(
+            back, swept,
+            "moved there and back, the brush is not where it was"
+        );
+        // The control: cut outward, the same move widens the brush.
+        let widened = bounds(px(swept.0) + 7.3, px(swept.1) + 7.3, Cut::Outward);
+        assert!(widened.1 - widened.0 > swept.1 - swept.0 + 0.05);
+    }
+
     /// The pixel cut: digits enough that one place is no wider than a pixel,
     /// down for a low bound and up for a high one, and a bound already on a
     /// digit left there rather than stepped outward by float noise.
     #[test]
     fn a_bound_is_cut_outward_to_the_digits_a_pixel_tells_apart() {
-        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, true), 117.6);
-        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, false), 117.5);
-        assert_eq!(snap_to_pixel(-33.871_234_5, 0.004, false), -33.872);
-        assert_eq!(snap_to_pixel(8.600_000_000_000_001, 0.1, false), 8.6);
-        assert_eq!(snap_to_pixel(4.999_999_999_9, 0.1, false), 5.0);
-        assert_eq!(snap_to_pixel(12_345.0, 250.0, true), 12_400.0);
-        assert_eq!(snap_to_pixel(-0.04, 0.1, true).to_string(), "0");
+        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, Toward::Up), 117.6);
+        assert_eq!(snap_to_pixel(117.528_753_5, 0.28, Toward::Down), 117.5);
+        assert_eq!(snap_to_pixel(-33.871_234_5, 0.004, Toward::Down), -33.872);
+        assert_eq!(snap_to_pixel(8.600_000_000_000_001, 0.1, Toward::Down), 8.6);
+        assert_eq!(snap_to_pixel(4.999_999_999_9, 0.1, Toward::Down), 5.0);
+        assert_eq!(snap_to_pixel(12_345.0, 250.0, Toward::Up), 12_400.0);
+        assert_eq!(snap_to_pixel(-0.04, 0.1, Toward::Up).to_string(), "0");
         assert_eq!(
-            snap_to_pixel(1.234, f64::NAN, true),
+            snap_to_pixel(1.234, f64::NAN, Toward::Up),
             1.234,
             "no span, no cut"
         );
-        assert_eq!(snap_to_pixel(1.234, 0.0, true), 1.234, "no span, no cut");
-        assert_eq!(snap_to_pixel(0.1 + 0.2, 0.01, true).to_string(), "0.3");
+        assert_eq!(
+            snap_to_pixel(1.234, 0.0, Toward::Up),
+            1.234,
+            "no span, no cut"
+        );
+        assert_eq!(
+            snap_to_pixel(0.1 + 0.2, 0.01, Toward::Up).to_string(),
+            "0.3"
+        );
     }
 
     /// A brush over a plot whose axes do NOT invert separately builds no clause
@@ -3850,6 +3950,7 @@ mod tests {
                 &curved,
                 kurbo::Point::new(10.0, 10.0),
                 kurbo::Point::new(90.0, 90.0),
+                Cut::Outward,
             )
             .is_none(),
             "an orthographic plot's brush has no per-axis inverse, so it names nothing"
@@ -3867,6 +3968,7 @@ mod tests {
                 &unprojected,
                 kurbo::Point::new(10.0, 10.0),
                 kurbo::Point::new(90.0, 90.0),
+                Cut::Outward,
             )
             .is_some(),
             "control: an unprojected plot's brush still filters"
@@ -4679,8 +4781,8 @@ hconcat:
         let binding = histogram.gesture.clone().expect("bound");
         let scale = histogram.scales.get(Channel::X).expect("an x scale");
         let at = |v: f64| kurbo::Point::new(histogram.rect.x + scale.map_f64(v), histogram.rect.y);
-        let predicate =
-            interval_predicate(&binding, histogram, at(1.0), at(2.0)).expect("a sweep inverts");
+        let predicate = interval_predicate(&binding, histogram, at(1.0), at(2.0), Cut::Outward)
+            .expect("a sweep inverts");
         let SqlPredicate::Interval { column, .. } = &predicate else {
             panic!("expected one interval clause, got {predicate:?}");
         };
