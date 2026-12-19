@@ -2393,25 +2393,42 @@ mod tests {
         let mut state = ColumnExplorerState::default();
         let first = bench.settle(&cols, &mut state, Vec::new());
 
-        bench.ctx.memory_mut(|m| m.request_focus(first.rows[2].id));
+        // Focus the top row (0..25 pt), then wheel-scroll down by 10 pt so it
+        // is partly clipped at the top edge: without the `focused_before !=
+        // last_focused` guard, the next frame would snap `scroll` back to 0.
+        bench.ctx.memory_mut(|m| m.request_focus(first.rows[0].id));
         bench.frame(&cols, &mut state, Vec::new());
 
         let over = first.list_rect.center();
         bench.frame(&cols, &mut state, vec![egui::Event::PointerMoved(over)]);
-        bench.frame(
+        let scrolled = bench.frame(
             &cols,
             &mut state,
             vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -40.0),
+                delta: egui::vec2(0.0, -10.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
             }],
         );
-        let settled = bench.frame(&cols, &mut state, Vec::new());
         assert!(
-            settled.scroll > 0.0,
-            "mouse wheel scrolled past 0 without snapping back: {}",
+            scrolled.scroll > 0.0 && scrolled.scroll < ROW_HEIGHT,
+            "wheel scroll partly clipped row 0: {}",
+            scrolled.scroll
+        );
+        let mut settled = scrolled.clone();
+        for _ in 0..5 {
+            settled = bench.frame(&cols, &mut state, Vec::new());
+        }
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("c000")),
+            "the partly clipped row kept focus"
+        );
+        assert!(
+            settled.scroll >= scrolled.scroll && settled.scroll < ROW_HEIGHT,
+            "wheel scroll stayed past {} without snapping back to 0 (got {})",
+            scrolled.scroll,
             settled.scroll
         );
     }
