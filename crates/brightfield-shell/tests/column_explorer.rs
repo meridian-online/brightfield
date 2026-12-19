@@ -3724,3 +3724,164 @@ fn kittest_column_explorer_mixed_columns_pane_title_and_sort_scroll_reset() {
     assert_eq!(after_valid_desc.scroll, 0.0);
     assert_ne!(after_valid_desc.rows[0].column, "unused_notes");
 }
+
+/// A twelve-column orders file whose fourth column, `order_date`, holds ISO
+/// dates (`YYYY-MM-DD`): the shape of table the column list once dropped
+/// its date column from.
+fn orders_with_an_iso_date() -> String {
+    let mut csv = String::from(
+        "order_id,customer_id,product,order_date,quantity,unit_price,discount,\
+         total,region,channel,status,notes\n",
+    );
+    for i in 0..40 {
+        csv.push_str(&format!(
+            "{},{},{},2025-{:02}-{:02},{},{}.50,0.{},{}.00,{},{},{},note {i}\n",
+            1000 + i,
+            200 + i % 7,
+            ["widget", "gadget", "gizmo"][i % 3],
+            1 + i % 12,
+            1 + i % 28,
+            1 + i % 5,
+            10 + i,
+            i % 3,
+            50 + i * 3,
+            ["north", "south", "east", "west"][i % 4],
+            ["web", "store"][i % 2],
+            ["shipped", "pending", "returned"][i % 3],
+        ));
+    }
+    csv
+}
+
+/// The order of [`orders_with_an_iso_date`]'s columns.
+const ORDER_COLUMNS: [&str; 12] = [
+    "order_id",
+    "customer_id",
+    "product",
+    "order_date",
+    "quantity",
+    "unit_price",
+    "discount",
+    "total",
+    "region",
+    "channel",
+    "status",
+    "notes",
+];
+
+/// Every column the explorer lists, in order, each with the FineType label
+/// its row drew, reading on down the rail with the wheel when the rows
+/// outrun it.
+fn every_listed_column(win: &mut Window) -> Vec<(String, Option<String>)> {
+    let mut seen: Vec<(String, Option<String>)> = Vec::new();
+    for _ in 0..40 {
+        let drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+        for row in &drawn.rows {
+            if !seen.iter().any(|(column, _)| *column == row.column) {
+                seen.push((row.column.clone(), row.label.clone()));
+            }
+        }
+        if seen.len() >= drawn.matched {
+            break;
+        }
+        let list = drawn.list_rect;
+        win.run(vec![vec![
+            egui::Event::PointerMoved(list.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -60.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            },
+        ]]);
+        win.settle();
+    }
+    seen
+}
+
+/// Asserts that Filter rows and Sort rows can act on the table in the grid.
+fn assert_filter_and_sort_available(win: &Window, while_: &str) {
+    for verb in ["filter-rows-at-cursor", "sort-rows-at-cursor"] {
+        match win.app.availability_of(verb) {
+            Some(brightfield_keys::Availability::Available) => {}
+            other => panic!("{verb} is not available {while_}: {other:?}"),
+        }
+    }
+}
+
+/// The FineType label an ISO date (`YYYY-MM-DD`) column carries.
+const ISO_DATE: &str = "datetime.date.iso";
+
+/// **A table with an ISO date column lists every column, the date among
+/// them, and Filter rows and Sort rows stay available whichever tab the rail
+/// shows**: the twelve columns of an orders file, `order_date` typed an ISO
+/// date by its column record, are listed in the file's order with
+/// `order_date` fourth, and the grid's two row commands act with the rail on
+/// Columns and on Inspector.
+#[test]
+fn an_iso_date_column_is_listed_and_the_row_commands_stay_available() {
+    use brightfield_shell::{column_record, data_file};
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("explorer-iso-date-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the folder makes");
+    let path = dir.join("ecommerce_orders.csv");
+    std::fs::write(&path, orders_with_an_iso_date()).expect("the file writes");
+    let mut record = column_record::SourceRecord::default();
+    record.fields.insert(
+        "order_date".to_owned(),
+        column_record::FieldRecord {
+            label: Some(ISO_DATE.to_owned()),
+            nominated: true,
+            ..column_record::FieldRecord::default()
+        },
+    );
+    let package = column_record::flat_record_path(&path).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("the record writes");
+    let options = data_file::OpenOptions {
+        type_source: None,
+        ..data_file::OpenOptions::default()
+    };
+    let boot = brightfield_shell::window::Boot::data_file_with(&path.to_string_lossy(), &options)
+        .expect("it opens");
+    let mut win = Window::open(boot);
+    if win.app.canvas_holds().view() != Some(brightfield_shell::protocol::NodeView::Grid) {
+        win.press("cmd-alt-g");
+    }
+    win.settle();
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_eq!(
+        win.app.right_rail_labels().first().map(String::as_str),
+        Some("Columns (12)")
+    );
+    let matched = win
+        .app
+        .column_explorer_drawn()
+        .expect("the explorer drew")
+        .matched;
+    assert_eq!(
+        matched,
+        ORDER_COLUMNS.len(),
+        "the explorer kept every column"
+    );
+    assert_filter_and_sort_available(&win, "with the rail on Columns");
+
+    let listed = every_listed_column(&mut win);
+    let names: Vec<&str> = listed.iter().map(|(column, _)| column.as_str()).collect();
+    assert_eq!(
+        names, ORDER_COLUMNS,
+        "every column is listed in the file's order, order_date fourth"
+    );
+    assert_eq!(
+        listed[3].1.as_deref(),
+        Some(ISO_DATE),
+        "order_date's row is drawn as an ISO date"
+    );
+
+    win.click(tab_at(&win, "Inspector"));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
+    assert_filter_and_sort_available(&win, "with the rail on Inspector");
+    win.click(tab_at(&win, "Columns (12)"));
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
+    assert_filter_and_sort_available(&win, "back on Columns");
+}
