@@ -4830,7 +4830,22 @@ impl MeridianApp {
             return false;
         }
         self.drop_operator_form(ctx);
+        // Laying the Protocol out again selects its newest step's table; the
+        // selection goes back to what was selected (the edited step's output
+        // when Edit step came from the Step section), so its new values show
+        // (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`).
+        let held = self.protocol.doc.model.selected().cloned();
         self.adopt_saved_protocol();
+        if let Some(id) = held.filter(|id| {
+            self.protocol
+                .doc
+                .model
+                .displayed_graph()
+                .nodes
+                .contains_key(id)
+        }) {
+            self.protocol.doc.model.select_id(id);
+        }
         self.say_operation(
             ctx,
             format!("Saved {step} \u{b7} Run to see its new results"),

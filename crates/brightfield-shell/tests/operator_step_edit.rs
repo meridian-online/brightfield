@@ -302,7 +302,18 @@ fn step_value(win: &Window, key: &str) -> Option<serde_json::Value> {
 #[test]
 fn edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place() {
     let (_held, root) = isolate("edit_and_save");
-    let dir = umap_protocol(&root, "umap", "");
+    // A step after `project` makes the newest table, which a reload alone
+    // would select.
+    let dir = umap_protocol(
+        &root,
+        "umap",
+        "  - name: after\n    sql: models/after.sql\n",
+    );
+    std::fs::write(
+        dir.join("models/after.sql"),
+        "CREATE OR REPLACE TABLE after AS SELECT 1 AS x;\n",
+    )
+    .expect("after model writes");
     trust::Store::current().trust(&dir).expect("trust dir");
     let versions_before = version_lines(&dir);
 
@@ -369,14 +380,19 @@ fn edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place() {
         "arc recorded a version of the edit"
     );
 
-    win.select_made_by("project");
+    assert_eq!(
+        win.app.protocol_model().selected_step().map(String::as_str),
+        Some("project"),
+        "the edited step stays selected after the save"
+    );
     win.wait_until("the Step section reading the new value", |w| {
         step_value(w, "neighbors") == Some(serde_json::json!(12))
     });
 }
 
 /// **Esc discards an edit**, closing the form and leaving the manifest as it
-/// was; so does **Cancel**.
+/// was; so does **Cancel**. A refused Edit step leaves an open edit alone,
+/// and Edit step on the step already open keeps its unsaved change.
 #[test]
 fn esc_discards_an_edit_and_leaves_the_manifest_untouched() {
     let (_held, root) = isolate("edit_esc");
@@ -390,6 +406,21 @@ fn esc_discards_an_edit_and_leaves_the_manifest_untouched() {
     assert!(win.app.start_edit_operator_step("project", &ctx));
     win.wait_for_edit_form();
     win.set_number("neighbors", 9);
+
+    // A refused Edit step leaves the open edit as it was, and Edit step on the
+    // step already open keeps its unsaved change.
+    let neighbors = |w: &Window| {
+        w.app
+            .making_operator()
+            .and_then(|m| m.draft.with.get("neighbors").cloned())
+    };
+    assert!(
+        !win.app.start_edit_operator_step("write_input", &ctx),
+        "a SQL step is not an operator step"
+    );
+    assert_eq!(neighbors(&win), Some(serde_json::json!(9)));
+    assert!(win.app.start_edit_operator_step("project", &ctx));
+    assert_eq!(neighbors(&win), Some(serde_json::json!(9)));
 
     win.run(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
     win.settle();
