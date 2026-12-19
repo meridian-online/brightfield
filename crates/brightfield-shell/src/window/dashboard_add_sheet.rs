@@ -40,8 +40,8 @@ pub(super) struct AddToDashboardSheet {
 
 impl MeridianApp {
     /// The name of the saved chart on the canvas, its file's in the
-    /// Protocol's `charts/` folder: what Add to dashboard adds. `None` for a
-    /// draft, a dashboard or anything else.
+    /// Protocol's `charts/` folder: what Add to dashboard adds. `None` when
+    /// the canvas holds a draft or a dashboard instead.
     fn chart_to_place(&self) -> Option<String> {
         self.saved_chart_on_canvas()
     }
