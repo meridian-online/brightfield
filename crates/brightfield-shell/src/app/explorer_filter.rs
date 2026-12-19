@@ -156,8 +156,8 @@ impl ChartDoc {
     }
 
     /// **Each column the explorer filters, with the condition its own row and
-    /// card are drawn under**: every condition but its own, or `None` where
-    /// nothing else narrows the table and the whole table's figures stand.
+    /// card are drawn under**: the conditions apart from its own, or `None` where
+    /// no other condition holds and the whole table's figures stand.
     #[must_use]
     pub fn rows_conditions_excluding(&self) -> Vec<(String, Option<String>)> {
         let Some(filter) = self.explorer_narrowing() else {

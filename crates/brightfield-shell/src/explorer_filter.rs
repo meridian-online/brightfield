@@ -5,8 +5,8 @@
 //! The rules are three. Within a column, clicked values accumulate: a row is
 //! kept when it holds any of them (`IN (...)`). Across columns, and with the
 //! grid's `where` and a brush on a chart, conditions combine with `AND`. And a
-//! column that holds a filter is itself drawn over the rows every *other*
-//! condition keeps ([`ExplorerFilterState::sql_excluding_column`]), so the
+//! column that holds a filter is itself drawn over the rows the *other*
+//! conditions keep ([`ExplorerFilterState::sql_excluding_column`]), so the
 //! values beside the chosen one stay on screen to compare or to click.
 //!
 //! This module is text only: it reads no database and draws nothing. The
@@ -301,8 +301,8 @@ impl ExplorerFilterState {
         }
     }
 
-    /// The explorer's own condition: every filtered column's, joined by `AND`,
-    /// apart from `skip`'s.
+    /// The explorer's own condition: the filtered columns' conditions joined
+    /// by `AND`, apart from `skip`'s.
     fn own_sql(&self, skip: Option<&str>) -> Option<String> {
         let parts: Vec<String> = self
             .columns()
@@ -337,9 +337,9 @@ impl ExplorerFilterState {
         }
     }
 
-    /// **The rows every condition keeps**: the grid's `where`, a chart's brush
-    /// and each filtered column's condition, joined by `AND`. `None` when
-    /// nothing narrows the table.
+    /// **The rows the conditions keep together**: the grid's `where`, a
+    /// chart's brush and each filtered column's condition, joined by `AND`.
+    /// `None` when there is no condition to join.
     #[must_use]
     pub fn combined_sql(
         &self,
@@ -349,9 +349,9 @@ impl ExplorerFilterState {
         Self::joined(self.own_sql(None), grid_where, chart_brush)
     }
 
-    /// **The rows every condition but `column`'s own keeps**: what `column`'s
-    /// row and card are drawn over while it holds a filter, so its other
-    /// values stay to compare. `None` when nothing else narrows the table.
+    /// **The rows the conditions keep apart from `column`'s own**: what
+    /// `column`'s row and card are drawn over while it holds a filter, so its
+    /// other values stay to compare. `None` when no other condition holds.
     #[must_use]
     pub fn sql_excluding_column(
         &self,

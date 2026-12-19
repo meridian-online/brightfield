@@ -1628,7 +1628,7 @@ impl LiveDashboard {
     /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
     /// the clause the selection that mark is filtered by holds, without the
     /// contributors named in `skip`. `None` when the mark is filtered by no
-    /// selection, or the selection holds nothing apart from them.
+    /// selection, or the selection holds no clause apart from theirs.
     #[must_use]
     pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
         let by = self.rows_selection()?;

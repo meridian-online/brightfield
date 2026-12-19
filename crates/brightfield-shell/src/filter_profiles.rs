@@ -5,8 +5,8 @@
 //! shows. While something narrows them (the grid's `where`, a brush on a
 //! chart, a value clicked or a range brushed in the column explorer) those
 //! rows are profiled here: once under the whole condition, and once more,
-//! one column wide, for each column the explorer filters, under every
-//! condition but that column's own ([`FilterAsk`]).
+//! one column wide, for each column the explorer filters, under the
+//! conditions apart from that column's own ([`FilterAsk`]).
 //!
 //! **One connection per source.** The data file is loaded once, on a
 //! [`brightfield_engine::WarmPreview`] the reads share, so a drag or a run of
@@ -15,7 +15,7 @@
 //! time, length, casts): another file, or the same one rewritten, opens a new
 //! one.
 //!
-//! **Only the newest ask is read.** An ask made while a pointer is held down
+//! **The newest ask is the one read.** An ask made while a pointer is held down
 //! waits [`DRAG_PAUSE`] before it is read, and is replaced by any ask made
 //! meanwhile; one made with no button down is read at once. A read under way
 //! for an older ask is stopped, and its answer never lands: each read carries
@@ -81,8 +81,8 @@ struct Key {
 pub(crate) struct FilterAnswer {
     /// Every column over the rows the whole condition keeps.
     pub(crate) rows: Arc<[ColumnProfile]>,
-    /// Each column of [`FilterAsk::own`] over the rows every other condition
-    /// keeps, by name.
+    /// Each column of [`FilterAsk::own`] over the rows the other conditions
+    /// keep, by name.
     pub(crate) own: Arc<BTreeMap<String, ColumnProfile>>,
 }
 

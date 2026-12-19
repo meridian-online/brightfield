@@ -145,7 +145,7 @@ fn count(conn: &duckdb::Connection, condition: &str) -> i64 {
     .unwrap_or_else(|e| panic!("DuckDB refused {condition:?}: {e}"))
 }
 
-/// **A value with a backslash, a quote, no characters at all, the letters
+/// **A value with a backslash, a quote, an empty value, the letters
 /// `NULL`, and SQL NULL each become a condition DuckDB runs and that keeps
 /// that value's rows alone.**
 #[test]
