@@ -172,6 +172,7 @@ pub mod inspector;
 pub mod interval_drag;
 pub mod join_profile_ui;
 pub mod join_sql;
+pub mod join_sync;
 pub mod legend;
 // One of the crate's three modules that write `unsafe`, beside `mac_open` and `mac_menu`:
 // Foundation's security-scoped bookmark calls behind the grant store.

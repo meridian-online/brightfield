@@ -1027,23 +1027,19 @@ impl ModelPane {
             }
             ModelAction::OpenInGrid(selection) => return Dispatched::OpenInGrid(selection),
             ModelAction::MaterialiseJoin(relationship) => {
-                let Some(rel) = self
+                if !self
                     .model
                     .relationships
                     .iter()
-                    .find(|r| r.name == relationship)
-                else {
+                    .any(|r| r.name == relationship)
+                {
                     return Dispatched::Failed(format!(
                         "the model has no join named {relationship}"
                     ));
-                };
-                let step = rel.meta.materialised_step.clone();
+                }
                 self.focus.selected = Some(Selection::Relationship(relationship.clone()));
                 self.picker = None;
-                return match step {
-                    Some(step) => Dispatched::OpenInGrid(Selection::Dataset(step)),
-                    None => Dispatched::MaterialiseJoin(relationship),
-                };
+                return Dispatched::MaterialiseJoin(relationship);
             }
             ModelAction::InspectJoin(relationship) => {
                 if !self
@@ -1474,6 +1470,52 @@ impl ModelPane {
         self.drag_wire = None;
         self.drag_from_port = false;
         self.context_edge = None;
+        self.generation += 1;
+        Ok(())
+    }
+
+    /// The runner this model pane executes `arc` steps with.
+    #[must_use]
+    pub fn runner(&self) -> &Runner {
+        &self.runner
+    }
+
+    /// Adopt an updated [`Model`] produced by synced join materialisation or
+    /// rewrite, writing it back with any preserved [`Kept`] entries, bumping
+    /// the model generation, and clearing the inspector cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if writing `model.ossie.yaml` fails.
+    pub fn adopt_model_update(&mut self, model: Model) -> Result<(), String> {
+        let kept = model_file::still_kept(&model, &self.kept);
+        self.write_model(model, kept, false)?;
+        self.inspected = None;
+        Ok(())
+    }
+
+    /// Reload `model.ossie.yaml` from disk after an external or Grid-side sync
+    /// updated it, preserving the pane's [`Kept`] entries, updating its layout
+    /// and draft text, clearing the inspector cache, and bumping generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `model.ossie.yaml` cannot be read or parsed.
+    pub fn reload_from_disk(&mut self) -> Result<(), String> {
+        let path = self.protocol.dir.join(MODEL_FILE);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let model =
+            brightfield_ossie::read(&text).map_err(|e| format!("{}: {e:?}", path.display()))?;
+        let kept = model_file::still_kept(&model, &self.kept);
+        self.layout = brightfield_ossie::layout(&model);
+        self.model = model;
+        self.kept = kept;
+        self.file_text = text;
+        if !self.file_focused {
+            self.resync_draft();
+        }
+        self.inspected = None;
         self.generation += 1;
         Ok(())
     }

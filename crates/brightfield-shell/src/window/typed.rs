@@ -417,9 +417,8 @@ impl MeridianApp {
     /// in the grid with the cursor on its first cell and the keys, and its
     /// rows are counted on a worker.
     ///
-    /// Over a join's rows nothing is kept: the join is no table of the
-    /// Protocol's a step could stand on, so a banner says so
-    /// (`a_statement_typed_on_a_joins_grid_is_not_kept`).
+    /// When `views_are_steps` is false, nothing is kept and a banner says so
+    /// (`a_statement_typed_on_a_joins_grid_is_kept_and_recorded`).
     pub(super) fn keep_statement(
         &mut self,
         ctx: &egui::Context,

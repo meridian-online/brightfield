@@ -759,6 +759,8 @@ impl MeridianApp {
             prev_grid_target.filter(|target| match target {
                 Selection::Dataset(name) => {
                     crate::model_inspector::materialised(&model.doc.model, name)
+                        || crate::model_inspector::table_exists(&model.doc.protocol.dir, name)
+                            .unwrap_or(false)
                 }
                 Selection::Relationship(name) => model
                     .doc
@@ -888,10 +890,26 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Reload `self.model` from `model.ossie.yaml` on disk when the open model
+    /// pane holds the Protocol in `dir`, invalidating its cached spine so the
+    /// navigator rail reflects synced join relationships and materialised steps.
+    pub(super) fn reload_open_model_from_disk(&mut self, dir: &std::path::Path) {
+        let Some(model_doc) = self.model.as_mut() else {
+            return;
+        };
+        if model_doc.doc.protocol.dir != dir {
+            return;
+        }
+        if model_doc.doc.reload_from_disk().is_ok() {
+            model_doc.invalidate_spine();
+        }
+    }
+
     /// **Open the rows `target` names in the grid**, with the model pane kept behind it: a
-    /// table's silver rows, or a join's joined rows, opened as an opened Parquet file is, so its
-    /// dashboard and charts are reached as that file's are. The canvas draws the way back to the
-    /// model above it ([`Self::back_to_model`]).
+    /// table's silver rows, or a join materialised as a first-class Spine step, opened as an
+    /// opened Parquet file is, so its dashboard, charts, filters, and downstream operations are
+    /// recorded directly into the Protocol manifest. The canvas draws the way back to the model
+    /// above it ([`Self::back_to_model`]).
     ///
     /// Answers whether the rows opened. When they cannot be, a banner says why and the pane stays.
     pub fn open_model_in_grid(
@@ -902,28 +920,78 @@ impl MeridianApp {
         let Some(mut model) = self.model.take() else {
             return false;
         };
-        let opened = model
-            .doc
-            .grid_snapshot(target)
-            .and_then(|path| crate::data_file::open(&path.to_string_lossy()));
+        let resolved_table: Result<String, String> = match target {
+            brightfield_render::model_scene::Selection::Dataset(name) => Ok(name.clone()),
+            brightfield_render::model_scene::Selection::Relationship(rel_name) => {
+                let dir = model.doc.protocol.dir.clone();
+                let runner = self
+                    .runner
+                    .clone()
+                    .unwrap_or_else(|| model.doc.runner().clone());
+                match model
+                    .doc
+                    .model
+                    .relationships
+                    .iter()
+                    .find(|r| r.name == *rel_name)
+                    .cloned()
+                {
+                    None => Err(format!("the model has no join named {rel_name}")),
+                    Some(rel) => {
+                        let existing_step = rel.meta.materialised_step.as_deref().and_then(|s| {
+                            arc::spec::Manifest::load(&dir)
+                                .ok()
+                                .filter(|m| {
+                                    m.steps.iter().any(|st| st.name.eq_ignore_ascii_case(s))
+                                })
+                                .map(|_| s.to_string())
+                        });
+                        if let Some(step_name) = existing_step {
+                            let ensure_table =
+                                if crate::model_inspector::table_exists(&dir, &step_name)
+                                    .unwrap_or(false)
+                                {
+                                    Ok(())
+                                } else {
+                                    crate::own_files::run_preview(&dir, &runner)
+                                };
+                            ensure_table.map(|()| step_name)
+                        } else {
+                            let cfg = crate::join_sync::JoinCommitConfig::from_relationship(&rel);
+                            crate::join_sync::materialise_model_join(
+                                &runner,
+                                &dir,
+                                &model.doc.model,
+                                rel_name,
+                                &cfg,
+                            )
+                            .and_then(|(updated, res)| {
+                                model.doc.adopt_model_update(updated)?;
+                                model.invalidate_spine();
+                                Ok(res.step_name)
+                            })
+                        }
+                    }
+                }
+            }
+        };
+        let opened = resolved_table.and_then(|table_name| {
+            let selection = brightfield_render::model_scene::Selection::Dataset(table_name.clone());
+            model
+                .doc
+                .grid_snapshot(&selection)
+                .and_then(|path| crate::data_file::open(&path.to_string_lossy()))
+                .map(|opened| (table_name, opened))
+        });
         match opened {
-            Ok(mut opened) => {
+            Ok((table_name, mut opened)) => {
                 // The grid is the Protocol's own, as the grid of a Protocol of one source is:
                 // what a Save writes for it goes into the Protocol's folder, never into the
-                // folder its rows were copied to, which holds data only. A view kept on a
-                // table's rows is a step recorded into the Protocol's manifest. A join's rows are
-                // no table a manifest step makes, so a view on them only shows them, and its
-                // chart is saved beside the Protocol's panels under the join's name.
+                // folder its rows were copied to, which holds data only. Both model tables and
+                // materialised join steps are first-class manifest steps, so views and operations
+                // kept on them record into the Protocol's manifest.
                 opened.protocol.dir.clone_from(&model.doc.protocol.dir);
-                let join = matches!(
-                    target,
-                    brightfield_render::model_scene::Selection::Relationship(_)
-                );
-                opened.protocol.model_grid = Some(if join {
-                    crate::one_step::ModelGrid::Join
-                } else {
-                    crate::one_step::ModelGrid::Table
-                });
+                opened.protocol.model_grid = Some(crate::one_step::ModelGrid::Table);
                 // The chart saved for these rows, when one was, from the file a Save writes. One
                 // that will not be read does not keep the rows from opening: they open on their
                 // generated dashboard, and a warning names the file. The document remembers it was
@@ -972,25 +1040,10 @@ impl MeridianApp {
                         self.notifications.dismiss(unread_banner);
                     }
                 }
-                self.charts.doc.set_views_are_steps(!join);
-                let showing = match target {
-                    brightfield_render::model_scene::Selection::Dataset(name) => {
-                        format!("Table {name}")
-                    }
-                    brightfield_render::model_scene::Selection::Relationship(name) => {
-                        format!("Join {name}")
-                    }
-                };
-                model.grid_table = match target {
-                    brightfield_render::model_scene::Selection::Dataset(name) => Some(name.clone()),
-                    brightfield_render::model_scene::Selection::Relationship(_) => None,
-                };
-                model.grid_join = match target {
-                    brightfield_render::model_scene::Selection::Dataset(_) => None,
-                    brightfield_render::model_scene::Selection::Relationship(name) => {
-                        Some(name.clone())
-                    }
-                };
+                self.charts.doc.set_views_are_steps(true);
+                let showing = format!("Table {table_name}");
+                model.grid_table = Some(table_name);
+                model.grid_join = None;
                 model.in_grid = Some(showing);
                 self.model = Some(model);
                 self.notifications

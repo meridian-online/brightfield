@@ -868,8 +868,19 @@ fn grid_chart(win: &Window) -> Option<PathBuf> {
 }
 
 #[test]
-fn a_joins_grid_writes_nothing_manifest_like_and_its_view_is_no_draft() {
+fn a_joins_grid_materialises_a_step_and_records_its_view() {
     let (mut win, join) = joined_grid("cmd_s_joined");
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("opening a model join materialises a step in model.ossie.yaml");
+    assert!(
+        win.manifest().contains(&step_name),
+        "materialised join step {step_name} is in arcform.yaml"
+    );
+
     let before = modification_times(&win.dir());
     std::thread::sleep(Duration::from_millis(1100));
 
@@ -878,30 +889,41 @@ fn a_joins_grid_writes_nothing_manifest_like_and_its_view_is_no_draft() {
     assert_eq!(
         modification_times(&win.dir()),
         before,
-        "an idle Cmd+S on a join's grid writes nothing"
+        "an idle Cmd+S on a materialised join's grid writes nothing"
     );
     win.app
         .chart_doc_mut()
         .apply_grid_view(brightfield_engine::RowsView {
-            condition: Some("\"orders.amount\" > 30".to_owned()),
+            condition: Some("amount > 30".to_owned()),
             order: None,
         });
     win.settle();
     assert!(
-        !win.app.title().contains(UNSAVED_MARK),
-        "a view on a join's rows is no draft: {}",
+        win.app.title().contains(UNSAVED_MARK),
+        "a view on a materialised join step is a draft: {}",
         win.app.title()
     );
     win.cmd_s();
-    assert_eq!(
-        modification_times(&win.dir()),
-        before,
-        "and Cmd+S writes nothing for it"
+    assert!(
+        !win.app.title().contains(UNSAVED_MARK),
+        "Cmd+S recorded the view on the materialised join step: {}",
+        win.said()
     );
-    assert_eq!(
-        grid_files(&win.dir()),
-        [format!("{join}.parquet")],
-        "the grid's folder holds the join's rows alone"
+    assert!(
+        win.manifest()
+            .contains(&format!("{step_name}_filtered_by_amount")),
+        "the filter step is recorded into arcform.yaml: {}",
+        win.manifest()
+    );
+    assert!(
+        !win.dir().join(".grid").join("arcform.yaml").exists(),
+        "nothing manifest-like is written beside the grid's rows"
+    );
+    let files = grid_files(&win.dir());
+    assert!(
+        files.iter().all(|f| f.ends_with(".parquet"))
+            && files.iter().any(|f| f == &format!("{step_name}.parquet")),
+        "the grid's folder holds Parquet snapshots only, including {step_name}.parquet: {files:?}"
     );
     assert!(win.said().is_empty(), "nothing is refused: {}", win.said());
 }
@@ -992,13 +1014,20 @@ fn cmd_s_away_from_the_editor_never_writes_over_a_change_on_disk() {
 }
 
 #[test]
-fn a_statement_typed_on_a_joins_grid_is_not_kept() {
+fn a_statement_typed_on_a_joins_grid_is_kept_and_recorded() {
     let (mut win, join) = joined_grid("cmd_s_join_typed");
-    let manifest = win.manifest();
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("materialised join step");
 
+    // When `views_are_steps` is disabled, a typed statement is refused with the banner.
+    win.app.chart_doc_mut().set_views_are_steps(false);
     win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
     win.settle();
-    win.type_text(&format!("select * from \"{join}\""));
+    win.type_text(&format!("select * from \"{step_name}\""));
     assert!(
         win.app.finish_typed_reads(Duration::from_secs(60)),
         "the read did not finish: {}",
@@ -1006,10 +1035,9 @@ fn a_statement_typed_on_a_joins_grid_is_not_kept() {
     );
     win.run(vec![press(egui::Key::Enter, command())]);
     win.settle();
-
     assert!(
         win.app.chart_doc().typed_steps().is_empty(),
-        "nothing is kept"
+        "nothing is kept when views_are_steps is false"
     );
     assert!(
         win.app
@@ -1019,12 +1047,37 @@ fn a_statement_typed_on_a_joins_grid_is_not_kept() {
         "a banner says why: {}",
         win.said()
     );
+
+    // Over the materialised join step (`views_are_steps == true`), a typed SQL aggregation is kept and recorded.
+    win.app.chart_doc_mut().set_views_are_steps(true);
+    win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
+    win.settle();
+    win.type_text(&format!(
+        "select store_id, sum(amount) as total from \"{step_name}\" group by store_id"
+    ));
     assert!(
-        !win.app.title().contains(UNSAVED_MARK),
-        "nothing is unsaved"
+        win.app.finish_typed_reads(Duration::from_secs(60)),
+        "the read did not finish: {}",
+        win.said()
     );
+    win.run(vec![press(egui::Key::Enter, command())]);
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().typed_steps().len(),
+        1,
+        "typed statement over materialised join is kept"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "kept statement marks the document unsaved"
+    );
+    let kept_name = win.app.chart_doc().typed_steps()[0].name.clone();
     win.cmd_s();
-    assert_eq!(win.manifest(), manifest, "and nothing is recorded");
+    assert!(
+        win.manifest().contains(&kept_name),
+        "Cmd+S records the typed step on the materialised join: {}",
+        win.manifest()
+    );
 }
 
 #[test]
@@ -1062,12 +1115,18 @@ fn run_on_a_joins_grid_runs_the_protocol_and_shows_its_run() {
 #[test]
 fn a_joins_chart_is_saved_apart_from_the_tables_and_read_back() {
     let (mut win, join) = joined_grid("cmd_s_join_chart");
-    // A table's panel of the same name as the join, which the join's chart must not touch.
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("materialised join step");
+    // A table's panel for `orders`, which the materialised join's chart must not touch.
     let panels = win.dir().join("dashboards");
     std::fs::create_dir_all(&panels).expect("the dashboards folder");
-    let table_panel = brightfield_model::panel_capture::dashboard_file(&win.dir(), &join);
+    let table_panel = brightfield_model::panel_capture::dashboard_file(&win.dir(), "orders");
     std::fs::write(&table_panel, "# a table's panel\n").expect("the table's panel writes");
-    let join_panel = brightfield_model::panel_capture::join_dashboard_file(&win.dir(), &join);
+    let join_panel = brightfield_model::panel_capture::table_dashboard_file(&win.dir(), &step_name);
 
     throw_a_log_scale(&mut win);
 
@@ -1084,12 +1143,12 @@ fn a_joins_chart_is_saved_apart_from_the_tables_and_read_back() {
     assert_eq!(
         std::fs::read_to_string(&table_panel).expect("the table's panel reads"),
         "# a table's panel\n",
-        "the table's panel of the same name is its own"
+        "the table's panel is untouched"
     );
     assert_eq!(
         grid_files(&win.dir()),
-        [format!("{join}.parquet")],
-        "nothing is written beside the join's rows"
+        [format!("{step_name}.parquet")],
+        "nothing is written beside the join step's rows"
     );
 
     // Back to the model and into the join's grid again: the chart reads back from its file.
@@ -1163,14 +1222,23 @@ fn a_join_named_as_a_table_takes_none_of_the_tables_steps() {
     win.settle();
 
     open_in_grid(&mut win, Selection::Relationship("orders".into()));
+    let join_step = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == "orders"))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("renamed relationship materialises under a disambiguated step name");
+    assert_ne!(
+        join_step, "orders",
+        "materialised join step never collides with the table named orders"
+    );
 
-    // The grid copy the window opened, read as the window reads it: its chain holds no step, where
-    // the orders table's holds the filter. The spine is the Protocol's manifest whole on every
-    // grid of a folder Protocol, so it is the chain that tells the two apart.
+    // The orders table's chain holds its filter and the materialised join step, while
+    // ModelGrid::Join still takes no table steps.
     let rows = std::path::absolute(win.dir().join(".grid").join("orders.parquet"))
         .expect("an absolute path");
     let mut opened =
-        brightfield_shell::data_file::open(&rows.to_string_lossy()).expect("the join's rows open");
+        brightfield_shell::data_file::open(&rows.to_string_lossy()).expect("the table's rows open");
     opened.protocol.dir = win.dir();
     let chain = |grid| {
         let mut protocol = opened.protocol.clone();
@@ -1183,13 +1251,13 @@ fn a_join_named_as_a_table_takes_none_of_the_tables_steps() {
     };
     assert_eq!(
         chain(brightfield_shell::one_step::ModelGrid::Table),
-        Some(vec![step.to_owned()]),
-        "the orders table's chain holds its filter"
+        Some(vec![step.to_owned(), join_step]),
+        "the orders table's chain holds its filter and the materialised join step"
     );
     assert_eq!(
         chain(brightfield_shell::one_step::ModelGrid::Join),
         Some(Vec::new()),
-        "the join's grid takes none of the table's steps"
+        "ModelGrid::Join takes none of the table's steps"
     );
 }
 

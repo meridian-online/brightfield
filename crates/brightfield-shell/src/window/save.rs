@@ -697,6 +697,26 @@ impl MeridianApp {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
+                    let is_join_step = step
+                        .operation
+                        .as_ref()
+                        .is_some_and(|r| r.long_name == "join-tables")
+                        || crate::join_sql::parse_brightfield_join_header(&step.statement)
+                            .is_some();
+                    if is_join_step {
+                        let header =
+                            crate::join_sql::parse_brightfield_join_header(&step.statement)
+                                .or_else(|| {
+                                    crate::join_sync::header_from_recorded_step(&dir, &step.name)
+                                });
+                        if let Some(header) = header {
+                            if let Ok(true) =
+                                crate::join_sync::sync_grid_join_to_model(&dir, &step.name, &header)
+                            {
+                                self.reload_open_model_from_disk(&dir);
+                            }
+                        }
+                    }
                     // A step this edition cannot run is recorded as authored, and said so as it is
                     // added: the Protocol keeps it, and runs it in the full edition.
                     let beyond = if let Some(op) = &step.operator {

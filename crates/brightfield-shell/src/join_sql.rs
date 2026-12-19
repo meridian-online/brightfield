@@ -617,21 +617,29 @@ pub fn materialised_join_sql(
     let header_json =
         serde_json::to_string(header).expect("BrightfieldJoinHeader serialises to JSON");
 
-    let left_src = header
-        .left_clean_step
-        .as_deref()
-        .unwrap_or(&header.left_table);
-    let right_src = header
-        .right_clean_step
-        .as_deref()
-        .unwrap_or(&header.right_table);
-
     let kind_lower = match header.kind.trim().to_ascii_lowercase().as_str() {
         "" => "left".to_string(),
         other => other.to_string(),
     };
     let kind_upper = kind_lower.to_ascii_uppercase();
     let is_cross = kind_lower == "cross";
+
+    let left_src = if is_cross {
+        header.left_table.as_str()
+    } else {
+        header
+            .left_clean_step
+            .as_deref()
+            .unwrap_or(&header.left_table)
+    };
+    let right_src = if is_cross {
+        header.right_table.as_str()
+    } else {
+        header
+            .right_clean_step
+            .as_deref()
+            .unwrap_or(&header.right_table)
+    };
     let custom_cond = if is_cross {
         None
     } else {
@@ -1419,6 +1427,92 @@ SELECT * FROM \"städte\" LEFT JOIN \"länder\" ON städte.land = länder.name A
             })
             .expect("count cross rows");
         assert_eq!(count, 6);
+    }
+
+    #[test]
+    fn materialised_join_sql_cross_join_ignores_stale_clean_steps_in_duckdb() {
+        let conn = duckdb::Connection::open_in_memory().expect("open in-memory duckdb");
+        conn.execute_batch(
+            "CREATE TABLE sizes (size VARCHAR);
+             INSERT INTO sizes VALUES ('S'), ('M'), ('L');
+             CREATE TABLE colours (colour VARCHAR);
+             INSERT INTO colours VALUES ('Red'), ('Blue');",
+        )
+        .expect("seed cross tables");
+
+        // Create stale clean steps that carry __join_key_* helper columns and row exclusions.
+        let norm = KeyNormalise {
+            trim_spaces: true,
+            ignore_case: true,
+            ..KeyNormalise::default()
+        };
+        let left_clean_hdr = BrightfieldCleanKeysHeader {
+            source_table: "sizes".to_string(),
+            side: CleanSide::Left,
+            key_columns: vec!["size".to_string()],
+            normalise: norm,
+            mappings: Vec::new(),
+            exclude_values: BTreeMap::from([("size".to_string(), vec!["L".to_string()])]),
+            exclude_nulls: false,
+        };
+        let right_clean_hdr = BrightfieldCleanKeysHeader {
+            source_table: "colours".to_string(),
+            side: CleanSide::Right,
+            key_columns: vec!["colour".to_string()],
+            normalise: norm,
+            mappings: Vec::new(),
+            exclude_values: BTreeMap::new(),
+            exclude_nulls: false,
+        };
+        conn.execute_batch(&clean_step_sql("sizes_clean_keys", &left_clean_hdr))
+            .expect("left clean step executes");
+        conn.execute_batch(&clean_step_sql("colours_clean_keys", &right_clean_hdr))
+            .expect("right clean step executes");
+
+        let cross_hdr = BrightfieldJoinHeader {
+            left_table: "sizes".to_string(),
+            right_table: "colours".to_string(),
+            kind: "cross".to_string(),
+            left_columns: vec!["size".to_string()],
+            right_columns: vec!["colour".to_string()],
+            condition: None,
+            prefix: Some("col_".to_string()),
+            left_clean_step: Some("sizes_clean_keys".to_string()),
+            right_clean_step: Some("colours_clean_keys".to_string()),
+            key_cleaning: Some(KeyCleaning {
+                normalise: norm,
+                left_exclude_values: BTreeMap::from([("size".to_string(), vec!["L".to_string()])]),
+                ..KeyCleaning::default()
+            }),
+            using_layout: false,
+        };
+        let sql = materialised_join_sql("sizes_joined_colours", &cross_hdr, &[]);
+        assert!(sql.contains("FROM \"sizes\" AS t"), "{sql}");
+        assert!(sql.contains("CROSS JOIN \"colours\" AS o;"), "{sql}");
+        assert!(!sql.contains("sizes_clean_keys\" AS"), "{sql}");
+        assert!(!sql.contains("colours_clean_keys\" AS"), "{sql}");
+
+        conn.execute_batch(&sql).expect("cross join executes");
+        let mut stmt = conn
+            .prepare("SELECT column_name FROM (DESCRIBE sizes_joined_colours)")
+            .expect("describe cross output");
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .expect("query cross cols")
+            .map(|r| r.expect("col name"))
+            .collect();
+        assert_eq!(cols, vec!["size", "col_colour"]);
+        assert!(!cols.iter().any(|c| c.starts_with("__join_key_")));
+
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM sizes_joined_colours", [], |r| {
+                r.get(0)
+            })
+            .expect("count cross rows");
+        assert_eq!(
+            count, 6,
+            "3 left rows * 2 right rows without stale exclusions"
+        );
     }
 
     #[test]
