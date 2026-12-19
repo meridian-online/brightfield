@@ -146,16 +146,23 @@ use brightfield_workbench::{
 };
 
 use meridian_design::typography::{self, FontFeature};
-use meridian_design::{control, semantic, spacing};
+use meridian_design::{control, radius, semantic, spacing};
 
 use crate::app::ChartDoc;
 use crate::chart_item::run_state_pill;
 use crate::column_header::{
-    band_content_width, column_header_frame, draw_column_band, format_value, ColumnBandDrawn,
-    ColumnBandFacts, ColumnHeaderFrame, GridDensity,
+    band_content_width, column_header_frame, draw_column_band_with_role, format_value,
+    ColumnBandDrawn, ColumnBandFacts, ColumnHeaderFrame, GridDensity,
 };
 use crate::design::Mode;
 use crate::grid_foot::{foot_band, FOOT_BAND_HEIGHT};
+use crate::grid_shading::{
+    derive_column_roles, invalid_cell_wash, sentinel_pill_fill, CellValidatorCache,
+};
+pub use crate::grid_shading::{
+    is_known_sentinel, resolve_cell_ink, resolve_column_wash, resolve_header_bar, CellShadingDrawn,
+    ColumnRoleWash, ColumnRoles, ColumnShadingDrawn, ColumnTypeFamily,
+};
 use crate::pipeline::LiveDashboard;
 use crate::representation::{format_cell, Representation};
 
@@ -238,16 +245,27 @@ pub fn set_showing_stored(ctx: &egui::Context, on: bool) {
 pub type Shown = std::collections::BTreeMap<String, Representation>;
 
 /// Which ink a cell's text takes, resolved against the mode's semantic set at
-/// draw time — data in primary, supporting columns in secondary, absence
-/// (NULL, live-state placeholders) in muted.
+/// draw time — neutral primary/secondary for untyped or supporting columns,
+/// storage-type inks (`Numeric`, `Text`, `Temporal`) from `ColumnShading`,
+/// amber pill styling (`Sentinel`) for literal missing-value tokens, and
+/// muted (italic for SQL `NULL`) for absence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellInk {
-    /// The data itself.
+    /// Neutral data ink (fallback for `Other` storage types and synthetic tables).
     Primary,
     /// Supporting detail beside it.
     Secondary,
-    /// Absence or metadata — a NULL, a not-yet state.
+    /// Absence or metadata — a SQL `NULL` (rendered italic) or a not-yet state.
     Muted,
+    /// Numeric storage column value (`column_shading.numeric_ink`).
+    Numeric,
+    /// Text or categorical storage column value (`column_shading.text_ink`).
+    Text,
+    /// Temporal storage column value (`column_shading.temporal_ink`).
+    Temporal,
+    /// Known literal sentinel token (`\N`, `NA`, `N/A`, `NULL`, `null`,
+    /// `None`, `NaN`), rendered in `sentinel_ink` over a `sentinel_fill` pill.
+    Sentinel,
 }
 
 /// One cell's content.
@@ -261,6 +279,9 @@ pub struct CellText {
     /// double the grid shows at two places. `None` where the text is already
     /// the whole value.
     pub exact: Option<String>,
+    /// Whether this cell fails its column's FineType semantic constraint and
+    /// should wear `column_shading.invalid_wash`.
+    pub invalid: bool,
 }
 
 impl CellText {
@@ -271,6 +292,7 @@ impl CellText {
             text: text.into(),
             ink: CellInk::Primary,
             exact: None,
+            invalid: false,
         }
     }
 
@@ -281,6 +303,7 @@ impl CellText {
             text: text.into(),
             ink: CellInk::Secondary,
             exact: None,
+            invalid: false,
         }
     }
 
@@ -291,7 +314,59 @@ impl CellText {
             text: text.into(),
             ink: CellInk::Muted,
             exact: None,
+            invalid: false,
         }
+    }
+
+    /// Numeric storage-type ink.
+    #[must_use]
+    pub fn numeric(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Numeric,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Text / categorical storage-type ink.
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Text,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Temporal storage-type ink.
+    #[must_use]
+    pub fn temporal(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Temporal,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Literal sentinel token ink and pill treatment.
+    #[must_use]
+    pub fn sentinel(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ink: CellInk::Sentinel,
+            exact: None,
+            invalid: false,
+        }
+    }
+
+    /// Mark whether this cell fails its semantic type constraint.
+    #[must_use]
+    pub const fn with_invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
     }
 
     /// The value in full: [`CellText::exact`] where the shown text rounds
@@ -493,9 +568,27 @@ pub struct TableDrawn {
     pub pressed: Option<GridCursor>,
     /// The cell a double-click landed on this frame, when one occurred.
     pub double_clicked: Option<GridCursor>,
+    /// Per-column shading drawn this frame (storage family, active role,
+    /// effective wash and top header bar), deduplicated in column order.
+    pub column_shading: Vec<ColumnShadingDrawn>,
+    /// Per-cell shading drawn this frame for visible viewport cells.
+    pub cell_shading: Vec<CellShadingDrawn>,
 }
 
 impl TableDrawn {
+    /// The shading record drawn for column `name`, if any.
+    #[must_use]
+    pub fn column_shading_named(&self, name: &str) -> Option<&ColumnShadingDrawn> {
+        self.column_shading.iter().find(|s| s.name == name)
+    }
+
+    /// The shading record drawn for the cell at `(row, col)`, if visible this frame.
+    #[must_use]
+    pub fn cell_shading_at(&self, row: u64, col: usize) -> Option<&CellShadingDrawn> {
+        self.cell_shading
+            .iter()
+            .find(|s| s.row == row && s.col == col)
+    }
     /// How many columns drew **whole**: the header cell entirely inside the
     /// clip the table gave it.
     #[must_use]
@@ -732,6 +825,7 @@ pub fn show_table(
             header,
             set: &SetWidths::new(),
             cursor: None,
+            column_roles: None,
         },
     )
 }
@@ -740,8 +834,8 @@ pub fn show_table(
 /// is drawn at in place of its natural width. See [`DataGridItem`].
 pub type SetWidths = std::collections::BTreeMap<String, f32>;
 
-/// Column-width, header-style, reader-width, and cell-cursor options for
-/// [`show_table_sized`].
+/// Column-width, header-style, reader-width, cell-cursor, and role-wash options
+/// for [`show_table_sized`].
 pub struct TableOptions<'a> {
     /// How column widths are chosen (`Declared` or `Natural`).
     pub widths: ColumnWidths,
@@ -751,6 +845,9 @@ pub struct TableOptions<'a> {
     pub set: &'a SetWidths,
     /// Optional cell cursor state; `None` draws a non-pointable table.
     pub cursor: Option<TableCursor>,
+    /// Optional per-column active role washes (`Source`, `Filtered`, `Preview`),
+    /// overriding resting storage-type shading.
+    pub column_roles: Option<&'a ColumnRoles>,
 }
 
 /// [`show_table`], with the widths a reader has set standing in for the natural
@@ -770,11 +867,23 @@ pub fn show_table_sized(
     source: &mut dyn RowSource,
     options: TableOptions<'_>,
 ) -> TableDrawn {
+    show_table_inner(ui, salt, mode, source, options, None)
+}
+
+fn show_table_inner(
+    ui: &mut egui::Ui,
+    salt: &str,
+    mode: Mode,
+    source: &mut dyn RowSource,
+    options: TableOptions<'_>,
+    validators: Option<&CellValidatorCache>,
+) -> TableDrawn {
     let TableOptions {
         widths,
         header,
         set,
         cursor,
+        column_roles,
     } = options;
     let binding = control::binding(spacing::ROW_DENSE);
     let stored = showing_stored(ui.ctx());
@@ -847,6 +956,8 @@ pub fn show_table_sized(
         header,
         frame,
         pointable: cursor.is_some(),
+        column_roles,
+        validators,
         ground_shown: std::collections::BTreeMap::new(),
         drawn: TableDrawn {
             header_cells: Vec::new(),
@@ -869,6 +980,8 @@ pub fn show_table_sized(
             controls: Vec::new(),
             pressed: None,
             double_clicked: None,
+            column_shading: Vec::new(),
+            cell_shading: Vec::new(),
         },
     };
     let mut table = egui_table::Table::new()
@@ -888,6 +1001,8 @@ pub fn show_table_sized(
     delegate.drawn.header_cells = widest_per_column(&delegate.drawn.header_cells);
     delegate.drawn.band = widest_band_per_column(&delegate.drawn.band);
     delegate.drawn.row_cells = most_visible_per_row(&delegate.drawn.row_cells);
+    delegate.drawn.column_shading = unique_column_shading(&delegate.drawn.column_shading);
+    delegate.drawn.cell_shading = unique_cell_shading(&delegate.drawn.cell_shading);
     // The cursor's column and value, read off the source rather than off the
     // cell the table drew: a cursor scrolled out of view still has an
     // address, and the source answers for the rows it holds either way.
@@ -955,6 +1070,27 @@ fn widest_band_per_column(cells: &[ColumnBandDrawn]) -> Vec<ColumnBandDrawn> {
     best.into_values().collect()
 }
 
+/// One entry per column out of the several offers `egui_table` makes for
+/// header cells, keeping the latest in column order.
+fn unique_column_shading(entries: &[ColumnShadingDrawn]) -> Vec<ColumnShadingDrawn> {
+    let mut by_col: std::collections::BTreeMap<usize, ColumnShadingDrawn> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        by_col.insert(entry.column, entry.clone());
+    }
+    by_col.into_values().collect()
+}
+
+/// One entry per visible `(row, col)` cell drawn this frame, in row-major order.
+fn unique_cell_shading(entries: &[CellShadingDrawn]) -> Vec<CellShadingDrawn> {
+    let mut by_cell: std::collections::BTreeMap<(u64, usize), CellShadingDrawn> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        by_cell.insert((entry.row, entry.col), *entry);
+    }
+    by_cell.into_values().collect()
+}
+
 /// One entry per column out of the several `egui_table` draws each header cell
 /// under, keeping the one that shows most of it.
 ///
@@ -1015,7 +1151,11 @@ fn natural_widths(
     for row in held {
         for (col, width) in widths.iter_mut().enumerate() {
             if let Some(cell) = source.cell_text(row, col) {
-                *width = width.max(width_of(cell.drawn(stored)));
+                let mut w = width_of(cell.drawn(stored));
+                if cell.ink == CellInk::Sentinel {
+                    w += 2.0 * spacing::SPACE_2;
+                }
+                *width = width.max(w);
             }
         }
     }
@@ -1057,6 +1197,10 @@ struct MeridianTableDelegate<'a> {
     /// Whether a press on a cell is taken as the cursor's — true for a table
     /// drawn with a [`TableCursor`].
     pointable: bool,
+    /// Optional per-column active role washes (`Source`, `Filtered`, `Preview`).
+    column_roles: Option<&'a ColumnRoles>,
+    /// Optional compiled FineType cell validators for columns with `invalid > 0`.
+    validators: Option<&'a CellValidatorCache>,
     /// How much of each row the offer its ground was recorded from showed —
     /// see `row_ui`.
     ground_shown: std::collections::BTreeMap<u64, f32>,
@@ -1193,6 +1337,54 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
                 ));
         }
         let at = self.cursor_at();
+        let col_shading = self.source.columns().get(cell.col_nr).map(|c| {
+            let storage = c.storage.as_deref().or_else(|| {
+                self.header
+                    .facts()
+                    .and_then(|f| f.get(&c.name))
+                    .map(|f| f.storage.as_str())
+            });
+            let family = ColumnTypeFamily::from_storage(storage);
+            let role = self
+                .column_roles
+                .and_then(|r| r.get(&c.name).copied())
+                .unwrap_or(ColumnRoleWash::None);
+            (c.name.clone(), family, role)
+        });
+        let row_ground = self
+            .drawn
+            .row_grounds
+            .get(&cell.row_nr)
+            .copied()
+            .unwrap_or(RowGround::Plain);
+        // Resting storage-type wash or active Source/Filtered/Preview role
+        // wash, painted behind plain and striped rows while preserving row
+        // selection, hover, and cursor row highlights.
+        let mut painted_wash = None;
+        if let Some((_, family, role)) = &col_shading {
+            if matches!(row_ground, RowGround::Plain | RowGround::Stripe) {
+                if let Some(wash) = resolve_column_wash(*family, *role, self.mode) {
+                    ui.painter().rect_filled(rect, 0.0, wash);
+                    painted_wash = Some(wash);
+                }
+            }
+        }
+        // Per-cell FineType invalid wash overrides resting column wash while
+        // keeping row selection intact.
+        let mut painted_invalid = None;
+        if let (Some(val), Some((col_name, _, _))) = (&value, &col_shading) {
+            let is_null = val.ink == CellInk::Muted && val.text == "NULL";
+            let is_invalid = val.invalid
+                || (!is_null
+                    && self
+                        .validators
+                        .is_some_and(|v| v.is_invalid(col_name, val.full())));
+            if is_invalid && row_ground != RowGround::Selection {
+                let wash = invalid_cell_wash(self.mode);
+                ui.painter().rect_filled(rect, 0.0, wash);
+                painted_invalid = Some(wash);
+            }
+        }
         // The column's half of the cross: the cursor column's cell on the quiet
         // ground, in every row but the cursor's own, which its row's ground
         // already covers, and a selected row, which keeps its wash.
@@ -1209,7 +1401,19 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
             }
         }
         if let Some(value) = value {
-            self.cell_content(ui, cell.col_nr, value);
+            let (ink_colour, italic, sentinel_pill) = self.cell_content(ui, cell.col_nr, &value);
+            if ui.clip_rect().intersect(rect).area() > 0.0 {
+                self.drawn.cell_shading.push(CellShadingDrawn {
+                    row: cell.row_nr,
+                    col: cell.col_nr,
+                    ink: value.ink,
+                    ink_colour,
+                    italic,
+                    wash: painted_wash,
+                    sentinel_pill,
+                    invalid_wash: painted_invalid,
+                });
+            }
         }
         // The ring, last, so it is drawn over the cell's ground, the selection
         // wash and the value alike.
@@ -1240,25 +1444,59 @@ impl MeridianTableDelegate<'_> {
         let Some(column) = self.source.columns().get(cell.col_range.start) else {
             return;
         };
-        let (name, numeric) = (column.name.clone(), column.numeric);
+        let (name, numeric, col_storage) =
+            (column.name.clone(), column.numeric, column.storage.clone());
         let text = column.header_text_shown(self.stored);
+        let role = self
+            .column_roles
+            .and_then(|r| r.get(&name).copied())
+            .unwrap_or(ColumnRoleWash::None);
+        let storage_for_family = col_storage.as_deref().or_else(|| {
+            self.header
+                .facts()
+                .and_then(|f| f.get(&name))
+                .map(|f| f.storage.as_str())
+        });
+        let family = ColumnTypeFamily::from_storage(storage_for_family);
+        let header_wash = resolve_column_wash(family, role, self.mode);
+        let header_bar = resolve_header_bar(family, role, self.mode);
+        self.drawn.column_shading.push(ColumnShadingDrawn {
+            column: cell.col_range.start,
+            name: name.clone(),
+            family,
+            role,
+            wash: header_wash,
+            header_bar,
+        });
         // The band, where this table has one and the table's column is one the
         // profile knows. Painted against the cell's own box rather than laid
         // out, because `egui_table` gives a header cell a centred
         // left-to-right layout and the band is a stack of rows.
         if let (Some(frame), Some(facts)) = (self.frame.as_ref(), self.header.facts()) {
             if let Some(column_facts) = facts.get(&name) {
-                let drawn = draw_column_band(
+                let drawn = draw_column_band_with_role(
                     ui.painter(),
                     ui.max_rect(),
                     cell.col_range.start,
                     column_facts,
                     facts.tint_index(column_facts),
+                    role,
                     frame,
                 );
                 self.drawn.band.push(drawn);
                 return;
             }
+        }
+        let rect = ui.max_rect();
+        if let Some(wash) = header_wash {
+            ui.painter().rect_filled(rect, 0.0, wash);
+        }
+        if let Some(bar) = header_bar {
+            let top_bar = egui::Rect::from_min_size(
+                rect.left_top(),
+                egui::vec2(rect.width(), spacing::SPACE_1),
+            );
+            ui.painter().rect_filled(top_bar, 0.0, bar);
         }
         let sem = semantic(self.mode.is_dark());
         self.cell_layout(ui, numeric, |ui| {
@@ -1270,24 +1508,57 @@ impl MeridianTableDelegate<'_> {
         });
     }
 
-    /// A data cell's content: its value, in the ink the source gives it.
-    fn cell_content(&self, ui: &mut egui::Ui, col: usize, value: CellText) {
+    /// A data cell's content: its value, in the ink the source gives it,
+    /// drawing muted italics for SQL `NULL` and an amber pill for literal
+    /// sentinel tokens. Returns `(ink_colour, italic, sentinel_pill)`.
+    fn cell_content(
+        &self,
+        ui: &mut egui::Ui,
+        col: usize,
+        value: &CellText,
+    ) -> (egui::Color32, bool, Option<(egui::Rect, egui::Color32)>) {
+        let ink_colour = resolve_cell_ink(value.ink, self.mode);
+        let italic = value.ink == CellInk::Muted && value.text == "NULL";
         let Some(column) = self.source.columns().get(col) else {
-            return;
+            return (ink_colour, italic, None);
         };
         let numeric = column.numeric;
-        let sem = semantic(self.mode.is_dark());
-        let ink = match value.ink {
-            CellInk::Primary => sem.text.primary,
-            CellInk::Secondary => sem.text.secondary,
-            CellInk::Muted => sem.text.muted,
-        };
+        let mut sentinel_pill = None;
+        if value.ink == CellInk::Sentinel {
+            let pill_fill = sentinel_pill_fill(self.mode);
+            #[allow(clippy::cast_possible_truncation)]
+            let pad_x = spacing::SPACE_2 as i8;
+            #[allow(clippy::cast_possible_truncation)]
+            let pad_y = spacing::SPACE_1 as i8;
+            self.cell_layout(ui, numeric, |ui| {
+                let frame_resp = egui::Frame::NONE
+                    .fill(pill_fill)
+                    .corner_radius(radius::CHIP)
+                    .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+                    .show(ui, |ui| {
+                        let label = egui::Label::new(
+                            egui::RichText::new(value.drawn(self.stored))
+                                .font(egui::FontId::monospace(typography::LABEL_SIZE))
+                                .color(ink_colour),
+                        );
+                        ui.add(if self.pointable {
+                            label.selectable(false)
+                        } else {
+                            label
+                        });
+                    });
+                sentinel_pill = Some((frame_resp.response.rect, pill_fill));
+            });
+            return (ink_colour, false, sentinel_pill);
+        }
         self.cell_layout(ui, numeric, |ui| {
-            let label = egui::Label::new(
-                egui::RichText::new(value.drawn(self.stored))
-                    .font(cell_font())
-                    .color(chrome::colour(ink)),
-            );
+            let mut rich = egui::RichText::new(value.drawn(self.stored))
+                .font(cell_font())
+                .color(ink_colour);
+            if italic {
+                rich = rich.italics();
+            }
+            let label = egui::Label::new(rich);
             // When the cell itself is a click/double-click target, keep the
             // text non-selectable so clicks on the words reach `"cell-press"`
             // instead of starting label text selection.
@@ -1297,6 +1568,7 @@ impl MeridianTableDelegate<'_> {
                 label
             });
         });
+        (ink_colour, italic, None)
     }
 }
 
@@ -1468,6 +1740,10 @@ fn tabulate(
             Look::of(field.data_type(), shown.get(field.name()))
         })
         .collect();
+    let families: Vec<ColumnTypeFamily> = kept
+        .iter()
+        .map(|&at| ColumnTypeFamily::from_data_type(schema.field(at).data_type()))
+        .collect();
     // A unit is named only over cells printed by the representation: a column read as text
     // (a preview of the file as it was written) shows its cells as the file wrote them.
     let columns: Vec<GridColumn> = kept
@@ -1502,9 +1778,10 @@ fn tabulate(
             let cells: Vec<CellText> = as_text
                 .iter()
                 .zip(&looks)
-                .map(|(col, look)| match col {
+                .zip(&families)
+                .map(|((col, look), family)| match col {
                     Some(col) if col.is_null(row) => CellText::muted("NULL"),
-                    Some(col) => look.cell(col.value(row)),
+                    Some(col) => look.cell(col.value(row), *family),
                     // A column whose type would not cast to text — display
                     // its absence honestly rather than guessing at bytes.
                     None => CellText::muted("?"),
@@ -1553,8 +1830,8 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn cell(&self, cast: &str) -> CellText {
-        match self {
+    fn cell(&self, cast: &str, family: ColumnTypeFamily) -> CellText {
+        let mut cell = match self {
             Self::Fractional => number_cell(cast),
             Self::Number(rep) => represented_cell(cast, |v| {
                 match rep.cell_format.as_deref().and_then(|f| widened(f, cast)) {
@@ -1573,7 +1850,13 @@ impl<'a> Look<'a> {
                 None => CellText::primary(cast),
             },
             Self::Plain => CellText::primary(cast),
-        }
+        };
+        cell.ink = if is_known_sentinel(cast) {
+            CellInk::Sentinel
+        } else {
+            family.cell_ink()
+        };
+        cell
     }
 }
 
@@ -2163,6 +2446,10 @@ impl PreviewStatistics {
                                 min: preview.min.clone(),
                                 max: preview.max.clone(),
                                 moments: preview.moments.clone(),
+                                distinct: preview.distinct,
+                                distinct_approximate: preview.distinct_approximate,
+                                top_values: preview.top_values.clone(),
+                                temporal: preview.temporal.clone(),
                                 ..known.clone()
                             }
                         }
@@ -3759,6 +4046,8 @@ pub struct DataGridItem {
     /// is another table, and a width set on a column of the last one does not
     /// carry to a column that happens to share its name.
     widths_over: Vec<String>,
+    /// Compiled FineType JSON Schema validators for columns reporting `invalid > 0`.
+    validators: CellValidatorCache,
 }
 
 impl DataGridItem {
@@ -3769,6 +4058,7 @@ impl DataGridItem {
             cache: GridCache::default(),
             set_widths: SetWidths::new(),
             widths_over: Vec::new(),
+            validators: CellValidatorCache::default(),
         }
     }
 
@@ -3852,6 +4142,21 @@ impl DataGridItem {
                 let header = preview
                     .statistics()
                     .map_or(HeaderStyle::Plain, |s| s.header(doc.grid_density));
+                let preview_names: Vec<String> =
+                    page.columns.iter().map(|c| c.name.clone()).collect();
+                let column_roles = derive_column_roles(
+                    &preview_names,
+                    doc.grid_read_view().condition.as_deref(),
+                    doc.making(),
+                    preview.draft.is_some().then_some(preview_names.as_slice()),
+                    doc.column_roles(),
+                );
+                if let Some(band_facts) = header.facts() {
+                    self.validators.sync(band_facts, doc.catalogue());
+                } else {
+                    self.validators.clear();
+                }
+                let validators = &self.validators;
                 drawn = Some(
                     ui.scope_builder(
                         egui::UiBuilder::new()
@@ -3861,7 +4166,7 @@ impl DataGridItem {
                             if faded {
                                 ui.multiply_opacity(FADED_PREVIEW_OPACITY);
                             }
-                            show_table_sized(
+                            show_table_inner(
                                 ui,
                                 DATA.as_str(),
                                 mode,
@@ -3871,7 +4176,9 @@ impl DataGridItem {
                                     header,
                                     set,
                                     cursor: Some(cursor),
+                                    column_roles: Some(&column_roles),
                                 },
+                                Some(validators),
                             )
                         },
                     )
@@ -4383,16 +4690,22 @@ impl Item<ChartDoc> for DataGridItem {
             egui::Rect::from_min_max(room.min, egui::pos2(room.right() - gutter, foot_rect.top()));
         let mut drawn = None;
         let mut names = Vec::new();
+        if let Some(band_facts) = header.facts() {
+            self.validators.sync(band_facts, doc.catalogue());
+        } else {
+            self.validators.clear();
+        }
         // Under the grid's own id rather than the spot's, so the scroll and
         // the widths are the grid's wherever it is — see `grid_state_id`.
         let set = &self.set_widths;
-        let draw = |ui: &mut egui::Ui, source: &mut dyn RowSource| {
+        let validators = &self.validators;
+        let draw = |ui: &mut egui::Ui, source: &mut dyn RowSource, column_roles: &ColumnRoles| {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id(grid_state_id())
                     .max_rect(table_rect),
                 |ui| {
-                    show_table_sized(
+                    show_table_inner(
                         ui,
                         DATA.as_str(),
                         mode,
@@ -4402,7 +4715,9 @@ impl Item<ChartDoc> for DataGridItem {
                             header,
                             set,
                             cursor: Some(cursor),
+                            column_roles: Some(column_roles),
                         },
+                        Some(validators),
                     )
                 },
             )
@@ -4419,8 +4734,15 @@ impl Item<ChartDoc> for DataGridItem {
                 },
                 None => PreviewRows::whole(&typed.page),
             };
-            drawn = Some(draw(ui, &mut source));
             names = source.columns().iter().map(|c| c.name.clone()).collect();
+            let column_roles = derive_column_roles(
+                &names,
+                view.condition.as_deref(),
+                doc.making(),
+                None,
+                doc.column_roles(),
+            );
+            drawn = Some(draw(ui, &mut source, &column_roles));
             typed_empty = Some(source.total_rows() == 0);
             if doc.making().is_some_and(|m| m.patch.is_some()) {
                 let cursor = drawn
@@ -4441,6 +4763,8 @@ impl Item<ChartDoc> for DataGridItem {
             }
             let has_patch = doc.making().is_some_and(|m| m.patch.is_some());
             let saved_cursor = doc.grid_cursor;
+            let making_snapshot = doc.making().cloned();
+            let explicit_roles = doc.column_roles().clone();
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -4454,8 +4778,15 @@ impl Item<ChartDoc> for DataGridItem {
                     facts.shown(),
                     &mut self.cache,
                 );
-                drawn = Some(draw(ui, &mut source));
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
+                let column_roles = derive_column_roles(
+                    &names,
+                    view.condition.as_deref(),
+                    making_snapshot.as_ref(),
+                    None,
+                    &explicit_roles,
+                );
+                drawn = Some(draw(ui, &mut source, &column_roles));
                 if has_patch {
                     let cursor = drawn
                         .as_ref()
@@ -4628,7 +4959,9 @@ mod tests {
                 cell_format: Some(spec.to_string()),
                 ..Representation::default()
             };
-            Look::Number(&rep).cell(stored).text
+            Look::Number(&rep)
+                .cell(stored, ColumnTypeFamily::Numeric)
+                .text
         };
         assert_eq!(printed(".1%", "0.011000000000000001"), "1.1%");
         assert_eq!(printed(",.2f", "1481.3999999999999"), "1,481.40");
@@ -4801,8 +5134,8 @@ mod tests {
         assert_eq!(income[2].text, "1,160");
         assert_eq!(income[3], &CellText::muted("NULL"));
 
-        assert_eq!(rows[0][1], CellText::primary("2026-10-16"));
-        assert_eq!(rows[0][2], CellText::primary("2024"), "an integer is exact");
+        assert_eq!(rows[0][1], CellText::temporal("2026-10-16"));
+        assert_eq!(rows[0][2], CellText::numeric("2024"), "an integer is exact");
     }
 
     /// With stored values showing, a rounded cell draws its stored value and a
@@ -4899,6 +5232,10 @@ mod tests {
             min: None,
             max: None,
             moments: None,
+            distinct: 0,
+            distinct_approximate: false,
+            top_values: Vec::new(),
+            temporal: None,
             title: None,
             icon: None,
             representation: crate::representation::Representation::default(),

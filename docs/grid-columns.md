@@ -10,6 +10,27 @@ The header keeps room at its trailing end for what it draws there, such as the q
 
 A layout file written when the grid had other layouts still loads: `grid_layout: list`, `charts` or `columns` opens on rows, a saved `grid_scale` is ignored, and a `grid_sort.field` of `median`, `range` or a word this build does not know reads as source order (`docs/column-explorer.md`, "What it replaced").
 
+## Layered column shading
+
+Every grid column resolves its colours from `meridian_design`'s `ColumnShading` semantic tokens (`grid_shading.rs`, wired into `data_grid.rs` and `column_header.rs`), clearing 4.5:1 text contrast in both Light and Dark modes with zero raw colour literals:
+
+- **Storage-type cell ink (`CellInk`)**: numeric columns draw in `numeric_ink`, text and boolean columns in `text_ink`, temporal columns in `temporal_ink`, and untyped or nested columns in neutral `text.primary`. SQL `NULL` renders in muted italic (`CellInk::Muted`), while known literal missing-value tokens (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`) render in monospace `sentinel_ink` inside a rounded `sentinel_fill` pill (`is_known_sentinel`) without changing underlying values.
+- **Resting vertical column washes and top accent rules**: numeric, text and temporal columns carry faint resting vertical background washes (`numeric_wash`, `text_wash`, `temporal_wash`) paired with a 2-point header top accent rule (`numeric_accent`, `text_accent`, `temporal_accent`), keeping row selection, hover and cursor row highlights intact. Synthetic chrome tables without a storage type (such as the Steps sheet) resolve to `ColumnTypeFamily::Other` and stay neutral.
+- **Active role overrides (`ColumnRoleWash`)**: columns targeted by an active grid `where` condition (`Filtered`) or an open operation form (`Source`) override resting washes with `source_wash` and header `source_bar`. Newly derived or transformed columns in a draft operation preview (`Preview`) override resting washes with `preview_wash` and header `preview_bar`.
+- **Invalid cell tints**: cells failing their column's FineType JSON Schema constraint (checked via `CellValidatorCache` only on columns whose profile reports `invalid > 0`, or via `CellText::invalid`) paint `invalid_wash` over their resting wash.
+
+## Compact categorical and temporal headers
+
+In `GridDensity::Compact` (and `Full` where a column has no numeric moments), populated non-numeric columns draw a distribution picture and summary in place of a blank box, matching the Column Explorer rail:
+
+- **Constant 1-value columns**: full-width `categorical_bar_fill` (or `sentinel_fill` for a constant sentinel) bar with a `1 const` summary.
+- **Dominant categories**: when the leading value repeats (`count > 1`) and holds at least 5% of rows, a stacked proportion bar draws the leading share in `sentinel_fill` (if sentinel) or `text_accent` beside the remaining non-null share in `categorical_bar_fill`, with a `<value> <share>` summary.
+- **High-cardinality text**: a cardinality proportion bar (`distinct / non_null`) in `categorical_bar_fill` over a hairline baseline, with `<N> distinct`.
+- **Temporal columns**: a 24-bin histogram from `TemporalDistribution` in `temporal_accent` over a hairline baseline.
+- **All-null, empty and nested/binary columns**: draw no bar rather than fabricating one.
+
+`tests/grid_column_shading.rs` holds storage-type inks, muted italic `NULL`, sentinel pills, role wash overrides, invalid cell tints and compact categorical headers in both themes, and `tests/text_ink_frame.rs` holds zero text collisions across the grid headers.
+
 ## Stored values in place of formatted ones
 
 The grid prints each labelled column as its type reads (`45%` for a stored `0.45`, `(£12.00)` for a stored `-12.00`) and each double at two places. Stored values (`show-stored-values`, ⌃\` on every host) turns every grid's cells to what is stored underneath, for every column at once, and the same key turns them back. It is on the ribbon's Grid tab, in the View menu and in the palette, and is greyed with "Stored values needs a table's rows in the grid." where the window holds no table's rows.

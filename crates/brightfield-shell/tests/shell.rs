@@ -106,6 +106,7 @@ mod generated_reopen;
 mod generated_steps;
 mod geo_quantile_baseline;
 mod grid_any_table;
+mod grid_column_shading;
 mod grid_cursor;
 mod grid_fast_scroll;
 mod grid_filter_selection;
