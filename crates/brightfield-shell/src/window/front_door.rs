@@ -188,18 +188,24 @@ pub const PROTOCOLS_EMPTY_BODY: &str =
 /// outside it.
 pub const DOOR_ENTRY_PROMISE: &str = "opens on a rendered result";
 
-/// One Protocols row's height, in logical points — the preview row of the
-/// density ladder, which is what a row carrying a name, a state and a time
-/// needs to stay readable at the door's type size.
+/// One Protocols row's minimum height, in logical points — the preview row of
+/// the density ladder, which is what a single-line row carrying a name, a
+/// state and a time needs to stay readable at the door's type size. Multi-line
+/// wrapped names expand the row height so no line is clipped vertically.
 const PROTOCOL_ROW_HEIGHT: f32 = spacing::ROW_PREVIEW;
+
+/// Minimum front-door column width required to place the inline telemetry
+/// opt-in card beside the Welcome and Start controls rather than stacked below
+/// Start. Keeping the card beside Welcome and Start on standard desktop widths
+/// prevents it from pushing the bottom Protocols section onto the window edge.
+const TELEMETRY_BESIDE_MIN_WIDTH: f32 = 820.0;
 
 /// How much of a Protocols row the name gets before the run state starts.
 ///
 /// A fixed measure rather than a proportion of the column, so the three
-/// columns line up down the section whatever the names are; a name longer
-/// than this is clipped by its own galley rather than pushing the state
-/// sideways, which is the same trade [`CARD_HEIGHT`] makes for a card's
-/// label.
+/// columns line up down the section whatever the names are; a name longer than
+/// this wraps onto additional lines and grows the row's vertical height rather
+/// than pushing the state sideways or clipping vertically.
 const PROTOCOL_ROW_NAME_WIDTH: f32 = 260.0;
 
 /// One row the front door's Protocols section drew, with the text it drew.
@@ -535,15 +541,22 @@ fn door_group_row(
     name: &str,
     sem: &semantic::Semantic,
 ) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, PROTOCOL_ROW_HEIGHT), egui::Sense::hover());
+    let ink = chrome::colour(sem.text.secondary);
+    let left_offset = spacing::SPACE_4 + tree_indent(depth);
+    let glyph = spacing::SPACE_6;
+    let text = ui.painter().layout(
+        name.to_string(),
+        ui_font(),
+        ink,
+        (width - left_offset - glyph - spacing::ICON_LABEL_GAP).max(spacing::SPACE_9),
+    );
+    let row_height = PROTOCOL_ROW_HEIGHT.max(text.size().y + 2.0 * spacing::SPACE_2);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let painter = ui.painter().with_clip_rect(rect);
-    let ink = chrome::colour(sem.text.secondary);
-    let left = rect.min.x + spacing::SPACE_4 + tree_indent(depth);
-    let glyph = spacing::SPACE_6;
+    let left = rect.min.x + left_offset;
     let mid = rect.center().y;
     if let Some(folder) = meridian_egui::Icon::by_name("folder") {
         folder.paint(
@@ -555,12 +568,6 @@ fn door_group_row(
             ink,
         );
     }
-    let text = painter.layout(
-        name.to_string(),
-        ui_font(),
-        ink,
-        (width - (left - rect.min.x) - glyph - spacing::ICON_LABEL_GAP).max(spacing::SPACE_9),
-    );
     painter.galley(
         egui::pos2(
             left + glyph + spacing::ICON_LABEL_GAP,
@@ -608,6 +615,14 @@ struct DoorColumn<'a> {
     width: f32,
     /// The colours of the window's theme.
     sem: &'a semantic::Semantic,
+}
+
+/// Which Start controls were clicked on the current front-door frame.
+#[derive(Default)]
+struct DoorStartClicks {
+    open_file: bool,
+    new_protocol: bool,
+    open_help: bool,
 }
 
 impl MeridianApp {
@@ -932,130 +947,55 @@ impl MeridianApp {
                         ui.set_width(width);
                         ui.add_space(spacing::SECTION_GAP);
 
-                        // Welcome — invariant, whatever the sections below do
-                        // — with the mark to its left, on the baseline block
-                        // rather than above it: the greeting and the tagline
-                        // are one cluster and the mark is set against both,
-                        // which is what `DOOR_MARK_SIDE` is measured from.
-                        ui.horizontal(|ui| {
-                            let (mark_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(DOOR_MARK_SIDE, DOOR_MARK_SIDE),
-                                egui::Sense::hover(),
-                            );
-                            crate::brand::paint(
-                                ui.painter(),
-                                mark.as_ref(),
-                                mark_rect,
-                                chrome::colour(sem.text.primary),
-                            );
-                            ui.add_space(spacing::SPACE_4);
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Welcome")
-                                        .text_style(egui::TextStyle::Heading)
-                                        .color(chrome::colour(sem.text.primary)),
-                                );
-                                ui.add_space(spacing::SPACE_2);
-                                ui.label(
-                                    egui::RichText::new(TAGLINE)
-                                        .font(ui_font())
-                                        .color(chrome::colour(sem.text.muted)),
-                                );
-                            });
-                        });
-
-                        // Start — the verb spine. Only verbs that work from
-                        // here: the help sheet opens on any view, and its
-                        // keystroke is the registry's, printed rather than
-                        // claimed.
-                        //
-                        // **Open leads it**, and it is the one verb here that
-                        // does not open something this binary already carries.
-                        // Everything else on this door — every Datasets card,
-                        // every Protocols row — resolves to a start compiled
-                        // into the executable, which is a fine first click and
-                        // a poor second one: the product's own promise is that
-                        // you open a file and the picture is already there.
-                        // This control is the pointing route to that promise
-                        // and `names_a_data_file` is the typed one; both end in
-                        // `data_file::open_any` for a folder, workbook or
-                        // database, while the typed route opens a single flat
-                        // file with `data_file::open` directly, and neither is
-                        // the other's shorthand. It is deliberately NOT a
-                        // `Request::Open`, because that carries a `&'static
-                        // str` start id and a file the user chose is neither
-                        // static nor a start.
-                        door_zone_heading(ui, "Start", sem);
-                        let open = ui.button(egui::RichText::new("Open…").font(ui_font()));
-                        self.door_open_file = Some(open.rect);
-                        if open.clicked() {
-                            open_file = true;
-                        }
-                        ui.add_space(spacing::SPACE_2);
-                        ui.label(
-                            egui::RichText::new(OPEN_FILE_PROMISE)
-                                .font(ui_font())
-                                .color(chrome::colour(sem.text.secondary)),
-                        );
-                        ui.add_space(spacing::CONTROL_GAP);
-                        // New Protocol asks where, then makes an empty Protocol there: a
-                        // deliberate make, unlike an open, which makes its Protocol in the
-                        // Protocols folder and asks nothing.
-                        let new =
-                            ui.button(egui::RichText::new("New Protocol\u{2026}").font(ui_font()));
-                        self.door_new_protocol = Some(new.rect);
-                        if new.clicked() {
-                            new_protocol = true;
-                        }
-                        ui.add_space(spacing::CONTROL_GAP);
-                        let help_label = match help_key {
-                            Some(k) => format!("Keyboard help  {k}"),
-                            None => "Keyboard help".to_string(),
-                        };
-                        let help = ui.button(egui::RichText::new(help_label).font(ui_font()));
-                        self.door_help = Some(help.rect);
-                        if help.clicked() {
-                            open_help = true;
-                        }
-
                         self.door_telemetry_rects = None;
-                        let opening_protocols_sheet = new_protocol
-                            && crate::protocols_dir::granted_root().is_none()
-                            && self.can_ask_protocols_folder();
-                        if self.telemetry.shows_front_door_card()
-                            && !opening_protocols_sheet
-                            && !self.onboarding_prompt_blocks_telemetry_card()
-                        {
-                            ui.add_space(spacing::SECTION_GAP);
-                            let card = crate::telemetry::ui::front_door_card(ui, width);
-                            self.door_telemetry_rects = Some((card.send_rect, card.dont_send_rect));
-                            match card.action {
-                                Some(crate::telemetry::ui::TelemetryCardAction::SendUsage) => {
-                                    if let Err(why) = self.telemetry.opt_in() {
-                                        self.toasts.push(Toast::new(
-                                            Severity::Warning,
-                                            format!("Could not save usage setting: {why}"),
-                                        ));
-                                    }
-                                    ui.ctx().request_repaint();
+                        let show_telemetry = self.telemetry.shows_front_door_card()
+                            && !self.onboarding_prompt_blocks_telemetry_card();
+                        let telemetry_beside =
+                            show_telemetry && width >= TELEMETRY_BESIDE_MIN_WIDTH;
+
+                        let mut start_clicks = DoorStartClicks::default();
+                        if telemetry_beside {
+                            let card_width = (width * 0.45).clamp(400.0, 460.0);
+                            let left_width = (width - card_width - spacing::PANE_GAP).max(320.0);
+                            ui.horizontal_top(|ui| {
+                                let saved_spacing_x = ui.spacing().item_spacing.x;
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.x = saved_spacing_x;
+                                    ui.set_width(left_width);
+                                    start_clicks = self.draw_door_welcome_and_start(
+                                        ui,
+                                        mark.as_ref(),
+                                        help_key,
+                                        sem,
+                                    );
+                                });
+                                let opening_protocols_sheet = start_clicks.new_protocol
+                                    && crate::protocols_dir::granted_root().is_none()
+                                    && self.can_ask_protocols_folder();
+                                if !opening_protocols_sheet {
+                                    ui.add_space(spacing::PANE_GAP);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.x = saved_spacing_x;
+                                        ui.set_width(card_width);
+                                        self.draw_door_telemetry_card(ui, card_width);
+                                    });
                                 }
-                                Some(crate::telemetry::ui::TelemetryCardAction::DontSend) => {
-                                    if let Err(why) = self.telemetry.decline() {
-                                        self.toasts.push(Toast::new(
-                                            Severity::Warning,
-                                            format!("Could not save usage setting: {why}"),
-                                        ));
-                                    }
-                                    ui.ctx().request_repaint();
-                                }
-                                Some(crate::telemetry::ui::TelemetryCardAction::SeeWhatsSent) => {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                        crate::telemetry::TELEMETRY_DOCS_URL,
-                                    ));
-                                }
-                                None => {}
+                            });
+                        } else {
+                            start_clicks =
+                                self.draw_door_welcome_and_start(ui, mark.as_ref(), help_key, sem);
+                            let opening_protocols_sheet = start_clicks.new_protocol
+                                && crate::protocols_dir::granted_root().is_none()
+                                && self.can_ask_protocols_folder();
+                            if show_telemetry && !opening_protocols_sheet {
+                                ui.add_space(spacing::SECTION_GAP);
+                                self.draw_door_telemetry_card(ui, width);
                             }
                         }
+                        open_file = start_clicks.open_file;
+                        new_protocol = start_clicks.new_protocol;
+                        open_help = start_clicks.open_help;
 
                         // The morph, and the whole of it: which section leads.
                         // A returning analyst's own work is what they came
@@ -1103,6 +1043,135 @@ impl MeridianApp {
         // cleared, here: Cmd+O may have asked earlier in the same frame.
         if open_file {
             self.pick_requested = true;
+        }
+    }
+
+    /// Draw the Welcome cluster (mark, greeting, tagline) and the Start verb
+    /// spine. Called full-width when no telemetry card shares the top band, or
+    /// in the left column beside the telemetry card on wide viewports.
+    fn draw_door_welcome_and_start(
+        &mut self,
+        ui: &mut egui::Ui,
+        mark: Option<&egui::TextureHandle>,
+        help_key: Option<&str>,
+        sem: &semantic::Semantic,
+    ) -> DoorStartClicks {
+        let mut clicks = DoorStartClicks::default();
+        // Welcome — invariant, whatever the sections below do
+        // — with the mark to its left, on the baseline block
+        // rather than above it: the greeting and the tagline
+        // are one cluster and the mark is set against both,
+        // which is what `DOOR_MARK_SIDE` is measured from.
+        ui.horizontal(|ui| {
+            let (mark_rect, _) = ui.allocate_exact_size(
+                egui::vec2(DOOR_MARK_SIDE, DOOR_MARK_SIDE),
+                egui::Sense::hover(),
+            );
+            crate::brand::paint(
+                ui.painter(),
+                mark,
+                mark_rect,
+                chrome::colour(sem.text.primary),
+            );
+            ui.add_space(spacing::SPACE_4);
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Welcome")
+                        .text_style(egui::TextStyle::Heading)
+                        .color(chrome::colour(sem.text.primary)),
+                );
+                ui.add_space(spacing::SPACE_2);
+                ui.label(
+                    egui::RichText::new(TAGLINE)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            });
+        });
+
+        // Start — the verb spine. Only verbs that work from
+        // here: the help sheet opens on any view, and its
+        // keystroke is the registry's, printed rather than
+        // claimed.
+        //
+        // **Open leads it**, and it is the one verb here that
+        // does not open something this binary already carries.
+        // Everything else on this door — every Datasets card,
+        // every Protocols row — resolves to a start compiled
+        // into the executable, which is a fine first click and
+        // a poor second one: the product's own promise is that
+        // you open a file and the picture is already there.
+        // This control is the pointing route to that promise
+        // and `names_a_data_file` is the typed one; both end in
+        // `data_file::open_any` for a folder, workbook or
+        // database, while the typed route opens a single flat
+        // file with `data_file::open` directly, and neither is
+        // the other's shorthand. It is deliberately NOT a
+        // `Request::Open`, because that carries a `&'static
+        // str` start id and a file the user chose is neither
+        // static nor a start.
+        door_zone_heading(ui, "Start", sem);
+        let open = ui.button(egui::RichText::new("Open…").font(ui_font()));
+        self.door_open_file = Some(open.rect);
+        if open.clicked() {
+            clicks.open_file = true;
+        }
+        ui.add_space(spacing::SPACE_2);
+        ui.label(
+            egui::RichText::new(OPEN_FILE_PROMISE)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.secondary)),
+        );
+        ui.add_space(spacing::CONTROL_GAP);
+        // New Protocol asks where, then makes an empty Protocol there: a
+        // deliberate make, unlike an open, which makes its Protocol in the
+        // Protocols folder and asks nothing.
+        let new = ui.button(egui::RichText::new("New Protocol\u{2026}").font(ui_font()));
+        self.door_new_protocol = Some(new.rect);
+        if new.clicked() {
+            clicks.new_protocol = true;
+        }
+        ui.add_space(spacing::CONTROL_GAP);
+        let help_label = match help_key {
+            Some(k) => format!("Keyboard help  {k}"),
+            None => "Keyboard help".to_string(),
+        };
+        let help = ui.button(egui::RichText::new(help_label).font(ui_font()));
+        self.door_help = Some(help.rect);
+        if help.clicked() {
+            clicks.open_help = true;
+        }
+        clicks
+    }
+
+    /// Draw the non-blocking usage telemetry opt-in card and apply its action.
+    fn draw_door_telemetry_card(&mut self, ui: &mut egui::Ui, width: f32) {
+        let card = crate::telemetry::ui::front_door_card(ui, width);
+        self.door_telemetry_rects = Some((card.send_rect, card.dont_send_rect));
+        match card.action {
+            Some(crate::telemetry::ui::TelemetryCardAction::SendUsage) => {
+                if let Err(why) = self.telemetry.opt_in() {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(crate::telemetry::ui::TelemetryCardAction::DontSend) => {
+                if let Err(why) = self.telemetry.decline() {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(crate::telemetry::ui::TelemetryCardAction::SeeWhatsSent) => {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(crate::telemetry::TELEMETRY_DOCS_URL));
+            }
+            None => {}
         }
     }
 
@@ -1251,16 +1320,13 @@ impl MeridianApp {
         let DoorColumn { width, sem } = column;
         let in_tree = depth.is_some();
         let indent = depth.map_or(0.0, tree_indent);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, PROTOCOL_ROW_HEIGHT), egui::Sense::click());
-        // Laid out ahead of the visibility test rather than inside it, because
-        // these three galleys are what the row records: a row scrolled past
-        // the bottom of the column still has to answer
-        // [`MeridianApp::front_door_rows`] with the text it put on the screen,
-        // and a galley built inside the branch would leave that answer to
-        // whichever field the push below happened to name. egui keys its
-        // galley cache on the layout job, so a row nobody sees costs a lookup
-        // rather than a fresh shaping on the frames after the first.
+        // Laid out ahead of allocating the row rect and ahead of the visibility
+        // test: multi-line Protocol names expand the row's height so no line is
+        // clipped vertically, and a row scrolled past the bottom of the column
+        // still answers [`MeridianApp::front_door_rows`] with the text it put
+        // on screen. egui keys its galley cache on the layout job, so a row
+        // nobody sees costs a lookup rather than fresh shaping after the first
+        // frame.
         let tone = chrome::tone_colour(recent.run.tone(), self.mode);
         let name = ui.painter().layout(
             recent.name.clone(),
@@ -1291,12 +1357,10 @@ impl MeridianApp {
         // ran under the time and the row read as one string. A width derived
         // from the row is right at both.
         //
-        // Truncated rather than wrapped. The row is one grid row tall and its
-        // three fields are set on one baseline, so a galley that wraps does
-        // not get shorter — it gets taller, and draws out through the bottom
-        // of the row and over the section beneath. `DOOR_ROW_STATE_WIDTH` is
-        // what makes the truncation unreachable for the labels this build has;
-        // this is what a label longer than those would do instead of spilling.
+        // Truncated rather than wrapped. The state and time stay on one line
+        // centred vertically inside the row, so `DOOR_ROW_STATE_WIDTH` makes
+        // truncation unreachable for the labels this build has while stopping
+        // any longer string from spilling sideways.
         let state_room = (width - PROTOCOL_ROW_NAME_WIDTH - when.size().x - spacing::SPACE_7)
             .max(spacing::SPACE_9);
         let mut job = egui::text::LayoutJob::single_section(
@@ -1305,6 +1369,9 @@ impl MeridianApp {
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(state_room);
         let state = ui.painter().layout_job(job);
+        let row_height = PROTOCOL_ROW_HEIGHT.max(name.size().y + 2.0 * spacing::SPACE_2);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
         // Off the galleys, not off `recent` — which is what makes [`DoorRow`]'s
         // claim about itself true. The strings a test reads back are the ones
         // handed to the painter at these three positions, so painting one
@@ -1408,12 +1475,13 @@ impl MeridianApp {
         let Some(open) = self.door_rename.as_mut() else {
             return;
         };
+        let field_height = PROTOCOL_ROW_HEIGHT.min(rect.height()) - spacing::SPACE_1 * 2.0;
         let field = egui::Rect::from_min_size(
-            egui::pos2(rect.min.x + spacing::SPACE_2, rect.min.y + spacing::SPACE_1),
-            egui::vec2(
-                PROTOCOL_ROW_NAME_WIDTH - spacing::SPACE_4,
-                rect.height() - spacing::SPACE_1 * 2.0,
+            egui::pos2(
+                rect.min.x + spacing::SPACE_2,
+                rect.center().y - field_height / 2.0,
             ),
+            egui::vec2(PROTOCOL_ROW_NAME_WIDTH - spacing::SPACE_4, field_height),
         );
         let text_id = ui.id().with(("door-rename", id));
         let output = egui::TextEdit::singleline(&mut open.text)
