@@ -1219,3 +1219,164 @@ fn opening_another_file_over_staged_protocol_on_worker_asks_close_question_once(
     );
     assert_eq!(harness.state().staged_protocol_dir(), None);
 }
+
+fn click_pos(harness: &mut Harness<'_, MeridianApp>, pos: egui::Pos2) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+}
+
+#[test]
+fn protocols_folder_sheet_is_strictly_modal_and_ignores_welcome_hits() {
+    let _clean = clean_first_launch();
+    if !managed() {
+        return;
+    }
+
+    let panel = LateProtocolsPanel::default();
+    let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+        .running_with(Some(runner()))
+        .asking_protocols_folder_by_panel_with(panel.raiser());
+
+    let (mut harness, _frames) = build_harness(app, Some(panel.clone()));
+    step_checked(&mut harness, Some(&panel), 2, "welcome screen ready");
+    assert!(harness.state().front_door_is_live());
+
+    let card_rect = harness
+        .state()
+        .front_door_card_rect(brightfield_shell::starts::PALMER_PENGUINS)
+        .expect("Palmer Penguins dataset card is drawn on Welcome");
+    let open_file_rect = harness
+        .state()
+        .front_door_open_file_rect()
+        .expect("Open file button is drawn on Welcome");
+    let new_protocol_rect = harness
+        .state()
+        .front_door_new_protocol_rect()
+        .expect("New Protocol button is drawn on Welcome");
+
+    // Clicking New Protocol raises the Protocols-folder Save sheet on the managed edition.
+    click_pos(&mut harness, new_protocol_rect.center());
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "Protocols-folder sheet opened from New Protocol",
+    );
+    assert!(
+        harness.state().protocols_folder_panel_active(),
+        "Protocols-folder sheet must be active"
+    );
+    assert!(panel.has_unanswered_sheet());
+    assert_eq!(panel.raised().len(), 1);
+    assert!(
+        harness
+            .state()
+            .menu_rows()
+            .iter()
+            .find(|row| row.longname == "open")
+            .is_some_and(|row| row.missing.is_some()),
+        "menu commands must report greyed under an active folder-grant sheet"
+    );
+
+    // While the sheet is open, clicks on the Welcome curated dataset card and Open file button,
+    // as well as keyboard shortcuts, must be completely ignored and must not dismiss the sheet.
+    click_pos(&mut harness, card_rect.center());
+    click_pos(&mut harness, open_file_rect.center());
+    harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::O,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "after outside pointer and keyboard hits while sheet is open",
+    );
+
+    assert!(
+        harness.state().protocols_folder_panel_active(),
+        "clicking outside on Welcome must not dismiss the Protocols-folder sheet"
+    );
+    assert!(
+        panel.has_unanswered_sheet(),
+        "the native Protocols-folder sheet must remain unanswered"
+    );
+    assert!(
+        harness.state().front_door_is_live(),
+        "clicking a curated dataset card behind the sheet must not open it"
+    );
+    assert_eq!(harness.state().held_protocol_dir(), None);
+    assert_eq!(harness.state().staged_protocol_dir(), None);
+    assert_eq!(
+        harness.state().open_overlay(),
+        None,
+        "keyboard shortcuts behind the sheet must not open an overlay"
+    );
+    assert_eq!(
+        harness.state().picker_asks(),
+        0,
+        "clicking Open file or pressing Cmd+O behind the sheet must not raise a file picker"
+    );
+
+    // Cancelling the sheet restores interactivity on the Welcome screen.
+    panel.answer_last(None);
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "after cancelling Protocols-folder sheet",
+    );
+    assert!(!harness.state().protocols_folder_panel_active());
+    assert!(harness.state().front_door_is_live());
+    assert!(
+        harness
+            .state()
+            .notifications()
+            .iter()
+            .any(|n| n.id == meridian_egui::NotificationId::new(NO_PROTOCOLS_FOLDER_BANNER)),
+        "cancelling raises the No Protocols folder banner"
+    );
+
+    // Prove the card click helper genuinely activates the Welcome card once the sheet closes.
+    let card_rect_after = harness
+        .state()
+        .front_door_card_rect(brightfield_shell::starts::PALMER_PENGUINS)
+        .expect("Palmer Penguins dataset card is still drawn on Welcome");
+    click_pos(&mut harness, card_rect_after.center());
+    step_checked(
+        &mut harness,
+        Some(&panel),
+        2,
+        "after clicking Palmer Penguins card with no sheet open",
+    );
+    assert!(
+        !harness.state().front_door_is_live(),
+        "once the Protocols-folder sheet is dismissed, clicking the Welcome card must open the dataset"
+    );
+}

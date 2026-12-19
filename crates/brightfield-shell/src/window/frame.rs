@@ -442,6 +442,19 @@ impl MeridianApp {
         self.quarantine_badge = None;
         self.step_back_drawn = None;
 
+        // A native folder-grant or Protocols-folder sheet is strictly window-modal: while one is
+        // active, suppress pointer and keyboard input before any hover read, shortcut handler, or
+        // Welcome/workspace widget can act on it. On macOS AppKit also blocks the host window via
+        // `beginSheetModalForWindow:completionHandler:`; gating input here prevents clicks queued
+        // during transitions or synthetic pointer hits from passing through to the view behind it.
+        if self.folder_panel_active() {
+            ctx.input_mut(|i| {
+                i.events.clear();
+                i.pointer = Default::default();
+                i.modifiers = Default::default();
+            });
+        }
+
         // The plot under the pointer, recorded before any key handler can open
         // an overlay over it: what a picture verb is about.
         //
@@ -2652,6 +2665,9 @@ impl MeridianApp {
         self.answer_grant_ask(&ctx);
         // The Protocols folder, which the managed edition's first launch and New Protocol ask for.
         self.answer_protocols_folder_ask(&ctx);
+        // Refresh the published menu rows when a native folder sheet just opened or closed this
+        // frame so AppKit greys menu commands immediately on the opening frame.
+        self.menu_state.publish(self.menu_rows());
         // A saved Protocol picked off the door. No dialog and no gate: the path
         // came off a row this build already decided it can reopen, so unlike
         // the picker above this runs on every tier.
@@ -2718,6 +2734,7 @@ impl MeridianApp {
         // pixel-identical to one drawn before they existed.
         self.shelf_card(&ctx, graph_on_canvas);
         self.overlay_ui(&ctx, graph_on_canvas);
+        self.draw_native_panel_modal_blocker(&ctx);
         if graph_on_canvas && !door {
             self.set_active_tab();
         }

@@ -116,7 +116,9 @@ fn raised(message: &str, panel: crate::mac_open::Panel<'_>, wake: impl Fn() + 's
         wake();
     }) {
         Ok(()) => Asked::Later(answer),
-        Err(crate::mac_open::NotRaised::PanelUp) => Asked::Busy,
+        Err(crate::mac_open::NotRaised::PanelUp | crate::mac_open::NotRaised::NoWindow) => {
+            Asked::Busy
+        }
         // No panel can be raised here, which is a cancel.
         Err(crate::mac_open::NotRaised::OffMainThread) => Asked::Now(None),
     }
