@@ -298,6 +298,10 @@ pub(crate) struct ChartStash {
     stepped_back: Option<SteppedBack>,
     shelf_undo: ShelfUndo,
     plot_edit_undo: Vec<PlotEditSnapshot>,
+    /// The texts a Save of the stashed chart writes from when no file of its
+    /// own is on disk: a moved-to node's generated chart, and a draft's.
+    moved_spec_text: Option<String>,
+    draft_text: Option<String>,
     /// The chart's own Step back moves, its tweaks and plot edits, in order;
     /// the grid's moves go with the grid state [`ChartDoc::open`] clears.
     chart_moves: Vec<ExploratoryMove>,
@@ -1316,6 +1320,8 @@ impl ChartDoc {
             stepped_back: self.stepped_back.take(),
             shelf_undo: std::mem::take(&mut self.shelf_undo),
             plot_edit_undo: std::mem::take(&mut self.plot_edit_undo),
+            moved_spec_text: self.moved_spec_text.take(),
+            draft_text: self.draft_text.take(),
             chart_moves: self
                 .exploratory_moves
                 .iter()
@@ -1345,6 +1351,8 @@ impl ChartDoc {
         self.stepped_back = stash.stepped_back;
         self.shelf_undo = stash.shelf_undo;
         self.plot_edit_undo = stash.plot_edit_undo;
+        self.moved_spec_text = stash.moved_spec_text;
+        self.draft_text = stash.draft_text;
         self.exploratory_moves = stash.chart_moves;
         self.wire_watch();
     }

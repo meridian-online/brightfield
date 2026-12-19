@@ -378,6 +378,55 @@ fn a_grid_filter_stepped_back_under_the_draft_is_gone_from_the_chart_put_back() 
 }
 
 #[test]
+fn an_edited_chart_over_a_moved_to_node_can_still_be_kept_after_its_draft_closes() {
+    let mut win = scenes::two_tables("ncedited-moved", &[]);
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(scenes::TWO_TABLES_BANDS)
+    );
+    // The moved-to node's generated chart stands behind its grid, with no
+    // file of its own: a Save writes it from the text it was generated as.
+    assert!(win.app.draft().is_none());
+    let history = scenes::scratch().join(format!("ncedited-moved-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history);
+    win.app.set_history(Some(HistoryStore::At(history)));
+    let title = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("an unsaved title".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work());
+
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.draft().is_some(), "no draft opened: {}", win.said());
+    win.press("cmd-w");
+    win.settle();
+    assert!(win.app.draft().is_none(), "cmd-w left the draft open");
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "the chart put back lost its edit"
+    );
+
+    // The chart put back can be kept again: New chart over it opens.
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(
+        win.app.draft().is_some(),
+        "the chart put back could not be kept: {}",
+        win.said()
+    );
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "a refusal banner was raised"
+    );
+}
+
+#[test]
 fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why() {
     let (mut win, _, _) = edited_chart("ncedited-nostore");
     win.app.set_history(None);
