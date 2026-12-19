@@ -504,6 +504,17 @@ pub fn scatter_tile(x: &str, y: &str, indent: usize) -> String {
     let _ = writeln!(out, "{pad}  yLabel: {yq}");
     let _ = writeln!(out, "{pad}  width: {}", crate::dashboard::TILE_WIDTH);
     let _ = writeln!(out, "{pad}  height: {}", crate::dashboard::TILE_HEIGHT);
+    // A new scatter starts with its regions off. Two measures are not a map:
+    // the outlines a density finds over them read as stair-step polygons laid
+    // over the dots, where the reader asked to see the dots. The plot keeps
+    // its switch, so the regions are one click away and the switch removes
+    // the attribute when it turns them on.
+    let _ = writeln!(
+        out,
+        "{pad}  {}: {}",
+        brightfield_spec::parse::REGIONS_KEY,
+        brightfield_spec::parse::REGIONS_OFF
+    );
     out
 }
 
