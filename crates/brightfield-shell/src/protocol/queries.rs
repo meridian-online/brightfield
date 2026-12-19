@@ -1108,6 +1108,13 @@ impl ProtocolModel {
         self.manifest_dir.as_deref()
     }
 
+    /// The name of the step that makes node `id`, or `None` for a node no step
+    /// makes.
+    #[must_use]
+    pub fn producing_step(&self, id: &AssetId) -> Option<String> {
+        self.graph_collapsed.nodes.get(id)?.step.clone()
+    }
+
     /// The producing step of the node the Step section describes when that step
     /// is an operator step (`SeamKind::Op`), or `None` for non-operator steps
     /// and unselected states.

@@ -366,6 +366,26 @@ impl Item<ProtocolDoc> for OutlinePane {
                             });
                         }
                     }
+                    // A step row selects what the step makes and puts its grid
+                    // on the canvas, as a step's mark in the thin spine does,
+                    // so the Editor shows the step's SQL.
+                    (SpineRole::Step, _, _) => {
+                        let target = listed
+                            .clicked
+                            .and_then(|i| step_target_asset(&spine, i, &doc.model.spine_graph()));
+                        if let Some(id) = target {
+                            if doc.model.is_report_node(&id) {
+                                pick =
+                                    Some(crate::window::CanvasHolds::Report { node: id.clone() });
+                            } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
+                                pick = Some(crate::window::CanvasHolds::View {
+                                    node: id.clone(),
+                                    view: super::NodeView::Grid,
+                                });
+                            }
+                            clicked = Some(id);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -585,10 +605,14 @@ pub struct SpineListStyle<'a> {
     pub folds: bool,
 }
 
-/// The rule the outline pane uses for which spine rows are controls: an asset
-/// or a view row answers a click, and a step or a caption is a readout.
+/// The rule the outline pane uses for which spine rows are controls: an asset,
+/// a view or a step row answers a click, and a caption is a readout. A step
+/// row's click selects what the step makes, so its SQL can be read.
 pub(crate) fn default_senses_click(row: &SpineRow) -> bool {
-    matches!(row.role, SpineRole::Asset | SpineRole::View)
+    matches!(
+        row.role,
+        SpineRole::Asset | SpineRole::View | SpineRole::Step
+    )
 }
 
 /// Draws the spine as a list: the head row, each spine row (an `Unjoined` one as

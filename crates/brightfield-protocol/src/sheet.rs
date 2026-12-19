@@ -135,6 +135,17 @@ impl StepsSheet {
         }
     }
 
+    /// Put the cursor on row `at`, as a click on the row does. A row past the
+    /// last is refused. Returns whether it moved.
+    pub fn set_cursor(&mut self, at: usize) -> bool {
+        if at < self.rows.len() && at != self.cursor {
+            self.cursor = at;
+            true
+        } else {
+            false
+        }
+    }
+
     /// `k` — move the cursor to the previous row. A wall at the first row.
     pub fn cursor_up(&mut self) -> bool {
         if self.cursor > 0 {
@@ -271,6 +282,16 @@ mod tests {
         assert!(sheet.cursor_up());
         assert_eq!(sheet.cursor(), 0);
         assert!(!sheet.cursor_up(), "wall at the first row");
+    }
+
+    #[test]
+    fn set_cursor_puts_the_cursor_on_a_row_and_refuses_one_past_the_last() {
+        let mut sheet = StepsSheet::from_view(&view());
+        assert!(sheet.set_cursor(1));
+        assert_eq!(sheet.selected().unwrap().name, "load");
+        assert!(!sheet.set_cursor(1), "the row it is on is no move");
+        assert!(!sheet.set_cursor(2), "no row past the last");
+        assert_eq!(sheet.cursor(), 1);
     }
 
     #[test]

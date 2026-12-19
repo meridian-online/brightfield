@@ -483,9 +483,15 @@ pub fn canvas_pane_rects(body: egui::Rect, split: f32) -> CanvasPaneRects {
 /// picture is a dot plot of the two columns, and the title says so: `Dot plot ·
 /// latitude × median_income`, y before x as the map's title has them. With no
 /// mapping read — no live spec — the title is the generator's tile's.
+///
+/// A chart with no tile column to name it by, such as a new scatter, is called
+/// by `own`, the name it is or will be saved under, so its pane and the
+/// Outline's heading do not call two measures a map. Only a picture with
+/// neither, a shipped start, is called `Map`.
 pub(crate) fn map_pane_title(
     hero: Option<&crate::one_step::ColumnFacts>,
     mapping: Option<&ShelfChannels>,
+    own: Option<&str>,
 ) -> String {
     match hero {
         Some(facts) => match &facts.paired {
@@ -499,7 +505,7 @@ pub(crate) fn map_pane_title(
             },
             None => facts.column.clone(),
         },
-        None => "Map".to_string(),
+        None => own.map_or_else(|| "Map".to_string(), str::to_string),
     }
 }
 
@@ -510,12 +516,20 @@ const DOT_PLOT: &str = "Dot plot";
 /// `as saved 14:02` while the Versions panel's cursor draws a saved version in
 /// place of the chart, and `as closed unsaved 14:02` while it draws the chart a
 /// window closed without saving, so the header does not name the picture as
-/// the chart's own.
+/// the chart's own. `draft` is the draft the pane draws, whose name stands in
+/// for a chart file that is not yet written.
 pub(crate) fn hero_pane_title(
     doc: &ChartDoc,
     hero: Option<&crate::one_step::ColumnFacts>,
+    draft: Option<&crate::draft::ChartDraft>,
 ) -> String {
-    let title = map_pane_title(hero, hero_shelf_channels(doc).as_ref());
+    let own = draft.map(|d| d.name.clone()).or_else(|| {
+        doc.spec_path
+            .as_deref()
+            .and_then(std::path::Path::file_stem)
+            .map(|stem| stem.to_string_lossy().into_owned())
+    });
+    let title = map_pane_title(hero, hero_shelf_channels(doc).as_ref(), own.as_deref());
     match doc.shown_version() {
         Some((_, at, kind)) => format!(
             "{title} \u{b7} as {} {}",
@@ -718,7 +732,7 @@ pub(super) fn draw_canvas_pane_group(
     let (map_rect, grid_rect) = (rects.hero, rects.grid);
     let hero = charts.doc.tile_columns().first().cloned();
     let mut map_subject = Subject::new(
-        hero_pane_title(&charts.doc, hero.as_ref()),
+        hero_pane_title(&charts.doc, hero.as_ref(), charts.draft.as_ref()),
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );

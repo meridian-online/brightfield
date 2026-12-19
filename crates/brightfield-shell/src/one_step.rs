@@ -1609,7 +1609,7 @@ mod tests {
             let hero = spec.tiles.first().expect("a pair stands the map as hero");
             assert_eq!(hero.tile.as_deref(), Some("point-map"));
             assert_eq!(
-                crate::window::map_pane_title(Some(hero), None),
+                crate::window::map_pane_title(Some(hero), None, None),
                 "Map \u{b7} latitude \u{d7} longitude \u{b7} equirectangular",
                 "the map pane's title moved with the tile order"
             );

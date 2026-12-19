@@ -645,8 +645,9 @@ impl MeridianApp {
     /// **The SQL of the step whose grid the canvas holds**, as the step's name and its text, for
     /// the Editor: arc's model for the operation being made, as its last edit read; else arc's
     /// model for a step an operation made, kept or recorded, as the Protocol was laid out with
-    /// it; else the model file of a recorded filter or sort. `None` when the canvas holds another
-    /// view, the loaded table's grid, or the grid of a statement, which is read on its form.
+    /// it; else the model file of a recorded filter or sort; else, for a step of a hand-written
+    /// Protocol, the file its `sql:` names. `None` when the canvas holds another view, the loaded
+    /// table's grid, or the grid of a statement Brightfield made, which is read on its form.
     ///
     /// A filter's or a sort's file is read when the step comes to the front and kept until
     /// another step does or the Protocol is laid out again, so a frame reads no file.
@@ -664,17 +665,34 @@ impl MeridianApp {
                 return None;
             };
             let model = &self.protocol.doc.model;
-            let generated = model.generated()?;
             let label = model.label_of(node)?.to_lowercase();
-            let step = crate::generated::find_step_for_label(&generated.steps, &label, |s| {
-                model.is_typed(&s.name)
-            })?;
+            let step = model.generated().and_then(|generated| {
+                crate::generated::find_step_for_label(&generated.steps, &label, |s| {
+                    model.is_typed(&s.name)
+                })
+                .map(|step| (step, &generated.dir))
+            });
+            // A step of a Protocol Brightfield did not generate, such as a hand-written
+            // one, keeps its statement in the file its `sql:` names, read as a filter's is.
+            // In a Protocol whose steps Brightfield generated, a node no generated step
+            // makes is the load's, whose grid shows no SQL.
+            let Some((step, dir)) = step else {
+                if model.generated().is_some() {
+                    return None;
+                }
+                let name = model.producing_step(node)?;
+                let dir = model
+                    .manifest_dir()
+                    .map(std::path::Path::to_path_buf)
+                    .or_else(|| model.source().map(|s| s.dir.clone()))?;
+                return Some(Err((name, dir)));
+            };
             match &step.effect {
                 // The model as arc wrote it is what the grid runs, kept or recorded, so the
                 // Editor shows that text and no file is read.
                 StepEffect::Generated(_) => Some(Ok((step.name.clone(), step.argument.clone()))),
                 // A filter's or a sort's step keeps its clause alone, so its file is read.
-                StepEffect::Operation(_) => Some(Err((step.name.clone(), generated.dir.clone()))),
+                StepEffect::Operation(_) => Some(Err((step.name.clone(), dir.clone()))),
                 StepEffect::Sql | StepEffect::Check { .. } | StepEffect::Operator { .. } => None,
             }
         })();

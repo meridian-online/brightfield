@@ -49,7 +49,7 @@ impl Item<ProtocolDoc> for StepsPane {
         // untouched; this pane is only its projection.
         let sheet = doc.model.sheet();
         let mut source = crate::data_grid::StepSheetRows::new(sheet.rows(), sheet.cursor());
-        let _ = crate::data_grid::show_table(
+        let drawn = crate::data_grid::show_table(
             ui,
             "proto-steps-grid",
             cx.mode,
@@ -60,6 +60,31 @@ impl Item<ProtocolDoc> for StepsPane {
             // behind them for a band to draw.
             crate::data_grid::HeaderStyle::Plain,
         );
+        // **A click on a row puts the cursor on it** and selects what its step
+        // makes, as `j` and `k` move the cursor and a click on the step's row in
+        // the spine selects. Each row is sensed over the part of it the table
+        // drew in view, so a row scrolled under the header takes no click.
+        let clicked = drawn.row_cells.iter().find_map(|&(row, _, clip)| {
+            let sense = ui.interact(
+                clip,
+                ui.id().with(("proto-steps-row", row)),
+                egui::Sense::click(),
+            );
+            sense.clicked().then_some(row)
+        });
+        if let Some(at) = clicked.and_then(|row| usize::try_from(row).ok()) {
+            if let Some(id) = doc.model.select_sheet_row(at) {
+                if doc.model.is_report_node(&id) {
+                    doc.canvas_pick = Some(crate::window::CanvasHolds::Report { node: id });
+                } else if doc.model.has_views() && doc.model.is_tabular_node(&id) {
+                    doc.canvas_pick = Some(crate::window::CanvasHolds::View {
+                        node: id,
+                        view: super::NodeView::Grid,
+                    });
+                }
+            }
+            cx.request_repaint();
+        }
     }
 }
 
