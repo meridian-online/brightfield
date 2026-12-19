@@ -212,12 +212,12 @@ impl ChartDoc {
     /// The clause text is [`LiveDashboard::selection_clauses`]'s, verbatim: the
     /// same `Display` of the same [`SqlPredicate`](brightfield_engine::SqlPredicate)
     /// value that goes into the
-    /// emitted query. **Not rounded and not prettified** — a brush lands on
-    /// `8.600000000000001` because inverting a pixel through a linear scale
-    /// lands there, Mosaic's `literalToSQL` renders a number as bare
-    /// `${value}` exactly the same way, and a readout that tidied the digits
-    /// would be showing a string nothing executed. Shown *is* executed, or the
-    /// readout is a second opinion about the filter rather than a view of it.
+    /// emitted query. **Not rounded and not prettified here**: a readout that
+    /// tidied the digits would be showing a string nothing executed. Shown *is*
+    /// executed, or the readout is a second opinion about the filter rather
+    /// than a view of it. A brush's bounds read short because the brush cuts
+    /// them to a pixel's digits before the clause is stored (`axis_interval`
+    /// in `chart_item`), so the clause that runs is the short one too.
     ///
     /// The one exception is a region's cells (`readable_clause`): the SQL
     /// lists the cells one by one, hundreds for a large region, so the readout names its
