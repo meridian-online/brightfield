@@ -1090,11 +1090,15 @@ impl MeridianApp {
         if self.holds_a_moved_node() || self.charts.draft.is_some() {
             return;
         }
+        let chart_file = source.chart_file();
+        let tables_before = super::draft_save::chart_file_read_tables(&chart_file);
         let saved = self
             .charts
             .doc
-            .save_chart_at(&source.chart_file(), self.history.as_ref());
-        if self.say_chart_saved(saved).is_ok() && !self.charts.doc.protocol_tables.is_empty() {
+            .save_chart_at(&chart_file, self.history.as_ref());
+        if self.say_chart_saved(saved).is_ok()
+            && super::draft_save::chart_file_read_tables(&chart_file) != tables_before
+        {
             self.adopt_saved_protocol();
         }
     }

@@ -38,6 +38,19 @@ fn free_name(folder: &Path, name: &str) -> String {
         .expect("some number is free")
 }
 
+/// Normalized set of table names a chart file on disk reads, for detecting
+/// whether a chart Save changed the Protocol graph's incoming table edges.
+pub(super) fn chart_file_read_tables(path: &Path) -> std::collections::BTreeSet<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            crate::protocol_panels::protocol_tables(&text)
+                .into_iter()
+                .map(|t| t.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl MeridianApp {
     /// The file the chart document's saved chart or dashboard is read from,
     /// while it holds one of the Protocol's `charts/` or `dashboards/` files
@@ -64,9 +77,10 @@ impl MeridianApp {
     /// chart, and what [`Self::say_chart_saved`] made of the Save otherwise.
     pub(super) fn save_the_saved_chart(&mut self) -> Option<Result<(), String>> {
         let file = self.saved_chart_file()?;
+        let tables_before = chart_file_read_tables(&file);
         let saved = self.charts.doc.save_chart_at(&file, self.history.as_ref());
         let outcome = self.say_chart_saved(saved);
-        if outcome.is_ok() {
+        if outcome.is_ok() && chart_file_read_tables(&file) != tables_before {
             self.adopt_saved_protocol();
         }
         Some(outcome)

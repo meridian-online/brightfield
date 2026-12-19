@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use brightfield_protocol::Flow;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
 use brightfield_shell::shelf::Binding;
@@ -131,6 +132,18 @@ impl Window {
         win
     }
 
+    fn open_protocol(manifest: &Path) -> Self {
+        let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::default(), None)
+            .expect("saved protocol opens");
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        };
+        win.settle();
+        win
+    }
+
     fn run(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(self.screen),
@@ -223,19 +236,19 @@ fn add_layer_from_second_table_edit_per_layer_save_and_gain_graph_edge() {
     let add_rect = strip.add_layer.expect("+ Add layer button drawn");
     assert_eq!(win.app.shelf_layers().len(), 1);
 
-    // Click `+ Add layer`: opens the Add layer modal listing `benchmarks` first.
+    // Click `+ Add layer`: opens the Add layer modal listing only tables not
+    // yet on the chart (`benchmarks`, omitting `stores`).
     win.click(add_rect.center());
     assert_eq!(win.app.open_overlay(), Some("add-layer"));
     let choices = win.app.add_layer_choices().expect("add-layer choices");
-    assert!(
-        choices[0].starts_with("benchmarks"),
-        "second table should lead choices: {choices:?}"
+    assert_eq!(
+        choices.len(),
+        1,
+        "only unlayered tables offered: {choices:?}"
     );
     assert!(
-        choices
-            .iter()
-            .any(|c| c.contains("stores") && c.contains("on chart")),
-        "existing table marked on chart: {choices:?}"
+        choices[0].starts_with("benchmarks"),
+        "second table should be offered: {choices:?}"
     );
 
     // Confirm with Enter -> adds a layer from `benchmarks` and activates layer 1.
@@ -245,6 +258,15 @@ fn add_layer_from_second_table_edit_per_layer_save_and_gain_graph_edge() {
     assert_eq!(layers.len(), 2, "two editable layers: {layers:?}");
     assert_eq!(layers[1].0.as_deref(), Some("benchmarks"));
     assert_eq!(win.app.shelf_active_layer(), 1);
+    let strip_after = win
+        .app
+        .shelf_layer_strip_drawn()
+        .expect("layer strip stays drawn with two layers");
+    assert_eq!(strip_after.layers.len(), 2);
+    assert!(
+        strip_after.add_layer.is_none(),
+        "+ Add layer hides once every Protocol table is on the chart"
+    );
 
     // Clicking the x cell on layer 1 opens `benchmarks`'s columns, NOT `stores`'s.
     let x_cell = win.app.shelf_drawn().expect("shelf band").cells[ShelfChannel::X.index()];
@@ -482,4 +504,186 @@ fn remove_layer_and_undo_and_unrun_table_refusal() {
         1,
         "second u must undo adding the layer"
     );
+}
+
+#[test]
+fn reopening_saved_layered_chart_and_held_dashboard_keeps_both_layers_live() {
+    let fx = MultiTableFixture::create("fresh_reopen", false, false);
+
+    // 1. Create and save a layered `charts/<name>.yaml`, then close the window
+    //    and reopen the Protocol in a brand-new `MeridianApp`.
+    let chart_stem = {
+        let mut win = Window::open_data(&fx.csv);
+        let stores_id = win.table_id("stores");
+        let benchmarks_id = win.table_id("benchmarks");
+
+        assert!(win.app.open_draft(&win.ctx, &stores_id));
+        win.settle();
+        let chart_cell = win
+            .app
+            .four_square_specs()
+            .expect("four square")
+            .iter()
+            .position(|s| s.as_deref().is_some_and(|y| !y.contains("vconcat:")))
+            .expect("chart suggestion");
+        assert!(win.app.pick_suggestion(&win.ctx, chart_cell));
+        win.settle();
+
+        assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
+        win.settle();
+        let saved_path = win
+            .app
+            .save_draft(&win.ctx)
+            .expect("save_draft returns Some")
+            .expect("save_draft succeeds");
+        win.settle();
+        saved_path
+            .file_stem()
+            .expect("stem")
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    // Reopen fresh: open the saved layered chart via Which chart and verify
+    // both layers load live with `benchmarks`'s columns on layer 1.
+    {
+        let mut win = Window::open_data(&fx.csv);
+        let stores_id = win.table_id("stores");
+        let benchmarks_id = win.table_id("benchmarks");
+        let proto = win.app.protocol_model().protocol.clone();
+        let chart_node = format!("chart.{proto}.{chart_stem}");
+        let tables_read = win.app.protocol_model().tables_read_by(&chart_node);
+        assert!(
+            tables_read.contains(&&stores_id) && tables_read.contains(&&benchmarks_id),
+            "reopened Protocol graph must carry both table edges on {chart_node}: {tables_read:?}"
+        );
+
+        win.app.open_queue().ask_verb("show-grid");
+        win.settle();
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+        assert_eq!(win.app.open_overlay(), Some("which-chart"));
+        let choices = win.app.which_chart_choices().expect("which-chart choices");
+        let row = choices
+            .iter()
+            .position(|c| c.starts_with(&format!("{chart_stem} ")))
+            .unwrap_or_else(|| panic!("no {chart_stem} choice in {choices:?}"));
+        for _ in 0..row {
+            win.press(egui::Key::ArrowDown);
+        }
+        win.press(egui::Key::Enter);
+        assert_eq!(win.app.open_overlay(), None);
+        let _ = win.app.focus_pane(PaneKey::new(CHART));
+        win.settle();
+
+        let layers = win.app.shelf_layers();
+        assert_eq!(
+            layers.len(),
+            2,
+            "reopened saved chart keeps both layers: {layers:?}"
+        );
+        assert_eq!(layers[1].0.as_deref(), Some("benchmarks"));
+
+        win.app.select_shelf_layer(1);
+        win.settle();
+        let x_cell = win.app.shelf_drawn().expect("shelf band").cells[ShelfChannel::X.index()];
+        win.click(x_cell.center());
+        let list = win
+            .app
+            .protocol_model()
+            .column_list()
+            .expect("column list open on reopened layer 1");
+        let cols = list.display();
+        assert!(
+            cols.contains(&"period") && cols.contains(&"goal"),
+            "reopened saved chart layer 1 must offer benchmarks columns: {cols:?}"
+        );
+        assert!(
+            !cols.contains(&"revenue"),
+            "reopened saved chart layer 1 must not offer stores columns: {cols:?}"
+        );
+    }
+
+    // 2. Add a `benchmarks` layer to the held table's own dashboard
+    //    (`dashboards/stores.yaml`), save via `save_protocol`, and reopen in a
+    //    brand-new `MeridianApp` to exercise `one_step.rs` + `boot.rs::load_saved_chart`.
+    {
+        let mut win = Window::open_data(&fx.csv);
+        let benchmarks_id = win.table_id("benchmarks");
+
+        // Open `stores · dashboard` via Which chart (since `charts/<chart_stem>.yaml` exists).
+        win.app.open_queue().ask_verb("show-grid");
+        win.settle();
+        win.app.open_queue().ask_verb("show-chart");
+        win.settle();
+        assert_eq!(win.app.open_overlay(), Some("which-chart"));
+        let choices = win.app.which_chart_choices().expect("which-chart choices");
+        let row = choices
+            .iter()
+            .position(|c| c.starts_with("stores "))
+            .unwrap_or_else(|| panic!("no stores dashboard choice in {choices:?}"));
+        for _ in 0..row {
+            win.press(egui::Key::ArrowDown);
+        }
+        win.press(egui::Key::Enter);
+        assert_eq!(win.app.open_overlay(), None);
+        let _ = win.app.focus_pane(PaneKey::new(CHART));
+        win.settle();
+
+        assert!(win.app.add_layer_from_table(&win.ctx, &benchmarks_id));
+        win.settle();
+        assert_eq!(win.app.shelf_layers().len(), 2);
+
+        win.app
+            .save_protocol(&win.ctx)
+            .expect("save_protocol returns Some")
+            .expect("save_protocol succeeds");
+        win.settle();
+    }
+
+    // Reopen fresh via the saved Protocol manifest: `dashboards/stores.yaml` is
+    // loaded directly by `Boot::saved_protocol` -> `boot.rs::load_saved_chart`,
+    // and its `benchmarks` edge is attached by `one_step.rs`.
+    {
+        let mut win = Window::open_protocol(&fx.dir.join("arcform.yaml"));
+        let stores_id = win.table_id("stores");
+        let benchmarks_id = win.table_id("benchmarks");
+        let proto = win.app.protocol_model().protocol.clone();
+        let dash_node = format!("dashboard.{proto}.stores");
+        let tables_read = win.app.protocol_model().tables_read_by(&dash_node);
+        assert!(
+            tables_read.contains(&&stores_id) && tables_read.contains(&&benchmarks_id),
+            "reopened held dashboard must carry edges from both stores and benchmarks: {tables_read:?}"
+        );
+
+        let _ = win.app.focus_pane(PaneKey::new(CHART));
+        win.settle();
+
+        let layers = win.app.shelf_layers();
+        assert_eq!(
+            layers.len(),
+            2,
+            "reopened held dashboard must keep both layers live: {layers:?}"
+        );
+        assert_eq!(layers[1].0.as_deref(), Some("benchmarks"));
+
+        win.app.select_shelf_layer(1);
+        win.settle();
+        let x_cell = win.app.shelf_drawn().expect("shelf band").cells[ShelfChannel::X.index()];
+        win.click(x_cell.center());
+        let list = win
+            .app
+            .protocol_model()
+            .column_list()
+            .expect("column list open on reopened dashboard layer 1");
+        let cols = list.display();
+        assert!(
+            cols.contains(&"period") && cols.contains(&"goal"),
+            "reopened held dashboard layer 1 must offer benchmarks columns: {cols:?}"
+        );
+        assert!(
+            !cols.contains(&"revenue"),
+            "reopened held dashboard layer 1 must not offer stores columns: {cols:?}"
+        );
+    }
 }

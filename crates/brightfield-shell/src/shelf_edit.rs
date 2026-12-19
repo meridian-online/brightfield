@@ -178,36 +178,48 @@ pub(crate) fn mark_source_table(mark: &Mark) -> Option<&str> {
     }
 }
 
-/// The editable layers of `plot`, in mark order.
+/// The editable layers of `plot`, grouped by the table (`from:`) each mark reads
+/// in first-seen order.
 ///
-/// Automatic countries backdrop layers are skipped (unless every mark on the
-/// plot is a backdrop). An adjacent ghost-and-highlighted pair (an unfiltered
-/// mark immediately followed by a `filterBy:` mark of the same kind reading the
-/// same table) collapses into one logical layer so existing two-layer maps and
-/// scatters remain one layer on the shelf.
+/// A leading automatic countries backdrop (`ordinal == 0` when another mark is
+/// present) is skipped so generated point maps do not expose the background
+/// outlines as a data layer, while a `countries` layer explicitly appended
+/// after existing marks stays visible and editable. Marks reading the same
+/// table (such as a ghost-and-highlighted pair, or `lineY` + `dot` over one
+/// table) share one layer so single-table multi-mark plots keep whole-plot
+/// shelf editing, and only marks reading a different table form separate
+/// layers.
 #[must_use]
 pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
     let marks = marks_of(plot);
+    let has_other_marks = marks.len() > 1;
     let mut layers: Vec<ShelfLayer> = Vec::new();
     for (ordinal, mark) in marks.iter().enumerate() {
-        if is_backdrop(mark) {
+        if ordinal == 0 && has_other_marks && is_backdrop(mark) {
             continue;
         }
         let table = mark_source_table(mark).map(str::to_string);
-        let pairs_with_prev = layers.last().is_some_and(|prev| {
-            prev.mark_ordinals.len() == 1
-                && !reads_selection(marks[prev.mark_ordinals[0]])
-                && reads_selection(mark)
-                && prev.kind == mark.kind
-                && prev
+        if let Some(ref table_name) = table {
+            if let Some(existing) = layers.iter_mut().find(|layer| {
+                layer
                     .table
                     .as_deref()
-                    .zip(table.as_deref())
-                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-        });
-        if pairs_with_prev {
-            if let Some(prev) = layers.last_mut() {
-                prev.mark_ordinals.push(ordinal);
+                    .is_some_and(|t| t.eq_ignore_ascii_case(table_name))
+            }) {
+                existing.mark_ordinals.push(ordinal);
+                // Prefer the kind of the first mark in the layer that binds x
+                // or y so a rule or auxiliary mark listed first does not mask
+                // the primary mark's kind.
+                let prev_positioned = existing.mark_ordinals[..existing.mark_ordinals.len() - 1]
+                    .iter()
+                    .any(|&o| {
+                        marks[o].options.contains_key("x") || marks[o].options.contains_key("y")
+                    });
+                if !prev_positioned
+                    && (mark.options.contains_key("x") || mark.options.contains_key("y"))
+                {
+                    existing.kind = mark.kind;
+                }
                 continue;
             }
         }
@@ -1465,8 +1477,12 @@ pub fn add_layer(
     let mut edited = spec.clone();
     edit::apply_for_fresh_load(&mut edited, &edit).map_err(ShelfRefusal::Edit)?;
     let new_index = plot_at_path(&edited, &plot.0)
-        .map(|p| shelf_layers(p).len().saturating_sub(1))
-        .unwrap_or(0);
+        .and_then(|p| {
+            shelf_layers(p)
+                .iter()
+                .position(|layer| layer.mark_ordinals.contains(&mark_ordinal))
+        })
+        .ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
     *spec = edited;
     Ok((vec![edit], new_index))
 }
@@ -1636,12 +1652,23 @@ fn mark_reason_for_layer(
     }
     let marks = marks_of(plot);
     let layers = shelf_layers(plot);
-    let primary = if layers.len() <= 1 && layer_index == 0 {
-        primary_mark(plot)?
+    let Some(primary) = (if layers.len() <= 1 && layer_index == 0 {
+        primary_mark(plot)
     } else {
-        let layer = layers.get(layer_index)?;
-        let &ord = layer.mark_ordinals.first()?;
-        marks.get(ord).copied()?
+        layers.get(layer_index).and_then(|layer| {
+            let layer_marks: Vec<&Mark> = layer
+                .mark_ordinals
+                .iter()
+                .filter_map(|&ord| marks.get(ord).copied())
+                .collect();
+            layer_marks
+                .iter()
+                .copied()
+                .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+                .or_else(|| layer_marks.first().copied())
+        })
+    }) else {
+        return Some("plot has no mark".to_string());
     };
     if kind == primary.kind {
         return None;
@@ -2104,5 +2131,81 @@ mod layer_tests {
         assert_eq!(layers[0].table.as_deref(), Some("stores"));
         assert_eq!(layers[1].mark_ordinals, vec![3]);
         assert_eq!(layers[1].table.as_deref(), Some("warehouses"));
+    }
+
+    #[test]
+    fn single_table_multi_mark_plot_stays_one_layer_and_moves_both_marks() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales }\n    x: month\n    y: revenue\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let plot = ComponentPath("root".to_string());
+        let p = plot_at_path(&spec, "root").expect("plot");
+        let layers = shelf_layers(p);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].mark_ordinals, vec![0, 1]);
+
+        let sales_cols = [
+            col("month", "INTEGER"),
+            col("week", "INTEGER"),
+            col("revenue", "DOUBLE"),
+        ];
+        put_column_layer(
+            &mut spec,
+            &plot,
+            0,
+            PlotAxis::X,
+            "week",
+            &sales_cols,
+            &RuleWritten::default(),
+        )
+        .expect("rebind x across both single-table marks");
+        let p = plot_at_path(&spec, "root").expect("plot");
+        let marks = marks_of(p);
+        assert_eq!(column_of(marks[0], "x"), Some("week"));
+        assert_eq!(column_of(marks[1], "x"), Some("week"));
+    }
+
+    #[test]
+    fn adding_a_countries_layer_is_visible_and_removable() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: stores }\n    x: lon\n    y: lat\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let plot = ComponentPath("root".to_string());
+        let countries_cols = [col("name", "VARCHAR"), col("geom", "GEOMETRY")];
+        let (_, idx) =
+            add_layer(&mut spec, &plot, "countries", &countries_cols).expect("add countries layer");
+        assert_eq!(idx, 1);
+        let p = plot_at_path(&spec, "root").expect("plot");
+        let layers = shelf_layers(p);
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[1].table.as_deref(), Some("countries"));
+        assert_eq!(layers[1].kind, MarkKind::Geo);
+
+        remove_layer(&mut spec, &plot, 1).expect("remove countries layer");
+        let p = plot_at_path(&spec, "root").expect("plot");
+        assert_eq!(shelf_layers(p).len(), 1);
+    }
+
+    #[test]
+    fn empty_plot_offers_no_available_marks() {
+        let spec = parse_spec("plot: []\n", Format::Yaml).expect("parses").spec;
+        let p = plot_at_path(&spec, "root").expect("plot");
+        let marks = offer_marks_for_layer(p, 0, &[]);
+        assert!(
+            marks.iter().all(|m| !m.available()),
+            "an empty plot must offer no available mark"
+        );
+        assert!(
+            marks
+                .iter()
+                .any(|m| m.reason.as_deref() == Some("plot has no mark")),
+            "expected 'plot has no mark' reason"
+        );
     }
 }

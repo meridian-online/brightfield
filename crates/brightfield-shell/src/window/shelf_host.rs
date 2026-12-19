@@ -448,7 +448,7 @@ impl MeridianApp {
 
     /// Whether the shelf can offer `+ Add layer`: an editable live hero plot is
     /// on the canvas (not the unpicked four-square) and the open Protocol holds
-    /// at least two tabular nodes.
+    /// at least one tabular node not already layered on the plot.
     pub(super) fn can_add_layer(&self) -> bool {
         if self.front_door_is_live()
             || self.model.is_some()
@@ -462,7 +462,43 @@ impl MeridianApp {
         }
         let has_dir = self.protocol.doc.model.source().is_some()
             || self.protocol.doc.model.manifest_dir().is_some();
-        has_dir && self.protocol.doc.model.tables().len() >= 2
+        if !has_dir {
+            return false;
+        }
+        let existing = self.layered_table_names();
+        self.protocol
+            .doc
+            .model
+            .tables()
+            .iter()
+            .any(|(_, label, _)| !existing.iter().any(|t| t.eq_ignore_ascii_case(label)))
+    }
+
+    /// The table names already layered on the hero plot, mapping the internal
+    /// `opened` / `<table_label>_derived` alias onto the held table's name so
+    /// the held table is recognised as already present.
+    fn layered_table_names(&self) -> Vec<String> {
+        let held_label = self
+            .protocol
+            .doc
+            .model
+            .table()
+            .and_then(|id| self.protocol.doc.model.label_of(id));
+        let mut names = Vec::new();
+        for layer in hero_shelf_layers(&self.charts.doc) {
+            if let Some(table) = layer.table {
+                if let Some(held) = held_label {
+                    if table == crate::data_file::SOURCE
+                        || crate::chart_kinds::is_derived_source_of(&table, held)
+                    {
+                        names.push(held.to_string());
+                        continue;
+                    }
+                }
+                names.push(table);
+            }
+        }
+        names
     }
 
     /// The column profiles for the shelf's currently active layer: the held
@@ -1207,41 +1243,30 @@ impl MeridianApp {
         if !self.can_add_layer() {
             return false;
         }
-        let existing_tables: Vec<String> = hero_shelf_layers(&self.charts.doc)
-            .into_iter()
-            .filter_map(|l| l.table)
-            .collect();
+        let existing_tables = self.layered_table_names();
         let model = &self.protocol.doc.model;
         let held_table = model.table();
-        let mut other_tables = Vec::new();
-        let mut on_chart_tables = Vec::new();
+        let mut choices = Vec::new();
         for (id, label, _) in model.tables() {
-            let already = existing_tables
+            if existing_tables
                 .iter()
-                .any(|t| t.eq_ignore_ascii_case(&label));
+                .any(|t| t.eq_ignore_ascii_case(&label))
+            {
+                continue;
+            }
             let is_held = held_table == Some(&id);
             let mut parts = Vec::new();
-            if already {
-                parts.push("on chart".to_string());
-            }
             if let Some(rows) = model.node_row_count(&id) {
                 parts.push(format!("{rows} rows"));
             } else if !is_held && !model.node_has_run(&id) {
                 parts.push("not run yet".to_string());
             }
-            let choice = AddLayerChoice {
+            choices.push(AddLayerChoice {
                 id,
                 label,
                 detail: parts.join(" \u{b7} "),
-            };
-            if already {
-                on_chart_tables.push(choice);
-            } else {
-                other_tables.push(choice);
-            }
+            });
         }
-        let mut choices = other_tables;
-        choices.extend(on_chart_tables);
         if choices.is_empty() {
             return false;
         }
@@ -1331,6 +1356,13 @@ impl MeridianApp {
         else {
             return false;
         };
+        if self
+            .layered_table_names()
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(&label))
+        {
+            return false;
+        }
         let resolved: Result<(std::path::PathBuf, Vec<brightfield_engine::ColumnProfile>), String> =
             if model.table() == Some(table) {
                 self.held_rows()
