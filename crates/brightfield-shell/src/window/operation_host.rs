@@ -4645,8 +4645,9 @@ impl MeridianApp {
     ///
     /// Works on any `op:` step arc can describe, with or without a built
     /// [`crate::operator_ui::OperatorUi`] slot: the form is drawn from arc's
-    /// schema, and a slot only adds its own widgets. Nothing is written until
-    /// [`Self::save_operator_edit`]. Returns whether the form opened (or waits
+    /// schema, and a slot adds its own widgets to it. The manifest is written
+    /// by [`Self::save_operator_edit`] (`esc_discards_an_edit_and_leaves_the_manifest_untouched`
+    /// in `tests/operator_step_edit.rs`). Returns whether the form opened (or waits
     /// on arc's description of the operator); otherwise
     /// [`Self::operation_said`] holds why not: the Protocol is restricted,
     /// untrusted or read-only, the step is not a saved `op:` step, or arc does

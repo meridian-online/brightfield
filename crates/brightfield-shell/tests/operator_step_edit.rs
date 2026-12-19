@@ -462,7 +462,7 @@ fn run_saves_a_valid_edit_first_and_refuses_an_invalid_one() {
     }
 }
 
-/// **A step that writes nothing is edited from its row's menu in the spine**:
+/// **A write-nothing step is edited from its row's menu in the spine**:
 /// `finetype_validate` makes no node to select, so the row's secondary-click
 /// menu is the way to its form, and **Save changes** writes it in place.
 #[test]
