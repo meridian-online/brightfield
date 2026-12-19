@@ -282,7 +282,7 @@ fn scroll_into_view(scroll: f32, top: f32, bottom: f32, view_h: f32, reach: f32)
     next.clamp(0.0, reach)
 }
 
-/// Consume every bare (no modifiers) `ArrowDown` and `ArrowUp` press in this
+/// Consume bare (no modifiers) `ArrowDown` and `ArrowUp` presses in this
 /// frame's input events, returning whether any was consumed and the net step
 /// (`+1` per down, `-1` per up).
 fn consume_vertical_arrows(ctx: &egui::Context) -> (bool, isize) {
