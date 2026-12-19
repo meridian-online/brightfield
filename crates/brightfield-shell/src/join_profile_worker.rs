@@ -628,6 +628,57 @@ enum WorkerReply {
         key: SubGridCacheKey,
         result: Result<GridPage, String>,
     },
+    /// Confirms a `DrainDir` barrier ran so the UI side clears any tracked
+    /// in-flight state for `dir` even when triggered through a [`JoinProfileDrainHandle`].
+    Drained { dir: PathBuf },
+}
+
+/// Lightweight, cloneable handle for draining and cancelling in-flight
+/// [`JoinProfileWorker`] queries for a Protocol directory before an `arc`
+/// subprocess opens the Protocol database for writing.
+#[derive(Clone)]
+pub struct JoinProfileDrainHandle {
+    tx: Option<Sender<WorkerAsk>>,
+    active: Arc<Mutex<Option<ActiveJob>>>,
+}
+
+impl std::fmt::Debug for JoinProfileDrainHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinProfileDrainHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl JoinProfileDrainHandle {
+    /// Cancel any in-flight query targeting `dir` (via [`PreviewStop`] and
+    /// DuckDB's interrupt handle), drop queued queries for `dir`, and block
+    /// until the worker closes its read-only connection.
+    pub fn drain_dir(&self, dir: &Path) {
+        {
+            let guard = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(job) = guard.as_ref().filter(|j| j.dir == dir) {
+                job.stop.stop();
+                if let Some(handle) = &job.interrupt {
+                    handle.interrupt();
+                }
+            }
+        }
+        if let Some(tx) = &self.tx {
+            let (done_tx, done_rx) = channel();
+            if tx
+                .send(WorkerAsk::DrainDir {
+                    dir: dir.to_path_buf(),
+                    done: done_tx,
+                })
+                .is_ok()
+            {
+                let _ = done_rx.recv();
+            }
+        }
+    }
 }
 
 /// Single latest-wins background worker for [`JoinProfile`] and read-only
@@ -687,6 +738,16 @@ impl JoinProfileWorker {
             in_flight_background: BTreeMap::new(),
             profile_cache: BTreeMap::new(),
             subgrid_cache: BTreeMap::new(),
+        }
+    }
+
+    /// Cloneable handle that cancels and drains queries targeting a Protocol
+    /// directory before an `arc` subprocess opens its database for writing.
+    #[must_use]
+    pub fn drain_handle(&self) -> JoinProfileDrainHandle {
+        JoinProfileDrainHandle {
+            tx: self.tx.clone(),
+            active: Arc::clone(&self.active),
         }
     }
 
@@ -886,6 +947,23 @@ impl JoinProfileWorker {
                     self.subgrid_cache.insert(key.clone(), result.clone());
                     events.push(JoinProfileEvent::SubGrid { key, result });
                 }
+                WorkerReply::Drained { dir } => {
+                    self.in_flight_background.retain(|k, _| k.dir != dir);
+                    if self
+                        .in_flight_profile
+                        .as_ref()
+                        .is_some_and(|(_, k)| k.dir == dir)
+                    {
+                        self.in_flight_profile = None;
+                    }
+                    if self
+                        .in_flight_subgrid
+                        .as_ref()
+                        .is_some_and(|(_, k)| k.profile_key.dir == dir)
+                    {
+                        self.in_flight_subgrid = None;
+                    }
+                }
             }
         }
         events
@@ -1082,6 +1160,7 @@ fn worker_loop(
                 WorkerAsk::Profile { key, .. } => key.dir != drain_dir,
                 _ => true,
             });
+            let _ = rep_tx.send(WorkerReply::Drained { dir: drain_dir });
             let _ = done.send(());
         }
 
@@ -1540,5 +1619,73 @@ mod tests {
         assert!(ModelAction::Keep("j".into()).writes_protocol_db());
         assert!(ModelAction::Drop("j".into()).writes_protocol_db());
         assert!(ModelAction::Rediscover.writes_protocol_db());
+    }
+
+    #[test]
+    fn drain_handle_cancels_in_flight_job_and_clears_busy_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "bf-join-worker-drain-handle-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db = dir.join("protocol.duckdb");
+        let conn = duckdb::Connection::open(&db).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE big_l AS SELECT i AS k FROM range(0, 50000) t(i); \
+             CREATE TABLE big_r AS SELECT i AS k FROM range(0, 50000) t(i);",
+        )
+        .expect("seed tables");
+        drop(conn);
+
+        let mut req = JoinProfileRequest::new(
+            "big_l",
+            "big_r",
+            JoinKind::Left,
+            vec![JoinClause::new("k", "k")],
+        );
+        req.custom_condition = Some("big_l.k != big_r.k".to_string());
+        let key = JoinProfileCacheKey::for_db_path(&dir, &db, "bg_slow", &req);
+
+        let mut worker = JoinProfileWorker::new();
+        let handle = worker.drain_handle();
+        let _ = worker.request_profile_with_db(
+            key.clone(),
+            Some(db),
+            req,
+            None,
+            PreviewHooks::default(),
+            || {},
+        );
+        assert!(worker.is_busy());
+
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < Duration::from_secs(2) {
+            let has_active = worker
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if has_active {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let drain_start = Instant::now();
+        handle.drain_dir(&dir);
+        assert!(
+            drain_start.elapsed() < Duration::from_secs(5),
+            "drain_handle must cancel active background probe promptly"
+        );
+        let events = worker.poll();
+        assert!(events.is_empty());
+        assert!(
+            !worker.is_busy(),
+            "poll() must clear tracked in_flight state after handle drain"
+        );
+        assert!(worker.cached_profile(&key).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

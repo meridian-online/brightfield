@@ -634,6 +634,20 @@ fn rollback_clean_changes(
     }
 }
 
+fn disambiguate_relationship_name(base: &str, used: &BTreeSet<String>) -> String {
+    if !used.contains(base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}_{n}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 fn write_updated_model(dir: &Path, model: &Model) -> Result<(), String> {
     let model_path = dir.join(crate::discovery::MODEL_FILE);
     let foreign_kept = std::fs::read_to_string(&model_path)
@@ -641,19 +655,20 @@ fn write_updated_model(dir: &Path, model: &Model) -> Result<(), String> {
         .and_then(|text| brightfield_ossie::read(&text).ok())
         .map(|existing| {
             let datasets: BTreeSet<&str> = model.datasets.iter().map(|d| d.name.as_str()).collect();
-            let current_names: BTreeSet<&str> = model
-                .relationships
-                .iter()
-                .map(|r| r.name.as_str())
-                .collect();
-            existing
-                .relationships
-                .into_iter()
-                .filter(|r| {
-                    (!datasets.contains(r.from.as_str()) || !datasets.contains(r.to.as_str()))
-                        && !current_names.contains(r.name.as_str())
-                })
-                .collect::<Vec<_>>()
+            let mut used_names: BTreeSet<String> =
+                model.relationships.iter().map(|r| r.name.clone()).collect();
+            let mut kept_rels = Vec::new();
+            for mut r in existing.relationships {
+                if datasets.contains(r.from.as_str()) && datasets.contains(r.to.as_str()) {
+                    continue;
+                }
+                if used_names.contains(&r.name) {
+                    r.name = disambiguate_relationship_name(&r.name, &used_names);
+                }
+                used_names.insert(r.name.clone());
+                kept_rels.push(r);
+            }
+            kept_rels
         })
         .unwrap_or_default();
     let kept = crate::model_file::Kept {
@@ -1443,11 +1458,19 @@ pub fn sync_grid_join_to_model(
     let mut model =
         brightfield_ossie::read(&text).map_err(|e| format!("{}: {e:?}", model_path.display()))?;
     // Partition out foreign-table relationships before applying `SyncJoin`;
-    // `write_updated_model` preserves them verbatim on disk.
+    // keep their names so an appended in-model relationship avoids colliding
+    // with them, and `write_updated_model` preserves them verbatim on disk.
     let dataset_names: BTreeSet<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
+    let foreign_names: BTreeSet<String> = model
+        .relationships
+        .iter()
+        .filter(|r| !dataset_names.contains(&r.from) || !dataset_names.contains(&r.to))
+        .map(|r| r.name.clone())
+        .collect();
     model
         .relationships
         .retain(|r| dataset_names.contains(&r.from) && dataset_names.contains(&r.to));
+    let before_len = model.relationships.len();
 
     let left_ds = model
         .datasets
@@ -1467,7 +1490,7 @@ pub fn sync_grid_join_to_model(
         "" => "left".to_string(),
         other => other.to_string(),
     };
-    let updated = apply(
+    let mut updated = apply(
         &model,
         &Edit::SyncJoin(Box::new(JoinSync {
             from,
@@ -1488,6 +1511,20 @@ pub fn sync_grid_join_to_model(
         })),
     )
     .map_err(|e| e.0)?;
+
+    if updated.relationships.len() > before_len {
+        let new_idx = updated.relationships.len() - 1;
+        if foreign_names.contains(&updated.relationships[new_idx].name) {
+            let mut used = foreign_names;
+            for (i, rel) in updated.relationships.iter().enumerate() {
+                if i != new_idx {
+                    used.insert(rel.name.clone());
+                }
+            }
+            let base = updated.relationships[new_idx].name.clone();
+            updated.relationships[new_idx].name = disambiguate_relationship_name(&base, &used);
+        }
+    }
 
     write_updated_model(dir, &updated)?;
     Ok(true)
@@ -2045,6 +2082,102 @@ mod tests {
         assert_eq!(
             disk.relationships[1].meta.materialised_step.as_deref(),
             Some("flights_joined_airports_on_dest")
+        );
+    }
+
+    #[test]
+    fn grid_join_sync_preserves_foreign_relationship_with_colliding_name() {
+        use brightfield_ossie::{Evidence, Grade, RelationshipMeta, Verified};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let foreign_rel = Relationship {
+            name: "flights_airports".to_string(),
+            from: "flights".to_string(),
+            to: "external_airports".to_string(),
+            from_columns: vec!["origin".to_string()],
+            to_columns: vec!["code".to_string()],
+            meta: RelationshipMeta {
+                grade: Grade::Likely,
+                evidence: Evidence {
+                    value_overlap: 1.0,
+                    orphans: 0,
+                    child_rows: 10,
+                    child_type: Some("VARCHAR".to_string()),
+                    parent_type: Some("VARCHAR".to_string()),
+                    types_agree: true,
+                    name_similarity: 0.5,
+                    parent_duplicates: 0,
+                    other: serde_json::Map::new(),
+                },
+                cardinality: "N:1".to_string(),
+                verified: Verified::Full,
+                decided_by: DecidedBy::Analyst,
+                warning: None,
+                materialised_step: None,
+                join_kind: None,
+                prefix: None,
+                left_clean_step: None,
+                right_clean_step: None,
+                key_cleaning: None,
+                other: serde_json::Map::new(),
+            },
+            extras: Default::default(),
+            other_extensions: Vec::new(),
+        };
+        let model = Model {
+            name: "flights_proto".to_string(),
+            description: None,
+            metrics: Vec::new(),
+            datasets: vec![
+                make_dataset("flights", &["id", "origin"], Role::Event),
+                make_dataset("airports", &["code", "city"], Role::Reference),
+            ],
+            relationships: vec![foreign_rel],
+            meta: make_model_meta(),
+            extras: Default::default(),
+            other_extensions: Vec::new(),
+        };
+        crate::discovery::write_model_file(tmp.path(), &brightfield_ossie::write(&model))
+            .expect("write model");
+
+        let header = BrightfieldJoinHeader {
+            left_table: "flights".to_string(),
+            right_table: "airports".to_string(),
+            kind: "left".to_string(),
+            left_columns: vec!["origin".to_string()],
+            right_columns: vec!["code".to_string()],
+            condition: None,
+            prefix: None,
+            left_clean_step: None,
+            right_clean_step: None,
+            key_cleaning: None,
+            using_layout: false,
+        };
+        assert_eq!(
+            sync_grid_join_to_model(tmp.path(), "flights_joined_airports", &header),
+            Ok(true)
+        );
+
+        let disk = read_disk_model(tmp.path());
+        assert_eq!(
+            disk.relationships.len(),
+            2,
+            "foreign relationship with colliding name must not be dropped: {:?}",
+            disk.relationships
+        );
+        assert!(
+            disk.relationships
+                .iter()
+                .any(|r| r.to == "external_airports" && r.name == "flights_airports"),
+            "kept foreign relationship must retain its name: {:?}",
+            disk.relationships
+        );
+        assert!(
+            disk.relationships
+                .iter()
+                .any(|r| r.to == "airports" && r.name == "flights_airports_2"),
+            "appended synced relationship must disambiguate around foreign name: {:?}",
+            disk.relationships
         );
     }
 }

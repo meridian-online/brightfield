@@ -255,7 +255,10 @@ impl TestWin {
             .iter()
             .rev()
             .find(|(s, _)| s.contains(needle))
-            .unwrap_or_else(|| panic!("expected drawn text containing {needle:?}"))
+            .unwrap_or_else(|| {
+                let sample: Vec<&str> = self.text_rects.iter().map(|(s, _)| s.as_str()).collect();
+                panic!("expected drawn text containing {needle:?}; saw: {sample:?}")
+            })
             .1
             .center();
         self.click(pos);
@@ -872,5 +875,123 @@ fn dropping_materialised_join_with_saved_table_dashboard_keeps_step_and_sql() {
         sql_path.is_file(),
         "materialised join SQL file {} must stay intact",
         sql_path.display()
+    );
+}
+
+#[test]
+fn drop_relationship_and_step_refused_by_fold_leaves_protocol_step_intact() {
+    let dir = fresh_dir("drop-fold-guard");
+    write_world_cities_countries_folder(&dir);
+    let mut win = TestWin::open_model_folder(&dir);
+    let proto_dir = win.app.model_pane().unwrap().protocol.dir.clone();
+
+    // Create and materialise a join between `world_cities` and `countries`.
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::AddJoin {
+            from: "world_cities".into(),
+            to: "countries".into(),
+            from_columns: vec!["country".into()],
+            to_columns: vec!["name".into()],
+        }),
+    );
+    win.frame(Vec::new());
+    let rel_name = win.app.model_pane().unwrap().model.relationships[0]
+        .name
+        .clone();
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::MaterialiseJoin(rel_name.clone()),
+    );
+    win.frame(Vec::new());
+    let step_name = win
+        .app
+        .model_grid_table()
+        .expect("materialised join step name")
+        .to_string();
+    assert!(win.app.back_to_model());
+    win.frame(Vec::new());
+
+    // Fold `world_cities` into `countries` over that sole relationship so
+    // `Edit::DropJoin` refuses until `world_cities` is unfolded.
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Fold {
+            dataset: "world_cities".into(),
+            into: "countries".into(),
+        }),
+    );
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app
+            .model_pane()
+            .unwrap()
+            .model
+            .datasets
+            .iter()
+            .find(|d| d.name == "world_cities")
+            .and_then(|d| d.meta.folded_into.as_deref()),
+        Some("countries"),
+        "expected world_cities to be folded into countries"
+    );
+
+    // Select the join in Model view to dock the workbench, let any toast from
+    // the fold run clear so it does not cover the bottom-right Drop button,
+    // click Drop, let the confirmation bar paint, then choose `Also remove step`.
+    win.time += 15.0;
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        brightfield_shell::model_inspector::ModelAction::InspectJoin(rel_name.clone()),
+    );
+    win.frame(Vec::new());
+    let drop_rect = win
+        .app
+        .join_workbench_drawn()
+        .and_then(|d| {
+            d.action_buttons
+                .iter()
+                .find(|(label, _)| label == "Drop")
+                .map(|(_, r)| *r)
+        })
+        .expect("Drop button drew in Model workbench");
+    win.click(drop_rect.center());
+    win.frame(Vec::new());
+    win.click_text(&format!("Also remove step {step_name}"));
+    win.frame(Vec::new());
+
+    // 1. Protocol step and SQL file are untouched because DropJoin refused first.
+    let manifest = arc::spec::Manifest::load(&proto_dir).expect("manifest after refused drop");
+    let step = manifest
+        .steps
+        .iter()
+        .find(|s| s.name == step_name)
+        .expect("materialised join step must remain in arcform.yaml when DropJoin is refused");
+    assert!(
+        proto_dir
+            .join(step.sql.as_deref().expect("sql path"))
+            .is_file(),
+        "materialised join SQL file must remain on disk"
+    );
+
+    // 2. Relationship remains in model.ossie.yaml.
+    let disk_model = brightfield_ossie::read(
+        &std::fs::read_to_string(proto_dir.join("model.ossie.yaml")).expect("read model.ossie"),
+    )
+    .expect("parse model.ossie");
+    assert!(
+        disk_model.relationships.iter().any(|r| r.name == rel_name),
+        "refused drop must keep relationship in model.ossie.yaml"
+    );
+
+    // 3. Refusal toast was surfaced to the analyst.
+    let toast_text = win
+        .text_rects
+        .iter()
+        .map(|(t, _)| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        toast_text.to_ascii_lowercase().contains("unfold"),
+        "expected error toast mentioning unfold, got: {toast_text}"
     );
 }

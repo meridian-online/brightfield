@@ -881,30 +881,12 @@ fn compute_cross_profile(
     req: &JoinProfileRequest,
     scope: ProfileScope,
 ) -> Result<JoinProfile, String> {
-    let left_cols: Vec<String> = req.clauses.iter().map(|c| c.left_column.clone()).collect();
-    let right_cols: Vec<String> = req.clauses.iter().map(|c| c.right_column.clone()).collect();
-    let left_cte = build_full_side_cte(&FullSideCte {
-        table: &req.left_table,
-        key_columns: &left_cols,
-        mappings: &req.cleaning.left_mappings,
-        exclude_values: &req.cleaning.left_exclude_values,
-        exclude_nulls: req.cleaning.left_exclude_nulls,
-        normalise: JoinNormaliseFlags::default(),
-        emit_helper_keys: false,
-    });
-    let right_cte = build_full_side_cte(&FullSideCte {
-        table: &req.right_table,
-        key_columns: &right_cols,
-        mappings: &req.cleaning.right_mappings,
-        exclude_values: &req.cleaning.right_exclude_values,
-        exclude_nulls: req.cleaning.right_exclude_nulls,
-        normalise: JoinNormaliseFlags::default(),
-        emit_helper_keys: false,
-    });
-    let sql = format!(
-        "WITH __bf_l AS ({left_cte}), __bf_r AS ({right_cte}) \
-         SELECT (SELECT COUNT(*)::BIGINT FROM __bf_l), (SELECT COUNT(*)::BIGINT FROM __bf_r)"
-    );
+    // Committed `CROSS JOIN` steps ignore key mappings and exclusions, so
+    // profile the raw tables directly to match materialised row counts.
+    let lt = quote_ident(&req.left_table);
+    let rt = quote_ident(&req.right_table);
+    let sql =
+        format!("SELECT (SELECT COUNT(*)::BIGINT FROM {lt}), (SELECT COUNT(*)::BIGINT FROM {rt})");
     let (left_total, right_total) = conn
         .query_row(&sql, [], |r| {
             Ok((i64_to_u64(r.get(0)?), i64_to_u64(r.get(1)?)))
@@ -2179,7 +2161,12 @@ mod tests {
         assert!((anti.matched_fanout_ratio - 1.0).abs() < 1e-9);
         assert!(anti.top_duplicate_keys.is_empty());
 
-        let cross_req = JoinProfileRequest::new("l", "r", JoinKind::Cross, vec![]);
+        let mut cross_req = JoinProfileRequest::new("l", "r", JoinKind::Cross, vec![]);
+        cross_req
+            .cleaning
+            .left_exclude_values
+            .insert("k".to_string(), vec!["a".to_string()]);
+        cross_req.cleaning.left_exclude_nulls = true;
         let cross =
             compute_join_profile_on_conn(&conn, &cross_req, ProfileScope::DraftPreview).unwrap();
         assert_eq!(cross.left_total_rows, 4);

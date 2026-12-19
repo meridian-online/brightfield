@@ -642,6 +642,7 @@ impl MeridianApp {
         let discoverer = crate::discovery::Dovetail::new(&runner);
         let doc = match crate::model_pane::ModelPane::open(protocol, runner) {
             Ok(mut doc) => {
+                doc.set_before_run(self.join_workbench.worker.drain_handle());
                 // The open wrote the sample pass's model; the full pass lands while it shows.
                 if full_pass {
                     doc.start_full_pass(discoverer);

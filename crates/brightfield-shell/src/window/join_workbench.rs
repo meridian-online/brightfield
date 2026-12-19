@@ -337,7 +337,11 @@ pub(super) fn build_profile_request(state: &JoinWorkbenchState) -> JoinProfileRe
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
-        cleaning: state.cleaning.clone(),
+        cleaning: if state.kind == JoinKind::Cross {
+            JoinCleaningSpec::default()
+        } else {
+            state.cleaning.clone()
+        },
         top_limit: 100,
     }
 }
@@ -2225,6 +2229,26 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             DropConfirmChoice::DropRelationshipAndStep => {
+                // Validate `Edit::DropJoin` against the model BEFORE deleting
+                // any Protocol steps so a refused drop (for example a join a
+                // dataset fold depends on) leaves `arcform.yaml` untouched and
+                // reports the refusal to the analyst.
+                let updated = match self.model.as_ref() {
+                    Some(model_doc) => match apply(
+                        &model_doc.doc.model,
+                        &Edit::DropJoin {
+                            relationship: confirm.rel_name.clone(),
+                        },
+                    ) {
+                        Ok(updated) => Some(updated),
+                        Err(e) => {
+                            self.toasts.push(Toast::new(Severity::Error, e.0));
+                            ctx.request_repaint();
+                            return;
+                        }
+                    },
+                    None => None,
+                };
                 let runner = self
                     .runner
                     .clone()
@@ -2239,23 +2263,16 @@ impl MeridianApp {
                     }
                     self.join_workbench.invalidate_dir(&dir);
                 }
-                if let Some(model_doc) = self.model.as_mut() {
-                    if let Ok(updated) = apply(
-                        &model_doc.doc.model,
-                        &Edit::DropJoin {
-                            relationship: confirm.rel_name.clone(),
-                        },
-                    ) {
-                        if let Err(e) = model_doc.doc.adopt_model_update(updated) {
-                            self.toasts.push(Toast::new(Severity::Error, e));
-                        } else {
-                            model_doc.doc.focus.selected = None;
-                            model_doc.invalidate_spine();
-                            self.toasts.push(Toast::new(
-                                Severity::Success,
-                                format!("Dropped {} and its materialised step", confirm.rel_name),
-                            ));
-                        }
+                if let (Some(model_doc), Some(updated)) = (self.model.as_mut(), updated) {
+                    if let Err(e) = model_doc.doc.adopt_model_update(updated) {
+                        self.toasts.push(Toast::new(Severity::Error, e));
+                    } else {
+                        model_doc.doc.focus.selected = None;
+                        model_doc.invalidate_spine();
+                        self.toasts.push(Toast::new(
+                            Severity::Success,
+                            format!("Dropped {} and its materialised step", confirm.rel_name),
+                        ));
                     }
                 }
                 ctx.request_repaint();

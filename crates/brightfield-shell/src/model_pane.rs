@@ -345,6 +345,10 @@ pub struct ModelPane {
     /// When a held full pass next tries the write of an edit whose file could not be written, on
     /// the frame clock, so a folder that refuses it is not written to on every poll.
     write_retry_due: Option<u64>,
+    /// Optional pre-run drain handle invoked before any `arc` subprocess opens
+    /// the Protocol database for writing (including editor pause and full-pass
+    /// discovery runs).
+    before_run: Option<crate::join_profile_worker::JoinProfileDrainHandle>,
 }
 
 /// What became of a [`ModelAction`] the pane dispatched.
@@ -437,6 +441,7 @@ impl ModelPane {
             full_pass: None,
             landed: None,
             write_retry_due: None,
+            before_run: None,
         };
         // A Protocol already run has silver tables to measure the joins over; one not yet run
         // has none, and nothing is measured.
@@ -1505,6 +1510,19 @@ impl ModelPane {
         Ok(finished)
     }
 
+    /// Register a pre-run drain handle invoked before any `arc` subprocess
+    /// opens this Protocol's database for writing (including `tick_file_edit`
+    /// and `poll_discovery` silver runs).
+    pub fn set_before_run(&mut self, handle: crate::join_profile_worker::JoinProfileDrainHandle) {
+        self.before_run = Some(handle);
+    }
+
+    fn drain_before_run(&self) {
+        if let Some(handle) = &self.before_run {
+            handle.drain_dir(&self.protocol.dir);
+        }
+    }
+
     /// Rewrite the silver steps for the pane's model, run the Protocol and measure the joins
     /// again, as [`Self::save_model`] does after writing the file. A run the editor's text owed is
     /// paid by it, whether it succeeds or not, so a failed run is said once and not retried each
@@ -1513,6 +1531,7 @@ impl ModelPane {
         self.run_owed = false;
         // Until the measurement below succeeds, the next Run owes it.
         self.joins_unmeasured = true;
+        self.drain_before_run();
         own_files::write_silver(&self.protocol, &self.model)?;
         own_files::drop_unmade_silver(&self.protocol, &self.model)?;
         own_files::run_loads(&self.protocol, &self.runner)?;
@@ -1664,6 +1683,7 @@ impl ModelPane {
                 plan.downstream_readers.join(", ")
             )));
         }
+        self.drain_before_run();
         crate::join_sync::remove_materialised_join_steps(&self.runner, &self.protocol.dir, plan)?;
         Ok(None)
     }
