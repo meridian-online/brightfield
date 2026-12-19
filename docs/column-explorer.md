@@ -57,7 +57,7 @@ A closed row is 25 points tall, divided by hairlines and drawn with no border, i
 
 A row with no picture says why in words: `all null`, `no rows` over a table with none, the storage type of a nested or binary column, and the range (`2024-01-01..2024-12-31`) of a date column the profile gave no bins. No row draws an empty box. A leading value that is one of the strings sources write for a missing value (`\N`, `NA`, `N/A`, `NULL`, `null`, `None`, `NaN`, `-` or the empty string, matched exactly) is drawn in the sentinel ink, so it is not read as data.
 
-Rows the scroll leaves off screen are neither laid out nor painted, so a table of hundreds of columns costs what the visible rows cost.
+Rows the scroll leaves off screen are neither laid out nor painted, so a table of hundreds of columns costs what the visible rows cost. While a row has keyboard focus, the Up and Down arrow keys move focus across the whole kept list (stepping past open cards and clamping at the first and last row) and scroll the focused row into view, so a keyboard reader can reach off-screen columns without using the filter box. Focusing a partially clipped row with Tab scrolls it into view as well, while wheel scrolling over a focused row stays where the reader moved it; arrow navigation stands down whenever an overlay owns the keyboard.
 
 ## An open card
 

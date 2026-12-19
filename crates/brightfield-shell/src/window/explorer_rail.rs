@@ -874,6 +874,7 @@ pub(super) struct ColumnsTabInputs<'a> {
     pub(super) rebins: &'a ExplorerRebins,
     pub(super) mini_map: Option<MiniMapDraw<'a>>,
     pub(super) mode: Mode,
+    pub(super) takes_keys: bool,
 }
 
 /// Draw the Columns tab into `body`: an optional pinned auto-chart mini-map
@@ -891,6 +892,7 @@ pub(super) fn draw_columns_tab(
         rebins,
         mini_map,
         mode,
+        takes_keys,
     } = inputs;
     let sem = semantic(mode.is_dark());
     let ground = if mode.is_dark() {
@@ -1013,6 +1015,7 @@ pub(super) fn draw_columns_tab(
                 mode,
                 rebin_of: &rebin_of,
                 filter: explorer_filter,
+                takes_keys,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
             let action = mini_action.or_else(|| drawn.action.clone());

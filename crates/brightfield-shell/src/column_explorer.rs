@@ -7,7 +7,10 @@
 //! focused one, opens its card beneath it, and several cards may stay open: a
 //! numeric card draws a step histogram with a rug, a quartile ladder, a scale
 //! switch and nine statistics; a temporal card its histogram, span and
-//! quantiles; a categorical card its top values with exact counts.
+//! quantiles; a categorical card its top values with exact counts. Up and
+//! down arrows on a focused row move focus through the whole kept list and
+//! scroll the focused row into view, even past rows the scroll had left off
+//! screen.
 //!
 //! Above the rows a header strip filters the columns by name or type, sorts
 //! them, and switches the closed rows to example values. Rows the scroll
@@ -122,6 +125,20 @@ fn figure_font() -> egui::FontId {
 
 fn examples_id() -> egui::Id {
     egui::Id::new("column-list-show-example")
+}
+
+fn last_focused_id() -> egui::Id {
+    egui::Id::new("column-explorer-last-focused")
+}
+
+/// Clear the explorer's remembered focused row id when the explorer does not
+/// draw on a frame (such as when the rail is on Inspector, collapsed, or
+/// hidden behind the front door), so returning to a row later scrolls it into
+/// view cleanly.
+pub fn clear_focus_memory(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<Option<egui::Id>>(last_focused_id());
+    });
 }
 
 /// Whether the closed rows show each column's example value in place of its
@@ -341,6 +358,9 @@ pub struct ExplorerInput<'a, 'r> {
     pub rebin_of: &'a dyn Fn(&str, RebinScale) -> RebinState<'r>,
     /// The filter the cards draw and edit.
     pub filter: ExplorerFilter<'a>,
+    /// Whether the explorer may read keyboard navigation keys this frame:
+    /// `false` while an overlay owns the keyboard over the window.
+    pub takes_keys: bool,
 }
 
 /// What the reader keeps of the explorer between frames: which cards are
@@ -614,6 +634,7 @@ pub fn draw_column_explorer(
         content_height: 0.0,
     };
     if area.width() <= 0.0 || area.height() <= 0.0 {
+        clear_focus_memory(ui.ctx());
         return drawn;
     }
     // The rail's own ground, painted here so every text the explorer sets
@@ -1225,6 +1246,7 @@ mod tests {
                     keep_refusal: self.keep_refusal.get(),
                     ..ExplorerFilter::default()
                 },
+                takes_keys: true,
             };
             let mut out = None;
             let screen = egui::Rect::from_min_size(
@@ -2584,5 +2606,327 @@ mod tests {
             assert_eq!(points.first(), Some(&plot.left_bottom()), "{counts:?}");
             assert_eq!(points.last(), Some(&plot.right_bottom()), "{counts:?}");
         }
+    }
+
+    // -- Keyboard navigation and scroll-to-focus ----------------------------
+
+    fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+        ]
+    }
+
+    #[test]
+    fn down_and_up_arrows_move_focus_past_off_screen_rows_and_scroll_them_into_view() {
+        let profiles = many(60);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 260.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        let visible_at_top = first.rows.len();
+        assert!(
+            visible_at_top < 15,
+            "c015 must start off screen ({visible_at_top} rows fit)"
+        );
+
+        bench.ctx.memory_mut(|m| m.request_focus(first.rows[0].id));
+        bench.frame(&cols, &mut state, Vec::new());
+
+        let mut drawn = first;
+        for _ in 0..15 {
+            drawn = bench.frame(
+                &cols,
+                &mut state,
+                key_press(egui::Key::ArrowDown, egui::Modifiers::NONE),
+            );
+        }
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("c015")),
+            "15 down presses reach c015"
+        );
+        assert!(state.scroll > 0.0, "list scrolled to follow focus");
+        let focused = row(&drawn, "c015");
+        assert!(
+            focused.rect.top() >= drawn.list_rect.top() - 0.5
+                && focused.rect.bottom() <= drawn.list_rect.bottom() + 0.5,
+            "c015 is fully inside the list viewport: row {:?} vs list {:?}",
+            focused.rect,
+            drawn.list_rect
+        );
+        assert!(
+            drawn.rows.len() <= visible_at_top + 2,
+            "off-screen rows stay virtualised: {} drawn",
+            drawn.rows.len()
+        );
+
+        let opened = bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::Enter, egui::Modifiers::NONE),
+        );
+        assert!(state.open.contains("c015"));
+        assert_eq!(
+            opened.action,
+            Some(ExplorerAction::SelectColumn("c015".to_owned()))
+        );
+        // Close c015 again before walking back to the top.
+        bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::Enter, egui::Modifiers::NONE),
+        );
+        assert!(!state.open.contains("c015"));
+
+        for _ in 0..15 {
+            drawn = bench.frame(
+                &cols,
+                &mut state,
+                key_press(egui::Key::ArrowUp, egui::Modifiers::NONE),
+            );
+        }
+        assert_eq!(bench.ctx.memory(|m| m.focused()), Some(row::row_id("c000")));
+        assert_eq!(state.scroll, 0.0);
+        let top_row = row(&drawn, "c000");
+        assert!(
+            top_row.rect.top() >= drawn.list_rect.top() - 0.5
+                && top_row.rect.bottom() <= drawn.list_rect.bottom() + 0.5
+        );
+    }
+
+    #[test]
+    fn arrows_clamp_at_the_ends_of_the_list() {
+        let profiles = many(20);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 260.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+
+        bench.ctx.memory_mut(|m| m.request_focus(first.rows[0].id));
+        bench.frame(&cols, &mut state, Vec::new());
+        bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::ArrowUp, egui::Modifiers::NONE),
+        );
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("c000")),
+            "ArrowUp at row 0 stays on row 0 instead of jumping to the header"
+        );
+
+        for _ in 0..25 {
+            bench.frame(
+                &cols,
+                &mut state,
+                key_press(egui::Key::ArrowDown, egui::Modifiers::NONE),
+            );
+        }
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("c019")),
+            "ArrowDown past the last row clamps on the last row"
+        );
+    }
+
+    #[test]
+    fn arrows_step_over_an_open_card_and_scroll_the_next_row_into_view() {
+        let profiles = vec![
+            numeric("balance", -100.0, 500.0),
+            text("region", 100, 0, 5, &[("north", 60), ("south", 40)]),
+            text("note", 100, 0, 20, &[("ok", 10)]),
+        ];
+        let cols = columns(&profiles);
+        // Short enough that an open numeric card pushes `region` off screen.
+        let bench = Bench::new(348.0, 220.0);
+        let mut state = ColumnExplorerState::default();
+        state.open.insert("balance".to_owned());
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        assert!(
+            !first.rows.iter().any(|r| r.column == "region"),
+            "region starts off screen under the open numeric card"
+        );
+
+        bench
+            .ctx
+            .memory_mut(|m| m.request_focus(row::row_id("balance")));
+        bench.frame(&cols, &mut state, Vec::new());
+
+        let down = bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::ArrowDown, egui::Modifiers::NONE),
+        );
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("region")),
+            "ArrowDown jumps straight to the next row, not into the card's scale buttons"
+        );
+        assert!(state.scroll > 0.0);
+        let region = row(&down, "region");
+        assert!(
+            region.rect.top() >= down.list_rect.top() - 0.5
+                && region.rect.bottom() <= down.list_rect.bottom() + 0.5
+        );
+
+        let up = bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::ArrowUp, egui::Modifiers::NONE),
+        );
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("balance"))
+        );
+        assert_eq!(state.scroll, 0.0);
+        let balance = row(&up, "balance");
+        assert!(
+            balance.rect.top() >= up.list_rect.top() - 0.5
+                && balance.rect.bottom() <= up.list_rect.bottom() + 0.5
+        );
+    }
+
+    #[test]
+    fn arrows_are_ignored_when_takes_keys_is_false_or_modifiers_are_held() {
+        let profiles = many(10);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 300.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+
+        bench.ctx.memory_mut(|m| m.request_focus(first.rows[0].id));
+        bench.frame(&cols, &mut state, Vec::new());
+
+        // Modified arrow press must not move focus.
+        bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::ArrowDown, egui::Modifiers::SHIFT),
+        );
+        assert_eq!(bench.ctx.memory(|m| m.focused()), Some(row::row_id("c000")));
+
+        // With `takes_keys: false` (e.g. an overlay open over the window), the
+        // explorer neither moves focus nor consumes the arrow key.
+        let mut remaining_down = false;
+        let input = ExplorerInput {
+            columns: &cols,
+            mode: Mode::Light,
+            rebin_of: &no_rebins,
+            filter: ExplorerFilter::default(),
+            takes_keys: false,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let _ = bench.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: key_press(egui::Key::ArrowDown, egui::Modifiers::NONE),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = draw_column_explorer(ui, bench.area, &input, &mut state);
+                remaining_down = ui.ctx().input(|i| i.key_pressed(egui::Key::ArrowDown));
+            },
+        );
+        assert!(
+            remaining_down,
+            "ArrowDown stays unconsumed for the overlay above"
+        );
+        assert_eq!(bench.ctx.memory(|m| m.focused()), Some(row::row_id("c000")));
+    }
+
+    #[test]
+    fn wheel_scrolling_while_a_row_is_focused_is_not_pulled_back() {
+        let profiles = many(40);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 260.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+
+        // Focus the top row (0..25 pt), then wheel-scroll down by 10 pt so it
+        // is partly clipped at the top edge: without the `focused_before !=
+        // last_focused` guard, the next frame would snap `scroll` back to 0.
+        bench.ctx.memory_mut(|m| m.request_focus(first.rows[0].id));
+        bench.frame(&cols, &mut state, Vec::new());
+
+        let over = first.list_rect.center();
+        bench.frame(&cols, &mut state, vec![egui::Event::PointerMoved(over)]);
+        let scrolled = bench.frame(
+            &cols,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }],
+        );
+        assert!(
+            scrolled.scroll > 0.0 && scrolled.scroll < ROW_HEIGHT,
+            "wheel scroll partly clipped row 0: {}",
+            scrolled.scroll
+        );
+        let mut settled = scrolled.clone();
+        for _ in 0..5 {
+            settled = bench.frame(&cols, &mut state, Vec::new());
+        }
+        assert_eq!(
+            bench.ctx.memory(|m| m.focused()),
+            Some(row::row_id("c000")),
+            "the partly clipped row kept focus"
+        );
+        assert!(
+            settled.scroll >= scrolled.scroll && settled.scroll < ROW_HEIGHT,
+            "wheel scroll stayed past {} without snapping back to 0 (got {})",
+            scrolled.scroll,
+            settled.scroll
+        );
+    }
+
+    #[test]
+    fn tab_onto_a_partially_clipped_row_scrolls_it_fully_into_view() {
+        let profiles = many(20);
+        let cols = columns(&profiles);
+        // Header + 4 full rows + 10 pt of the 5th row (`c004`).
+        let bench = Bench::new(348.0, HEADER_HEIGHT + 4.0 * ROW_HEIGHT + 10.0);
+        let mut state = ColumnExplorerState::default();
+        let first = bench.settle(&cols, &mut state, Vec::new());
+        let clipped = row(&first, "c004");
+        assert!(
+            clipped.rect.bottom() > first.list_rect.bottom() + 1.0,
+            "c004 starts clipped at the bottom"
+        );
+
+        bench
+            .ctx
+            .memory_mut(|m| m.request_focus(row::row_id("c003")));
+        bench.frame(&cols, &mut state, Vec::new());
+
+        bench.frame(
+            &cols,
+            &mut state,
+            key_press(egui::Key::Tab, egui::Modifiers::NONE),
+        );
+        let settled = bench.frame(&cols, &mut state, Vec::new());
+        assert_eq!(bench.ctx.memory(|m| m.focused()), Some(row::row_id("c004")));
+        let c004 = row(&settled, "c004");
+        assert!(
+            c004.rect.bottom() <= settled.list_rect.bottom() + 0.5,
+            "Tab scrolled c004 fully into view: row {:?} vs list {:?}",
+            c004.rect,
+            settled.list_rect
+        );
     }
 }
