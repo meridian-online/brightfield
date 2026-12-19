@@ -13,9 +13,10 @@ use crate::support::operations;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use brightfield_engine::join_profile::JoinKind;
 use brightfield_shell::data_file;
 use brightfield_shell::operation::{self, StepRequest};
-use brightfield_shell::operation_ui::join_tables::{CONDITION_FIELD, PREFIX_FIELD, USING_FIELD};
+use brightfield_shell::operation_ui::join_tables::{CONDITION_FIELD, PREFIX_FIELD};
 use operations::{runner, OpWindow};
 
 const SAMPLE: &str = "california_housing_sample.csv";
@@ -99,12 +100,42 @@ fn join_with_key(win: &mut OpWindow, column: &str) {
     take(win, "by_age");
 }
 
-/// Replace the text of the form's field `id` with `text`.
+/// Reveal the workbench's Advanced SQL condition input if it is not yet shown.
+fn ensure_advanced_sql_open(win: &mut OpWindow) {
+    if win
+        .ctx
+        .read_response(egui::Id::new(CONDITION_FIELD))
+        .is_none()
+    {
+        win.click_text("Advanced SQL");
+        win.settle();
+    }
+}
+
+/// Click the Join Profile workbench's Venn selector for `kind`.
+fn click_join_kind(win: &mut OpWindow, kind: JoinKind) {
+    let rect = win
+        .app
+        .join_workbench_drawn()
+        .expect("Join Profile workbench drew")
+        .venn_kinds
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("workbench drew no Venn button for {kind:?}"));
+    win.click(rect.center());
+    win.settle_reads();
+}
+
+/// Replace the text of the workbench's field `id` with `text`.
 fn retype(win: &mut OpWindow, id: &str, text: &str) {
+    if id == CONDITION_FIELD {
+        ensure_advanced_sql_open(win);
+    }
     let rect = win
         .ctx
         .read_response(egui::Id::new(id))
-        .unwrap_or_else(|| panic!("the form drew no field {id}"))
+        .unwrap_or_else(|| panic!("the workbench drew no field {id}"))
         .rect;
     win.click(rect.center());
     win.key_with(egui::Key::A, egui::Modifiers::COMMAND);
@@ -122,20 +153,23 @@ fn join_tables_starts_from_a_cell_with_the_shared_column_as_its_key() {
     assert_eq!(draft.reads, [("other".to_string(), "by_age".to_string())]);
     assert_eq!(draft.value("using"), Some("house_age"));
     assert_eq!(draft.value("condition"), None);
-    // The form is in the Operation section, and reads the join as SQL with
-    // the column it adds.
-    assert!(win.texts.iter().any(|t| t == "JOIN"), "{:?}", win.texts);
+    // The top-docked Join Profile workbench hosts join setup (leaving the
+    // narrow right rail on Columns instead of opening Section::Operation).
+    let wb = win
+        .app
+        .join_workbench_drawn()
+        .expect("Join Profile workbench drew");
+    let title = wb.title.as_deref().unwrap_or("");
     assert!(
-        win.texts
-            .iter()
-            .any(|t| t == "left join by_age using (house_age)"),
-        "{:?}",
-        win.texts
+        title.contains("house_age"),
+        "expected workbench title to name house_age, got {title:?}"
     );
     assert!(
-        win.texts.iter().any(|t| t == "Adds 1 column"),
-        "{:?}",
-        win.texts
+        !win.app
+            .inspector_sections()
+            .iter()
+            .any(|(s, _)| *s == brightfield_shell::inspector::Section::Operation),
+        "join-tables must not open the narrow right-rail Operation section"
     );
 }
 
@@ -178,8 +212,7 @@ fn join_tables_previews_arcs_model_as_it_is_edited() {
     );
 
     // Inner keeps the rows that match: every row, since each age is counted.
-    win.click_text("inner");
-    win.settle_reads();
+    click_join_kind(&mut win, JoinKind::Inner);
     assert_eq!(win.making().unwrap().value("kind"), Some("inner"));
     assert!(win.editor_text().contains("INNER JOIN"));
 }
@@ -236,17 +269,14 @@ fn a_kept_join_is_corrected_in_its_form_and_read_as_it_was_made() {
         Some(format!("{ROOT}_joined_by_age"))
     );
     win.settle_reads();
+    let wb = win
+        .app
+        .join_workbench_drawn()
+        .expect("Join Profile workbench drew when correcting kept join");
+    let title = wb.title.as_deref().unwrap_or("");
     assert!(
-        win.texts
-            .iter()
-            .any(|t| t == "left join by_age using (house_age)"),
-        "{:?}",
-        win.texts
-    );
-    assert!(
-        !win.texts.iter().any(|t| t.starts_with("Adds ")),
-        "{:?}",
-        win.texts
+        title.contains("house_age"),
+        "expected workbench title to name house_age, got {title:?}"
     );
 }
 
@@ -321,19 +351,15 @@ fn join_tables_says_the_refusal_and_keeps_nothing() {
     join_with_key(&mut win, "house_age");
     let before = win.snapshot();
 
-    // A cross join is on no key, and the key is kept.
-    win.click_text("cross");
-    win.settle_reads();
+    // An invalid SQL condition is refused and keeps nothing.
+    retype(&mut win, CONDITION_FIELD, "no_such_col = by_age.house_age");
     let draft = win.making().expect("still being made");
-    assert_eq!(draft.value("kind"), Some("cross"));
-    assert_eq!(draft.value("using"), Some("house_age"));
-    let said = win.said().unwrap_or_default();
-    assert!(
-        said.contains(
-            "exactly one of `using` or `condition` is required for every kind but `cross`"
-        ),
-        "{said}"
+    assert_eq!(
+        draft.value("condition"),
+        Some("no_such_col = by_age.house_age")
     );
+    let said = win.said().unwrap_or_default();
+    assert!(!said.is_empty(), "expected refusal message on status band");
     assert!(win.grid_faded());
     win.key(egui::Key::Enter);
     assert!(win.kept().is_empty());
@@ -509,11 +535,17 @@ fn join_tables_picks_country_key_by_semantic_type_and_overlap_over_same_name_tra
         "{columns:?}"
     );
 
-    // Both key pickers remain editable after the overlap-ranked pre-selection.
-    retype(&mut win, USING_FIELD, "name");
+    // Advanced SQL condition remains editable after the overlap-ranked pre-selection.
+    retype(
+        &mut win,
+        CONDITION_FIELD,
+        "world_cities.name = countries.name",
+    );
     let draft = win.making().expect("still being made");
-    assert_eq!(draft.value("using"), Some("name"));
-    assert_eq!(draft.value("condition"), Some(""));
+    assert_eq!(
+        draft.value("condition"),
+        Some("world_cities.name = countries.name")
+    );
 
     retype(
         &mut win,

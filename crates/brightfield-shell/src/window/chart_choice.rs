@@ -246,6 +246,16 @@ impl MeridianApp {
     /// sentence otherwise
     /// (`chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why`).
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the chart uses the full joined table.",
+            );
+        }
+        self.auto_collapse_committed_join_for_chart_or_split();
         if !self.holds_protocol_tables() {
             if !matches!(self.canvas_holds, CanvasHolds::Chart)
                 && self
@@ -292,6 +302,16 @@ impl MeridianApp {
     /// suggestion four-square, whatever charts already read it. Answers
     /// whether the canvas holds it.
     pub(super) fn new_chart(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the chart uses the full joined table.",
+            );
+        }
+        self.auto_collapse_committed_join_for_chart_or_split();
         use brightfield_keys::activity::NEW_CHART;
         if !matches!(
             self.availability_of(NEW_CHART),

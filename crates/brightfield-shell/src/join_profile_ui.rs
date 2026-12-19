@@ -49,6 +49,7 @@ pub enum JoinWorkbenchMode {
         relationship: String,
         is_proposal: bool,
         materialised_step: Option<String>,
+        schema_warning: Option<String>,
     },
     /// Authoring a live unsaved join draft above the Grid.
     GridDraft,
@@ -873,11 +874,14 @@ pub fn draw_workbench(
                     let content_top = ui.cursor().top();
                     draw_top_bar(ui, state, &ctx, &mut out);
 
-                    if let JoinWorkbenchMode::GridCommitted {
-                        schema_warning: Some(warn),
-                        ..
-                    } = mode_ctx
-                    {
+                    let schema_warning = match mode_ctx {
+                        JoinWorkbenchMode::GridCommitted { schema_warning, .. }
+                        | JoinWorkbenchMode::ModelEdge { schema_warning, .. } => {
+                            schema_warning.as_deref()
+                        }
+                        JoinWorkbenchMode::GridDraft => None,
+                    };
+                    if let Some(warn) = schema_warning {
                         draw_schema_warning_bar(ui, warn, pal, &mut out);
                     }
 
@@ -1088,6 +1092,9 @@ fn draw_top_bar_title_and_pills(
             let hint = format!("{}_", state.right_table);
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut state.prefix)
+                    .id(egui::Id::new(
+                        crate::operation_ui::join_tables::PREFIX_FIELD,
+                    ))
                     .desired_width(68.0)
                     .font(mono_font())
                     .hint_text(hint),
@@ -1781,6 +1788,9 @@ fn draw_clause_editor(
         let mut buf = state.advanced_condition.clone().unwrap_or_default();
         let resp = ui.add(
             egui::TextEdit::singleline(&mut buf)
+                .id(egui::Id::new(
+                    crate::operation_ui::join_tables::CONDITION_FIELD,
+                ))
                 .desired_width(ui.available_width().max(120.0))
                 .font(mono_font())
                 .hint_text("e.g. a.ts BETWEEN b.start_ts AND b.end_ts"),
@@ -3859,6 +3869,7 @@ mod tests {
                 relationship: "orders_customers".into(),
                 is_proposal: true,
                 materialised_step: None,
+                schema_warning: None,
             };
             let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 400.0), |ui| {
                 draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Dark)
@@ -4432,6 +4443,7 @@ mod tests {
             relationship: "orders_countries".into(),
             is_proposal: true,
             materialised_step: None,
+            schema_warning: None,
         };
         let (_, drawn) = run_frame(&ctx, egui::vec2(720.0, 500.0), |ui| {
             draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)

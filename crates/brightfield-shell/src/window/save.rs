@@ -691,18 +691,26 @@ impl MeridianApp {
                             let _ = std::fs::remove_file(&patch_path);
                             return Err(err);
                         }
+                    } else if let Some(join_cfg) = &step.join_config {
+                        let res = crate::join_sync::record_grid_join_with_cleaning(
+                            &runner, &dir, &step.name, join_cfg,
+                        )?;
+                        if res.relationship_name.is_some() {
+                            self.reload_open_model_from_disk(&dir);
+                        }
                     } else if let Some(request) = &step.operation {
                         crate::operation::record_step(&runner, &dir, &step.name, request)?;
                     } else {
                         crate::operation::record_sql(&runner, &dir, &step.statement, &step.name)?;
                     }
                     self.charts.doc.mark_typed_recorded(&name);
-                    let is_join_step = step
-                        .operation
-                        .as_ref()
-                        .is_some_and(|r| r.long_name == "join-tables")
-                        || crate::join_sql::parse_brightfield_join_header(&step.statement)
-                            .is_some();
+                    let is_join_step = step.join_config.is_none()
+                        && (step
+                            .operation
+                            .as_ref()
+                            .is_some_and(|r| r.long_name == "join-tables")
+                            || crate::join_sql::parse_brightfield_join_header(&step.statement)
+                                .is_some());
                     if is_join_step {
                         let header =
                             crate::join_sql::parse_brightfield_join_header(&step.statement)

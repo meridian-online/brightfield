@@ -1492,10 +1492,15 @@ pub fn header_from_recorded_step(dir: &Path, step_name: &str) -> Option<Brightfi
 
 /// Whether the recorded SQL step `step_name` in `dir` matches `rel`'s current
 /// tables, keys, join kind, prefix, and key cleaning rules.
+///
+/// Returns `true` when the recorded step carries no parseable join metadata
+/// (hand-edited SQL) or uses a custom SQL `ON` condition that the Ossie
+/// relationship cannot represent, so reopening from Model view never silently
+/// overwrites hand-authored SQL.
 #[must_use]
 pub fn recorded_step_matches_relationship(dir: &Path, step_name: &str, rel: &Relationship) -> bool {
     let Some(recorded) = header_from_recorded_step(dir, step_name) else {
-        return false;
+        return true;
     };
     let want = JoinCommitConfig::from_relationship(rel);
     if !recorded.left_table.eq_ignore_ascii_case(&want.left_table)
@@ -1513,7 +1518,7 @@ pub fn recorded_step_matches_relationship(dir: &Path, step_name: &str, rel: &Rel
         .map(str::trim)
         .is_some_and(|s| !s.is_empty())
     {
-        return false;
+        return true;
     }
     if want.kind != JoinKind::Cross {
         let cols_match = |a: &[String], b: &[String]| {

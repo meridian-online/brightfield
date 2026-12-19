@@ -456,3 +456,58 @@ fn ticking_proposal_and_clicking_inspect_profile_or_add_applies_pending_ticks() 
         "inline builder Add creates the new join"
     );
 }
+
+#[test]
+fn unticking_kept_join_and_clicking_its_inspect_profile_keeps_and_selects_it() {
+    use brightfield_render::model_scene::Selection;
+
+    let mut win = Window::over_retail();
+    win.o();
+    // Tick PROPOSAL (to ensure other row ticks are still preserved), then untick LIKELY
+    // and click LIKELY's own Inspect profile button: LIKELY must remain present and selected.
+    win.cursor_to(PROPOSAL);
+    win.key(egui::Key::Space);
+    let likely_idx = win
+        .model()
+        .relationships
+        .iter()
+        .position(|r| r.name == LIKELY)
+        .expect("likely join present");
+    let prop_idx = win
+        .model()
+        .relationships
+        .iter()
+        .position(|r| r.name == PROPOSAL)
+        .expect("proposal join present");
+    if likely_idx > prop_idx {
+        for _ in 0..(likely_idx - prop_idx) {
+            win.key(egui::Key::J);
+        }
+    } else {
+        for _ in 0..(prop_idx - likely_idx) {
+            win.key(egui::Key::K);
+        }
+    }
+    win.key(egui::Key::Space);
+    let inspect_rect = win
+        .app
+        .organise_joins_drawn()
+        .expect("organise sheet drew")
+        .inspect_buttons[likely_idx];
+    win.click(inspect_rect.center());
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(
+        relationship(win.model(), PROPOSAL).map(|r| r.meta.decided_by),
+        Some(DecidedBy::Analyst),
+        "other ticked rows are still applied"
+    );
+    assert!(
+        relationship(win.model(), LIKELY).is_some(),
+        "unticking a kept join and clicking its own Inspect profile must not drop it"
+    );
+    assert_eq!(
+        win.app.model_pane().expect("model open").focus.selected,
+        Some(Selection::Relationship(LIKELY.to_string())),
+        "Inspect profile selects the clicked join"
+    );
+}

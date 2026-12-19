@@ -1750,10 +1750,22 @@ impl MeridianApp {
                 }
                 None => false,
             },
-            SHOW_CHART => match focus {
-                Some(focus) => self.show_chart_over(ctx, &focus),
-                None => false,
-            },
+            SHOW_CHART => {
+                if self.refuse_if_join_subgrid_readonly(ctx, "create a chart") {
+                    return false;
+                }
+                if self.has_active_join_ephemeral_slice() {
+                    self.clear_join_ephemeral_slice(
+                        ctx,
+                        "Diagnostic filter cleared so the chart uses the full joined table.",
+                    );
+                }
+                self.auto_collapse_committed_join_for_chart_or_split();
+                match focus {
+                    Some(focus) => self.show_chart_over(ctx, &focus),
+                    None => false,
+                }
+            }
             RELATE => self.model.as_ref().is_some_and(ModelDoc::shown) || self.back_to_model(),
             _ => false,
         };
@@ -1922,6 +1934,7 @@ impl MeridianApp {
         ) {
             return false;
         }
+        self.auto_collapse_committed_join_for_chart_or_split();
         use crate::node_activity::NodeActivity;
         // A live standalone chart or an open panel tile has no paired table
         // split partner, so Split toggles its live rows beside the chart and

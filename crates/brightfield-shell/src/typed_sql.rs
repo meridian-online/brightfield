@@ -260,6 +260,10 @@ pub struct TypedStep {
     /// Present for a kept `op:` operator step: Save records it through
     /// `arc operator record` without executing a live DuckDB preview.
     pub operator: Option<OperatorStep>,
+    /// Present for a kept `join-tables` step that carries inline key-cleaning
+    /// rules: Save records its pre-join clean step(s) and join step via
+    /// [`crate::join_sync::record_grid_join_with_cleaning`].
+    pub join_config: Option<crate::join_sync::JoinCommitConfig>,
     /// DuckDB extensions declared for this step (from `DraftModel.extensions`
     /// when kept from an operation draft).
     pub extensions: Vec<String>,

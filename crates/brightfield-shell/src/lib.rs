@@ -171,6 +171,7 @@ pub mod housing;
 pub mod inspector;
 pub mod interval_drag;
 pub mod join_profile_ui;
+pub mod join_profile_worker;
 pub mod join_sql;
 pub mod join_sync;
 pub mod legend;

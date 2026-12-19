@@ -748,6 +748,8 @@ pub struct MeridianApp {
     report_view: crate::report_view::ReportViewState,
     /// Single-slot background worker rendering Report preview pages with chart PNG caching.
     report_worker: crate::report_view::ReportPreviewWorker,
+    /// Async Join Profile workbench state, diagnostic sub-grid worker, and Spine warnings.
+    join_workbench: join_workbench::JoinWorkbenchHost,
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
@@ -1732,6 +1734,7 @@ impl MeridianApp {
             step_values_mirrored: None,
             report_view: crate::report_view::ReportViewState::default(),
             report_worker: crate::report_view::ReportPreviewWorker::default(),
+            join_workbench: join_workbench::JoinWorkbenchHost::default(),
             quarantine_badge: None,
             step_back_drawn: None,
             report_view_revision: 0,
@@ -2359,6 +2362,9 @@ impl MeridianApp {
         if clear_report_cache {
             self.report_worker.clear_cache();
         }
+        self.join_workbench
+            .reset_for_document_change(clear_report_cache);
+        self.charts.doc.ephemeral_grid_condition = None;
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         self.bump_step_values_revision();
         // The explorer's cards, filter and scales were the last document's; the
@@ -3548,6 +3554,7 @@ mod frame;
 mod front_door;
 mod grants;
 mod grid_pane;
+mod join_workbench;
 mod keys;
 mod menus;
 mod model_pane;
@@ -3939,6 +3946,7 @@ mod tests {
                     has_preview: true,
                     quarantine: None,
                     step_back: None,
+                    join_overlay: None,
                 },
                 canvas_panes::PaneContext {
                     ws: &ws,

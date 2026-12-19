@@ -322,6 +322,10 @@ pub struct ModelPane {
     actions: Vec<ModelAction>,
     /// The choice the inspector is asking for, while one is open.
     picker: Option<ModelPicker>,
+    /// When the host docks the Join Profile workbench below the Model canvas,
+    /// relationship selections hide the right-side [`model_inspector`] panel
+    /// (unless an explicit inspector picker is open).
+    pub(crate) suppress_join_inspector: bool,
     /// What came of the last action, for the status line.
     status: Option<String>,
     /// Current pointer hover target on the diagram.
@@ -424,6 +428,7 @@ impl ModelPane {
             inspected: None,
             actions: Vec::new(),
             picker: None,
+            suppress_join_inspector: false,
             status: None,
             hover: ModelHover::default(),
             drag_wire: None,
@@ -1023,7 +1028,12 @@ impl ModelPane {
                 let sampled_partner = target
                     .as_deref()
                     .and_then(|t| self.sample_best_join_keys(from, t))
-                    .and_then(|(sf, st)| (st == tc).then_some(sf));
+                    .and_then(|(sf, st)| (st == tc).then_some(sf))
+                    .or_else(|| {
+                        model_inspector::columns(&self.model, from)
+                            .into_iter()
+                            .find(|c| c.eq_ignore_ascii_case(&tc))
+                    });
                 Some((sampled_partner, Some(tc)))
             }
             Some((None, None)) | None => target
@@ -1754,16 +1764,22 @@ impl ModelPane {
         {
             self.picker = None;
         }
-        let inspector = self.inspected().cloned().map(|inspected| {
-            let rect = egui::Rect::from_min_max(
-                egui::pos2(
-                    (area.right() - model_inspector::INSPECTOR_WIDTH).max(area.left()),
-                    area.top(),
-                ),
-                area.max,
-            );
-            (rect, inspected)
-        });
+        let hide_join_inspector = self.suppress_join_inspector
+            && matches!(self.focus.selected, Some(Selection::Relationship(_)))
+            && self.picker.is_none();
+        let inspector = (!hide_join_inspector)
+            .then(|| self.inspected().cloned())
+            .flatten()
+            .map(|inspected| {
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(
+                        (area.right() - model_inspector::INSPECTOR_WIDTH).max(area.left()),
+                        area.top(),
+                    ),
+                    area.max,
+                );
+                (rect, inspected)
+            });
         let view_rect = match &inspector {
             Some((rect, _)) => egui::Rect::from_min_max(
                 area.min,

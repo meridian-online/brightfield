@@ -118,6 +118,7 @@ mod hero_time_axis;
 mod hover_readout;
 mod inspector_contract;
 mod interval_slider;
+mod join_profile_workbench;
 mod keep_brush_as_filter;
 mod keys_answered;
 mod layout_flaws;

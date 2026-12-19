@@ -60,6 +60,14 @@ pub const NOT_KEPT_ON_A_JOIN_BODY: &str =
     "A view or statement on a join is not kept as a step yet. \
      Keep it on one of the join's tables.";
 
+/// Optional extra metadata attached when keeping an operation draft.
+#[derive(Default)]
+pub(crate) struct DraftExtras {
+    pub(crate) extensions: Vec<String>,
+    pub(crate) patch: Option<crate::typed_sql::PatchStep>,
+    pub(crate) join_config: Option<crate::join_sync::JoinCommitConfig>,
+}
+
 impl MeridianApp {
     /// The kept statement whose table's grid the canvas holds, when it holds
     /// one.
@@ -484,6 +492,7 @@ impl MeridianApp {
                 check: None,
                 patch: None,
                 operator: None,
+                join_config: None,
                 extensions: Vec::new(),
             });
         }
@@ -508,20 +517,24 @@ impl MeridianApp {
         request: crate::operation::StepRequest,
         model: String,
     ) -> bool {
-        self.keep_draft_with_extras(ctx, name, request, model, Vec::new(), None)
+        self.keep_draft_with_extras(ctx, name, request, model, DraftExtras::default())
     }
 
-    /// [`Self::keep_draft`], carrying declared `step.extensions` and an
-    /// optional [`crate::typed_sql::PatchStep`] for grid-edited `patch-rows` steps.
+    /// [`Self::keep_draft`], carrying declared extensions, optional grid-edited
+    /// `patch-rows` metadata, or cleaned-join commit metadata.
     pub(crate) fn keep_draft_with_extras(
         &mut self,
         ctx: &egui::Context,
         name: String,
         request: crate::operation::StepRequest,
         model: String,
-        extensions: Vec<String>,
-        patch: Option<crate::typed_sql::PatchStep>,
+        extras: DraftExtras,
     ) -> bool {
+        let DraftExtras {
+            extensions,
+            patch,
+            join_config,
+        } = extras;
         if !self.charts.doc.views_are_steps() {
             self.notifications.raise(
                 Notification::new(
@@ -596,7 +609,7 @@ impl MeridianApp {
         if kept {
             self.charts
                 .doc
-                .replace_draft(&name, request, model, extensions, patch);
+                .replace_draft(&name, request, model, extensions, patch, join_config);
         } else {
             self.charts.doc.keep_typed(TypedStep {
                 name: name.clone(),
@@ -607,6 +620,7 @@ impl MeridianApp {
                 check: None,
                 patch,
                 operator: None,
+                join_config,
                 extensions,
             });
         }
@@ -713,6 +727,7 @@ impl MeridianApp {
                 check: None,
                 patch: None,
                 operator: Some(operator),
+                join_config: None,
                 extensions: Vec::new(),
             });
         }

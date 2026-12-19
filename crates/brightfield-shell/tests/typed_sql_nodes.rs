@@ -82,6 +82,7 @@ fn typed(name: &str, statement: &str, reads: &[&str]) -> TypedStep {
         patch: None,
         operator: None,
         extensions: Vec::new(),
+        join_config: None,
     }
 }
 

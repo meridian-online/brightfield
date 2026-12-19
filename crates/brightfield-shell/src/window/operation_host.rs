@@ -647,7 +647,7 @@ impl MeridianApp {
     }
 
     /// Put `sentence` on the status band until the next key or pointer press.
-    fn say_operation(&mut self, ctx: &egui::Context, sentence: String) {
+    pub(super) fn say_operation(&mut self, ctx: &egui::Context, sentence: String) {
         self.operation.said = Some(sentence);
         self.operation.said_now = true;
         ctx.request_repaint();
@@ -743,6 +743,15 @@ impl MeridianApp {
         if start == Start::SourcesBrowser {
             self.open_sources_browser(ctx);
             return matches!(self.overlay, Some(super::Overlay::SourcesBrowser(_)));
+        }
+        if self.refuse_if_join_subgrid_readonly(ctx, "shape rows") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the operation acts on the full joined table.",
+            );
         }
         // One operation, check, or derive-by-example form is made at a time;
         // starting another drops the first and any open spine pick.
@@ -1378,8 +1387,11 @@ impl MeridianApp {
                 .and_then(|focus| draft.value(focus))
                 .is_some_and(|value| !value.is_empty())
         });
-        let form = making.form().is_some();
+        let form = making.form().is_some() && making.spec.long_name != "join-tables";
         self.charts.doc.set_making(making);
+        if self.making_uses_join_workbench() {
+            self.sync_join_draft_from_making();
+        }
         if form {
             self.open_rail_on_form();
         }
@@ -1444,13 +1456,14 @@ impl MeridianApp {
                     operation_ui::join_tables::apply_proposed_keys(&mut making.draft, proposed);
                 }
             }
+            self.sync_join_draft_from_making();
         }
         true
     }
 
     /// Send the draft as it stands to be read. The reads take the same
     /// request twice as one.
-    fn send_draft(&mut self) {
+    pub(super) fn send_draft(&mut self) {
         self.apply_pending_join_proposal();
         if self.operation.pending_join_key_proposal {
             return;
@@ -1461,27 +1474,33 @@ impl MeridianApp {
         let (name, request) = (self.draft_name(making), making.draft.request());
         let mut guard_sent = false;
         let mut sent_insert_ids = Vec::new();
-        let prelude = making
-            .patch
-            .as_ref()
-            .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
-            .map(|p| {
-                sent_insert_ids = p.insert_ids();
-                let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
-                if let Some(base_table) = making.draft.on.as_deref() {
-                    if p.needs_key_uniqueness_guard(base_table) {
-                        if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
-                            sql.push_str(&guard);
-                            guard_sent = true;
+        let join_draft = self.build_join_draft_read(&name, making);
+        let (prelude, join_read) = if let Some((join_prelude, join_read)) = join_draft {
+            (join_prelude, Some(join_read))
+        } else {
+            let patch_prelude = making
+                .patch
+                .as_ref()
+                .filter(|p| p.mode == operation_ui::patch_rows::PatchMode::Grid)
+                .map(|p| {
+                    sent_insert_ids = p.insert_ids();
+                    let mut sql = p.setup_sql(&making.with.columns, &making.with.facts);
+                    if let Some(base_table) = making.draft.on.as_deref() {
+                        if p.needs_key_uniqueness_guard(base_table) {
+                            if let Some(guard) = p.base_key_uniqueness_sql(base_table) {
+                                sql.push_str(&guard);
+                                guard_sent = true;
+                            }
                         }
                     }
-                }
-                sql
-            });
+                    sql
+                });
+            (patch_prelude, None)
+        };
         self.operation.patch_guard_sent = guard_sent;
         self.operation.patch_sent_insert_ids = sent_insert_ids;
         if let Some(reads) = &mut self.operation.reads {
-            reads.edit_with_prelude(&name, request, prelude);
+            reads.edit_with_join(&name, request, prelude, join_read);
         }
     }
 
@@ -1493,7 +1512,7 @@ impl MeridianApp {
 
     /// Stop making the operation because the explorer cancelled, pressed Esc,
     /// navigated away, or started another operation without applying it.
-    fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
+    pub(super) fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
         self.drop_making_inner(ctx, true);
     }
 
@@ -1516,6 +1535,9 @@ impl MeridianApp {
         self.operation.in_grid = None;
         self.operation.began_over = None;
         self.operation.clear_patch_state();
+        if making.spec.long_name == "join-tables" {
+            self.join_workbench.clear_grid_state();
+        }
         self.typed_in_grid = None;
         if restore_draft {
             if let Some(CanvasHolds::Draft { table }) = draft_before {
@@ -1606,6 +1628,7 @@ impl MeridianApp {
                 edits: p.edits.clone(),
                 column_types: p.column_types.clone(),
             });
+        let join_config = self.active_join_draft_commit_config(&answer.name);
         // A step the window refuses to keep, as over a join's rows, leaves the draft open
         // with what was typed; the banner says why.
         if !self.keep_draft_with_extras(
@@ -1613,8 +1636,11 @@ impl MeridianApp {
             answer.name,
             answer.request,
             answer.model.model,
-            answer.model.extensions,
-            patch_step,
+            super::typed::DraftExtras {
+                extensions: answer.model.extensions,
+                patch: patch_step,
+                join_config,
+            },
         ) {
             return false;
         }
@@ -2030,8 +2056,11 @@ impl MeridianApp {
                         answer.name,
                         answer.request,
                         answer.model.model,
-                        answer.model.extensions,
-                        None,
+                        super::typed::DraftExtras {
+                            extensions: answer.model.extensions,
+                            patch: None,
+                            join_config: None,
+                        },
                     ) {
                         // An operation with a form opens its kept step in it, to refine
                         // it in place: a dedupe's key and order.
@@ -2954,6 +2983,9 @@ impl MeridianApp {
     /// start a run to materialise its table and open that field on it;
     /// otherwise raise the preview's status-band offer.
     pub(super) fn handle_preview_foot_click(&mut self, ctx: &egui::Context, field: FootField) {
+        if self.refuse_if_join_subgrid_readonly(ctx, "filter or sort rows") {
+            return;
+        }
         let runnable = self
             .operation_context()
             .in_front
@@ -3055,6 +3087,10 @@ impl MeridianApp {
             ),
             None => (None, None),
         };
+        let (join_profile, join_subgrid) = answer
+            .as_ref()
+            .map(|a| (a.join_profile.clone(), a.join_subgrid.clone()))
+            .unwrap_or((None, None));
         if let Some(making) = self.charts.doc.making_mut() {
             let base_table = making.draft.on.clone();
             if let Some(patch) = making.patch.as_mut() {
@@ -3092,6 +3128,7 @@ impl MeridianApp {
             }
             making.answer = answer;
         }
+        self.apply_join_draft_answer(join_profile, join_subgrid);
     }
 
     /// Draw frames' worth of the operation's reads until the draft as it
@@ -3338,6 +3375,7 @@ impl MeridianApp {
             patch: None,
             operator: None,
             extensions: Vec::new(),
+            join_config: None,
         });
         self.drop_check_form(ctx);
         self.lay_out_typed_steps();
@@ -3927,8 +3965,11 @@ impl MeridianApp {
             answer.name.clone(),
             answer.request,
             answer.model.model,
-            answer.model.extensions,
-            None,
+            super::typed::DraftExtras {
+                extensions: answer.model.extensions,
+                patch: None,
+                join_config: None,
+            },
         ) {
             self.drop_by_example_form(ctx);
             self.say_operation(

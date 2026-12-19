@@ -948,7 +948,18 @@ impl MeridianApp {
                         organise_add_join = Some((from, from_col, to, to_col));
                     }
                     crate::organise_joins::Effect::InspectProfile(rel) => {
-                        let pending = sheet.changes();
+                        // Preserve any other row ticks/unticks while keeping `rel` alive so
+                        // inspecting an unticked join selects it instead of dropping it first.
+                        let pending: Vec<_> = sheet
+                            .changes()
+                            .into_iter()
+                            .filter(|action| {
+                                !matches!(
+                                    action,
+                                    crate::model_inspector::ModelAction::Drop(r) if r == &rel
+                                )
+                            })
+                            .collect();
                         if !pending.is_empty() {
                             organise_apply = Some(pending);
                         }

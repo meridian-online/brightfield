@@ -46,6 +46,9 @@ pub(super) struct ModelDoc {
     /// The Protocol's spine as the pane's model makes it, built on a frame and kept until the
     /// model, the run or the manifest's modification time moves on.
     spine: Option<ModelSpine>,
+    /// Cached Spine warning messages for committed join steps, keyed by
+    /// lowercase step name.
+    join_warnings: std::collections::BTreeMap<String, String>,
 }
 
 /// The Protocol's spine kept for the model pane, with the key it was built for.
@@ -82,6 +85,18 @@ impl ModelDoc {
         self.spine = None;
     }
 
+    /// Update the cached Spine warning marks for committed join steps,
+    /// invalidating the cached spine only when the warning map changed.
+    pub(super) fn set_join_warnings(
+        &mut self,
+        warnings: std::collections::BTreeMap<String, String>,
+    ) {
+        if self.join_warnings != warnings {
+            self.join_warnings = warnings;
+            self.spine = None;
+        }
+    }
+
     /// The spine of the Protocol the pane opened, built again whenever the model's generation,
     /// the last run's id, the manifest's modification time, or the runs folder's modification time
     /// differs from the one it was built for. The manifest is read afresh for each build, and one
@@ -106,7 +121,19 @@ impl ModelDoc {
             let mut inputs = agent_protocol_inputs(&self.doc.protocol.dir);
             inputs.graph_collapsed = inputs.graph_full.clone();
             inputs.model_joins = Some(crate::protocol::ModelJoins::of(&self.doc.model));
-            let model = ProtocolModel::new(inputs, Flow::Vertical);
+            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            if !self.join_warnings.is_empty() {
+                let mut keyed = std::collections::BTreeMap::new();
+                for step in model.step_names() {
+                    if let Some(msg) = self.join_warnings.get(&step.to_ascii_lowercase()) {
+                        keyed.insert(step, msg.clone());
+                    }
+                }
+                for (lower, msg) in &self.join_warnings {
+                    keyed.entry(lower.clone()).or_insert_with(|| msg.clone());
+                }
+                model.set_join_warnings(keyed);
+            }
             let mut spine = model.spine_with_joins();
             // The pane always lists the model's step, which the spine leaves out while the model
             // joins no two tables it lists.
@@ -628,6 +655,7 @@ impl MeridianApp {
             grid_join: None,
             places: crate::spine::OpenPlaces::default(),
             spine: None,
+            join_warnings: std::collections::BTreeMap::new(),
         });
         self.ribbon
             .select_stage(brightfield_keys::ribbon::Stage::Model);
@@ -938,16 +966,17 @@ impl MeridianApp {
                 {
                     None => Err(format!("the model has no join named {rel_name}")),
                     Some(rel) => {
-                        let reusable_step = rel.meta.materialised_step.as_deref().and_then(|s| {
-                            let in_manifest =
-                                arc::spec::Manifest::load(&dir).ok().is_some_and(|m| {
-                                    m.steps.iter().any(|st| st.name.eq_ignore_ascii_case(s))
-                                });
-                            (in_manifest
-                                && crate::join_sync::recorded_step_matches_relationship(
-                                    &dir, s, &rel,
-                                ))
-                            .then(|| s.to_string())
+                        let existing_step_in_manifest =
+                            rel.meta.materialised_step.as_deref().and_then(|s| {
+                                let in_manifest =
+                                    arc::spec::Manifest::load(&dir).ok().is_some_and(|m| {
+                                        m.steps.iter().any(|st| st.name.eq_ignore_ascii_case(s))
+                                    });
+                                in_manifest.then(|| s.to_string())
+                            });
+                        let reusable_step = existing_step_in_manifest.as_deref().and_then(|s| {
+                            crate::join_sync::recorded_step_matches_relationship(&dir, s, &rel)
+                                .then(|| s.to_string())
                         });
                         if let Some(step_name) = reusable_step {
                             let ensure_table =
@@ -961,6 +990,56 @@ impl MeridianApp {
                             ensure_table.map(|()| step_name)
                         } else {
                             let cfg = crate::join_sync::JoinCommitConfig::from_relationship(&rel);
+                            if let Some(existing_step) = existing_step_in_manifest.as_deref() {
+                                match crate::join_sync::check_rewrite_schema_guard(
+                                    &dir,
+                                    existing_step,
+                                    &cfg,
+                                ) {
+                                    Ok(
+                                        crate::join_sync::SchemaGuardResult::NeedsConfirmation {
+                                            removed_columns,
+                                            affected_steps,
+                                            affected_charts,
+                                        },
+                                    ) => {
+                                        let warning =
+                                            super::join_workbench::format_schema_guard_warning(
+                                                &removed_columns,
+                                                &affected_steps,
+                                                &affected_charts,
+                                            );
+                                        model.doc.focus.selected = Some(
+                                            brightfield_render::model_scene::Selection::Relationship(
+                                                rel_name.clone(),
+                                            ),
+                                        );
+                                        self.model = Some(model);
+                                        self.set_pending_model_rewrite_warning(
+                                            rel_name.clone(),
+                                            existing_step.to_string(),
+                                            cfg,
+                                            warning,
+                                        );
+                                        ctx.request_repaint();
+                                        return false;
+                                    }
+                                    Ok(crate::join_sync::SchemaGuardResult::Ok) => {}
+                                    Err(err) => {
+                                        self.model = Some(model);
+                                        self.notifications.raise(
+                                            Notification::new(
+                                                NotificationId::new("open-model-grid"),
+                                                Severity::Error,
+                                                "Could not verify join rewrite safety",
+                                            )
+                                            .body(crate::app::banner_error(&err)),
+                                        );
+                                        ctx.request_repaint();
+                                        return false;
+                                    }
+                                }
+                            }
                             crate::join_sync::materialise_model_join(
                                 &runner,
                                 &dir,
@@ -1116,6 +1195,8 @@ impl MeridianApp {
             return false;
         };
         self.adopt_boot(Boot::empty());
+        self.join_workbench.clear_grid_state();
+        self.charts.doc.ephemeral_grid_condition = None;
         model.in_grid = None;
         model.grid_table = None;
         model.grid_join = None;

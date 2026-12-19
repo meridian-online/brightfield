@@ -512,18 +512,23 @@ pub fn add_join_picker_with_default(
     let to_choices = to_columns(&tables, &to);
     let (fallback_from, fallback_to) = shared_column(&from_choices, &to_choices);
     let (pref_from, pref_to) = default_keys.unwrap_or((None, None));
+    let pref_to = pref_to.filter(|c| to_choices.contains(c));
     let from_column = pref_from
         .filter(|c| from_choices.contains(c))
-        .unwrap_or(fallback_from);
-    let to_column = pref_to
-        .filter(|c| to_choices.contains(c))
         .unwrap_or_else(|| {
-            if to_choices.contains(&from_column) {
-                from_column.clone()
+            if let Some(tc) = pref_to.as_ref().filter(|tc| from_choices.contains(tc)) {
+                tc.clone()
             } else {
-                fallback_to
+                fallback_from
             }
         });
+    let to_column = pref_to.unwrap_or_else(|| {
+        if to_choices.contains(&from_column) {
+            from_column.clone()
+        } else {
+            fallback_to
+        }
+    });
     Ok(ModelPicker::AddJoin {
         from: from.to_string(),
         from_choices,
