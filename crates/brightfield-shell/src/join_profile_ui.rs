@@ -271,6 +271,8 @@ pub struct JoinWorkbenchDrawn {
     pub right_unmatched_keys: Vec<String>,
     pub map_buttons: Vec<(String, String, egui::Rect)>,
     pub edit_buttons: Vec<(CleanSide, String, egui::Rect)>,
+    pub exclude_nulls_toggles: Vec<(CleanSide, egui::Rect)>,
+    pub popover_exclude_button: Option<egui::Rect>,
     pub changes_bar_text: Option<String>,
     pub action_buttons: Vec<(String, egui::Rect)>,
     pub schema_warning_bar: Option<String>,
@@ -297,6 +299,8 @@ impl Default for JoinWorkbenchDrawn {
             right_unmatched_keys: Vec::new(),
             map_buttons: Vec::new(),
             edit_buttons: Vec::new(),
+            exclude_nulls_toggles: Vec::new(),
+            popover_exclude_button: None,
             changes_bar_text: None,
             action_buttons: Vec::new(),
             schema_warning_bar: None,
@@ -567,6 +571,46 @@ fn fanout_details<'a>(
     }
 }
 
+/// Intersect `rect` with `ui.clip_rect()` and return `Some(clip)` only when the
+/// visible intersection has positive width and height.
+fn clipped_rect(ui: &egui::Ui, rect: egui::Rect) -> Option<egui::Rect> {
+    let clip = rect.intersect(ui.clip_rect());
+    clip.is_positive().then_some(clip)
+}
+
+/// Whether the duplicate-key diagnostic tab and duplicate-key actions are
+/// available for `state` and `profile`.
+///
+/// Requires `DuplicateKeys` to be non-hidden for `state.kind`, no active custom
+/// SQL condition, and at least one duplicate key on the multiplying side.
+fn duplicate_keys_available(state: &JoinWorkbenchState, profile: &JoinProfile) -> bool {
+    if tab_mode(state.kind, JoinGridTab::DuplicateKeys) == TabMode::Hidden {
+        return false;
+    }
+    if state.is_custom_condition_active() || profile.is_custom_condition {
+        return false;
+    }
+    let dup_count = match state.kind {
+        JoinKind::Right => profile.left_duplicate_keys,
+        _ => profile.right_duplicate_keys,
+    };
+    dup_count > 0
+}
+
+/// Reset `state.active_tab` to `All` whenever the current tab is hidden or
+/// refers to `DuplicateKeys` when duplicate-key diagnostics are unavailable.
+fn reconcile_active_tab(state: &mut JoinWorkbenchState) {
+    let invalid = tab_mode(state.kind, state.active_tab) == TabMode::Hidden
+        || (state.active_tab == JoinGridTab::DuplicateKeys
+            && !state
+                .profile
+                .as_ref()
+                .is_some_and(|p| duplicate_keys_available(state, p)));
+    if invalid {
+        state.active_tab = JoinGridTab::All;
+    }
+}
+
 fn verification_badge_text(scope: ProfileScope) -> &'static str {
     match scope {
         ProfileScope::VerifiedFullData => "Verified on full data",
@@ -614,9 +658,9 @@ fn draw_action_button(
             .stroke(egui::Stroke::new(1.0, pal.border_focus));
     }
     let resp = ui.add(btn);
-    out.drawn
-        .action_buttons
-        .push((label.to_string(), resp.rect));
+    if let Some(clip) = clipped_rect(ui, resp.rect) {
+        out.drawn.action_buttons.push((label.to_string(), clip));
+    }
     resp
 }
 
@@ -641,21 +685,33 @@ pub fn draw_collapsed_strip(
             if p.has_fanout_warning(state.kind) {
                 let (in_rows, out_rows, dup_keys, dup_table, dup_col, extra) =
                     fanout_details(state, p);
-                let text = format!(
-                    "Row multiplication: {} -> {} rows ({:.2}x) \u{00b7} {} duplicate {} in {dup_table}.{dup_col} (+{} extra {})",
-                    format_int(in_rows),
-                    format_int(out_rows),
-                    p.matched_fanout_ratio,
-                    format_int(dup_keys),
-                    plural(dup_keys, "key", "keys"),
-                    format_int(extra),
-                    plural(extra, "row", "rows"),
-                );
-                (
-                    StripTone::Danger,
-                    text,
-                    Some(("Inspect duplicates".to_string(), JoinGridTab::DuplicateKeys)),
-                )
+                if duplicate_keys_available(state, p) {
+                    let text = format!(
+                        "Row multiplication: {} -> {} rows ({:.2}x) \u{00b7} {} duplicate {} in {dup_table}.{dup_col} (+{} extra {})",
+                        format_int(in_rows),
+                        format_int(out_rows),
+                        p.matched_fanout_ratio,
+                        format_int(dup_keys),
+                        plural(dup_keys, "key", "keys"),
+                        format_int(extra),
+                        plural(extra, "row", "rows"),
+                    );
+                    (
+                        StripTone::Danger,
+                        text,
+                        Some(("Inspect duplicates".to_string(), JoinGridTab::DuplicateKeys)),
+                    )
+                } else {
+                    let text = format!(
+                        "Row multiplication: {} -> {} rows ({:.2}x) \u{00b7} +{} extra {}",
+                        format_int(in_rows),
+                        format_int(out_rows),
+                        p.matched_fanout_ratio,
+                        format_int(extra),
+                        plural(extra, "row", "rows"),
+                    );
+                    (StripTone::Danger, text, None)
+                }
             } else if has_unmatched_warning(p, state.kind) {
                 let (distinct, rows, pct, complete, tab) = unmatched_metrics(p, state.kind);
                 let pct_str = format_overlap_pct(pct, complete);
@@ -794,95 +850,130 @@ pub fn draw_workbench(
         pal,
     };
 
-    let frame_resp = egui::Frame::new()
-        .fill(pal.surface_raised)
-        .stroke(egui::Stroke::new(1.0, pal.border_subtle))
-        .corner_radius(radius::NONE)
-        .inner_margin(egui::Margin::symmetric(
-            spacing::SPACE_4 as i8,
-            spacing::SPACE_2 as i8,
-        ))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut out = DrawOut {
-                actions: &mut actions,
-                drawn: &mut drawn,
-            };
+    let (frame_rect, divider_rect) = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = spacing::SPACE_0;
 
-            draw_top_bar(ui, state, &ctx, &mut out);
+            let frame_resp = egui::Frame::new()
+                .fill(pal.surface_raised)
+                .stroke(egui::Stroke::new(1.0, pal.border_subtle))
+                .corner_radius(radius::NONE)
+                .inner_margin(egui::Margin::symmetric(
+                    spacing::SPACE_4 as i8,
+                    spacing::SPACE_1 as i8,
+                ))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
+                    let mut out = DrawOut {
+                        actions: &mut actions,
+                        drawn: &mut drawn,
+                    };
 
-            if let JoinWorkbenchMode::GridCommitted {
-                schema_warning: Some(warn),
-                ..
-            } = mode_ctx
-            {
-                ui.add_space(spacing::SPACE_1);
-                draw_schema_warning_bar(ui, warn, pal, &mut out);
+                    let content_top = ui.cursor().top();
+                    draw_top_bar(ui, state, &ctx, &mut out);
+
+                    if let JoinWorkbenchMode::GridCommitted {
+                        schema_warning: Some(warn),
+                        ..
+                    } = mode_ctx
+                    {
+                        draw_schema_warning_bar(ui, warn, pal, &mut out);
+                    }
+
+                    paint_horizontal_rule(ui, pal.divider);
+
+                    let used_top = (ui.cursor().top() - content_top).max(0.0);
+                    let had_changes_bar = !state.cleaning.is_empty();
+                    let foot_budget = if had_changes_bar {
+                        spacing::ROW_GRID + spacing::SPACE_2 + 1.0
+                    } else {
+                        spacing::SPACE_0
+                    };
+                    let outer_chrome = 2.0 * spacing::SPACE_1 + spacing::SPACE_3 + 2.0;
+                    let inner_budget = (total_height - outer_chrome).max(0.0);
+                    let body_height = (inner_budget - used_top - foot_budget).max(40.0);
+
+                    draw_three_columns(ui, state, &ctx, body_height, &mut out);
+
+                    let has_changes_bar = !state.cleaning.is_empty();
+                    if has_changes_bar {
+                        paint_horizontal_rule(ui, pal.divider);
+                        draw_changes_bar(ui, state, pal, &mut out);
+                    }
+                    if had_changes_bar == state.cleaning.is_empty() {
+                        ui.ctx().request_repaint();
+                    }
+
+                    // Keep an open mapping popover anchored to its row's current visible
+                    // Edit button; dismiss it if scrolled off-screen or no longer valid.
+                    if let Some(pop) = state.mapping_popover.as_mut() {
+                        let col_matches = state.clauses.len() == 1
+                            && state.clauses.first().is_some_and(|c| match pop.side {
+                                CleanSide::Left => c.left_column.eq_ignore_ascii_case(&pop.column),
+                                CleanSide::Right => {
+                                    c.right_column.eq_ignore_ascii_case(&pop.column)
+                                }
+                            });
+                        let fresh_anchor = col_matches
+                            .then(|| {
+                                out.drawn
+                                    .edit_buttons
+                                    .iter()
+                                    .find(|(side, val, _)| {
+                                        *side == pop.side && val == &pop.from_value
+                                    })
+                                    .map(|(_, _, rect)| *rect)
+                            })
+                            .flatten();
+                        if let Some(anchor) = fresh_anchor {
+                            pop.anchor = anchor;
+                        } else {
+                            state.mapping_popover = None;
+                        }
+                    }
+
+                    // Inline mapping popover anchored to whichever Edit button was clicked.
+                    draw_mapping_popover(ui, state, pal, &mut out);
+                });
+
+            // Bottom resizable drag divider clamped to [MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT].
+            let (divider_rect, divider_resp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().max(1.0), spacing::SPACE_3),
+                egui::Sense::drag(),
+            );
+            let divider_resp = divider_resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+            if divider_resp.dragged() {
+                state.height = (state.height + divider_resp.drag_delta().y)
+                    .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
             }
-
-            ui.add_space(spacing::SPACE_1);
-            paint_horizontal_rule(ui, pal.divider);
-            ui.add_space(spacing::SPACE_2);
-
-            let had_changes_bar = !state.cleaning.is_empty();
-            let top_chrome_budget = spacing::BAND_HEIGHT + spacing::SPACE_4;
-            let foot_budget = if had_changes_bar {
-                spacing::ROW_GRID + spacing::SPACE_3
+            let handle_col = if divider_resp.hovered() || divider_resp.dragged() {
+                pal.border_focus
             } else {
-                spacing::SPACE_0
+                pal.border_subtle
             };
-            let body_height = (total_height - top_chrome_budget - foot_budget).max(88.0);
+            let mid_y = divider_rect.center().y;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(divider_rect.left(), mid_y),
+                    egui::pos2(divider_rect.right(), mid_y),
+                ],
+                egui::Stroke::new(1.0, handle_col),
+            );
+            let grip_half = spacing::SPACE_5;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(divider_rect.center().x - grip_half, mid_y),
+                    egui::pos2(divider_rect.center().x + grip_half, mid_y),
+                ],
+                egui::Stroke::new(2.0, handle_col),
+            );
 
-            draw_three_columns(ui, state, &ctx, body_height, &mut out);
+            (frame_resp.response.rect, divider_rect)
+        })
+        .inner;
 
-            let has_changes_bar = !state.cleaning.is_empty();
-            if has_changes_bar {
-                ui.add_space(spacing::SPACE_2);
-                paint_horizontal_rule(ui, pal.divider);
-                ui.add_space(spacing::SPACE_1);
-                draw_changes_bar(ui, state, pal, &mut out);
-            }
-            if had_changes_bar == state.cleaning.is_empty() {
-                ui.ctx().request_repaint();
-            }
-
-            // Inline mapping popover anchored to whichever Edit button was clicked.
-            draw_mapping_popover(ui, state, pal, &mut out);
-        });
-
-    // Bottom resizable drag divider clamped to [MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT].
-    let (divider_rect, divider_resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(1.0), spacing::SPACE_3),
-        egui::Sense::drag(),
-    );
-    let divider_resp = divider_resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
-    if divider_resp.dragged() {
-        state.height = (state.height + divider_resp.drag_delta().y)
-            .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
-    }
-    let handle_col = if divider_resp.hovered() || divider_resp.dragged() {
-        pal.border_focus
-    } else {
-        pal.border_subtle
-    };
-    let mid_y = divider_rect.center().y;
-    ui.painter().line_segment(
-        [
-            egui::pos2(divider_rect.left(), mid_y),
-            egui::pos2(divider_rect.right(), mid_y),
-        ],
-        egui::Stroke::new(1.0, handle_col),
-    );
-    let grip_half = spacing::SPACE_5;
-    ui.painter().line_segment(
-        [
-            egui::pos2(divider_rect.center().x - grip_half, mid_y),
-            egui::pos2(divider_rect.center().x + grip_half, mid_y),
-        ],
-        egui::Stroke::new(2.0, handle_col),
-    );
-
-    drawn.rect = frame_resp.response.rect.union(divider_rect);
+    drawn.rect = frame_rect.union(divider_rect);
     (actions, drawn)
 }
 
@@ -894,21 +985,18 @@ fn paint_horizontal_rule(ui: &mut egui::Ui, colour: egui::Color32) {
     ui.painter().rect_filled(rect, radius::NONE, colour);
 }
 
-fn draw_top_bar(
+fn draw_top_bar_title_and_pills(
     ui: &mut egui::Ui,
     state: &mut JoinWorkbenchState,
-    ctx: &WorkbenchCtx<'_>,
+    title: &str,
+    pal: Palette,
     out: &mut DrawOut<'_>,
 ) {
-    let pal = ctx.pal;
-    let title = state.workbench_title();
-    out.drawn.title = Some(title.clone());
-
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = spacing::SPACE_3;
         ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
 
-        ui.label(egui::RichText::new(&title).strong().color(pal.text_primary));
+        ui.label(egui::RichText::new(title).strong().color(pal.text_primary));
 
         if let Some(p) = &state.profile {
             let scope_label = verification_badge_text(p.scope);
@@ -1009,70 +1097,160 @@ fn draw_top_bar(
                     .push(JoinWorkbenchAction::SetPrefix(state.prefix.clone()));
             }
         }
+    });
+}
 
-        // Right-aligned mode actions and Collapse toggle.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
-
+fn draw_top_bar_actions(
+    ui: &mut egui::Ui,
+    state: &mut JoinWorkbenchState,
+    ctx: &WorkbenchCtx<'_>,
+    right_to_left: bool,
+    out: &mut DrawOut<'_>,
+) {
+    let pal = ctx.pal;
+    let draw_collapse =
+        |ui: &mut egui::Ui, state: &mut JoinWorkbenchState, out: &mut DrawOut<'_>| {
             if draw_action_button(ui, "Collapse", false, pal, out).clicked() {
                 state.expanded = false;
+                state.mapping_popover = None;
                 out.actions.push(JoinWorkbenchAction::ToggleExpanded(false));
             }
+        };
 
-            match ctx.mode_ctx {
-                JoinWorkbenchMode::ModelEdge {
-                    is_proposal,
-                    materialised_step,
-                    ..
-                } => {
-                    if let Some(step) = materialised_step {
-                        if draw_action_button(ui, "Open step ->", true, pal, out).clicked() {
-                            out.actions
-                                .push(JoinWorkbenchAction::OpenStep(step.clone()));
-                        }
-                    } else if draw_action_button(
-                        ui,
-                        "Materialise as Protocol step ->",
-                        true,
-                        pal,
-                        out,
-                    )
+    if right_to_left {
+        draw_collapse(ui, state, out);
+        match ctx.mode_ctx {
+            JoinWorkbenchMode::ModelEdge {
+                is_proposal,
+                materialised_step,
+                ..
+            } => {
+                if let Some(step) = materialised_step {
+                    if draw_action_button(ui, "Open step ->", true, pal, out).clicked() {
+                        out.actions
+                            .push(JoinWorkbenchAction::OpenStep(step.clone()));
+                    }
+                } else if draw_action_button(ui, "Materialise as Protocol step ->", true, pal, out)
                     .clicked()
-                    {
-                        out.actions.push(JoinWorkbenchAction::MaterialiseStep);
-                    }
-                    if draw_action_button(ui, "Drop", false, pal, out).clicked() {
-                        out.actions.push(JoinWorkbenchAction::DropJoin);
-                    }
-                    if *is_proposal && draw_action_button(ui, "Keep", false, pal, out).clicked() {
-                        out.actions.push(JoinWorkbenchAction::KeepJoin);
-                    }
-                    if draw_action_button(ui, "Show in file", false, pal, out).clicked() {
-                        out.actions.push(JoinWorkbenchAction::ShowInFile);
-                    }
+                {
+                    out.actions.push(JoinWorkbenchAction::MaterialiseStep);
                 }
-                JoinWorkbenchMode::GridDraft => {
-                    if draw_action_button(ui, "Cancel", false, pal, out)
-                        .on_hover_text("Cancel join draft (Esc)")
-                        .clicked()
-                    {
-                        out.actions.push(JoinWorkbenchAction::CancelDraft);
-                    }
-                    if draw_action_button(ui, "Keep join", true, pal, out)
-                        .on_hover_text("Keep join (Enter)")
-                        .clicked()
-                    {
-                        out.actions.push(JoinWorkbenchAction::CommitDraft);
-                    }
+                if draw_action_button(ui, "Drop", false, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::DropJoin);
                 }
-                JoinWorkbenchMode::GridCommitted { dirty, .. } => {
-                    if *dirty && draw_action_button(ui, "Apply changes", true, pal, out).clicked() {
-                        out.actions.push(JoinWorkbenchAction::ApplyInPlace);
-                    }
+                if *is_proposal && draw_action_button(ui, "Keep", false, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::KeepJoin);
+                }
+                if draw_action_button(ui, "Show in file", false, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::ShowInFile);
                 }
             }
+            JoinWorkbenchMode::GridDraft => {
+                if draw_action_button(ui, "Cancel", false, pal, out)
+                    .on_hover_text("Cancel join draft (Esc)")
+                    .clicked()
+                {
+                    out.actions.push(JoinWorkbenchAction::CancelDraft);
+                }
+                if draw_action_button(ui, "Keep join", true, pal, out)
+                    .on_hover_text("Keep join (Enter)")
+                    .clicked()
+                {
+                    out.actions.push(JoinWorkbenchAction::CommitDraft);
+                }
+            }
+            JoinWorkbenchMode::GridCommitted { dirty, .. } => {
+                if *dirty && draw_action_button(ui, "Apply changes", true, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::ApplyInPlace);
+                }
+            }
+        }
+    } else {
+        match ctx.mode_ctx {
+            JoinWorkbenchMode::ModelEdge {
+                is_proposal,
+                materialised_step,
+                ..
+            } => {
+                if draw_action_button(ui, "Show in file", false, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::ShowInFile);
+                }
+                if *is_proposal && draw_action_button(ui, "Keep", false, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::KeepJoin);
+                }
+                if draw_action_button(ui, "Drop", false, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::DropJoin);
+                }
+                if let Some(step) = materialised_step {
+                    if draw_action_button(ui, "Open step ->", true, pal, out).clicked() {
+                        out.actions
+                            .push(JoinWorkbenchAction::OpenStep(step.clone()));
+                    }
+                } else if draw_action_button(ui, "Materialise as Protocol step ->", true, pal, out)
+                    .clicked()
+                {
+                    out.actions.push(JoinWorkbenchAction::MaterialiseStep);
+                }
+            }
+            JoinWorkbenchMode::GridDraft => {
+                if draw_action_button(ui, "Keep join", true, pal, out)
+                    .on_hover_text("Keep join (Enter)")
+                    .clicked()
+                {
+                    out.actions.push(JoinWorkbenchAction::CommitDraft);
+                }
+                if draw_action_button(ui, "Cancel", false, pal, out)
+                    .on_hover_text("Cancel join draft (Esc)")
+                    .clicked()
+                {
+                    out.actions.push(JoinWorkbenchAction::CancelDraft);
+                }
+            }
+            JoinWorkbenchMode::GridCommitted { dirty, .. } => {
+                if *dirty && draw_action_button(ui, "Apply changes", true, pal, out).clicked() {
+                    out.actions.push(JoinWorkbenchAction::ApplyInPlace);
+                }
+            }
+        }
+        draw_collapse(ui, state, out);
+    }
+}
+
+fn draw_top_bar(
+    ui: &mut egui::Ui,
+    state: &mut JoinWorkbenchState,
+    ctx: &WorkbenchCtx<'_>,
+    out: &mut DrawOut<'_>,
+) {
+    let pal = ctx.pal;
+    let title = state.workbench_title();
+    out.drawn.title = Some(title.clone());
+
+    // On wide viewports allocate the right-aligned action cluster first so the
+    // left title/pills/prefix wrap inside the exact remaining width without
+    // overlap; on narrower viewports stack actions cleanly on a second row.
+    if ui.available_width() >= 960.0 {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+            ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+            draw_top_bar_actions(ui, state, ctx, true, out);
+            let left_w = (ui.available_width() - spacing::SPACE_3).max(160.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    draw_top_bar_title_and_pills(ui, state, &title, pal, out);
+                },
+            );
         });
-    });
+    } else {
+        draw_top_bar_title_and_pills(ui, state, &title, pal, out);
+        ui.add_space(spacing::SPACE_1);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+            ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
+            draw_top_bar_actions(ui, state, ctx, false, out);
+        });
+    }
 }
 
 fn draw_schema_warning_bar(ui: &mut egui::Ui, warning: &str, pal: Palette, out: &mut DrawOut<'_>) {
@@ -1114,8 +1292,8 @@ fn draw_three_columns(
     let gap = spacing::SPACE_4;
     let total_w = ui.available_width().max(240.0);
     let usable_w = (total_w - 2.0 * gap).max(180.0);
-    let col1_w = (usable_w * 0.38).floor();
-    let col2_w = (usable_w * 0.31).floor();
+    let col1_w = (usable_w * 0.40).floor();
+    let col2_w = (usable_w * 0.30).floor();
     let col3_w = (usable_w - col1_w - col2_w).max(60.0);
 
     ui.horizontal_top(|ui| {
@@ -1127,6 +1305,7 @@ fn draw_three_columns(
             |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("bf-join-profile-col1")
+                    .min_scrolled_height(0.0)
                     .max_height(body_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1160,31 +1339,32 @@ fn draw_column_one(
     out: &mut DrawOut<'_>,
 ) {
     let pal = ctx.pal;
+    ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
 
     // 1. Clickable 7-kind Venn diagram selector.
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+        ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
         ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
         for kind in JoinKind::ALL {
             let selected = state.kind == kind;
-            let resp = draw_venn_button(ui, kind, selected, pal);
-            out.drawn.venn_kinds.push((kind, resp.rect));
-            if resp.clicked() && state.kind != kind {
-                state.kind = kind;
-                if kind == JoinKind::Cross {
-                    state.active_tab = JoinGridTab::All;
+            let (resp, clip) = draw_venn_button(ui, kind, selected, pal);
+            if let Some(clip) = clip {
+                out.drawn.venn_kinds.push((kind, clip));
+                if resp.clicked() && state.kind != kind {
+                    state.kind = kind;
+                    state.bar_filter = None;
+                    state.key_filter = None;
+                    state.mapping_popover = None;
+                    reconcile_active_tab(state);
+                    out.actions.push(JoinWorkbenchAction::SetKind(kind));
                 }
-                out.actions.push(JoinWorkbenchAction::SetKind(kind));
             }
         }
     });
 
-    ui.add_space(spacing::SPACE_1);
-
     // 2. Editable equality clauses + expandable Advanced SQL condition (hidden on Cross).
     if state.kind.needs_keys() {
         draw_clause_editor(ui, state, ctx, out);
-        ui.add_space(spacing::SPACE_1);
     }
 
     // 3. Summary of Join Results (stacked bars or Cartesian warning).
@@ -1212,11 +1392,9 @@ fn draw_column_one(
         } else {
             draw_summary_bars(ui, state, &profile, pal, out);
             if profile.has_fanout_warning(state.kind) {
-                ui.add_space(spacing::SPACE_1);
                 draw_fanout_warning_box(ui, state, &profile, pal, out);
             }
         }
-        ui.add_space(spacing::SPACE_1);
     } else if let Some(err) = &state.error {
         egui::Frame::new()
             .fill(pal.danger_wash)
@@ -1229,7 +1407,6 @@ fn draw_column_one(
             .show(ui, |ui| {
                 ui.label(egui::RichText::new(err).small().color(pal.danger_ink));
             });
-        ui.add_space(spacing::SPACE_1);
     }
 
     // 4. Quick Normalise chips + 1-click recovery prompt badge (hidden on Cross).
@@ -1243,9 +1420,14 @@ fn draw_venn_button(
     kind: JoinKind,
     selected: bool,
     pal: Palette,
-) -> egui::Response {
-    let size = egui::vec2(42.0, 32.0);
+) -> (egui::Response, Option<egui::Rect>) {
+    let size = egui::vec2(42.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let clip = clipped_rect(ui, rect);
+    let Some(clip_rect) = clip else {
+        return (resp, None);
+    };
+
     let hovered = resp.hovered();
 
     let fill = if selected {
@@ -1263,7 +1445,7 @@ fn draw_venn_button(
         pal.border_subtle
     };
 
-    let painter = ui.painter();
+    let painter = ui.painter().with_clip_rect(clip_rect);
     painter.rect_filled(rect, radius::CONTROL, fill);
     painter.rect_stroke(
         rect,
@@ -1277,9 +1459,9 @@ fn draw_venn_button(
             rect.left() + spacing::SPACE_1,
             rect.top() + spacing::SPACE_1,
         ),
-        egui::pos2(rect.right() - spacing::SPACE_1, rect.top() + 19.0),
+        egui::pos2(rect.right() - spacing::SPACE_1, rect.top() + 16.0),
     );
-    paint_venn_glyph(painter, diagram_rect, kind, selected, fill, pal);
+    paint_venn_glyph(&painter, diagram_rect, kind, selected, fill, pal);
 
     let label_ink = if selected {
         pal.text_primary
@@ -1294,7 +1476,7 @@ fn draw_venn_button(
         label_ink,
     );
 
-    resp.on_hover_text(kind.sql_keyword())
+    (resp.on_hover_text(kind.sql_keyword()), Some(clip_rect))
 }
 
 fn paint_venn_glyph(
@@ -1443,14 +1625,27 @@ fn draw_clause_editor(
 ) {
     let pal = ctx.pal;
     let mut updated = false;
+    let mut add_clause = false;
+    let mut toggle_advanced = false;
     let mut remove_idx: Option<usize> = None;
     let clause_count = state.clauses.len();
 
+    let avail_w = ui.available_width().max(120.0);
+    let extra_w = if clause_count > 1 { 40.0 } else { 20.0 };
+    let combo_w = ((avail_w - extra_w) * 0.34).clamp(52.0, 76.0);
+    let active_custom = state.is_custom_condition_active();
+    if active_custom {
+        state.show_advanced_condition = true;
+    }
+    let show_advanced = state.show_advanced_condition;
+
     for (idx, clause) in state.clauses.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        let is_last = idx + 1 == clause_count;
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
+            ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
             egui::ComboBox::from_id_salt(("bf-join-clause-left", idx))
-                .width(104.0)
+                .width(combo_w)
                 .selected_text(&clause.left_column)
                 .show_ui(ui, |ui| {
                     for col in ctx.left_cols {
@@ -1464,7 +1659,7 @@ fn draw_clause_editor(
                 });
             ui.label(egui::RichText::new("=").small().color(pal.text_secondary));
             egui::ComboBox::from_id_salt(("bf-join-clause-right", idx))
-                .width(104.0)
+                .width(combo_w)
                 .selected_text(&clause.right_column)
                 .show_ui(ui, |ui| {
                     for col in ctx.right_cols {
@@ -1484,7 +1679,41 @@ fn draw_clause_editor(
             {
                 remove_idx = Some(idx);
             }
+            if is_last {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("+ Add clause").small()).small())
+                    .clicked()
+                {
+                    add_clause = true;
+                }
+                let arrow = if show_advanced {
+                    "\u{25be}"
+                } else {
+                    "\u{25b8}"
+                };
+                let toggle_label = format!("{arrow} Advanced SQL condition");
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(toggle_label).small().color(
+                            if active_custom {
+                                pal.accent_ink
+                            } else {
+                                pal.text_secondary
+                            },
+                        ))
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    toggle_advanced = true;
+                }
+            }
         });
+    }
+
+    if toggle_advanced {
+        state.show_advanced_condition = !state.show_advanced_condition;
+        state.mapping_popover = None;
     }
 
     if let Some(idx) = remove_idx {
@@ -1492,57 +1721,61 @@ fn draw_clause_editor(
         updated = true;
     }
 
-    let active_custom = state.is_custom_condition_active();
-    if active_custom {
-        state.show_advanced_condition = true;
+    if add_clause {
+        let next_left = ctx
+            .left_cols
+            .iter()
+            .find(|c| !state.clauses.iter().any(|cl| cl.left_column == **c))
+            .or_else(|| ctx.left_cols.first())
+            .cloned()
+            .unwrap_or_default();
+        let next_right = ctx
+            .right_cols
+            .iter()
+            .find(|c| !state.clauses.iter().any(|cl| cl.right_column == **c))
+            .or_else(|| ctx.right_cols.first())
+            .cloned()
+            .unwrap_or_default();
+        state.clauses.push(JoinClause::new(next_left, next_right));
+        updated = true;
     }
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
-        if ui
-            .add(egui::Button::new(egui::RichText::new("+ Add clause").small()).small())
-            .clicked()
-        {
-            let next_left = ctx
-                .left_cols
-                .iter()
-                .find(|c| !state.clauses.iter().any(|cl| cl.left_column == **c))
-                .or_else(|| ctx.left_cols.first())
-                .cloned()
-                .unwrap_or_default();
-            let next_right = ctx
-                .right_cols
-                .iter()
-                .find(|c| !state.clauses.iter().any(|cl| cl.right_column == **c))
-                .or_else(|| ctx.right_cols.first())
-                .cloned()
-                .unwrap_or_default();
-            state.clauses.push(JoinClause::new(next_left, next_right));
-            updated = true;
-        }
-
-        let arrow = if state.show_advanced_condition {
-            "\u{25be}"
-        } else {
-            "\u{25b8}"
-        };
-        let toggle_label = format!("{arrow} Advanced SQL condition");
-        if ui
-            .add(
-                egui::Button::new(egui::RichText::new(toggle_label).small().color(
-                    if active_custom {
-                        pal.accent_ink
-                    } else {
-                        pal.text_secondary
-                    },
-                ))
-                .frame(false),
-            )
-            .clicked()
-        {
-            state.show_advanced_condition = !state.show_advanced_condition;
-        }
-    });
+    if clause_count == 0 {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+            if ui
+                .add(egui::Button::new(egui::RichText::new("+ Add clause").small()).small())
+                .clicked()
+            {
+                let next_left = ctx.left_cols.first().cloned().unwrap_or_default();
+                let next_right = ctx.right_cols.first().cloned().unwrap_or_default();
+                state.clauses.push(JoinClause::new(next_left, next_right));
+                updated = true;
+            }
+            let arrow = if state.show_advanced_condition {
+                "\u{25be}"
+            } else {
+                "\u{25b8}"
+            };
+            let toggle_label = format!("{arrow} Advanced SQL condition");
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(toggle_label).small().color(
+                        if active_custom {
+                            pal.accent_ink
+                        } else {
+                            pal.text_secondary
+                        },
+                    ))
+                    .frame(false),
+                )
+                .clicked()
+            {
+                state.show_advanced_condition = !state.show_advanced_condition;
+                state.mapping_popover = None;
+            }
+        });
+    }
 
     if state.show_advanced_condition {
         let mut buf = state.advanced_condition.clone().unwrap_or_default();
@@ -1559,12 +1792,20 @@ fn draw_clause_editor(
                 Some(buf)
             };
             state.advanced_condition.clone_from(&next);
+            state.bar_filter = None;
+            state.key_filter = None;
+            state.mapping_popover = None;
+            reconcile_active_tab(state);
             out.actions
                 .push(JoinWorkbenchAction::SetAdvancedCondition(next));
         }
     }
 
     if updated {
+        state.bar_filter = None;
+        state.key_filter = None;
+        state.mapping_popover = None;
+        reconcile_active_tab(state);
         out.actions
             .push(JoinWorkbenchAction::SetClauses(state.clauses.clone()));
     }
@@ -1583,11 +1824,36 @@ fn draw_summary_bars(
             .strong()
             .color(pal.text_secondary),
     );
-    ui.add_space(spacing::SPACE_1);
 
-    let (left_inc, left_exc) = match state.kind {
-        JoinKind::Anti => (profile.left_unmatched_rows, profile.left_matched_rows),
-        _ => (profile.left_matched_rows, profile.left_unmatched_rows),
+    let (left_inc, left_exc, left_inc_word, left_exc_word) = if state.kind == JoinKind::Anti {
+        (
+            profile.left_unmatched_rows,
+            profile.left_matched_rows,
+            "Included",
+            "Excluded",
+        )
+    } else if tab_mode(state.kind, JoinGridTab::LeftUnmatched) == TabMode::SurvivingSlice {
+        (
+            profile.left_matched_rows,
+            profile.left_unmatched_rows,
+            "Matched",
+            "Unmatched",
+        )
+    } else {
+        (
+            profile.left_matched_rows,
+            profile.left_unmatched_rows,
+            "Included",
+            "Excluded",
+        )
+    };
+
+    let (right_inc_word, right_exc_word) = if state.kind == JoinKind::Anti {
+        ("Matched", "Excluded")
+    } else if tab_mode(state.kind, JoinGridTab::RightUnmatched) == TabMode::SurvivingSlice {
+        ("Matched", "Unmatched")
+    } else {
+        ("Included", "Excluded")
     };
     let (right_inc, right_exc) = (profile.right_matched_rows, profile.right_unmatched_rows);
 
@@ -1599,13 +1865,14 @@ fn draw_summary_bars(
             included: left_inc,
             excluded: left_exc,
             total: profile.left_total_rows,
+            inc_word: left_inc_word,
+            exc_word: left_exc_word,
             inc_slice: BarSlice::LeftIncluded,
             exc_slice: BarSlice::LeftExcluded,
         },
         pal,
         out,
     );
-    ui.add_space(spacing::SPACE_1);
     draw_one_stacked_bar(
         ui,
         state,
@@ -1614,6 +1881,8 @@ fn draw_summary_bars(
             included: right_inc,
             excluded: right_exc,
             total: profile.right_total_rows,
+            inc_word: right_inc_word,
+            exc_word: right_exc_word,
             inc_slice: BarSlice::RightIncluded,
             exc_slice: BarSlice::RightExcluded,
         },
@@ -1627,6 +1896,8 @@ struct StackedBarSpec<'a> {
     included: u64,
     excluded: u64,
     total: u64,
+    inc_word: &'static str,
+    exc_word: &'static str,
     inc_slice: BarSlice,
     exc_slice: BarSlice,
 }
@@ -1651,118 +1922,140 @@ fn draw_one_stacked_bar(
     let inc_pct_str = format_overlap_pct(inc_pct, spec.excluded == 0 && spec.total > 0);
     let exc_pct_str = format_overlap_pct(exc_pct, spec.included == 0 && spec.total > 0);
 
-    let inc_label = format!("Included: {} ({inc_pct_str})", format_int(spec.included));
-    let exc_label = format!("Excluded: {} ({exc_pct_str})", format_int(spec.excluded));
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
-        ui.label(
-            egui::RichText::new(spec.table)
-                .small()
-                .strong()
-                .color(pal.text_primary),
-        );
-        ui.label(
-            egui::RichText::new(&inc_label)
-                .small()
-                .color(pal.text_secondary),
-        );
-        if spec.excluded > 0 {
-            ui.label(
-                egui::RichText::new(&exc_label)
-                    .small()
-                    .color(pal.danger_ink),
-            );
-        }
-    });
-
-    let bar_w = ui.available_width().max(80.0);
-    let bar_h = spacing::SPACE_4;
-    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, bar_h), egui::Sense::hover());
-
-    let (inc_w, exc_w) = if spec.total == 0 {
-        (0.0, 0.0)
-    } else if spec.excluded == 0 {
-        (bar_w, 0.0)
-    } else if spec.included == 0 {
-        (0.0, bar_w)
-    } else {
-        let min_sliver = spacing::SPACE_3.min(bar_w * 0.25);
-        let raw_inc = bar_w * (spec.included as f32 / spec.total as f32);
-        let clamped_inc = raw_inc.clamp(min_sliver, bar_w - min_sliver);
-        (clamped_inc, bar_w - clamped_inc)
-    };
-
-    let inc_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(inc_w, bar_h));
-    let exc_rect = egui::Rect::from_min_size(
-        egui::pos2(bar_rect.left() + inc_w, bar_rect.top()),
-        egui::vec2(exc_w, bar_h),
+    let inc_label = format!(
+        "{}: {} ({inc_pct_str})",
+        spec.inc_word,
+        format_int(spec.included)
+    );
+    let exc_label = format!(
+        "{}: {} ({exc_pct_str})",
+        spec.exc_word,
+        format_int(spec.excluded)
     );
 
-    let painter = ui.painter();
-    painter.rect_filled(bar_rect, radius::CHIP, pal.surface_sunken);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = spacing::SPACE_0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+            ui.label(
+                egui::RichText::new(spec.table)
+                    .small()
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.label(
+                egui::RichText::new(&inc_label)
+                    .small()
+                    .color(pal.text_secondary),
+            );
+            if spec.excluded > 0 {
+                ui.label(
+                    egui::RichText::new(&exc_label)
+                        .small()
+                        .color(pal.danger_ink),
+                );
+            }
+        });
 
-    if inc_w > 0.0 {
-        painter.rect_filled(inc_rect, radius::NONE, pal.text_primary);
-        if state.bar_filter == Some(spec.inc_slice) {
-            painter.rect_stroke(
-                inc_rect,
-                radius::NONE,
-                egui::Stroke::new(1.5, pal.border_focus),
-                egui::StrokeKind::Inside,
+        let bar_w = ui.available_width().max(80.0);
+        let bar_h = spacing::SPACE_3;
+        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, bar_h), egui::Sense::hover());
+
+        let (inc_w, exc_w) = if spec.total == 0 {
+            (0.0, 0.0)
+        } else if spec.excluded == 0 {
+            (bar_w, 0.0)
+        } else if spec.included == 0 {
+            (0.0, bar_w)
+        } else {
+            let min_sliver = spacing::SPACE_3.min(bar_w * 0.25);
+            let raw_inc = bar_w * (spec.included as f32 / spec.total as f32);
+            let clamped_inc = raw_inc.clamp(min_sliver, bar_w - min_sliver);
+            (clamped_inc, bar_w - clamped_inc)
+        };
+
+        let inc_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(inc_w, bar_h));
+        let exc_rect = egui::Rect::from_min_size(
+            egui::pos2(bar_rect.left() + inc_w, bar_rect.top()),
+            egui::vec2(exc_w, bar_h),
+        );
+
+        if let Some(track_clip) = clipped_rect(ui, bar_rect) {
+            ui.painter().with_clip_rect(track_clip).rect_filled(
+                bar_rect,
+                radius::CHIP,
+                pal.surface_sunken,
             );
         }
-        let resp = ui
-            .interact(
-                inc_rect,
-                ui.id().with(("bar", spec.inc_slice)),
-                egui::Sense::click(),
-            )
-            .on_hover_text(&inc_label);
-        out.drawn
-            .summary_bars
-            .push((spec.inc_slice, inc_label, inc_rect));
-        if resp.clicked() {
-            state.bar_filter = if state.bar_filter == Some(spec.inc_slice) {
-                None
-            } else {
-                Some(spec.inc_slice)
-            };
-            out.actions
-                .push(JoinWorkbenchAction::ToggleBarFilter(state.bar_filter));
-        }
-    }
 
-    if exc_w > 0.0 {
-        painter.rect_filled(exc_rect, radius::NONE, pal.danger_solid);
-        if state.bar_filter == Some(spec.exc_slice) {
-            painter.rect_stroke(
-                exc_rect,
-                radius::NONE,
-                egui::Stroke::new(1.5, pal.border_focus),
-                egui::StrokeKind::Inside,
-            );
+        if inc_w > 0.0 {
+            if let Some(inc_clip) = clipped_rect(ui, inc_rect) {
+                let painter = ui.painter().with_clip_rect(inc_clip);
+                painter.rect_filled(inc_rect, radius::NONE, pal.text_primary);
+                if state.bar_filter == Some(spec.inc_slice) {
+                    painter.rect_stroke(
+                        inc_rect,
+                        radius::NONE,
+                        egui::Stroke::new(1.5, pal.border_focus),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let resp = ui
+                    .interact(
+                        inc_clip,
+                        ui.id().with(("bar", spec.inc_slice)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text(&inc_label);
+                out.drawn
+                    .summary_bars
+                    .push((spec.inc_slice, inc_label, inc_clip));
+                if resp.clicked() {
+                    state.bar_filter = if state.bar_filter == Some(spec.inc_slice) {
+                        None
+                    } else {
+                        Some(spec.inc_slice)
+                    };
+                    out.actions
+                        .push(JoinWorkbenchAction::ToggleBarFilter(state.bar_filter));
+                }
+            }
         }
-        let resp = ui
-            .interact(
-                exc_rect,
-                ui.id().with(("bar", spec.exc_slice)),
-                egui::Sense::click(),
-            )
-            .on_hover_text(&exc_label);
-        out.drawn
-            .summary_bars
-            .push((spec.exc_slice, exc_label, exc_rect));
-        if resp.clicked() {
-            state.bar_filter = if state.bar_filter == Some(spec.exc_slice) {
-                None
-            } else {
-                Some(spec.exc_slice)
-            };
-            out.actions
-                .push(JoinWorkbenchAction::ToggleBarFilter(state.bar_filter));
+
+        if exc_w > 0.0 {
+            if let Some(exc_clip) = clipped_rect(ui, exc_rect) {
+                let painter = ui.painter().with_clip_rect(exc_clip);
+                painter.rect_filled(exc_rect, radius::NONE, pal.danger_solid);
+                if state.bar_filter == Some(spec.exc_slice) {
+                    painter.rect_stroke(
+                        exc_rect,
+                        radius::NONE,
+                        egui::Stroke::new(1.5, pal.border_focus),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let resp = ui
+                    .interact(
+                        exc_clip,
+                        ui.id().with(("bar", spec.exc_slice)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text(&exc_label);
+                out.drawn
+                    .summary_bars
+                    .push((spec.exc_slice, exc_label, exc_clip));
+                if resp.clicked() {
+                    state.bar_filter = if state.bar_filter == Some(spec.exc_slice) {
+                        None
+                    } else {
+                        Some(spec.exc_slice)
+                    };
+                    out.actions
+                        .push(JoinWorkbenchAction::ToggleBarFilter(state.bar_filter));
+                }
+            }
         }
-    }
+    });
 }
 
 fn draw_fanout_warning_box(
@@ -1774,16 +2067,28 @@ fn draw_fanout_warning_box(
 ) {
     let (in_rows, out_rows, dup_keys, dup_table, dup_col, extra) = fanout_details(state, profile);
     let dup_table_owned = dup_table.to_string();
-    let warning = format!(
-        "Row multiplication: {} -> {} rows ({:.2}x) \u{00b7} +{} extra {} from {} duplicate {} in {dup_table}.{dup_col}",
-        format_int(in_rows),
-        format_int(out_rows),
-        profile.matched_fanout_ratio,
-        format_int(extra),
-        plural(extra, "row", "rows"),
-        format_int(dup_keys),
-        plural(dup_keys, "key", "keys"),
-    );
+    let has_dups = duplicate_keys_available(state, profile);
+    let warning = if has_dups {
+        format!(
+            "Row multiplication: {} -> {} rows ({:.2}x) \u{00b7} +{} extra {} from {} duplicate {} in {dup_table}.{dup_col}",
+            format_int(in_rows),
+            format_int(out_rows),
+            profile.matched_fanout_ratio,
+            format_int(extra),
+            plural(extra, "row", "rows"),
+            format_int(dup_keys),
+            plural(dup_keys, "key", "keys"),
+        )
+    } else {
+        format!(
+            "Row multiplication: {} -> {} rows ({:.2}x) \u{00b7} +{} extra {}",
+            format_int(in_rows),
+            format_int(out_rows),
+            profile.matched_fanout_ratio,
+            format_int(extra),
+            plural(extra, "row", "rows"),
+        )
+    };
     out.drawn.fanout_warning = Some(warning.clone());
 
     egui::Frame::new()
@@ -1796,20 +2101,22 @@ fn draw_fanout_warning_box(
         ))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(&warning).small().color(pal.danger_ink));
-            ui.add_space(spacing::SPACE_1);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
-                if draw_action_button(ui, "Inspect duplicates", false, pal, out).clicked() {
-                    state.active_tab = JoinGridTab::DuplicateKeys;
-                    out.actions
-                        .push(JoinWorkbenchAction::SelectTab(JoinGridTab::DuplicateKeys));
-                }
-                let dedup_label = format!("Deduplicate {dup_table_owned}");
-                if draw_action_button(ui, &dedup_label, false, pal, out).clicked() {
-                    out.actions
-                        .push(JoinWorkbenchAction::DeduplicateTable(dup_table_owned));
-                }
-            });
+            if has_dups {
+                ui.add_space(spacing::SPACE_1);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+                    if draw_action_button(ui, "Inspect duplicates", false, pal, out).clicked() {
+                        state.active_tab = JoinGridTab::DuplicateKeys;
+                        out.actions
+                            .push(JoinWorkbenchAction::SelectTab(JoinGridTab::DuplicateKeys));
+                    }
+                    let dedup_label = format!("Deduplicate {dup_table_owned}");
+                    if draw_action_button(ui, &dedup_label, false, pal, out).clicked() {
+                        out.actions
+                            .push(JoinWorkbenchAction::DeduplicateTable(dup_table_owned));
+                    }
+                });
+            }
         });
 }
 
@@ -1821,6 +2128,16 @@ fn draw_quick_normalise(
 ) {
     let mut flags = state.cleaning.normalise;
     let mut changed = false;
+    let mut recovery_clicked = false;
+    let recovery_rows = if state.cleaning.normalise.is_empty() {
+        state
+            .profile
+            .as_ref()
+            .map(|p| p.normalise_recovery_rows)
+            .filter(|&n| n > 0)
+    } else {
+        None
+    };
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = spacing::SPACE_1;
@@ -1859,29 +2176,16 @@ fn draw_quick_normalise(
                 },
             ));
             let resp = ui.add(btn);
-            out.drawn
-                .normalise_chips
-                .push((label.to_string(), resp.rect));
+            if let Some(clip) = clipped_rect(ui, resp.rect) {
+                out.drawn.normalise_chips.push((label.to_string(), clip));
+            }
             if resp.clicked() {
                 *flag = !*flag;
                 changed = true;
             }
         }
-    });
 
-    if changed {
-        state.cleaning.normalise = flags;
-        out.actions.push(JoinWorkbenchAction::SetNormalise(flags));
-    }
-
-    if state.cleaning.normalise.is_empty() {
-        if let Some(recovery) = state
-            .profile
-            .as_ref()
-            .map(|p| p.normalise_recovery_rows)
-            .filter(|&n| n > 0)
-        {
-            ui.add_space(spacing::SPACE_1);
+        if let Some(recovery) = recovery_rows {
             let label = format!(
                 "Trim + Ignore case recovers {} {}",
                 format_int(recovery),
@@ -1893,14 +2197,23 @@ fn draw_quick_normalise(
                     .fill(pal.info_wash)
                     .stroke(egui::Stroke::new(1.0, pal.info_border)),
             );
-            out.drawn.normalise_recovery_badge = Some((label, resp.rect));
+            if let Some(clip) = clipped_rect(ui, resp.rect) {
+                out.drawn.normalise_recovery_badge = Some((label, clip));
+            }
             if resp.clicked() {
-                state.cleaning.normalise.trim_spaces = true;
-                state.cleaning.normalise.ignore_case = true;
-                out.actions
-                    .push(JoinWorkbenchAction::SetNormalise(state.cleaning.normalise));
+                recovery_clicked = true;
             }
         }
+    });
+
+    if recovery_clicked {
+        state.cleaning.normalise.trim_spaces = true;
+        state.cleaning.normalise.ignore_case = true;
+        out.actions
+            .push(JoinWorkbenchAction::SetNormalise(state.cleaning.normalise));
+    } else if changed {
+        state.cleaning.normalise = flags;
+        out.actions.push(JoinWorkbenchAction::SetNormalise(flags));
     }
 }
 
@@ -1933,6 +2246,7 @@ fn draw_key_column(
         }
     };
 
+    let col_top = ui.cursor().top();
     let header = if key_col_label.is_empty() {
         table_name.clone()
     } else {
@@ -1946,9 +2260,11 @@ fn draw_key_column(
     );
     ui.add_space(spacing::SPACE_1);
 
-    let scroll_h = (body_height - spacing::ROW_DENSE).max(60.0);
+    let header_used = (ui.cursor().top() - col_top).max(0.0);
+    let scroll_h = (body_height - header_used).max(20.0);
     egui::ScrollArea::vertical()
         .id_salt(scroll_id)
+        .min_scrolled_height(0.0)
         .max_height(scroll_h)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -2011,7 +2327,9 @@ fn draw_key_column(
                 CleanSide::Right => state.cleaning.right_mappings.clone(),
             };
             for mapping in &active_mappings {
-                let in_unmatched = unmatched.iter().any(|u| u.display_value == mapping.from);
+                let in_unmatched = single_clause
+                    && mapping.column.eq_ignore_ascii_case(&primary_col)
+                    && unmatched.iter().any(|u| u.display_value == mapping.from);
                 if !in_unmatched {
                     draw_mapped_key_row(ui, state, side, mapping, None, pal, out);
                 }
@@ -2031,12 +2349,20 @@ fn draw_key_column(
                     })
                     .collect()
             };
-            for (col, val) in active_excluded {
-                draw_excluded_key_row(ui, state, side, &col, &val, pal, out);
+            for (col, val) in &active_excluded {
+                draw_excluded_key_row(ui, state, side, col, val, pal, out);
             }
 
             // Unmatched key rows (in Role::Danger soft wash, or Role::Info if mapped).
             for entry in unmatched {
+                if single_clause
+                    && active_excluded.iter().any(|(col, val)| {
+                        col.eq_ignore_ascii_case(&primary_col) && val == &entry.display_value
+                    })
+                {
+                    continue;
+                }
+
                 match side {
                     CleanSide::Left => out
                         .drawn
@@ -2048,10 +2374,17 @@ fn draw_key_column(
                         .push(entry.display_value.clone()),
                 }
 
-                let existing_map = active_mappings
-                    .iter()
-                    .find(|m| m.from == entry.display_value)
-                    .cloned();
+                let existing_map = if single_clause {
+                    active_mappings
+                        .iter()
+                        .find(|m| {
+                            m.column.eq_ignore_ascii_case(&primary_col)
+                                && m.from == entry.display_value
+                        })
+                        .cloned()
+                } else {
+                    None
+                };
                 if let Some(mapping) = existing_map {
                     draw_mapped_key_row(ui, state, side, &mapping, Some(entry.row_count), pal, out);
                 } else {
@@ -2236,11 +2569,13 @@ fn draw_unmatched_key_row(
                                 .fill(pal.info_wash)
                                 .stroke(egui::Stroke::new(1.0, pal.info_border)),
                             );
-                            out.drawn.map_buttons.push((
-                                row.entry.display_value.clone(),
-                                top.target.clone(),
-                                resp.rect,
-                            ));
+                            if let Some(clip) = clipped_rect(ui, resp.rect) {
+                                out.drawn.map_buttons.push((
+                                    row.entry.display_value.clone(),
+                                    top.target.clone(),
+                                    clip,
+                                ));
+                            }
                             if resp.clicked() {
                                 let mapping = JoinKeyMapping {
                                     column: row.primary_col.to_string(),
@@ -2258,30 +2593,32 @@ fn draw_unmatched_key_row(
 
                     let edit_resp =
                         ui.add(egui::Button::new(egui::RichText::new("Edit").small()).small());
-                    out.drawn.edit_buttons.push((
-                        row.side,
-                        row.entry.display_value.clone(),
-                        edit_resp.rect,
-                    ));
-                    if edit_resp.clicked() {
-                        let is_same = state.mapping_popover.as_ref().is_some_and(|p| {
-                            p.side == row.side && p.from_value == row.entry.display_value
-                        });
-                        if is_same {
-                            state.mapping_popover = None;
-                        } else {
-                            state.mapping_popover = Some(MappingPopoverState {
-                                side: row.side,
-                                column: row.primary_col.to_string(),
-                                from_value: row.entry.display_value.clone(),
-                                custom_target: row
-                                    .entry
-                                    .suggestions
-                                    .first()
-                                    .map(|s| s.target.clone())
-                                    .unwrap_or_default(),
-                                anchor: edit_resp.rect,
+                    if let Some(edit_clip) = clipped_rect(ui, edit_resp.rect) {
+                        out.drawn.edit_buttons.push((
+                            row.side,
+                            row.entry.display_value.clone(),
+                            edit_clip,
+                        ));
+                        if edit_resp.clicked() {
+                            let is_same = state.mapping_popover.as_ref().is_some_and(|p| {
+                                p.side == row.side && p.from_value == row.entry.display_value
                             });
+                            if is_same {
+                                state.mapping_popover = None;
+                            } else {
+                                state.mapping_popover = Some(MappingPopoverState {
+                                    side: row.side,
+                                    column: row.primary_col.to_string(),
+                                    from_value: row.entry.display_value.clone(),
+                                    custom_target: row
+                                        .entry
+                                        .suggestions
+                                        .first()
+                                        .map(|s| s.target.clone())
+                                        .unwrap_or_default(),
+                                    anchor: edit_clip,
+                                });
+                            }
                         }
                     }
                 }
@@ -2454,6 +2791,9 @@ fn draw_null_key_row(
                 let mut checked = exclude_nulls;
                 let toggle =
                     ui.checkbox(&mut checked, egui::RichText::new("Exclude NULLs").small());
+                if let Some(clip) = clipped_rect(ui, toggle.rect) {
+                    out.drawn.exclude_nulls_toggles.push((side, clip));
+                }
                 if toggle.changed() {
                     match side {
                         CleanSide::Left => state.cleaning.left_exclude_nulls = checked,
@@ -2581,19 +2921,20 @@ fn draw_mapping_popover(
                     ui.separator();
                     ui.add_space(spacing::SPACE_1);
 
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("Exclude rows with this value")
-                                    .small()
-                                    .color(pal.danger_ink),
-                            )
-                            .small()
-                            .fill(pal.danger_wash)
-                            .stroke(egui::Stroke::new(1.0, pal.danger_border)),
+                    let exclude_resp = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("Exclude rows with this value")
+                                .small()
+                                .color(pal.danger_ink),
                         )
-                        .clicked()
-                    {
+                        .small()
+                        .fill(pal.danger_wash)
+                        .stroke(egui::Stroke::new(1.0, pal.danger_border)),
+                    );
+                    if let Some(clip) = clipped_rect(ui, exclude_resp.rect) {
+                        out.drawn.popover_exclude_button = Some(clip);
+                    }
+                    if exclude_resp.clicked() {
                         add_excluded_value(
                             &mut state.cleaning,
                             pop.side,
@@ -2688,6 +3029,7 @@ fn format_changes_bar_summary(cleaning: &JoinCleaningSpec) -> String {
 }
 
 fn upsert_mapping(cleaning: &mut JoinCleaningSpec, side: CleanSide, mapping: JoinKeyMapping) {
+    remove_excluded_value(cleaning, side, &mapping.column, &mapping.from);
     let list = match side {
         CleanSide::Left => &mut cleaning.left_mappings,
         CleanSide::Right => &mut cleaning.right_mappings,
@@ -2711,11 +3053,14 @@ fn remove_mapping(cleaning: &mut JoinCleaningSpec, side: CleanSide, column: &str
 }
 
 fn add_excluded_value(cleaning: &mut JoinCleaningSpec, side: CleanSide, column: &str, value: &str) {
+    remove_mapping(cleaning, side, column, value);
     let map: &mut BTreeMap<String, Vec<String>> = match side {
         CleanSide::Left => &mut cleaning.left_exclude_values,
         CleanSide::Right => &mut cleaning.right_exclude_values,
     };
-    let entry = map.entry(column.to_string()).or_default();
+    let existing_key = map.keys().find(|k| k.eq_ignore_ascii_case(column)).cloned();
+    let key = existing_key.unwrap_or_else(|| column.to_string());
+    let entry = map.entry(key).or_default();
     if !entry.iter().any(|v| v == value) {
         entry.push(value.to_string());
     }
@@ -2731,10 +3076,17 @@ fn remove_excluded_value(
         CleanSide::Left => &mut cleaning.left_exclude_values,
         CleanSide::Right => &mut cleaning.right_exclude_values,
     };
-    if let Some(vals) = map.get_mut(column) {
-        vals.retain(|v| v != value);
-        if vals.is_empty() {
-            map.remove(column);
+    let matched_keys: Vec<String> = map
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case(column))
+        .cloned()
+        .collect();
+    for key in matched_keys {
+        if let Some(vals) = map.get_mut(&key) {
+            vals.retain(|v| v != value);
+            if vals.is_empty() {
+                map.remove(&key);
+            }
         }
     }
 }
@@ -2795,27 +3147,24 @@ pub fn draw_join_grid_tabs(
             visible_tabs.push((JoinGridTab::RightUnmatched, label));
         }
 
-        if tab_mode(state.kind, JoinGridTab::DuplicateKeys) != TabMode::Hidden {
-            if let Some(p) = &state.profile {
+        if let Some(p) = &state.profile {
+            if duplicate_keys_available(state, p) {
                 let (dup_count, side_word) = match state.kind {
                     JoinKind::Right => (p.left_duplicate_keys, "left"),
                     _ => (p.right_duplicate_keys, "right"),
                 };
-                if dup_count > 0 {
-                    visible_tabs.push((
-                        JoinGridTab::DuplicateKeys,
-                        format!("Duplicate {side_word} keys ({})", format_int(dup_count)),
-                    ));
-                }
+                visible_tabs.push((
+                    JoinGridTab::DuplicateKeys,
+                    format!("Duplicate {side_word} keys ({})", format_int(dup_count)),
+                ));
             }
         }
     }
 
-    let effective_tab = if visible_tabs.iter().any(|(t, _)| *t == state.active_tab) {
-        state.active_tab
-    } else {
-        JoinGridTab::All
-    };
+    if !visible_tabs.iter().any(|(t, _)| *t == state.active_tab) {
+        state.active_tab = JoinGridTab::All;
+    }
+    let effective_tab = state.active_tab;
 
     let strip_resp = egui::Frame::new()
         .fill(pal.tab_bar_bg)
@@ -2825,8 +3174,9 @@ pub fn draw_join_grid_tabs(
             spacing::SPACE_1 as i8,
         ))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = spacing::SPACE_4;
+                ui.spacing_mut().item_spacing.y = spacing::SPACE_1;
                 for (tab, label) in &visible_tabs {
                     let active = *tab == effective_tab;
                     let ink = if active {
@@ -2838,15 +3188,22 @@ pub fn draw_join_grid_tabs(
                         egui::Button::new(egui::RichText::new(label).small().color(ink))
                             .frame(false),
                     );
-                    if active {
-                        let underline = egui::Rect::from_min_max(
-                            egui::pos2(resp.rect.left(), resp.rect.bottom()),
-                            egui::pos2(resp.rect.right(), resp.rect.bottom() + 2.0),
-                        );
-                        ui.painter()
-                            .rect_filled(underline, radius::NONE, pal.tab_active_bar);
+                    if let Some(clip) = clipped_rect(ui, resp.rect) {
+                        if active {
+                            let underline = egui::Rect::from_min_max(
+                                egui::pos2(resp.rect.left(), resp.rect.bottom()),
+                                egui::pos2(resp.rect.right(), resp.rect.bottom() + 2.0),
+                            );
+                            if let Some(line_clip) = clipped_rect(ui, underline) {
+                                ui.painter().with_clip_rect(line_clip).rect_filled(
+                                    underline,
+                                    radius::NONE,
+                                    pal.tab_active_bar,
+                                );
+                            }
+                        }
+                        drawn.tabs.push((*tab, label.clone(), clip));
                     }
-                    drawn.tabs.push((*tab, label.clone(), resp.rect));
                     if resp.clicked() && state.active_tab != *tab {
                         state.active_tab = *tab;
                         actions.push(JoinWorkbenchAction::SelectTab(*tab));
@@ -2896,7 +3253,9 @@ pub fn draw_join_grid_tabs(
                         let open_resp = ui.add(
                             egui::Button::new(egui::RichText::new(&open_label).small()).small(),
                         );
-                        drawn.banner_buttons.push((open_label, open_resp.rect));
+                        if let Some(clip) = clipped_rect(ui, open_resp.rect) {
+                            drawn.banner_buttons.push((open_label, clip));
+                        }
                         if open_resp.clicked() {
                             actions
                                 .push(JoinWorkbenchAction::OpenSourceTable(source_table.clone()));
@@ -2908,7 +3267,9 @@ pub fn draw_join_grid_tabs(
                                 egui::Button::new(egui::RichText::new(&dedup_label).small())
                                     .small(),
                             );
-                            drawn.banner_buttons.push((dedup_label, dedup_resp.rect));
+                            if let Some(clip) = clipped_rect(ui, dedup_resp.rect) {
+                                drawn.banner_buttons.push((dedup_label, clip));
+                            }
                             if dedup_resp.clicked() {
                                 actions.push(JoinWorkbenchAction::DeduplicateTable(
                                     source_table.clone(),
@@ -3762,5 +4123,460 @@ mod tests {
             "clicking LeftExcluded bar should toggle bar_filter: {actions:?}"
         );
         assert_eq!(state.bar_filter, Some(BarSlice::LeftExcluded));
+    }
+
+    #[test]
+    fn custom_condition_fanout_with_zero_duplicates_omits_duplicate_actions() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+
+        let mut state = JoinWorkbenchState::new("events", "windows", JoinKind::Inner, Vec::new());
+        state.height = MAX_WORKBENCH_HEIGHT;
+        state.advanced_condition =
+            Some("events.ts BETWEEN windows.start_ts AND windows.end_ts".into());
+        let mut prof = clean_profile();
+        prof.kind = JoinKind::Inner;
+        prof.is_custom_condition = true;
+        prof.cardinality = ObservedCardinality::ManyToMany;
+        prof.left_total_rows = 3;
+        prof.left_matched_rows = 3;
+        prof.right_total_rows = 2;
+        prof.right_matched_rows = 2;
+        prof.matched_output_rows = 5;
+        prof.output_rows = 5;
+        prof.left_extra_rows = 2;
+        prof.matched_fanout_ratio = 5.0 / 3.0;
+        prof.right_duplicate_keys = 0;
+        prof.left_duplicate_keys = 0;
+        state.profile = Some(prof);
+
+        // Collapsed strip omits "0 duplicate" and Inspect duplicates
+        let (_, strip) = run_frame(&ctx, egui::vec2(1200.0, 200.0), |ui| {
+            draw_collapsed_strip(ui, &mut state, Mode::Light)
+        });
+        let strip_text = strip
+            .collapsed_strip_text
+            .as_deref()
+            .expect("collapsed strip text");
+        assert_eq!(
+            strip_text,
+            "Row multiplication: 3 -> 5 rows (1.67x) \u{00b7} +2 extra rows"
+        );
+        assert!(
+            !strip
+                .action_buttons
+                .iter()
+                .any(|(l, _)| l == "Inspect duplicates"),
+            "Inspect duplicates must be omitted when dup_count == 0: {:?}",
+            strip.action_buttons
+        );
+
+        // Expanded workbench omits "0 duplicate", Inspect duplicates, and Deduplicate
+        let left_cols = vec!["ts".to_string()];
+        let right_cols = vec!["start_ts".to_string(), "end_ts".to_string()];
+        let (_, wb) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+            draw_workbench(
+                ui,
+                &mut state,
+                &JoinWorkbenchMode::GridDraft,
+                &left_cols,
+                &right_cols,
+                Mode::Light,
+            )
+        });
+        let warn = wb.fanout_warning.as_deref().expect("fanout warning text");
+        assert_eq!(
+            warn,
+            "Row multiplication: 3 -> 5 rows (1.67x) \u{00b7} +2 extra rows"
+        );
+        assert!(!wb
+            .action_buttons
+            .iter()
+            .any(|(l, _)| l == "Inspect duplicates" || l.starts_with("Deduplicate ")));
+
+        // Join grid tabs omit DuplicateKeys and reconcile active_tab back to All
+        state.active_tab = JoinGridTab::DuplicateKeys;
+        let (_, tabs) = run_frame(&ctx, egui::vec2(1000.0, 120.0), |ui| {
+            draw_join_grid_tabs(ui, &mut state, Mode::Light)
+        });
+        assert!(!tabs
+            .tabs
+            .iter()
+            .any(|(t, _, _)| *t == JoinGridTab::DuplicateKeys));
+        assert_eq!(state.active_tab, JoinGridTab::All);
+    }
+
+    #[test]
+    fn summary_bar_labels_reflect_surviving_vs_dropped_rows_across_join_kinds() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let left_cols = vec!["country".to_string()];
+        let right_cols = vec!["code".to_string()];
+
+        let cases = [
+            (
+                JoinKind::Left,
+                "Matched:",
+                "Unmatched:",
+                "Included:",
+                "Excluded:",
+            ),
+            (
+                JoinKind::Inner,
+                "Included:",
+                "Excluded:",
+                "Included:",
+                "Excluded:",
+            ),
+            (
+                JoinKind::Right,
+                "Included:",
+                "Excluded:",
+                "Matched:",
+                "Unmatched:",
+            ),
+            (
+                JoinKind::Full,
+                "Matched:",
+                "Unmatched:",
+                "Matched:",
+                "Unmatched:",
+            ),
+            (
+                JoinKind::Anti,
+                "Included:",
+                "Excluded:",
+                "Matched:",
+                "Excluded:",
+            ),
+        ];
+
+        for (kind, l_inc, l_exc, r_inc, r_exc) in cases {
+            let mut state = JoinWorkbenchState::new(
+                "orders",
+                "countries",
+                kind,
+                vec![JoinClause::new("country", "code")],
+            );
+            state.height = MAX_WORKBENCH_HEIGHT;
+            let mut prof = unmatched_profile();
+            prof.kind = kind;
+            state.profile = Some(prof);
+
+            let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+                draw_workbench(
+                    ui,
+                    &mut state,
+                    &JoinWorkbenchMode::GridDraft,
+                    &left_cols,
+                    &right_cols,
+                    Mode::Light,
+                )
+            });
+
+            let label_for = |slice: BarSlice| -> String {
+                drawn
+                    .summary_bars
+                    .iter()
+                    .find(|(s, _, _)| *s == slice)
+                    .map(|(_, l, _)| l.clone())
+                    .unwrap_or_else(|| panic!("missing bar {slice:?} for {kind:?}"))
+            };
+
+            assert!(
+                label_for(BarSlice::LeftIncluded).starts_with(l_inc),
+                "{kind:?} LeftIncluded got {}",
+                label_for(BarSlice::LeftIncluded)
+            );
+            assert!(
+                label_for(BarSlice::LeftExcluded).starts_with(l_exc),
+                "{kind:?} LeftExcluded got {}",
+                label_for(BarSlice::LeftExcluded)
+            );
+            assert!(
+                label_for(BarSlice::RightIncluded).starts_with(r_inc),
+                "{kind:?} RightIncluded got {}",
+                label_for(BarSlice::RightIncluded)
+            );
+            assert!(
+                label_for(BarSlice::RightExcluded).starts_with(r_exc),
+                "{kind:?} RightExcluded got {}",
+                label_for(BarSlice::RightExcluded)
+            );
+        }
+    }
+
+    #[test]
+    fn edit_popover_exclude_deduplicates_unmatched_row_and_exclude_nulls_emits_action() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "code")],
+        );
+        state.height = MAX_WORKBENCH_HEIGHT;
+        state.profile = Some(unmatched_profile());
+        let left_cols = vec!["country".to_string()];
+        let right_cols = vec!["code".to_string()];
+        let mode = JoinWorkbenchMode::GridDraft;
+
+        // Frame 1: locate Edit button for "U.S.A."
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        let edit_rect = drawn
+            .edit_buttons
+            .iter()
+            .find(|(s, v, _)| *s == CleanSide::Left && v == "U.S.A.")
+            .expect("Edit button for U.S.A.")
+            .2;
+
+        // Frame 2: click Edit to open the popover, then let Popover settle its measured size.
+        let _ = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(edit_rect.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(state.mapping_popover.is_some(), "popover should open");
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        let exclude_btn = drawn
+            .popover_exclude_button
+            .expect("popover Exclude rows button");
+
+        // Frame 3: click "Exclude rows with this value" inside popover
+        let (actions, _) = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(exclude_btn.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(
+            actions.contains(&JoinWorkbenchAction::ExcludeValue {
+                side: CleanSide::Left,
+                column: "country".into(),
+                value: "U.S.A.".into(),
+            }),
+            "expected ExcludeValue action: {actions:?}"
+        );
+        assert!(state.mapping_popover.is_none(), "popover should close");
+
+        // Frame 4: "U.S.A." must not be duplicated in unmatched rows before async profile refresh
+        let (_, drawn_after) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        assert!(
+            !drawn_after
+                .left_unmatched_keys
+                .contains(&"U.S.A.".to_string()),
+            "excluded key must not render again as unmatched: {:?}",
+            drawn_after.left_unmatched_keys
+        );
+        assert!(
+            drawn_after
+                .changes_bar_text
+                .as_deref()
+                .is_some_and(|t| t.contains("Exclude \"U.S.A.\"")),
+            "expected Exclude entry in changes bar: {:?}",
+            drawn_after.changes_bar_text
+        );
+
+        // Frame 5: click Exclude NULLs toggle on the left column
+        let null_toggle = drawn_after
+            .exclude_nulls_toggles
+            .iter()
+            .find(|(s, _)| *s == CleanSide::Left)
+            .expect("Left Exclude NULLs toggle")
+            .1;
+        let (actions, _) = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(null_toggle.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(
+            actions.contains(&JoinWorkbenchAction::SetExcludeNulls {
+                side: CleanSide::Left,
+                exclude: true,
+            }),
+            "expected SetExcludeNulls action: {actions:?}"
+        );
+        assert!(state.cleaning.left_exclude_nulls);
+    }
+
+    #[test]
+    fn narrow_viewport_stays_bounded_within_state_height_without_top_bar_overlap() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+
+        let left_cols = vec!["country".to_string(), "region".to_string()];
+        let right_cols = vec!["code".to_string(), "name".to_string()];
+
+        // Narrow 720 pt viewport with ModelEdge buttons + active fixes
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "code")],
+        );
+        state.height = DEFAULT_WORKBENCH_HEIGHT;
+        state.profile = Some(unmatched_profile());
+        state.cleaning.normalise.trim_spaces = true;
+
+        let mode = JoinWorkbenchMode::ModelEdge {
+            relationship: "orders_countries".into(),
+            is_proposal: true,
+            materialised_step: None,
+        };
+        let (_, drawn) = run_frame(&ctx, egui::vec2(720.0, 500.0), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        assert!(
+            drawn.rect.height() <= state.height + 6.0,
+            "narrow workbench height {} exceeded state.height {}",
+            drawn.rect.height(),
+            state.height
+        );
+
+        // No two action buttons may overlap each other, and every recorded rect
+        // must be positive and contained within the workbench rect.
+        for (i, (la, ra)) in drawn.action_buttons.iter().enumerate() {
+            assert!(ra.is_positive(), "non-positive button rect for {la}");
+            for (lb, rb) in &drawn.action_buttons[i + 1..] {
+                assert!(
+                    !ra.intersects(*rb),
+                    "top-bar action buttons overlapped: {la} ({ra:?}) vs {lb} ({rb:?})"
+                );
+            }
+        }
+        for (_, r) in &drawn.venn_kinds {
+            assert!(r.is_positive() && drawn.rect.contains_rect(r.shrink(0.5)));
+        }
+        for (_, _, r) in &drawn.summary_bars {
+            assert!(r.is_positive() && drawn.rect.contains_rect(r.shrink(0.5)));
+        }
+
+        // Narrow 720 pt viewport with GridCommitted + schema_warning bar stays bounded too
+        let committed_mode = JoinWorkbenchMode::GridCommitted {
+            step_name: "orders_countries".into(),
+            dirty: true,
+            schema_warning: Some("Affects downstream chart sales_by_region".into()),
+        };
+        let (_, drawn_warn) = run_frame(&ctx, egui::vec2(720.0, 500.0), |ui| {
+            draw_workbench(
+                ui,
+                &mut state,
+                &committed_mode,
+                &left_cols,
+                &right_cols,
+                Mode::Light,
+            )
+        });
+        assert!(
+            drawn_warn.rect.height() <= state.height + 6.0,
+            "narrow workbench with schema warning height {} exceeded state.height {}",
+            drawn_warn.rect.height(),
+            state.height
+        );
+    }
+
+    #[test]
+    fn mapping_popover_dismisses_and_filters_reset_on_kind_or_collapse() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause::new("country", "code")],
+        );
+        state.height = MAX_WORKBENCH_HEIGHT;
+        state.profile = Some(unmatched_profile());
+        state.active_tab = JoinGridTab::DuplicateKeys;
+        state.bar_filter = Some(BarSlice::LeftExcluded);
+        state.key_filter = Some(KeyFilter {
+            side: CleanSide::Left,
+            value: Some("U.S.A.".into()),
+            key_values: vec!["U.S.A.".into()],
+        });
+
+        let left_cols = vec!["country".to_string()];
+        let right_cols = vec!["code".to_string()];
+        let mode = JoinWorkbenchMode::GridDraft;
+
+        // Open Edit popover on U.S.A.
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        let edit_rect = drawn
+            .edit_buttons
+            .iter()
+            .find(|(s, v, _)| *s == CleanSide::Left && v == "U.S.A.")
+            .expect("Edit button")
+            .2;
+        let (_, drawn) = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(edit_rect.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(state.mapping_popover.is_some());
+
+        // Switch kind to Semi: popover closes, active_tab/bar_filter/key_filter reset
+        let semi_rect = drawn
+            .venn_kinds
+            .iter()
+            .find(|(k, _)| *k == JoinKind::Semi)
+            .expect("Semi Venn rect")
+            .1;
+        let _ = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(semi_rect.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert_eq!(state.kind, JoinKind::Semi);
+        assert_eq!(state.active_tab, JoinGridTab::All);
+        assert!(state.bar_filter.is_none());
+        assert!(state.key_filter.is_none());
+        assert!(state.mapping_popover.is_none());
+
+        // Re-open Edit popover and click Collapse -> popover must close
+        let (_, drawn) = run_frame(&ctx, egui::vec2(1280.0, 500.0), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        let edit_rect = drawn
+            .edit_buttons
+            .iter()
+            .find(|(s, v, _)| *s == CleanSide::Left && v == "U.S.A.")
+            .expect("Edit button")
+            .2;
+        let (_, drawn) = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(edit_rect.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(state.mapping_popover.is_some());
+        let collapse_rect = drawn
+            .action_buttons
+            .iter()
+            .find(|(l, _)| l == "Collapse")
+            .expect("Collapse button")
+            .1;
+        let _ = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            click_events(collapse_rect.center()),
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(!state.expanded);
+        assert!(state.mapping_popover.is_none());
     }
 }
