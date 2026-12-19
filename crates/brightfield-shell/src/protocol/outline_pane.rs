@@ -64,6 +64,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             doc.spine_drawn.clear();
             doc.spine_curves.clear();
+            doc.new_chart_chip = None;
             doc.thin_marks.clear();
             doc.shelf_list_viewport = None;
             doc.shelf_list_needs_card = false;
@@ -242,6 +243,8 @@ impl Item<ProtocolDoc> for OutlinePane {
         // The step rows that are controls: those whose step makes a node to select.
         let makers = steps_that_make_a_node(&doc.model.spine_graph());
         let mut graph_picked = false;
+        let mut new_chart_picked = false;
+        let mut new_chart_chip = None;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
         // It is taken out of the model for the frame, because drawing it moves
@@ -258,6 +261,18 @@ impl Item<ProtocolDoc> for OutlinePane {
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
         let mut ask: Option<SpineAsk> = None;
+        // The saved operator steps whose rows carry **Edit step**, read before
+        // the list borrows the document.
+        let edit_refusal = doc.edit_step_refusal.clone();
+        let saved_ops: std::collections::BTreeSet<String> = spine
+            .rows
+            .iter()
+            .filter(|row| {
+                row.role == SpineRole::Step && doc.model.is_saved_operator_step(&row.label)
+            })
+            .map(|row| row.label.clone())
+            .collect();
+        let mut edit_asked: Option<String> = None;
         // The open places stand above the spine and do not scroll with it
         // (`places_ui`). The model's, while its spine stands in for this
         // document's, are drawn here too.
@@ -278,10 +293,17 @@ impl Item<ProtocolDoc> for OutlinePane {
             // The spine's caption shares its row with the graph chip at the
             // trailing end; the outline's caption below has the row to
             // itself.
+            // New chart's chip stands on the document's own spine while it
+            // can act, and not while the spine picks a table for an operation.
+            let new_chart = doc
+                .new_chart_offer
+                .as_deref()
+                .filter(|_| overridden.is_none() && picking.is_none());
             let style = SpineListStyle {
                 caption: &spine_caption,
                 holds_graph,
                 chip_live,
+                new_chart,
                 shows: &|row| match &overridden {
                     Some(o) => o.tables.table(row) == Some(o.selected_table.as_str()),
                     None => holds.shows(row),
@@ -315,9 +337,22 @@ impl Item<ProtocolDoc> for OutlinePane {
                     })
                 },
                 folds: overridden.is_none(),
+                edits_step: &|row| {
+                    overridden.is_none()
+                        && picking.is_none()
+                        && row.role == SpineRole::Step
+                        && saved_ops.contains(&row.label)
+                },
+                edit_refusal: edit_refusal.as_deref(),
             };
             let listed = spine_list_ui(ui, &spine, &style, cx.mode);
             graph_picked = listed.graph_picked;
+            edit_asked = listed
+                .edit_asked
+                .and_then(|i| spine.rows.get(i))
+                .map(|row| row.label.clone());
+            new_chart_picked = listed.new_chart_picked;
+            new_chart_chip = listed.new_chart_chip;
             // A fold control folds the spine's own list, the one list that
             // draws it. While the spine picks, a family's row is not a
             // table, so it is drawn disabled and its control with it.
@@ -464,6 +499,10 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.spine_ask = ask;
             cx.request_repaint();
         }
+        if let Some(step) = edit_asked {
+            doc.ask_edit_step(&step);
+            cx.request_repaint();
+        }
         if pick_clicked.is_some() {
             doc.spine_pick_click = pick_clicked;
             cx.request_repaint();
@@ -477,6 +516,11 @@ impl Item<ProtocolDoc> for OutlinePane {
         }
         if graph_picked {
             doc.graph_pick = true;
+            cx.request_repaint();
+        }
+        doc.new_chart_chip = new_chart_chip;
+        if new_chart_picked {
+            doc.new_chart_pick = true;
             cx.request_repaint();
         }
         if let Some(family) = fold_family {
@@ -601,6 +645,13 @@ pub struct SpineListDrawn {
     pub fold_clicked: Option<usize>,
     /// The head row's chip was clicked.
     pub graph_picked: bool,
+    /// The index, into the `Spine::rows` passed in, of the step row whose
+    /// menu's **Edit step** was chosen.
+    pub edit_asked: Option<usize>,
+    /// Where the head row's New chart chip was drawn, when it was.
+    pub new_chart_chip: Option<egui::Rect>,
+    /// The head row's New chart chip was clicked.
+    pub new_chart_picked: bool,
 }
 
 /// How one spine list is dressed: its caption and chip, and which rows carry
@@ -611,6 +662,9 @@ pub struct SpineListStyle<'a> {
     /// The head row's on-canvas bar.
     pub holds_graph: bool,
     pub chip_live: bool,
+    /// What hovering the head row's New chart chip says, when the chip is
+    /// drawn: only where `new-chart` can act.
+    pub new_chart: Option<&'a str>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,
     /// Which rows are controls: a click on one is answered, and a click on
@@ -625,6 +679,12 @@ pub struct SpineListStyle<'a> {
     /// disabled. Elsewhere a folded family's row draws its member count alone,
     /// with no control, and an unfolded family's first member draws neither.
     pub folds: bool,
+    /// Which step rows carry a menu with **Edit step**: a saved operator step's
+    /// row on the document's own spine. None elsewhere.
+    pub edits_step: &'a dyn Fn(&SpineRow) -> bool,
+    /// Why **Edit step** is unavailable, which the menu draws it disabled
+    /// with, or `None` where it is available.
+    pub edit_refusal: Option<&'a str>,
 }
 
 /// The rule the outline pane uses for which spine rows are controls: an asset
@@ -669,6 +729,7 @@ pub(crate) fn spine_list_ui(
     let mut rows: Vec<SpineRowDrawn> = Vec::with_capacity(spine.rows.len() + 1);
     let mut clicked = None;
     let mut fold_clicked = None;
+    let mut edit_asked = None;
     // Every row's gutter is one width: as many lanes as the widest row uses.
     let step_lanes = spine
         .rows
@@ -694,6 +755,9 @@ pub(crate) fn spine_list_ui(
     let (record, graph_picked) =
         spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode);
     rows.push(record);
+    let (new_chart_chip, new_chart_picked) = style
+        .new_chart
+        .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
     let first = rows.len();
     for (i, row) in spine.rows.iter().enumerate() {
         if row.role == SpineRole::Unjoined {
@@ -712,11 +776,15 @@ pub(crate) fn spine_list_ui(
             (style.shows)(row),
             ((style.senses_click)(row), (style.muted)(row), style.folds),
             (gutter, step_lanes, timed),
+            ((style.edits_step)(row)).then_some(style.edit_refusal),
             mode,
         );
         rows.push(record);
         if clicks.row {
             clicked = Some(i);
+        }
+        if clicks.edit {
+            edit_asked = Some(i);
         }
         if clicks.fold {
             fold_clicked = Some(i);
@@ -736,6 +804,9 @@ pub(crate) fn spine_list_ui(
         clicked,
         fold_clicked,
         graph_picked,
+        edit_asked,
+        new_chart_chip,
+        new_chart_picked,
     }
 }
 
@@ -969,8 +1040,56 @@ fn spine_head_row(
     )
 }
 
+/// The **New chart row** under the spine's head: one `+ new chart` chip at
+/// the leading edge, drawn while `new-chart` can act on the table or view in
+/// focus, taking the verb ⌥⌘N takes. `hint` is what hovering it says.
+///
+/// # Why a row of its own
+///
+/// The chip acts on the focus, which the spine's bar marks, and not on any
+/// one row, so it sits with the head, the one row that addresses no single
+/// member. It is not on the head row itself because the head's caption and
+/// graph chip fill it at the rail's default width, and the caption's step
+/// count would be cut to make room.
+///
+/// Returns where the chip was drawn and whether it was clicked.
+fn new_chart_row(ui: &mut egui::Ui, hint: &str, mode: Mode) -> (Option<egui::Rect>, bool) {
+    let b = control::binding(spacing::ROW_DENSE);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), b.row),
+        egui::Sense::hover(),
+    );
+    let font = caption_font();
+    let width = chrome::chip_width(ui, NEW_CHART_CHIP, font.clone());
+    let chip = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + spacing::SPACE_4,
+            rect.center().y - control::HEIGHT_XS / 2.0,
+        ),
+        egui::vec2(width, control::HEIGHT_XS),
+    );
+    if chip.right() > rect.right() - spacing::SPACE_4 || !ui.clip_rect().contains_rect(chip) {
+        return (None, false);
+    }
+    let response = chrome::chip(
+        ui,
+        chip,
+        NEW_CHART_CHIP,
+        font,
+        false,
+        egui::Sense::click(),
+        mode,
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(hint);
+    (Some(chip), response.clicked())
+}
+
 /// The word on the chip in the spine's head.
 const GRAPH_CHIP: &str = "graph";
+
+/// The words on the spine head's New chart chip.
+pub const NEW_CHART_CHIP: &str = "+ new chart";
 
 /// What hovering the graph chip says. One sentence for both of the chip's
 /// states, because the same box puts the graph on the canvas and puts back
@@ -1024,6 +1143,7 @@ fn spine_row(
     on_canvas: bool,
     (senses_click, muted, folds): (bool, bool, bool),
     (gutter, lanes, timed): (f32, u8, bool),
+    edit_menu: Option<Option<&str>>,
     mode: Mode,
 ) -> (SpineRowDrawn, SpineRowClicks) {
     use meridian_egui::{Fold, Gutter, StepEntry, StepRow, Timeline};
@@ -1109,6 +1229,31 @@ fn spine_row(
         .inner;
     let rect = drawn.response.rect;
     let (fold_rect, name_rect) = (drawn.fold_rect, drawn.name_rect);
+    // A saved operator step's row opens a menu on a secondary click, whether
+    // or not the row is a control: a step that writes nothing makes no node,
+    // so this menu is the one way to its form. An inert row's own response
+    // takes the click sense, so one widget holds both the menu and its marks'
+    // words below (`an_unknown_operator_is_refused_calmly` hovers such a row).
+    let response = if edit_menu.is_some() && !drawn.response.sense.senses_click() {
+        drawn.response.interact(egui::Sense::click())
+    } else {
+        drawn.response.clone()
+    };
+    let mut edit = false;
+    if let Some(refusal) = edit_menu {
+        response.context_menu(|ui| {
+            if ui
+                .add_enabled(refusal.is_none(), egui::Button::new(super::EDIT_STEP))
+                .clicked()
+            {
+                edit = true;
+                ui.close();
+            }
+            if let Some(refusal) = refusal {
+                ui.label(refusal);
+            }
+        });
+    }
     let (timeline_kept, output_kept) = (drawn.timeline_kept, drawn.output_kept);
 
     let flag = if row.marks.is_empty() {
@@ -1117,10 +1262,10 @@ fn spine_row(
         // The words are on hover over the whole row, whether or not the row
         // had room for the flag, and on a row a pick has disabled as well.
         let words = row.marks.join("\n\n");
-        if drawn.response.enabled() {
-            drawn.response.clone().on_hover_text(words);
+        if response.enabled() {
+            response.clone().on_hover_text(words);
         } else {
-            drawn.response.clone().on_disabled_hover_text(words);
+            response.clone().on_disabled_hover_text(words);
         }
         let room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
         step_row_flag(ui, rect, name_rect, room_right, mode)
@@ -1160,6 +1305,7 @@ fn spine_row(
         SpineRowClicks {
             row: drawn.clicked,
             fold: drawn.fold_clicked,
+            edit,
         },
     )
 }
@@ -1212,6 +1358,8 @@ struct SpineRowClicks {
     row: bool,
     /// Its fold control.
     fold: bool,
+    /// **Edit step** on its menu.
+    edit: bool,
 }
 
 /// The step mark a step's [`SpineState`] draws, one to one.

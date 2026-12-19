@@ -421,6 +421,9 @@ pub(super) struct OperationHost {
     /// Operator slot waiting for its `arc operation describe` worker answer
     /// before opening the operator form (with any spine-picked tables).
     pending_operator_start: Option<(&'static crate::operator_ui::OperatorUi, Option<Vec<Taken>>)>,
+    /// Saved operator step waiting for its operator's `arc operation describe`
+    /// worker answer before **Edit step** opens its form.
+    pending_operator_edit: Option<(String, String)>,
 }
 
 impl OperationHost {
@@ -454,6 +457,7 @@ impl OperationHost {
             patch_sent_insert_ids: Vec::new(),
             pending_join_key_proposal: false,
             pending_operator_start: None,
+            pending_operator_edit: None,
         }
     }
 
@@ -512,6 +516,7 @@ impl OperationHost {
     /// Clear any deferred operator-form start state.
     pub(super) fn clear_operator_state(&mut self) {
         self.pending_operator_start = None;
+        self.pending_operator_edit = None;
     }
 
     /// Signal every preview worker under this host to stop without waiting, so
@@ -4671,6 +4676,246 @@ impl MeridianApp {
         true
     }
 
+    /// Why **Edit step** is unavailable on the Protocol this window holds, or
+    /// `None` where a saved operator step may be rewritten in place: the
+    /// sentence the Step section and a step row's menu draw it disabled with.
+    #[must_use]
+    pub fn edit_step_refusal(&self) -> Option<String> {
+        if self.editable_protocol_dir().is_some() {
+            return None;
+        }
+        if let Some(beyond) = self.restricted.as_ref().and_then(|r| r.beyond.as_ref()) {
+            return Some(format!(
+                "{} This window holds the Protocol read-only, so its steps cannot be edited here.",
+                crate::beyond_edition::sentence(beyond)
+            ));
+        }
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            return Some(
+                "Trust this Protocol from the band over its canvas to edit its steps.".to_string(),
+            );
+        }
+        Some("This Protocol is open read-only, so its steps cannot be edited here.".to_string())
+    }
+
+    /// **Edit step**: open the saved operator step `step_name` in the
+    /// Inspector's Operation section, its `with:` and `description:` read from
+    /// the manifest, in [`crate::operator_form::OperatorFormMode::Edit`].
+    ///
+    /// Works on any `op:` step arc can describe, with or without a built
+    /// [`crate::operator_ui::OperatorUi`] slot: the form is drawn from arc's
+    /// schema, and a slot adds its own widgets to it. The manifest is written
+    /// by [`Self::save_operator_edit`] (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`
+    /// in `tests/operator_step_edit.rs`). An edit already open on the same
+    /// step is kept as it is, and a refusal leaves any open form alone. Returns whether the form opened (or waits
+    /// on arc's description of the operator); otherwise
+    /// [`Self::operation_said`] holds why not: the Protocol is restricted,
+    /// untrusted or read-only, the step is not a saved `op:` step, or arc does
+    /// not know its operator.
+    pub fn start_edit_operator_step(&mut self, step_name: &str, ctx: &egui::Context) -> bool {
+        if self.charts.doc.making_operator().is_some_and(|m| {
+            m.mode == crate::operator_form::OperatorFormMode::Edit && m.draft.step_name == step_name
+        }) {
+            self.open_rail_on_form();
+            ctx.request_repaint();
+            return true;
+        }
+        if let Some(refusal) = self.edit_step_refusal() {
+            self.say_operation(ctx, refusal);
+            return false;
+        }
+        let Some(dir) = self.editable_protocol_dir() else {
+            return false;
+        };
+        if self.protocol.doc.model.is_typed(step_name) {
+            self.say_operation(
+                ctx,
+                format!("{step_name} is not saved yet: Save (\u{2318}S) records it first."),
+            );
+            return false;
+        }
+        let manifest = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME))
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                brightfield_protocol::parse_manifest_str(&text).map_err(|e| e.to_string())
+            });
+        let manifest = match manifest {
+            Ok(manifest) => manifest,
+            Err(why) => {
+                self.say_operation(
+                    ctx,
+                    format!("Could not read this Protocol's manifest: {why}"),
+                );
+                return false;
+            }
+        };
+        let Some((op_ref, with, description_line)) = manifest
+            .steps
+            .iter()
+            .find(|step| step.name == step_name)
+            .and_then(|step| {
+                Some((
+                    step.op.clone()?,
+                    step.with.clone(),
+                    step.description.clone(),
+                ))
+            })
+        else {
+            self.say_operation(
+                ctx,
+                format!("{step_name} is not an operator step in this Protocol's manifest."),
+            );
+            return false;
+        };
+
+        let description = match self.operator_description_state(ctx, &op_ref) {
+            Ok(Some(desc)) => desc,
+            Ok(None) => {
+                // Open forms stay until the description arrives and the Edit
+                // form is built, so a refusal then leaves them alone.
+                self.say_operation(
+                    ctx,
+                    format!("Reading arc's description of {op_ref}\u{2026}"),
+                );
+                // The latest press wins: an operator start still waiting on its
+                // description would open its own form and drop this edit.
+                self.operation.pending_operator_start = None;
+                self.operation.pending_operator_edit = Some((step_name.to_string(), op_ref));
+                return true;
+            }
+            Err(why) => {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        };
+
+        self.close_forms_for_edit(ctx);
+        let with: BTreeMap<String, serde_json::Value> = with
+            .and_then(|yaml| serde_json::to_value(yaml).ok())
+            .and_then(|value| match value {
+                serde_json::Value::Object(obj) => Some(obj.into_iter().collect()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let op_name = op_ref.split('@').next().unwrap_or(&op_ref).to_string();
+        let draft = crate::operator_ui::OperatorDraft {
+            op_name: op_name.clone(),
+            op_ref,
+            with,
+            step_name: step_name.to_string(),
+            description: description_line.clone().unwrap_or_default(),
+        };
+        let cx = self.operation_context();
+        let tables = self.available_operator_tables(&cx);
+        let assets = self.protocol.doc.model.file_assets();
+        let existing_step_names: Vec<String> = self.taken_step_names().into_iter().collect();
+        let making =
+            crate::operator_form::MakingOperator::new(crate::operator_form::OperatorFormInit {
+                mode: crate::operator_form::OperatorFormMode::Edit,
+                slot: crate::operator_ui::by_op_name(&op_name),
+                description,
+                draft,
+                corrects: None,
+                original_description: description_line,
+                protocol_dir: Some(dir),
+                tables,
+                assets,
+                existing_step_names,
+            });
+        self.operation.said = None;
+        self.charts.doc.set_making_operator(making);
+        self.open_rail_on_form();
+        ctx.request_repaint();
+        true
+    }
+
+    /// Close every form and pick open in the Operation section, once **Edit
+    /// step** knows it opens, so a refused Edit step leaves the reader's form.
+    fn close_forms_for_edit(&mut self, ctx: &egui::Context) {
+        self.drop_making_abandoned(ctx);
+        self.drop_check_form(ctx);
+        self.drop_by_example_form(ctx);
+        self.drop_operator_form(ctx);
+        self.end_pick(ctx);
+    }
+
+    /// Write the open [`crate::operator_form::OperatorFormMode::Edit`] form
+    /// into its step in place through `arc operator update`, which keeps the
+    /// manifest's comments and other steps and records a version, then lay
+    /// the Protocol out again from the folder so the Step section reads the
+    /// step's new values. A `description:` left as it was is kept untouched,
+    /// and one emptied is cleared. Returns `true` when saved (or when no Edit
+    /// form is open); otherwise leaves the form open with the first fault or
+    /// arc's refusal on the status band.
+    pub fn save_operator_edit(&mut self, ctx: &egui::Context) -> bool {
+        let Some(making) = self.charts.doc.making_operator().cloned() else {
+            return true;
+        };
+        if making.mode != crate::operator_form::OperatorFormMode::Edit {
+            return true;
+        }
+        let Some(dir) = self.editable_protocol_dir() else {
+            let refusal = self.edit_step_refusal().unwrap_or_default();
+            self.say_operation(ctx, refusal);
+            return false;
+        };
+        let op_step = match making.to_operator_step() {
+            Ok(step) => step,
+            Err(why) => {
+                self.say_operation(ctx, why);
+                return false;
+            }
+        };
+        let Some(runner) = self.runner.clone() else {
+            self.say_operation(
+                ctx,
+                format!(
+                    "{} saves through arc, and this window was started without it.",
+                    making.title()
+                ),
+            );
+            return false;
+        };
+        let now = making.draft.description.trim();
+        let was = making.original_description.as_deref().map_or("", str::trim);
+        let description = if now == was {
+            crate::operation::DescriptionUpdate::Keep
+        } else if now.is_empty() {
+            crate::operation::DescriptionUpdate::Clear
+        } else {
+            crate::operation::DescriptionUpdate::Set(now)
+        };
+        let step = making.draft.step_name.clone();
+        if let Err(why) =
+            crate::operation::update_operator(&runner, &dir, &step, &op_step.with, description)
+        {
+            self.say_operation(ctx, format!("Could not save {step}: {why}"));
+            return false;
+        }
+        self.drop_operator_form(ctx);
+        // Laying the Protocol out again selects its newest step's table; the
+        // selection goes back to what was selected (the edited step's output
+        // when Edit step came from the Step section), so its new values show
+        // (`edit_step_opens_a_saved_step_and_cmd_s_saves_it_in_place`).
+        let held = self.protocol.doc.model.selected().cloned();
+        self.adopt_saved_protocol();
+        if let Some(id) = held.filter(|id| {
+            self.protocol
+                .doc
+                .model
+                .displayed_graph()
+                .nodes
+                .contains_key(id)
+        }) {
+            self.protocol.doc.model.select_id(id);
+        }
+        self.say_operation(
+            ctx,
+            format!("Saved {step} \u{b7} Run to see its new results"),
+        );
+        true
+    }
+
     /// Drive the open operator form each frame: complete any pending
     /// description fetch, handle button events, and drop if a foot field took
     /// focus.
@@ -4690,6 +4935,21 @@ impl MeridianApp {
                 }
             }
         }
+        if let Some((step, op_ref)) = self.operation.pending_operator_edit.clone() {
+            match self.operator_description_state(ctx, &op_ref) {
+                Ok(Some(_)) => {
+                    self.operation.pending_operator_edit = None;
+                    self.start_edit_operator_step(&step, ctx);
+                }
+                Ok(None) => {
+                    ctx.request_repaint();
+                }
+                Err(why) => {
+                    self.operation.pending_operator_edit = None;
+                    self.say_operation(ctx, why);
+                }
+            }
+        }
         let asked = self.charts.doc.making_operator_mut().map(|making| {
             std::mem::replace(
                 &mut making.event,
@@ -4699,6 +4959,10 @@ impl MeridianApp {
         match asked {
             Some(crate::operator_form::OperatorFormEvent::Keep) => {
                 self.keep_operator_draft(ctx);
+                return;
+            }
+            Some(crate::operator_form::OperatorFormEvent::Save) => {
+                self.save_operator_edit(ctx);
                 return;
             }
             Some(crate::operator_form::OperatorFormEvent::Cancel) => {

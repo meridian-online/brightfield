@@ -326,6 +326,10 @@ pub struct FootDrawn {
     pub where_dot: bool,
     /// Whether the `order by` field drew its not-recorded dot.
     pub order_dot: bool,
+    /// Where the `Clear selection` control drew, beside the count while a
+    /// chart's selection narrows the grid's rows, or [`egui::Rect::NOTHING`]
+    /// when it did not draw.
+    pub clear_rect: egui::Rect,
 }
 
 /// **A typed filter the grid previews**: the view it would apply, and the
@@ -867,6 +871,9 @@ pub struct FootOutcome {
     pub take_focus: bool,
     /// The reader clicked a field on a read-only preview band.
     pub clicked_fixed: Option<FootField>,
+    /// The reader clicked `Clear selection`, so the window should retract the
+    /// chart selection narrowing the grid's rows.
+    pub clear_selection: bool,
 }
 
 /// Try the edited field's text against the step, once per text: one DuckDB
@@ -1024,6 +1031,10 @@ fn apply_initial_selection(ctx: &egui::Context, asking: &Asking, selection: Init
     egui::TextEdit::store_state(ctx, id, state);
 }
 
+/// The words of the foot band's control that retracts the chart selection
+/// narrowing the grid's rows.
+pub const CLEAR_SELECTION_WORDS: &str = "Clear selection";
+
 /// The count at the band's trailing end: `240 rows · 9 columns`, or, while a
 /// chart's selection narrows the grid's own rows
 /// ([`LiveDashboard::rows_narrowed`]), `12 rows under the current selection ·
@@ -1082,19 +1093,15 @@ pub fn foot_band(
     // The count, at the trailing end.
     let (rows, columns) = counts;
     let uncounted = state.typed.as_ref().is_some_and(|t| t.rows.is_none());
+    let narrowed = doc
+        .live_dashboard()
+        .is_some_and(LiveDashboard::rows_narrowed);
     let count = if fixed.is_some() || uncounted {
         crate::data_grid::PREVIEW_COUNT.to_owned()
     } else {
         // A typed filter's count was read apart from the session, under no
         // selection.
-        count_text(
-            rows,
-            columns,
-            state.typed.is_none()
-                && doc
-                    .live_dashboard()
-                    .is_some_and(LiveDashboard::rows_narrowed),
-        )
+        count_text(rows, columns, state.typed.is_none() && narrowed)
     };
     let applied = doc.grid_view().clone();
     let editing_order = fixed.is_none()
@@ -1130,19 +1137,62 @@ pub fn foot_band(
     let where_need = word_width(FootField::Where) + spacing::SPACE_2 + where_floor;
     let order_need = word_width(FootField::OrderBy) + spacing::SPACE_2 + order_floor;
     let fields_need = where_need + spacing::SPACE_3 + order_need;
-    let count_room = rect.right() - pad - spacing::SPACE_3 - fields_need - left;
+    // `Clear selection`, while a chart's selection narrows the rows: the way
+    // out of a brush that is visible wherever the grid is, the full-width
+    // grid included, where the chart and its toolbar are not drawn. It keeps
+    // its whole word and the count gives way to it; in a band too narrow for
+    // it beside the fields, it is not drawn.
+    // Drawn exactly when the count says the selection narrows the rows: a
+    // typed `where`'s preview is read apart from the selection.
+    let clear = (fixed.is_none() && state.typed.is_none() && narrowed).then(|| {
+        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, mode);
+        painter.layout_no_wrap(CLEAR_SELECTION_WORDS.to_owned(), font.clone(), accent)
+    });
+    let clear_need = clear
+        .as_ref()
+        .map_or(0.0, |g| g.size().x + spacing::SPACE_3);
+    let clear_fits = rect.right() - pad - clear_need - spacing::SPACE_3 - fields_need - left >= 0.0;
+    let clear = clear.filter(|_| clear_fits);
+    let clear_need = if clear.is_some() { clear_need } else { 0.0 };
+    let count_room = rect.right() - pad - clear_need - spacing::SPACE_3 - fields_need - left;
     let count_galley = text_ink::fit(&painter, &count, font.clone(), count_room, muted);
     let count_at = egui::pos2(
         rect.right() - pad - count_galley.size().x,
         rect.center().y - count_galley.size().y / 2.0,
     );
     // With no room at all the count is left out, and the fields take its place.
-    let count_left = if count_room > 0.0 {
+    let mut count_left = if count_room > 0.0 {
         painter.galley(count_at, count_galley, muted);
         count_at.x
     } else {
         rect.right() - pad + spacing::SPACE_3
     };
+    let mut clear_rect = egui::Rect::NOTHING;
+    if let Some(galley) = clear {
+        let size = galley.size();
+        let at = egui::pos2(
+            count_left - spacing::SPACE_3 - size.x,
+            rect.center().y - size.y / 2.0,
+        );
+        let accent = chrome::tone_colour(brightfield_workbench::subject::Tone::Accent, mode);
+        painter.galley(at, galley, accent);
+        clear_rect = egui::Rect::from_min_size(at, size)
+            .expand2(egui::vec2(0.0, spacing::SPACE_1))
+            .intersect(rect);
+        let response = ui
+            .interact(
+                clear_rect,
+                egui::Id::new("grid-foot-clear-selection"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Retract the chart selection narrowing these rows");
+        if response.clicked() {
+            outcome.clear_selection = true;
+            outcome.repaint = true;
+        }
+        count_left = at.x;
+    }
 
     // The two fields share the room the count leaves, the order field keeping
     // its word and its floor however the share falls. In a band too narrow for
@@ -1410,6 +1460,7 @@ pub fn foot_band(
         count,
         where_dot,
         order_dot,
+        clear_rect,
     });
     outcome
 }

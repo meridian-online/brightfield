@@ -178,6 +178,60 @@ An operation that is kept at once and has a form (`keeps: Keeps::AtOnce` with `f
 
 An operation whose `starts` is `[Start::SourcesBrowser]` begins no draft: its command opens the sources browser, as `read-file`'s does, and `tests/operation_registry.rs` asks no draft of it.
 
+## Operator steps
+
+An operator is one of arc's packaged executors, recorded as an `op:` step with a `with:` block (`op: parquet_export@1`), for work DuckDB SQL alone cannot do: fetching, exporting, matching, embedding, validating against a schema. To the analyst it is one more operation. It is found, configured, kept and saved in the same places a SQL operation is, and the window draws its form from arc's description of it rather than from code written for each one.
+
+### The rulings this follows
+
+- **Each operator joins the window when its slot is built** (2026-11-22, the same ruling the operations follow). An operator that has no slot is not offered from the palette, the ribbon or the Data menu.
+- **A schema form, checked before it is written, saved through arc and run on Run** (2026-12-02). An operator never runs while its form is edited. A fetch, a Python environment, a secret or a write to disk is reached only when the analyst presses Run, so there is no live preview of an operator's result.
+- **One catalogue, one search, and Edit step on any saved operator step** (2026-12-16). An operator's title, sentence and aliases come from arc's catalogue as an operation's do, and its row is ranked among the operations of its stage with no badge or group of its own (see `docs/palette-search.md`). A saved `op:` step can be edited whether or not its operator has a slot (see `docs/inspector.md`).
+
+### The parts
+
+| Part | Where | What it does |
+|---|---|---|
+| A slot per operator | `crates/brightfield-shell/src/operator_ui/mod.rs` | `OperatorUi`: the operator's bare name and the versioned ref Save writes, its verb, stage and ribbon icon, where it starts (`OperatorStart::Table`, `Spine` or `Protocol`), its defaults, its step-name rule and an optional `field_widget` hook. `OPERATORS` lists the production slots and is empty today; end-to-end tests register slots for one thread through `with_test_slots`. |
+| A key per operator | `operator_ui::verb_entry`, `crates/brightfield-keys/src/operations.rs` | A slot's verb enters the key registry with no key by default. Its needs follow from its start: an editable Protocol for `Protocol`, a table's rows on a recorded view for `Table`, and another table as well for `Spine`. |
+| arc's description | `crates/brightfield-shell/src/operation.rs` | `OperatorDescription` reads `arc operation describe <op>`: the `with:` JSON Schema, version, stage, the roles it reads and writes, and an example. `record_operator` and `update_operator` run `arc operator record` and `arc operator update`. |
+| The form | `crates/brightfield-shell/src/operator_form.rs` | One form for every operator, drawn in the inspector's Operation section in Create mode for a new or kept step and Edit mode for a saved one. |
+| Keeping, saving, editing | `window/operation_host.rs`, `window/save.rs`, `crates/brightfield-shell/src/typed_sql.rs` | `start_operator`, `keep_operator_draft`, `start_edit_operator_step` and `save_operator_edit`. A kept operator step is a `TypedStep` carrying an `OperatorStep`. |
+
+### The form
+
+- **A header and a notice.** The operator's catalogue title (or its name in words, for an operator the catalogue does not list), its `op:` ref, the step's name (locked when editing) and an optional one-line description. Beneath them a notice says nothing runs yet: "No live preview. Keep with Enter, Save (⌘S), then click Run to execute.", or in Edit mode "Editing saved step. Save changes (⌘S) to write, then click Run to re-execute."
+- **Each `with:` key in one section.** Reads holds a key arc reads under, including a key both read and written, such as UMAP's `fit`, marked "reads & writes", and the parent of a dotted role, such as `splink`'s `inputs` for `inputs.path`. Writes holds a key written and not read. Parameters holds every other key, required ones first, with optional ones after the first four folded behind "Optional settings (N)" so a wide schema stays readable in the rail.
+- **A widget for each shape of schema.** An `enum` is chips, a boolean a toggle, a number a field with its range, a string a line (with a file or directory hint, and a pattern shown under a fault). A list of strings is rows with + Add; a map of strings, such as `parquet_export`'s `metadata`, is a key and value table; an object with fixed properties is an indented group; a list of such objects, such as `splink`'s `inputs`, is cards. A free-form object, such as `dlt`'s `source`, is a YAML text box with "Insert example" from arc's example. Text that is not YAML, or is YAML but not a mapping, is a fault under that field and the text stays as typed. A key marked `x-kind: secret_env` is a plain line holding the environment variable's name until a slot gives it a secret picker.
+- **A slot's own widget first.** A slot's `field_widget` is asked for each key before the shared widget is drawn, and draws its own control when it returns `true`. This is where a secret picker or a folder-bounded destination picker attaches without the form knowing of either.
+- **Checked on every edit, in process.** Each edit builds the `with:` object, leaving blank optional fields out, and calls `arc::spec::check_operator_with`. That is the check `arc operator check` and the MCP tool run, so it catches the schema's faults and the operator's own parse rules (one of two keys, a pinned dependency) before anything is written. Each fault is drawn under its field, and the form's foot names the first and how many more there are. A form with a fault does not keep or save.
+
+### From a start to a Save
+
+1. **A start.** A palette row, a ribbon command or a Data menu item for a slot's verb comes to `start_operator`. A `Protocol` start, such as a fetch, reads no table and is offered on any trusted, writable Protocol, on its graph or a grid. A `Table` start fills its role from the table in front. A `Spine` start fills its first role from the table in front and opens the spine's pick for its second.
+2. **The draft.** The form opens once arc's description arrives, with the slot's defaults and a step name from its name rule, slugged, in lower case and made unique with `_2`, `_3` against the Protocol's steps and kept steps. On a restricted, untrusted or read-only Protocol the start is refused with the reason and nothing opens.
+3. **Keeping.** Enter keeps a valid draft as an unsaved step. Its node, or a step-only row for an operator that writes nothing, such as `finetype_validate`, is drawn from the reads and outputs arc's check worked out, with the not-recorded mark. Starting the same operator over its own kept step reopens that draft for correction, and `remove-step` takes it back before Save.
+4. **Saving.** ⌘S, and Run's save first, records each kept operator step through `arc operator record` with its ref, name, `with:` and description. A refusal is shown with arc's words and the step stays kept. On a success the Protocol is read again from its folder.
+5. **Running.** Run runs the Protocol through arc as it always does, and the operator's results are read from the run.
+
+This works on a Protocol made from a data file and on a trusted, writable Protocol opened from its folder alike; `docs/hand-written-protocols.md` says how a kept step is laid over arc's reading of the folder and what closing without saving keeps.
+
+### Adding an operator
+
+1. **arc first.** The operator's catalogue entry (title, sentence, aliases and stage) is arc's, in arcform's `src/operations.json`, and reaches Brightfield with the arc pin.
+2. **Fill its slot**: a `static` `OperatorUi` in a file under `crates/brightfield-shell/src/operator_ui/`, with its start, defaults, name rule, and a `field_widget` for any key that needs a control of its own.
+3. **List it in `OPERATORS`** and write its end-to-end test from `tests/operator_form_flow.rs`, which starts a slot from the palette, fills, keeps and saves it.
+
+### Decisions made on the owner's behalf
+
+Each is reversible and the owner's to overturn.
+
+1. **The check runs in process.** Calling `check_operator_with` from the arc library costs under a millisecond an edit, where a child process costs about 150 ms, and it is the same function the command line and the MCP tool call. The schema travels in `arc operation describe`'s answer, so a form needs one call to the arc binary.
+2. **Each `with:` key is drawn once**, under the first of Reads, Writes and Parameters it belongs to.
+3. **Optional parameters past the fourth fold away.**
+4. **No production slot is on yet.** The mechanism is proved by slots the tests register (`parquet_export`, `dlt`, `splink`) and by editing saved steps in committed manifests. The first operators reach the palette in their own changes, each with its slot reviewed.
+5. **No operator has a key.** The grid's bare and shifted letters are taken by the operations, so an operator is found from the palette (⌘K), the ribbon or the Data menu, and a slot takes a chord only when it earns one.
+
 ## Recording a check step
 
 A `check:` step is a first-class step kind in `arcform.yaml` rather than an entry in arc's SQL operation catalogue, so it lives beside the operation forms rather than inside `OPERATIONS`.

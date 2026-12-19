@@ -1123,6 +1123,21 @@ impl ProtocolModel {
         matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
     }
 
+    /// Whether `step` is an operator step (`op:`) the Protocol's manifest
+    /// holds, as against one kept in the window and saved to no file yet: the
+    /// steps **Edit step** rewrites in place.
+    #[must_use]
+    pub fn is_saved_operator_step(&self, step: &str) -> bool {
+        if self.is_typed(step) {
+            return false;
+        }
+        self.graph_full
+            .seams
+            .get(step)
+            .or_else(|| self.graph_collapsed.seams.get(step))
+            .is_some_and(|seam| matches!(seam.kind, SeamKind::Op { .. }))
+    }
+
     /// The four crumbs that place a view of `node`, which the window's title
     /// reads: the file `node`'s
     /// step read, the step's own name, `node`'s name and `view`.

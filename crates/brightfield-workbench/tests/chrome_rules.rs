@@ -816,6 +816,112 @@ fn a_narrow_status_band_keeps_its_trailing_entry_visible() {
     );
 }
 
+/// **A long leading line gives way, with an ellipsis, before the trailing count.**
+///
+/// A map brush's condition can be wider than the band. Drawn whole, it ran to
+/// the trailing count's edge and was cut there mid-character, so the selected
+/// count after it read into the row count (`8 of 7,69 353 rows`). The widest
+/// leading entry is now cut short first: every leading entry ends clear of the
+/// trailing one, the short entries after the long one are drawn whole, and the
+/// long one ends in an ellipsis.
+#[test]
+fn a_long_leading_line_gives_way_before_the_trailing_count() {
+    let condition = "$brush = (\"longitude\" >= -122.4 AND \"longitude\" <= -71.1 \
+                     AND \"latitude\" >= 25.2 AND \"latitude\" <= 49.8)";
+    let entries = vec![
+        StatusEntry {
+            id: "lead",
+            side: StatusSide::Leading,
+            text: "airports · Grid".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "condition",
+            side: StatusSide::Leading,
+            text: condition.into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "selected",
+            side: StatusSide::Leading,
+            text: "8 of 7,698 rows selected".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "state",
+            side: StatusSide::Trailing,
+            text: "7,698 rows · idle".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+    ];
+    let band = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(560.0, chrome::status_rail_height()),
+    );
+    let ctx = egui::Context::default();
+    let mut drawn = None;
+    let full = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(band),
+            ..Default::default()
+        },
+        |ui| {
+            drawn = Some(chrome::status_band(
+                ui,
+                &entries,
+                chrome::StatusCentre::None,
+                Mode::Light,
+            ));
+        },
+    );
+    let drawn = drawn.expect("the frame ran");
+    let rect_of = |id: &str| {
+        drawn
+            .rects
+            .iter()
+            .find(|(drawn_id, _)| *drawn_id == id)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("{id} drew"))
+    };
+    let trailing = rect_of("state");
+    for id in ["lead", "condition", "selected"] {
+        let r = rect_of(id);
+        assert!(
+            r.right() < trailing.left(),
+            "{id} ({r:?}) runs into the trailing count ({trailing:?})"
+        );
+    }
+    // Each drawn line, and whether its galley was cut short with an ellipsis.
+    let texts: Vec<(String, bool)> = full
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.elided)),
+            _ => None,
+        })
+        .collect();
+    let elided = |line: &str| {
+        texts
+            .iter()
+            .find(|(t, _)| t == line)
+            .map(|(_, e)| *e)
+            .unwrap_or_else(|| panic!("{line} drew: {texts:?}"))
+    };
+    assert!(
+        !elided("8 of 7,698 rows selected"),
+        "the selected count after the condition is drawn whole"
+    );
+    assert!(!elided("airports · Grid"), "the short lead is drawn whole");
+    assert!(
+        elided(condition),
+        "the condition is the line cut short, with an ellipsis"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The focus spike
 // ---------------------------------------------------------------------------

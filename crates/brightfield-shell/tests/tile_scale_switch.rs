@@ -929,9 +929,13 @@ fn a_brush_on_the_log_tile_records_the_log_inverse_of_the_pointer() {
     let (ln_min, ln_max) = (domain_min.ln(), domain_max.ln());
     let pixel_of =
         |v: f64| range_start + (v.ln() - ln_min) / (ln_max - ln_min) * (range_end - range_start);
-    for (end, value, pointer) in [("lo", lo, pressed), ("hi", hi, released)] {
+    // Each bound is cut outward to the digits a pixel tells apart, so `lo` may
+    // sit up to a pixel below the pointer and `hi` up to a pixel above it, and
+    // neither inside it.
+    for (end, value, pointer, outward) in [("lo", lo, pressed, -1.0), ("hi", hi, released, 1.0)] {
+        let out = (pixel_of(value) - pointer) * outward;
         assert!(
-            (pixel_of(value) - pointer).abs() < 0.05,
+            (-0.05..1.0).contains(&out),
             "the brush's {end} end records population {value}, which the log \
              scale over [{domain_min}, {domain_max}] places at pixel {}; the \
              pointer was at pixel {pointer}",

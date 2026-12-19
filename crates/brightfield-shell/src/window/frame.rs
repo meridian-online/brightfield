@@ -29,8 +29,9 @@ use super::canvas_panes::{
     PaneContext, StandaloneSplit,
 };
 use super::grid_pane::{
-    draw_sample_band, draw_unheld_pane, hero_placements_for, QuarantineBadgeDrawn,
-    QuarantineHeaderControl, StepBackDrawn, StepBackHeaderControl, UnheldGrid, UnheldNode,
+    draw_sample_band, draw_unheld_pane, hero_placements_for, HeaderButtons, HeaderButtonsDrawn,
+    NewChartHeaderControl, QuarantineBadgeDrawn, QuarantineHeaderControl, StepBackHeaderControl,
+    UnheldGrid, UnheldNode,
 };
 use super::{
     band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
@@ -412,6 +413,11 @@ impl MeridianApp {
         // canvas shows is added once and made current.
         self.sync_places();
         self.protocol.doc.places = self.place_tabs();
+        // New chart's button and the spine's chip read one control a frame.
+        let new_chart_control = self.new_chart_header_control();
+        self.protocol.doc.new_chart_offer = new_chart_control
+            .as_ref()
+            .map(NewChartHeaderControl::tooltip);
         self.protocol.doc.places_drawn.clear();
         let graph_on_canvas = self.graph_on_canvas();
         let canvas_holds = self.canvas_holds.clone();
@@ -423,6 +429,7 @@ impl MeridianApp {
         // per frame for.
         self.protocol.doc.spine_drawn.clear();
         self.protocol.doc.spine_curves.clear();
+        self.protocol.doc.new_chart_chip = None;
         self.protocol.doc.spine_body = None;
         self.protocol.doc.shelf_list_viewport = None;
         self.protocol.doc.shelf_list_needs_card = false;
@@ -444,7 +451,7 @@ impl MeridianApp {
         self.pane_header = None;
         self.crumb_link_rect = None;
         self.quarantine_badge = None;
-        self.step_back_drawn = None;
+        self.header_buttons_drawn = HeaderButtonsDrawn::default();
 
         // A native folder-grant or Protocols-folder sheet is strictly window-modal: while one is
         // active, suppress pointer and keyboard input before any hover read, shortcut handler, or
@@ -1319,6 +1326,7 @@ impl MeridianApp {
                     .iter()
                     .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
             self.sync_step_values(ui.ctx(), step_section_open);
+            self.protocol.doc.edit_step_refusal = self.edit_step_refusal();
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -1605,8 +1613,11 @@ impl MeridianApp {
             let mut report_action = crate::report_view::ReportViewAction::None;
             let quarantine_control = self.quarantine_header_control(&canvas_holds, grid_typed);
             let mut quarantine_drawn: Option<QuarantineBadgeDrawn> = None;
-            let step_back_control = self.step_back_header_control();
-            let mut step_back_drawn: Option<StepBackDrawn> = None;
+            let header_buttons = HeaderButtons {
+                new_chart: new_chart_control,
+                step_back: self.step_back_header_control(),
+            };
+            let mut buttons_drawn = HeaderButtonsDrawn::default();
             // What the rail's Columns tab describes, by the reads the grid's
             // header band is drawn from, worked out before the rail draws.
             let (explorer_table, explorer_feed) = self.explorer_feed(
@@ -2191,7 +2202,7 @@ impl MeridianApp {
                                         has_preview,
                                         mini_map_active,
                                         quarantine: quarantine_control.as_ref(),
-                                        step_back: step_back_control.as_ref(),
+                                        buttons: &header_buttons,
                                         join_overlay,
                                     },
                                     PaneContext {
@@ -2205,7 +2216,7 @@ impl MeridianApp {
                                 canvas_panes = outcome.panes;
                                 quarantine_drawn = outcome.quarantine_badge;
                                 quarantine_clicked = outcome.quarantine_clicked;
-                                step_back_drawn = outcome.step_back;
+                                buttons_drawn = outcome.buttons;
                                 grid_join_actions = outcome.join_actions;
                                 grid_join_wb_drawn = outcome.join_workbench_drawn;
                                 grid_join_tabs_drawn = outcome.join_tabs_drawn;
@@ -2326,7 +2337,7 @@ impl MeridianApp {
                                             split,
                                             head: hero_head,
                                             grid_head,
-                                            step_back: step_back_control.as_ref(),
+                                            buttons: &header_buttons,
                                         },
                                         charts,
                                         PaneContext {
@@ -2338,7 +2349,7 @@ impl MeridianApp {
                                         },
                                         grid_here,
                                     );
-                                    step_back_drawn = sb_drawn;
+                                    buttons_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
@@ -2393,7 +2404,7 @@ impl MeridianApp {
                                             item,
                                             split,
                                             head: &mut head,
-                                            step_back: step_back_control.as_ref(),
+                                            buttons: &header_buttons,
                                         },
                                         charts,
                                         PaneChromeContext {
@@ -2408,7 +2419,7 @@ impl MeridianApp {
                                         },
                                     );
                                     canvas_panes = panes;
-                                    step_back_drawn = sb_drawn;
+                                    buttons_drawn = sb_drawn;
                                     canvas_split = drag_canvas_split(ui, body, split);
                                 } else {
                                     charts.doc.set_plot_placements(hero_placements_for(
@@ -2416,7 +2427,7 @@ impl MeridianApp {
                                         true,
                                     ));
                                     charts.doc.hero_pane = None;
-                                    step_back_drawn = draw_canvas_chart_pane(
+                                    buttons_drawn = draw_canvas_chart_pane(
                                         ui,
                                         body,
                                         charts,
@@ -2432,7 +2443,7 @@ impl MeridianApp {
                                         },
                                         item,
                                         &mut head,
-                                        step_back_control.as_ref(),
+                                        &header_buttons,
                                     );
                                 }
                             }
@@ -2454,7 +2465,7 @@ impl MeridianApp {
             }
             self.pane_header = header_drawn;
             self.quarantine_badge = quarantine_drawn;
-            self.step_back_drawn = step_back_drawn;
+            self.header_buttons_drawn = buttons_drawn;
             self.join_workbench.drawn = grid_join_wb_drawn;
             self.join_workbench.tabs_drawn = grid_join_tabs_drawn;
             if !grid_join_actions.is_empty() {
@@ -2628,6 +2639,10 @@ impl MeridianApp {
             Some(crate::protocol::SpineAsk::Table(_)) => {}
             None => {}
         }
+        // **Edit step** from the Step section or a step row's menu.
+        if let Some(step) = self.protocol.doc.take_edit_step_ask() {
+            self.start_edit_operator_step(&step, &ctx);
+        }
         self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
 
@@ -2641,7 +2656,7 @@ impl MeridianApp {
         }
         self.apply(&ctx, graph_on_canvas, requests);
         if run_in_full {
-            self.run_as_it_stands(&ctx);
+            self.run_in_full(&ctx);
         }
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.
@@ -3107,6 +3122,31 @@ impl MeridianApp {
             key_label,
             top_summary,
         })
+    }
+
+    /// Derive the visible `New chart` pane-header control whenever
+    /// `new-chart` can act on the table or view in focus, by the same
+    /// availability the palette, the ribbon and ⌥⌘N read, and the suggestion
+    /// four-square is not already on the canvas.
+    fn new_chart_header_control(&self) -> Option<NewChartHeaderControl> {
+        if self.front_door_is_live() || self.four_square_shown().is_some() {
+            return None;
+        }
+        if !matches!(
+            self.availability_of(brightfield_keys::activity::NEW_CHART),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return None;
+        }
+        let table = self
+            .node_in_focus()
+            .as_ref()
+            .and_then(crate::node_activity::FocusedNode::table)
+            .map(|node| self.protocol.doc.model.node_label(node).to_owned())?;
+        let key_label = self.new_chart_binding.map(|token| {
+            brightfield_keys::keys_label(token, brightfield_keys::KeyPlatform::host())
+        });
+        Some(NewChartHeaderControl { key_label, table })
     }
 
     /// Poll the Report preview background worker and schedule a new render when

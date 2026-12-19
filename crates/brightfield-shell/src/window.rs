@@ -753,9 +753,9 @@ pub struct MeridianApp {
     /// Where the clickable failed-rows quarantine badge (or back link) drew in
     /// the Grid pane header on the last frame. Cleared at the head of each frame.
     quarantine_badge: Option<QuarantineBadgeDrawn>,
-    /// Where the visible exploratory `Step back` button drew in the pane header
-    /// on the last frame. Cleared at the head of each frame.
-    step_back_drawn: Option<StepBackDrawn>,
+    /// Where the pane header's New chart and Step back buttons drew on the
+    /// last frame. Cleared at the head of each frame.
+    header_buttons_drawn: HeaderButtonsDrawn,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
@@ -1738,7 +1738,7 @@ impl MeridianApp {
             report_worker: crate::report_view::ReportPreviewWorker::default(),
             join_workbench: join_workbench::JoinWorkbenchHost::default(),
             quarantine_badge: None,
-            step_back_drawn: None,
+            header_buttons_drawn: HeaderButtonsDrawn::default(),
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
@@ -2844,6 +2844,13 @@ impl MeridianApp {
         &self.protocol.doc.spine_drawn
     }
 
+    /// Where the spine head's New chart chip was drawn on the last frame,
+    /// when it was: only while `new-chart` can act and the head row has room.
+    #[must_use]
+    pub fn new_chart_chip(&self) -> Option<egui::Rect> {
+        self.protocol.doc.new_chart_chip
+    }
+
     /// **The join curves the navigator rail's spine drew in its gutter in the
     /// last frame**, one per join its model makes, read off the frame for the
     /// reason [`Self::spine_rows`] is. Empty on a Protocol whose model joins no
@@ -3283,9 +3290,9 @@ impl MeridianApp {
                 controls.push(chrome::NamedControl::labelled(badge.rect, &badge.label));
             }
         }
-        if let Some(sb) = &self.step_back_drawn {
-            if sb.rect.is_positive() {
-                controls.push(chrome::NamedControl::labelled(sb.rect, &sb.label));
+        for button in self.header_buttons_drawn.iter() {
+            if button.rect.is_positive() {
+                controls.push(chrome::NamedControl::labelled(button.rect, &button.label));
             }
         }
         for row in &self.protocol.doc.spine_drawn {
@@ -3302,6 +3309,9 @@ impl MeridianApp {
             if let Some(chip) = row.chip {
                 controls.push(chrome::NamedControl::hovered(chip.rect, chip.hint));
             }
+        }
+        if let Some(chip) = self.protocol.doc.new_chart_chip {
+            controls.push(chrome::NamedControl::labelled(chip, NEW_CHART_LABEL));
         }
         for chip in &self.protocol.doc.canvas_chips {
             controls.push(chrome::NamedControl::labelled(chip.rect, chip.view.label()));
@@ -3366,7 +3376,14 @@ impl MeridianApp {
     /// the last frame, when one was drawn.
     #[must_use]
     pub fn step_back_drawn(&self) -> Option<&StepBackDrawn> {
-        self.step_back_drawn.as_ref()
+        self.header_buttons_drawn.step_back.as_ref()
+    }
+
+    /// The visible `New chart` button drawn in the pane header on the last
+    /// frame, when one was drawn.
+    #[must_use]
+    pub fn new_chart_button_drawn(&self) -> Option<&HeaderButtonDrawn> {
+        self.header_buttons_drawn.new_chart.as_ref()
     }
 
     /// Number of rendered preview pages currently held for the active Report canvas.
@@ -3630,8 +3647,9 @@ pub use grants::{
 };
 use grid_pane::{draw_canvas_grid_pane, read_grid_sort, GridContent, GridPaneFrame};
 pub use grid_pane::{
-    unheld_grid_headline, QuarantineBadgeDrawn, StepBackDrawn, RUN_IN_FULL_REFUSED,
-    UNHELD_BEYOND_EDITION, UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
+    unheld_grid_headline, HeaderButtonDrawn, HeaderButtonsDrawn, QuarantineBadgeDrawn,
+    StepBackDrawn, NEW_CHART_LABEL, RUN_IN_FULL_REFUSED, UNHELD_BEYOND_EDITION,
+    UNHELD_NEWER_BRIGHTFIELD, UNHELD_NOT_RUN, UNHELD_UNTRUSTED,
 };
 use keys::{
     clear_selection_egui_key, consume_token, grid_bindings, is_bare_tab, is_keyboard_event,
@@ -3669,6 +3687,7 @@ use rails::{
 use recents::{now_secs, remembered_id};
 use ribbon::{ribbon_row_ui, RibbonRowDrawn};
 pub(crate) use run::first_error_line;
+pub use run::EDIT_WAITS_FOR_RUN;
 use run::{classify_protocol_run_outcome, fetch_urls_in, PendingRun};
 pub use save::BEYOND_EDITION_TITLE;
 use share::{archive_file_name, ArchiveToSave};
@@ -3954,7 +3973,7 @@ mod tests {
                     has_preview: true,
                     mini_map_active: false,
                     quarantine: None,
-                    step_back: None,
+                    buttons: &grid_pane::HeaderButtons::default(),
                     join_overlay: None,
                 },
                 canvas_panes::PaneContext {

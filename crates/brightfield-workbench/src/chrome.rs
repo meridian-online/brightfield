@@ -1944,6 +1944,10 @@ pub struct StatusDrawn {
     /// rect its line landed in. An entry with no dismissal is a readout and is
     /// not here.
     pub controls: Vec<NamedControl>,
+    /// Each entry drawn, by id, with the rect its text took, in draw order: a
+    /// leading entry cut short to leave room for the trailing ones ends where
+    /// its ellipsis does.
+    pub rects: Vec<(&'static str, egui::Rect)>,
 }
 
 /// What sits in the middle of the status band, between its leading and trailing
@@ -2085,7 +2089,7 @@ pub fn status_band(
         child.shrink_clip_rect(rect);
         child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
         for entry in trailing.iter().rev() {
-            let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut trailing_out);
+            let drawn_rect = draw_status_entry(&mut child, entry, None, mode, &mut trailing_out);
             right_start = right_start.min(drawn_rect.left());
         }
     }
@@ -2111,8 +2115,9 @@ pub fn status_band(
             );
             child.shrink_clip_rect(leading_rect);
             child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
-            for entry in leading {
-                let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut out);
+            let limits = leading_widths(&child, &leading, leading_rect.width());
+            for (entry, limit) in leading.into_iter().zip(limits) {
+                let drawn_rect = draw_status_entry(&mut child, entry, limit, mode, &mut out);
                 left_end = left_end.max(drawn_rect.right().min(leading_right));
             }
         }
@@ -2121,6 +2126,7 @@ pub fn status_band(
     out.drawn.extend(trailing_out.drawn);
     out.dismissed.extend(trailing_out.dismissed);
     out.controls.extend(trailing_out.controls);
+    out.rects.extend(trailing_out.rects);
 
     let avail_left = if left_end > rect.left() {
         left_end + spacing::SPACE_3
@@ -2264,6 +2270,48 @@ fn draw_status_teaching(
     }
 }
 
+/// The least width a leading entry is cut to before the next widest gives way:
+/// enough for a word and its ellipsis.
+const STATUS_ENTRY_FLOOR: f32 = 48.0;
+
+/// The width each of `leading` may take in `room`, `None` for an entry drawn
+/// whole. When the entries do not fit, the widest gives way first, cut down to
+/// what leaves the rest room (no further than [`STATUS_ENTRY_FLOOR`]), then the
+/// next widest, so a long line such as a brush's condition is shortened before
+/// the short counts and actions after it are pushed out of the band.
+fn leading_widths(ui: &egui::Ui, leading: &[&StatusEntry], room: f32) -> Vec<Option<f32>> {
+    let natural: Vec<f32> = leading
+        .iter()
+        .map(|entry| {
+            ui.painter()
+                .layout_no_wrap(entry.text.clone(), ui_font(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+        .collect();
+    let mut widths = natural.clone();
+    let gaps = ui.spacing().item_spacing.x * leading.len().saturating_sub(1) as f32;
+    let mut over = widths.iter().sum::<f32>() + gaps - room;
+    while over > 0.5 {
+        let Some((at, &widest)) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w > STATUS_ENTRY_FLOOR)
+            .max_by(|a, b| a.1.total_cmp(b.1))
+        else {
+            break;
+        };
+        let cut = (widest - over).max(STATUS_ENTRY_FLOOR);
+        over -= widest - cut;
+        widths[at] = cut;
+    }
+    widths
+        .into_iter()
+        .zip(natural)
+        .map(|(w, n)| (w < n).then_some(w))
+        .collect()
+}
+
 /// The registry's verb a status entry can carry to take back what it names.
 const UNDO_VERB: &str = "undo";
 /// The registry's verb a status entry can carry to promote a brushed selection
@@ -2273,18 +2321,26 @@ const KEEP_SELECTION_AS_FILTER_VERB: &str = "keep-selection-as-filter";
 fn draw_status_entry(
     ui: &mut egui::Ui,
     entry: &StatusEntry,
+    limit: Option<f32>,
     mode: Mode,
     out: &mut StatusDrawn,
 ) -> egui::Rect {
     out.drawn.push(entry.id);
-    let label = ui.add(
-        egui::Label::new(
-            egui::RichText::new(&entry.text)
-                .font(ui_font())
-                .color(tone_colour(entry.tone, mode)),
-        )
-        .extend(),
-    );
+    let text = egui::RichText::new(&entry.text)
+        .font(ui_font())
+        .color(tone_colour(entry.tone, mode));
+    let label = match limit {
+        // Cut short with an ellipsis; the whole line is the label's hover text.
+        Some(width) => {
+            ui.scope(|ui| {
+                ui.set_max_width(width);
+                ui.add(egui::Label::new(text).truncate())
+            })
+            .inner
+        }
+        None => ui.add(egui::Label::new(text).extend()),
+    };
+    out.rects.push((entry.id, label.rect));
     if let HideAffordance::Verb(verb) = entry.hide {
         // A dismissable entry says so by being clickable, and the keystroke
         // that also clears it comes from the registry. The word is what a

@@ -703,20 +703,10 @@ impl MeridianApp {
         node: &AssetId,
         drop_editor: bool,
     ) -> bool {
-        let banner = NotificationId::new("internal-move-unsaved");
         if self.has_evictable_chart_or_editor_work() {
             if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.put_the_canvas_back(node);
-                self.notifications.raise(
-                    Notification::new(
-                        banner,
-                        Severity::Warning,
-                        "Could not keep unsaved edits in Versions",
-                    )
-                    .body(format!(
-                        "{why} Save with Cmd+S or Step back before switching."
-                    )),
-                );
+                self.say_unsaved_not_kept(&why);
                 if let Some(ctx) = ctx {
                     ctx.request_repaint();
                 }
@@ -726,7 +716,7 @@ impl MeridianApp {
                 self.drop_editor_buffer();
             }
         }
-        self.notifications.dismiss(banner);
+        self.unsaved_kept();
         true
     }
 
