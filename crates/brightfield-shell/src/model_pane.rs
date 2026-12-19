@@ -358,6 +358,18 @@ pub enum Dispatched {
     MaterialiseJoin(String),
 }
 
+/// Partition `model.relationships` into relationships whose endpoints are both
+/// in `model.datasets` (acted on by the pane) and foreign-table relationships
+/// set aside into [`Kept`].
+fn partition_kept_relationships(model: &mut Model) -> Vec<brightfield_ossie::Relationship> {
+    let tables: Vec<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
+    let (acted, set_aside): (Vec<_>, Vec<_>) = std::mem::take(&mut model.relationships)
+        .into_iter()
+        .partition(|r| tables.contains(&r.from) && tables.contains(&r.to));
+    model.relationships = acted;
+    set_aside
+}
+
 impl ModelPane {
     /// Open the model written in `protocol`'s folder. `runner` runs the Protocol when
     /// [`Self::save_model`] changes it.
@@ -376,11 +388,7 @@ impl ModelPane {
         // sets one aside: left out of the diagram and the silver steps, and written back with the
         // model at each Save.
         let file_base = model.clone();
-        let tables: Vec<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
-        let (acted, set_aside): (Vec<_>, Vec<_>) = std::mem::take(&mut model.relationships)
-            .into_iter()
-            .partition(|r| tables.contains(&r.from) && tables.contains(&r.to));
-        model.relationships = acted;
+        let set_aside = partition_kept_relationships(&mut model);
         let mut pane = Self {
             protocol,
             layout: brightfield_ossie::layout(&model),
@@ -911,6 +919,7 @@ impl ModelPane {
         }
         let mut model = self.model.clone();
         let mut answers = Vec::new();
+        let mut drop_plans = Vec::new();
         for action in actions {
             let edit = match action {
                 ModelAction::Keep(relationship) => Edit::KeepJoin {
@@ -926,9 +935,20 @@ impl ModelPane {
                     continue;
                 }
             };
+            let drop_plan = match &edit {
+                Edit::DropJoin { relationship } => Some(crate::join_sync::drop_model_join_plan(
+                    &self.protocol.dir,
+                    &model,
+                    relationship,
+                )),
+                _ => None,
+            };
             match brightfield_ossie::apply(&model, &edit) {
                 Ok(next) => {
                     model = next;
+                    if let Some(plan) = drop_plan {
+                        drop_plans.push(plan);
+                    }
                     answers.push(Dispatched::Done(edit_said(&edit)));
                 }
                 Err(e) => answers.push(Dispatched::Failed(e.0)),
@@ -939,6 +959,14 @@ impl ModelPane {
             if let Err(e) = self.save_model(model) {
                 answers.retain(|a| !matches!(a, Dispatched::Done(_)));
                 answers.push(Dispatched::Failed(e));
+            } else {
+                for plan in &drop_plans {
+                    match self.cleanup_dropped_join_steps(plan) {
+                        Ok(None) => {}
+                        Ok(Some(note)) => answers.push(Dispatched::Done(note)),
+                        Err(e) => answers.push(Dispatched::Failed(e)),
+                    }
+                }
             }
             // A dropped join is gone from the model, and so is anything selected on it.
             if let Some(Selection::Relationship(name)) = &self.focus.selected {
@@ -1109,6 +1137,14 @@ impl ModelPane {
         }
         let said = edit_said(&edit);
         let is_add_join = matches!(edit, Edit::AddJoin { .. });
+        let drop_plan = match &edit {
+            Edit::DropJoin { relationship } => Some(crate::join_sync::drop_model_join_plan(
+                &self.protocol.dir,
+                &self.model,
+                relationship,
+            )),
+            _ => None,
+        };
         let model = match brightfield_ossie::apply(&self.model, &edit) {
             Ok(model) => model,
             Err(e) => return Dispatched::Failed(e.0),
@@ -1130,7 +1166,19 @@ impl ModelPane {
             }
         }
         match saved {
-            Ok(()) => Dispatched::Done(said),
+            Ok(()) => {
+                if let Some(plan) = drop_plan {
+                    match self.cleanup_dropped_join_steps(&plan) {
+                        Ok(None) => Dispatched::Done(said),
+                        Ok(Some(note)) => Dispatched::Done(format!("{said}; {note}")),
+                        Err(e) => Dispatched::Failed(format!(
+                            "{said}, but could not remove its step: {e}"
+                        )),
+                    }
+                } else {
+                    Dispatched::Done(said)
+                }
+            }
             Err(e) => Dispatched::Failed(e),
         }
     }
@@ -1494,9 +1542,30 @@ impl ModelPane {
         Ok(())
     }
 
+    /// Clean up any unshared materialised join and clean steps for a dropped
+    /// relationship. Keeps the step in place with a status note when downstream
+    /// steps still read it.
+    fn cleanup_dropped_join_steps(
+        &self,
+        plan: &crate::join_sync::DropJoinPlan,
+    ) -> Result<Option<String>, String> {
+        let Some(step) = plan.materialised_step.as_deref() else {
+            return Ok(None);
+        };
+        if !plan.downstream_readers.is_empty() {
+            return Ok(Some(format!(
+                "kept step {step} because downstream steps read it ({})",
+                plan.downstream_readers.join(", ")
+            )));
+        }
+        crate::join_sync::remove_materialised_join_steps(&self.runner, &self.protocol.dir, plan)?;
+        Ok(None)
+    }
+
     /// Reload `model.ossie.yaml` from disk after an external or Grid-side sync
-    /// updated it, preserving the pane's [`Kept`] entries, updating its layout
-    /// and draft text, clearing the inspector cache, and bumping generation.
+    /// updated it, partitioning foreign-table relationships into [`Kept`],
+    /// updating layout and draft text, clearing stale editor error state and
+    /// inspector cache, and bumping generation.
     ///
     /// # Errors
     ///
@@ -1505,16 +1574,25 @@ impl ModelPane {
         let path = self.protocol.dir.join(MODEL_FILE);
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let model =
+        let mut model =
             brightfield_ossie::read(&text).map_err(|e| format!("{}: {e:?}", path.display()))?;
-        let kept = model_file::still_kept(&model, &self.kept);
+        let file_base = model.clone();
+        let set_aside = partition_kept_relationships(&mut model);
         self.layout = brightfield_ossie::layout(&model);
         self.model = model;
-        self.kept = kept;
+        self.file_base = file_base;
+        self.kept = Kept {
+            relationships: set_aside,
+            roles: Vec::new(),
+        };
         self.file_text = text;
         if !self.file_focused {
             self.resync_draft();
         }
+        self.file_pause = None;
+        self.file_error = None;
+        self.draft_refused = false;
+        self.draft_unwritten = false;
         self.inspected = None;
         self.generation += 1;
         Ok(())
@@ -3007,5 +3085,102 @@ mod tests {
         assert_eq!(format_overlap_pct(100.0, false), "99.9%");
         assert_eq!(format_overlap_pct(100.0, true), "100%");
         assert_eq!(format_overlap_pct(0.0, false), "0%");
+    }
+
+    #[test]
+    fn reload_from_disk_preserves_foreign_table_relationships_in_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "brightfield-model-pane-reload-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let yaml = "\
+version: 0.2.0.dev0
+name: reload_test
+datasets:
+  - name: cities
+    source: cities.csv
+    primary_key: [id]
+    fields:
+      - name: id
+        expression:
+          sql: id
+        custom_extensions:
+          - vendor_name: MERIDIAN
+            data: '{\"decided_by\":\"analyst\"}'
+      - name: country
+        expression:
+          sql: country
+        custom_extensions:
+          - vendor_name: MERIDIAN
+            data: '{\"decided_by\":\"analyst\"}'
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"role\":\"event\",\"role_evidence\":[],\"excluded\":false,\"decided_by\":\"analyst\",\"source_file\":\"cities.csv\"}'
+  - name: countries
+    source: countries.csv
+    primary_key: [name]
+    fields:
+      - name: name
+        expression:
+          sql: name
+        custom_extensions:
+          - vendor_name: MERIDIAN
+            data: '{\"decided_by\":\"analyst\"}'
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"role\":\"reference\",\"role_evidence\":[],\"excluded\":false,\"decided_by\":\"analyst\",\"source_file\":\"countries.csv\"}'
+relationships:
+  - name: cities_countries
+    from: cities
+    to: countries
+    from_columns: [country]
+    to_columns: [name]
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"grade\":\"likely\",\"evidence\":{\"value_overlap\":1.0,\"orphans\":0,\"child_rows\":10,\"types_agree\":true,\"name_similarity\":0.5},\"cardinality\":\"N:1\",\"verified\":\"full\",\"decided_by\":\"analyst\"}'
+  - name: cities_boundaries
+    from: cities
+    to: natural_earth_countries
+    from_columns: [country]
+    to_columns: [name]
+    custom_extensions:
+      - vendor_name: MERIDIAN
+        data: '{\"grade\":\"likely\",\"evidence\":{\"value_overlap\":1.0,\"orphans\":0,\"child_rows\":10,\"types_agree\":true,\"name_similarity\":0.5},\"cardinality\":\"N:1\",\"verified\":\"full\",\"decided_by\":\"analyst\"}'
+";
+        std::fs::write(dir.join(MODEL_FILE), yaml).expect("write model file");
+        let protocol = OwnProtocol {
+            dir: dir.clone(),
+            sources: brightfield_engine::sources::SourceSet::default(),
+            profiles: Vec::new(),
+        };
+        let mut pane = ModelPane::open(protocol, Runner::at("arc")).expect("open model pane");
+        assert_eq!(pane.model.relationships.len(), 1);
+        assert_eq!(pane.kept.relationships.len(), 1);
+        assert_eq!(pane.kept.relationships[0].name, "cities_boundaries");
+
+        // Simulate stale editor error state before a disk sync reload.
+        pane.file_error = Some("stale error".to_string());
+        pane.draft_refused = true;
+        pane.file_pause = Some(("stale".to_string(), 100));
+
+        pane.reload_from_disk().expect("reload from disk");
+        assert_eq!(
+            pane.model.relationships.len(),
+            1,
+            "in-model relationship stays in model.relationships"
+        );
+        assert_eq!(
+            pane.kept.relationships.len(),
+            1,
+            "foreign-table relationship stays in kept"
+        );
+        assert_eq!(pane.kept.relationships[0].name, "cities_boundaries");
+        assert!(pane.file_error.is_none());
+        assert!(!pane.draft_refused);
+        assert!(pane.file_pause.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1725,3 +1725,129 @@ fn close_without_saving_past_an_unread_chart_closes_and_keeps_the_edit() {
         );
     }
 }
+
+#[test]
+fn reopening_a_materialised_join_after_change_keys_rewrites_step_and_updates_rows() {
+    use brightfield_ossie::Edit;
+    use brightfield_render::model_scene::Selection;
+    use brightfield_shell::model_inspector::ModelAction;
+
+    let (mut win, join) = joined_grid("cmd_s_change_keys_rewrite");
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("materialised join step");
+
+    // Initial join on `store_id = store_id` matches all 60 order rows (store_id 1..=5).
+    let count_matched = |dir: &Path, step: &str| -> i64 {
+        let db = arc::spec::protocol_db_path(dir).expect("protocol db");
+        let conn = duckdb::Connection::open_in_memory().expect("open duckdb");
+        conn.execute_batch(&format!(
+            "ATTACH '{}' AS __run (READ_ONLY); USE __run;",
+            db.to_string_lossy().replace('\'', "''")
+        ))
+        .expect("attach db");
+        conn.query_row(
+            &format!("SELECT count(*) FROM \"{step}\" WHERE stores_city IS NOT NULL"),
+            [],
+            |r| r.get(0),
+        )
+        .expect("count matched rows")
+    };
+    assert_eq!(count_matched(&win.dir(), &step_name), 60);
+
+    // Return to model and change the join key from `store_id` to `order_id`
+    // (only orders 1..=5 match stores.store_id 1..=5).
+    assert!(win.app.back_to_model(), "{}", win.said());
+    win.settle();
+    let ctx = win.ctx.clone();
+    win.app.perform_model_action(
+        &ctx,
+        ModelAction::Edit(Edit::ChangeKeys {
+            relationship: join.clone(),
+            from_columns: vec!["order_id".to_string()],
+            to_columns: vec!["store_id".to_string()],
+        }),
+    );
+    win.settle();
+
+    // Reopen the relationship: the stale materialised step must be rewritten in place
+    // rather than opening stale rows from the old `store_id` key.
+    open_in_grid(&mut win, Selection::Relationship(join.clone()));
+    let header = brightfield_shell::join_sync::header_from_recorded_step(&win.dir(), &step_name)
+        .expect("recorded step header");
+    assert_eq!(header.left_columns, vec!["order_id"]);
+    assert_eq!(header.right_columns, vec!["store_id"]);
+    assert_eq!(
+        count_matched(&win.dir(), &step_name),
+        5,
+        "reopened join rows must reflect the updated order_id = store_id keys"
+    );
+}
+
+#[test]
+fn dropping_a_materialised_join_removes_its_unshared_step_from_manifest() {
+    use brightfield_shell::model_inspector::ModelAction;
+
+    let (mut win, join) = joined_grid("cmd_s_drop_materialised_join");
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("materialised join step");
+    assert!(
+        win.manifest().contains(&step_name),
+        "materialised join step is initially in arcform.yaml"
+    );
+
+    assert!(win.app.back_to_model(), "{}", win.said());
+    win.settle();
+    let ctx = win.ctx.clone();
+    win.app.perform_model_action(&ctx, ModelAction::Drop(join));
+    win.settle();
+
+    let manifest = arc::spec::Manifest::load(&win.dir()).expect("manifest loads after drop");
+    assert!(
+        !manifest.steps.iter().any(|s| s.name == step_name),
+        "dropping a materialised join must remove its unshared step {step_name} from arcform.yaml"
+    );
+}
+
+#[test]
+fn opening_a_materialised_join_falls_back_to_legacy_join_dashboard_file() {
+    use brightfield_render::model_scene::Selection;
+
+    let (mut win, join) = joined_grid("cmd_s_legacy_join_chart");
+    let step_name = win
+        .app
+        .model_pane()
+        .and_then(|p| p.model.relationships.iter().find(|r| r.name == join))
+        .and_then(|r| r.meta.materialised_step.clone())
+        .expect("materialised join step");
+
+    // Save a real edited dashboard for the join, then move it to the legacy
+    // `dashboards/joins/<join>.yaml` path so `dashboards/tables/<step>.yaml` is absent.
+    throw_a_log_scale(&mut win);
+    win.cmd_s();
+    let table_dash = brightfield_model::panel_capture::table_dashboard_file(&win.dir(), &step_name);
+    let legacy = brightfield_model::panel_capture::join_dashboard_file(&win.dir(), &join);
+    std::fs::create_dir_all(legacy.parent().expect("joins dir")).expect("mkdir joins");
+    std::fs::rename(&table_dash, &legacy).expect("move saved dashboard to legacy joins path");
+    assert!(!table_dash.exists());
+
+    assert!(win.app.back_to_model(), "{}", win.said());
+    win.settle();
+    open_in_grid(&mut win, Selection::Relationship(join));
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_deref()
+            .map(|p| std::path::absolute(p).unwrap()),
+        Some(std::path::absolute(&legacy).unwrap()),
+        "opening a materialised join falls back to a legacy dashboards/joins/<rel>.yaml chart"
+    );
+}

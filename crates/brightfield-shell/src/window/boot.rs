@@ -1208,12 +1208,21 @@ impl Boot {
     pub(super) fn read_saved_chart_tried(
         opened: &mut crate::data_file::OpenedFile,
     ) -> Result<bool, (std::path::PathBuf, String)> {
-        // Where Save writes, then where a Protocol saved before it did kept the chart.
+        Self::read_saved_chart_tried_with_fallbacks(opened, &[])
+    }
+
+    pub(super) fn read_saved_chart_tried_with_fallbacks(
+        opened: &mut crate::data_file::OpenedFile,
+        fallbacks: &[std::path::PathBuf],
+    ) -> Result<bool, (std::path::PathBuf, String)> {
+        // Where Save writes, then where a Protocol saved before it did kept the chart,
+        // then any caller-supplied legacy fallbacks (such as `dashboards/joins/<rel>.yaml`).
         let chart = [
             opened.protocol.chart_file(),
             opened.protocol.older_chart_file(),
         ]
         .into_iter()
+        .chain(fallbacks.iter().cloned())
         .find(|path| path.is_file());
         if let Some(chart) = chart {
             // Absolute, as Save names the file it wrote: the chart document's

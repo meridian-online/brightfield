@@ -2,12 +2,14 @@
 //! guard, unshared clean-step pruning, and bidirectional Grid-to-Model sync.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brightfield_engine::join_profile::{
     describe_query_columns, JoinCleaningSpec, JoinKeyMapping, JoinKind, JoinNormaliseFlags,
 };
-use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+use brightfield_model::panel_capture::{
+    dashboard_file, table_dashboard_file, CHARTS_DIR, DASHBOARDS_DIR,
+};
 use brightfield_ossie::{
     apply, Edit, JoinMetaUpdate, JoinSync, KeyCleaning, KeyMapping, KeyNormalise, Model,
     Relationship,
@@ -612,7 +614,32 @@ fn rollback_steps(runner: &Runner, dir: &Path, steps: &[String]) {
 }
 
 fn write_updated_model(dir: &Path, model: &Model) -> Result<(), String> {
-    crate::discovery::write_model_file(dir, &brightfield_ossie::write(model))
+    let model_path = dir.join(crate::discovery::MODEL_FILE);
+    let foreign_kept = std::fs::read_to_string(&model_path)
+        .ok()
+        .and_then(|text| brightfield_ossie::read(&text).ok())
+        .map(|existing| {
+            let datasets: BTreeSet<&str> = model.datasets.iter().map(|d| d.name.as_str()).collect();
+            let current_names: BTreeSet<&str> = model
+                .relationships
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect();
+            existing
+                .relationships
+                .into_iter()
+                .filter(|r| {
+                    (!datasets.contains(r.from.as_str()) || !datasets.contains(r.to.as_str()))
+                        && !current_names.contains(r.name.as_str())
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let kept = crate::model_file::Kept {
+        relationships: foreign_kept,
+        roles: Vec::new(),
+    };
+    crate::discovery::write_model_file(dir, &crate::model_file::written(model, &kept))
 }
 
 fn update_model_for_materialised_join(
@@ -792,24 +819,52 @@ pub fn materialise_model_join(
     ))
 }
 
+fn collect_yaml_files(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_yaml_files(&path, out);
+        } else if path.is_file() && path.extension().is_some_and(|ext| ext == "yaml") {
+            out.push(path);
+        }
+    }
+}
+
+fn yaml_data_mentions_step(text: &str, step_name: &str) -> bool {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+        return false;
+    };
+    let Some(data) = doc.get("data").and_then(serde_yaml::Value::as_mapping) else {
+        return false;
+    };
+    data.iter().any(|(k, v)| {
+        k.as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case(step_name))
+            || value_mentions_table(v, step_name)
+    })
+}
+
 fn scan_affected_charts(dir: &Path, step_name: &str, removed_columns: &[String]) -> Vec<String> {
     let mut affected = Vec::new();
+    let expected_table_dash = table_dashboard_file(dir, step_name);
+    let expected_dash = dashboard_file(dir, step_name);
     for folder in [CHARTS_DIR, DASHBOARDS_DIR] {
-        let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
-            continue;
-        };
-        let mut paths: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "yaml"))
-            .collect();
-        paths.sort();
+        let mut paths = Vec::new();
+        collect_yaml_files(&dir.join(folder), &mut paths);
         for path in paths {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
             let reads = crate::protocol_panels::protocol_tables(&text);
-            if !reads.iter().any(|t| t.eq_ignore_ascii_case(step_name)) {
+            let targets_step = reads.iter().any(|t| t.eq_ignore_ascii_case(step_name))
+                || yaml_data_mentions_step(&text, step_name)
+                || path == expected_table_dash
+                || path == expected_dash;
+            if !targets_step {
                 continue;
             }
             if removed_columns
@@ -817,9 +872,14 @@ fn scan_affected_charts(dir: &Path, step_name: &str, removed_columns: &[String])
                 .any(|col| text_mentions_ident(&text, col))
             {
                 let label = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map_or_else(|| folder.to_string(), |n| format!("{folder}/{n}"));
+                    .strip_prefix(dir)
+                    .ok()
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| {
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .map_or_else(|| folder.to_string(), |n| format!("{folder}/{n}"))
+                    });
                 affected.push(label);
             }
         }
@@ -1225,16 +1285,20 @@ where
             Ok(StepRemoval::Gone | StepRemoval::Removed { .. }) => {}
             Ok(StepRemoval::NotPutBack { missing }) => {
                 if is_left {
-                    retained_left_clean = Some(old_name.clone());
-                } else {
+                    if retained_left_clean.is_none() {
+                        retained_left_clean = Some(old_name.clone());
+                    }
+                } else if retained_right_clean.is_none() {
                     retained_right_clean = Some(old_name.clone());
                 }
                 removal_errors.push(format_not_put_back(&old_name, missing.as_deref()));
             }
             Err(err) => {
                 if is_left {
-                    retained_left_clean = Some(old_name.clone());
-                } else {
+                    if retained_left_clean.is_none() {
+                        retained_left_clean = Some(old_name.clone());
+                    }
+                } else if retained_right_clean.is_none() {
                     retained_right_clean = Some(old_name.clone());
                 }
                 removal_errors.push(format!("could not remove {old_name}: {err}"));
@@ -1256,8 +1320,8 @@ where
         return Err(removal_errors.join("; "));
     }
 
-    crate::own_files::run_preview(dir, runner)?;
-
+    // Sync model.ossie.yaml before running arc so the model metadata matches
+    // the rewritten manifest even if `run_preview` fails.
     let (updated_model, relationship_name) = sync_model_after_rewrite(
         dir,
         model_opt,
@@ -1266,6 +1330,8 @@ where
         retained_left_clean.clone(),
         retained_right_clean.clone(),
     )?;
+
+    crate::own_files::run_preview(dir, runner)?;
 
     Ok((
         updated_model,
@@ -1306,8 +1372,14 @@ pub fn sync_grid_join_to_model(
 
     let text = std::fs::read_to_string(&model_path)
         .map_err(|e| format!("{}: {e}", model_path.display()))?;
-    let model =
+    let mut model =
         brightfield_ossie::read(&text).map_err(|e| format!("{}: {e:?}", model_path.display()))?;
+    // Partition out foreign-table relationships before applying `SyncJoin`;
+    // `write_updated_model` preserves them verbatim on disk.
+    let dataset_names: BTreeSet<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
+    model
+        .relationships
+        .retain(|r| dataset_names.contains(&r.from) && dataset_names.contains(&r.to));
 
     let left_ds = model
         .datasets
@@ -1353,7 +1425,26 @@ pub fn sync_grid_join_to_model(
     Ok(true)
 }
 
+fn read_clean_keys_header(
+    dir: &Path,
+    manifest: &arc::spec::Manifest,
+    step_name: &str,
+) -> Option<BrightfieldCleanKeysHeader> {
+    let step = manifest
+        .steps
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(step_name))?;
+    let rel = step.sql.as_deref()?;
+    let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
+    parse_brightfield_clean_keys_header(&sql)
+}
+
 /// Read join metadata from a recorded Protocol step's SQL file in `dir`.
+///
+/// For unedited `arc operation record join-tables` steps whose input tables
+/// point to recorded `-- brightfield-clean-keys:` steps, this unwraps those
+/// clean steps to restore the original `left_table`/`right_table`,
+/// `left_clean_step`/`right_clean_step`, and merged `key_cleaning`.
 #[must_use]
 pub fn header_from_recorded_step(dir: &Path, step_name: &str) -> Option<BrightfieldJoinHeader> {
     let manifest = arc::spec::Manifest::load(dir).ok()?;
@@ -1363,7 +1454,100 @@ pub fn header_from_recorded_step(dir: &Path, step_name: &str) -> Option<Brightfi
         .find(|s| s.name.eq_ignore_ascii_case(step_name))?;
     let rel = step.sql.as_deref()?;
     let sql = std::fs::read_to_string(dir.join(rel)).ok()?;
-    parse_join_step_metadata(&sql)
+    let mut header = parse_join_step_metadata(&sql)?;
+
+    let mut merged_cleaning = header.key_cleaning.clone().unwrap_or_default();
+    let mut unwrapped_any = false;
+    if header.left_clean_step.is_none() {
+        if let Some(clean_hdr) = read_clean_keys_header(dir, &manifest, &header.left_table) {
+            header.left_clean_step = Some(header.left_table.clone());
+            header.left_table = clean_hdr.source_table;
+            if clean_hdr.normalise.any() {
+                merged_cleaning.normalise = clean_hdr.normalise;
+            }
+            merged_cleaning.left_mappings = clean_hdr.mappings;
+            merged_cleaning.left_exclude_values = clean_hdr.exclude_values;
+            merged_cleaning.left_exclude_nulls = clean_hdr.exclude_nulls;
+            unwrapped_any = true;
+        }
+    }
+    if header.right_clean_step.is_none() {
+        if let Some(clean_hdr) = read_clean_keys_header(dir, &manifest, &header.right_table) {
+            header.right_clean_step = Some(header.right_table.clone());
+            header.right_table = clean_hdr.source_table;
+            if clean_hdr.normalise.any() {
+                merged_cleaning.normalise = clean_hdr.normalise;
+            }
+            merged_cleaning.right_mappings = clean_hdr.mappings;
+            merged_cleaning.right_exclude_values = clean_hdr.exclude_values;
+            merged_cleaning.right_exclude_nulls = clean_hdr.exclude_nulls;
+            unwrapped_any = true;
+        }
+    }
+    if unwrapped_any {
+        header.key_cleaning = (!merged_cleaning.is_empty()).then_some(merged_cleaning);
+    }
+    Some(header)
+}
+
+/// Whether the recorded SQL step `step_name` in `dir` matches `rel`'s current
+/// tables, keys, join kind, prefix, and key cleaning rules.
+#[must_use]
+pub fn recorded_step_matches_relationship(dir: &Path, step_name: &str, rel: &Relationship) -> bool {
+    let Some(recorded) = header_from_recorded_step(dir, step_name) else {
+        return false;
+    };
+    let want = JoinCommitConfig::from_relationship(rel);
+    if !recorded.left_table.eq_ignore_ascii_case(&want.left_table)
+        || !recorded.right_table.eq_ignore_ascii_case(&want.right_table)
+    {
+        return false;
+    }
+    let rec_kind = JoinKind::parse(&recorded.kind).unwrap_or(JoinKind::Left);
+    if rec_kind != want.kind {
+        return false;
+    }
+    if recorded
+        .condition
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return false;
+    }
+    if want.kind != JoinKind::Cross {
+        let cols_match = |a: &[String], b: &[String]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| x.eq_ignore_ascii_case(y))
+        };
+        if !cols_match(&recorded.left_columns, &want.left_columns)
+            || !cols_match(&recorded.right_columns, &want.right_columns)
+        {
+            return false;
+        }
+    }
+    let rec_prefix = recorded
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_prefix_owned = want.effective_prefix();
+    let want_prefix = want_prefix_owned.as_deref();
+    let default_right_prefix = format!("{}_", want.right_table);
+    let prefix_matches = match (rec_prefix, want_prefix) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => true,
+        (Some(a), None) => a == default_right_prefix,
+        (None, Some(b)) => b == default_right_prefix,
+    };
+    if !prefix_matches {
+        return false;
+    }
+    let rec_clean = recorded.key_cleaning.filter(|kc| !kc.is_empty());
+    let want_clean = (!want.key_cleaning.is_empty()).then_some(want.key_cleaning);
+    rec_clean == want_clean
 }
 
 /// Record a Grid join step (with optional pre-join clean steps), and sync it
@@ -1592,40 +1776,60 @@ mod tests {
     use crate::operation::StepRemoval;
 
     fn test_runner() -> Runner {
-        let exe = std::env::current_exe().expect("test executable path");
-        let profile_dir = exe
-            .parent()
-            .and_then(|deps| {
-                if deps.file_name().is_some_and(|n| n == "deps") {
-                    deps.parent()
-                } else {
-                    Some(deps)
+        static RUNNER_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let bin = RUNNER_BIN.get_or_init(|| {
+            if let Some(explicit) = std::env::var_os("CARGO_BIN_EXE_brightfield-shell") {
+                let p = PathBuf::from(explicit);
+                if p.is_file() {
+                    return p;
                 }
-            })
-            .expect("target profile dir");
-        let bin = profile_dir.join(format!("brightfield-shell{}", std::env::consts::EXE_SUFFIX));
-        if !bin.is_file() {
-            let mut cmd = std::process::Command::new(
-                std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
-            );
-            cmd.args([
-                "build",
-                "--locked",
-                "-p",
-                "brightfield-shell",
-                "--bin",
-                "brightfield-shell",
-            ]);
-            if let Some(target_dir) = profile_dir.parent() {
-                cmd.env("CARGO_TARGET_DIR", target_dir);
             }
-            let status = cmd.status().expect("build brightfield-shell binary");
-            assert!(
-                status.success(),
-                "cargo build --bin brightfield-shell failed"
-            );
-        }
-        assert!(bin.is_file(), "missing pinned runner at {}", bin.display());
+            let exe = std::env::current_exe().expect("test executable path");
+            let profile_dir = exe
+                .parent()
+                .and_then(|deps| {
+                    if deps.file_name().is_some_and(|n| n == "deps") {
+                        deps.parent()
+                    } else {
+                        Some(deps)
+                    }
+                })
+                .expect("target profile dir");
+            let bin =
+                profile_dir.join(format!("brightfield-shell{}", std::env::consts::EXE_SUFFIX));
+            if !bin.is_file() {
+                let mut cmd = std::process::Command::new(
+                    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+                );
+                cmd.args([
+                    "build",
+                    "--locked",
+                    "-p",
+                    "brightfield-shell",
+                    "--bin",
+                    "brightfield-shell",
+                ]);
+                if let Some(profile_name) = profile_dir.file_name().and_then(|n| n.to_str()) {
+                    if profile_name == "release" {
+                        cmd.arg("--release");
+                    } else if profile_name != "debug" {
+                        cmd.args(["--profile", profile_name]);
+                    }
+                }
+                if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+                    cmd.env("CARGO_TARGET_DIR", target_dir);
+                } else if let Some(target_dir) = profile_dir.parent() {
+                    cmd.env("CARGO_TARGET_DIR", target_dir);
+                }
+                let status = cmd.status().expect("build brightfield-shell binary");
+                assert!(
+                    status.success(),
+                    "cargo build --bin brightfield-shell failed"
+                );
+            }
+            assert!(bin.is_file(), "missing pinned runner at {}", bin.display());
+            bin
+        });
         Runner::at(bin)
     }
 
@@ -2477,5 +2681,190 @@ mod tests {
             .any(|s| s.name == "world_cities_joined_countries"));
         assert!(!manifest.steps.iter().any(|s| s.name == left_clean));
         assert!(!manifest.steps.iter().any(|s| s.name == right_clean));
+    }
+
+    #[test]
+    fn schema_guard_detects_nested_table_dashboard_referencing_dropped_column() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runner = test_runner();
+        let model = seed_world_cities_protocol(tmp.path(), &runner);
+        let base_cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
+        let (_, res) = materialise_model_join(
+            &runner,
+            tmp.path(),
+            &model,
+            "world_cities_countries",
+            &base_cfg,
+        )
+        .expect("materialise join");
+        assert_eq!(res.step_name, "world_cities_joined_countries");
+
+        // Write a saved table dashboard under `dashboards/tables/<step>.yaml`
+        // (matching `table_dashboard_file`) referencing `countries_region` via `data:`.
+        let table_dash = table_dashboard_file(tmp.path(), "world_cities_joined_countries");
+        std::fs::create_dir_all(table_dash.parent().expect("tables dir")).expect("mkdir tables");
+        std::fs::write(
+            &table_dash,
+            "data:\n  opened:\n    file: .grid/world_cities_joined_countries.parquet\nplot:\n  - mark: barY\n    data:\n      from: opened\n    x: countries_region\n    y: count\n",
+        )
+        .expect("write nested table dashboard");
+
+        let mut renamed_cfg = base_cfg.clone();
+        renamed_cfg.prefix = Some("ctry_".to_string());
+        match check_rewrite_schema_guard(tmp.path(), "world_cities_joined_countries", &renamed_cfg)
+            .expect("schema guard runs")
+        {
+            SchemaGuardResult::NeedsConfirmation {
+                removed_columns,
+                affected_charts,
+                ..
+            } => {
+                assert!(removed_columns
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case("countries_region")));
+                assert!(
+                    affected_charts
+                        .iter()
+                        .any(|c| c == "dashboards/tables/world_cities_joined_countries.yaml"),
+                    "expected nested table dashboard in affected_charts: {affected_charts:?}"
+                );
+            }
+            SchemaGuardResult::Ok => {
+                panic!("expected NeedsConfirmation for nested dashboards/tables/<step>.yaml");
+            }
+        }
+    }
+
+    #[test]
+    fn header_from_recorded_step_unwraps_tier1_join_over_clean_step() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runner = test_runner();
+        let model = seed_world_cities_protocol(tmp.path(), &runner);
+
+        // Left-side value map ONLY (no symmetric normalise chips) -> Tier-1
+        // `arc operation record join-tables` reading `world_cities_clean_keys`.
+        let mut cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
+        cfg.key_cleaning = KeyCleaning {
+            left_mappings: vec![KeyMapping {
+                column: "country".to_string(),
+                from: "United States".to_string(),
+                to: "United States of America".to_string(),
+            }],
+            ..KeyCleaning::default()
+        };
+        let (updated, res) =
+            materialise_model_join(&runner, tmp.path(), &model, "world_cities_countries", &cfg)
+                .expect("materialise tier-1 cleaned join");
+        assert_eq!(
+            res.left_clean_step.as_deref(),
+            Some("world_cities_clean_keys")
+        );
+        assert_eq!(res.right_clean_step, None);
+
+        // Verify the step file on disk is indeed a Tier-1 `arc operation record join-tables` step.
+        let manifest = arc::spec::Manifest::load(tmp.path()).expect("manifest");
+        let step_sql = std::fs::read_to_string(
+            tmp.path().join(
+                manifest
+                    .steps
+                    .iter()
+                    .find(|s| s.name == res.step_name)
+                    .unwrap()
+                    .sql
+                    .as_deref()
+                    .unwrap(),
+            ),
+        )
+        .expect("read step sql");
+        assert!(
+            step_sql.contains("-- operation:") && step_sql.contains("\"join-tables\""),
+            "expected Tier-1 join-tables step:\n{step_sql}"
+        );
+
+        let header = header_from_recorded_step(tmp.path(), &res.step_name)
+            .expect("header_from_recorded_step unwraps tier-1 clean step");
+        assert_eq!(header.left_table, "world_cities");
+        assert_eq!(header.right_table, "countries");
+        assert_eq!(
+            header.left_clean_step.as_deref(),
+            Some("world_cities_clean_keys")
+        );
+        assert_eq!(header.right_clean_step, None);
+        assert_eq!(header.key_cleaning, Some(cfg.key_cleaning.clone()));
+        assert!(
+            recorded_step_matches_relationship(
+                tmp.path(),
+                &res.step_name,
+                &updated.relationships[0]
+            ),
+            "unwrapped tier-1 header must match relationship metadata"
+        );
+    }
+
+    #[test]
+    fn write_and_sync_preserve_foreign_table_relationships_on_disk() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runner = test_runner();
+        let mut model = seed_world_cities_protocol(tmp.path(), &runner);
+
+        // Add a foreign-table relationship on disk (for example a choropleth join
+        // to an external boundaries dataset not in `model.datasets`).
+        let foreign_rel = make_relationship(
+            "world_cities_boundaries",
+            "world_cities",
+            "natural_earth_countries",
+            &["country"],
+            &["name"],
+        );
+        let mut on_disk = model.clone();
+        on_disk.relationships.push(foreign_rel.clone());
+        crate::discovery::write_model_file(tmp.path(), &brightfield_ossie::write(&on_disk))
+            .expect("write model with foreign relationship");
+
+        // 1. `materialise_model_join` acting on `model` (which holds only in-model
+        //    relationships, as `ModelPane` does) must preserve `world_cities_boundaries`.
+        let cfg = JoinCommitConfig::from_relationship(&model.relationships[0]);
+        let (updated, res) =
+            materialise_model_join(&runner, tmp.path(), &model, "world_cities_countries", &cfg)
+                .expect("materialise join");
+        model = updated;
+        let disk_after_mat = read_disk_model(tmp.path());
+        assert!(
+            disk_after_mat
+                .relationships
+                .iter()
+                .any(|r| r.name == "world_cities_boundaries"),
+            "materialise_model_join must preserve foreign-table relationship on disk: {:?}",
+            disk_after_mat.relationships
+        );
+
+        // 2. `sync_grid_join_to_model` must also preserve `world_cities_boundaries`.
+        let sync_hdr = BrightfieldJoinHeader {
+            left_table: "world_cities".to_string(),
+            right_table: "countries".to_string(),
+            kind: "inner".to_string(),
+            left_columns: vec!["country".to_string()],
+            right_columns: vec!["name".to_string()],
+            condition: None,
+            prefix: None,
+            left_clean_step: None,
+            right_clean_step: None,
+            key_cleaning: None,
+            using_layout: false,
+        };
+        assert_eq!(
+            sync_grid_join_to_model(tmp.path(), &res.step_name, &sync_hdr),
+            Ok(true)
+        );
+        let disk_after_sync = read_disk_model(tmp.path());
+        assert!(
+            disk_after_sync
+                .relationships
+                .iter()
+                .any(|r| r.name == "world_cities_boundaries"),
+            "sync_grid_join_to_model must preserve foreign-table relationship on disk: {:?}",
+            disk_after_sync.relationships
+        );
+        let _ = model;
     }
 }

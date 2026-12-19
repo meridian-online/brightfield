@@ -710,10 +710,24 @@ impl MeridianApp {
                                     crate::join_sync::header_from_recorded_step(&dir, &step.name)
                                 });
                         if let Some(header) = header {
-                            if let Ok(true) =
-                                crate::join_sync::sync_grid_join_to_model(&dir, &step.name, &header)
-                            {
-                                self.reload_open_model_from_disk(&dir);
+                            match crate::join_sync::sync_grid_join_to_model(
+                                &dir, &step.name, &header,
+                            ) {
+                                Ok(true) => self.reload_open_model_from_disk(&dir),
+                                Ok(false) => {}
+                                Err(why) => {
+                                    self.notifications.raise(
+                                        Notification::new(
+                                            NotificationId::new("sync-grid-join-model"),
+                                            Severity::Warning,
+                                            "Could not update model.ossie.yaml",
+                                        )
+                                        .body(format!(
+                                            "Saved {}, but model.ossie.yaml could not be updated: {why}",
+                                            step.name
+                                        )),
+                                    );
+                                }
                             }
                         }
                     }

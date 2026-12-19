@@ -938,15 +938,18 @@ impl MeridianApp {
                 {
                     None => Err(format!("the model has no join named {rel_name}")),
                     Some(rel) => {
-                        let existing_step = rel.meta.materialised_step.as_deref().and_then(|s| {
-                            arc::spec::Manifest::load(&dir)
-                                .ok()
-                                .filter(|m| {
+                        let reusable_step = rel.meta.materialised_step.as_deref().and_then(|s| {
+                            let in_manifest =
+                                arc::spec::Manifest::load(&dir).ok().is_some_and(|m| {
                                     m.steps.iter().any(|st| st.name.eq_ignore_ascii_case(s))
-                                })
-                                .map(|_| s.to_string())
+                                });
+                            (in_manifest
+                                && crate::join_sync::recorded_step_matches_relationship(
+                                    &dir, s, &rel,
+                                ))
+                            .then(|| s.to_string())
                         });
-                        if let Some(step_name) = existing_step {
+                        if let Some(step_name) = reusable_step {
                             let ensure_table =
                                 if crate::model_inspector::table_exists(&dir, &step_name)
                                     .unwrap_or(false)
@@ -998,7 +1001,23 @@ impl MeridianApp {
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
-                let (has_saved_chart, unread) = match Boot::read_saved_chart_tried(&mut opened) {
+                let legacy_join_charts = match target {
+                    brightfield_render::model_scene::Selection::Relationship(rel_name) => vec![
+                        brightfield_model::panel_capture::join_dashboard_file(
+                            &model.doc.protocol.dir,
+                            rel_name,
+                        ),
+                        brightfield_model::panel_capture::join_panel_file(
+                            &model.doc.protocol.dir,
+                            rel_name,
+                        ),
+                    ],
+                    brightfield_render::model_scene::Selection::Dataset(_) => Vec::new(),
+                };
+                let (has_saved_chart, unread) = match Boot::read_saved_chart_tried_with_fallbacks(
+                    &mut opened,
+                    &legacy_join_charts,
+                ) {
                     Ok(saved) => (saved, None),
                     Err(err) => (false, Some(err)),
                 };
