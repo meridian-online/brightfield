@@ -342,3 +342,31 @@ fn a_protocol_whose_folder_has_gone_is_not_made_again() {
     );
     let _ = std::fs::rename(&elsewhere, &dir);
 }
+
+#[test]
+fn opening_another_document_closes_the_list() {
+    let mut win = chart_a_open(
+        "addswap",
+        &[("dashboards/d.yaml", "vconcat:\n  - chart: b\n")],
+    );
+    let dir = folder(&win);
+    win.press("cmd-shift-d");
+    assert!(win.app.add_to_dashboard_choices().is_some());
+    let other = dir.with_file_name(format!(
+        "{}-other",
+        dir.file_name().and_then(|n| n.to_str()).expect("a name")
+    ));
+    std::fs::create_dir_all(&other).expect("the other file's folder");
+    let data = other.join("other.csv");
+    std::fs::write(&data, "x,y\n1,2\n3,4\n").expect("the other file writes");
+    let ctx = win.ctx.clone();
+    win.app.open_data_file(&ctx, &data.to_string_lossy());
+    win.settle();
+    assert_eq!(win.app.add_to_dashboard_choices(), None, "{}", win.said());
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dashboards/d.yaml")).expect("d"),
+        "vconcat:\n  - chart: b\n"
+    );
+    let _ = std::fs::remove_dir_all(&other);
+}
