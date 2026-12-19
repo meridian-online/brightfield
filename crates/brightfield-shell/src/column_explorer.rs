@@ -301,6 +301,10 @@ pub enum ExplorerAction {
     /// A row was clicked, or toggled from the keyboard: the column it names
     /// becomes the window's selected column.
     SelectColumn(String),
+    /// The pinned auto-chart mini-map preview or `Expand ↗` control was clicked.
+    ExpandMiniMap,
+    /// The pinned auto-chart mini-map card's collapse chevron was clicked.
+    ToggleMiniMapCollapsed,
 }
 
 /// Everything one frame of the explorer drew, in window space.

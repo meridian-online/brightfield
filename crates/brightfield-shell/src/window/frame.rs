@@ -631,10 +631,12 @@ impl MeridianApp {
         }
 
         // Only the document on the canvas rasters. The other one's texture is
-        // not freed — see `sweep`.
+        // not freed — see `sweep`. When the canvas shows Grid alone, the
+        // Column Explorer's mini-map card (if expanded) composes and rasters
+        // `HERO_PLOT` once at mini-card dimensions inside `INSPECTOR_RAIL`.
         if graph_on_canvas {
             self.protocol.doc.present(ctx.pixels_per_point(), mode);
-        } else {
+        } else if canvas_holds.view() != Some(NodeView::Grid) {
             self.charts.doc.present(ctx.pixels_per_point(), mode);
         }
         // The model's diagram rasters into a slot of the chart document's host, as a Protocol's
@@ -660,6 +662,7 @@ impl MeridianApp {
         // The explorer's record is this frame's or nothing: a frame that
         // draws no rail, such as the front door's, names none of its controls.
         self.explorer.drawn = None;
+        self.explorer.mini_map_drawn = None;
         self.explorer.said = None;
         // Cleared once per frame rather than per `PaneChrome`: several regions
         // build one each, and clearing on construction meant the last one wiped
@@ -1499,7 +1502,36 @@ impl MeridianApp {
                     draws: !inspector_collapsed && rail_tab == RightRailTab::Columns,
                 },
             );
-            self.explorer.describe(explorer_table);
+            self.explorer.describe(explorer_table.clone());
+            // Decide before drawing `INSPECTOR_RAIL` whether the canvas will
+            // already draw `HERO_PLOT` (Split or Chart view) so the mini-map
+            // card auto-hides whenever the full hero is visible and `HERO_PLOT`
+            // is composed strictly once per frame.
+            let canvas_shows_hero = !graph_on_canvas
+                && unheld.is_none()
+                && !matches!(canvas_holds, CanvasHolds::Report { .. })
+                && !self.tiles.as_ref().is_some_and(|t| {
+                    matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
+                })
+                && canvas_holds.view() != Some(NodeView::Grid);
+            let expand_opens_split = self.canvas_splits();
+            let can_expand_mini_map = expand_opens_split
+                || matches!(
+                    self.availability_of(brightfield_keys::activity::SHOW_CHART),
+                    Some(brightfield_keys::Availability::Available)
+                );
+            let show_mini_map = !canvas_shows_hero
+                && self.tiles.is_none()
+                && !self.model_behind_grid()
+                && can_expand_mini_map
+                && matches!(explorer_table, explorer_rail::ExplorerTable::Held(_))
+                && matches!(explorer_feed, explorer_rail::ExplorerFeed::Columns { .. })
+                && self.charts.doc.has_auto_hero();
+            let mini_map_state = self.explorer.mini_map;
+            let mini_map_active = show_mini_map
+                && !inspector_collapsed
+                && rail_tab == RightRailTab::Columns
+                && !mini_map_state.collapsed;
             let rail_labels = [
                 explorer_rail::columns_label(explorer_feed.columns()),
                 inspector_labels
@@ -1790,14 +1822,23 @@ impl MeridianApp {
                     ));
                     match rail_tab {
                         RightRailTab::Columns => {
+                            let catalogue = charts.doc.catalogue_arc();
+                            let mini_map = show_mini_map.then_some(explorer_rail::MiniMapDraw {
+                                doc: &mut charts.doc,
+                                state: mini_map_state,
+                                expand_opens_split,
+                            });
                             columns_drawn = Some(explorer_rail::draw_columns_tab(
                                 ui,
                                 body,
-                                &explorer_feed,
-                                charts.doc.catalogue(),
-                                &mut explorer_state,
-                                &explorer_rebins,
-                                mode,
+                                explorer_rail::ColumnsTabInputs {
+                                    feed: &explorer_feed,
+                                    catalogue: catalogue.as_deref(),
+                                    state: &mut explorer_state,
+                                    rebins: &explorer_rebins,
+                                    mini_map,
+                                    mode,
+                                },
                             ));
                         }
                         RightRailTab::Inspector => {
@@ -1974,6 +2015,7 @@ impl MeridianApp {
                                     charts,
                                     GridContent {
                                         has_preview,
+                                        mini_map_active,
                                         quarantine: quarantine_control.as_ref(),
                                         step_back: step_back_control.as_ref(),
                                     },
@@ -2329,12 +2371,12 @@ impl MeridianApp {
             }
             let explorer_action = columns_drawn.and_then(|tab| {
                 self.explorer.said = tab.said;
-                let action = tab.explorer.as_ref().and_then(|d| d.action.clone());
+                self.explorer.mini_map_drawn = tab.mini_map;
                 self.explorer.drawn = tab.explorer;
-                action
+                tab.action
             });
             if let Some(action) = explorer_action {
-                self.take_explorer_action(action);
+                self.take_explorer_action(&ctx, action);
                 ctx.request_repaint();
             }
             if inspector_collapsed || rail_tab == RightRailTab::Columns {

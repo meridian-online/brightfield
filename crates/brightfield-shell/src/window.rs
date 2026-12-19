@@ -3336,6 +3336,9 @@ impl MeridianApp {
                 controls.push(chrome::NamedControl::labelled(foot.order_rect, "order by"));
             }
         }
+        if let Some(mini_map) = &self.explorer.mini_map_drawn {
+            controls.extend(mini_map.controls.iter().cloned());
+        }
         if let Some(explorer) = &self.explorer.drawn {
             controls.extend(explorer.controls.iter().cloned());
         }
@@ -3939,6 +3942,7 @@ mod tests {
                 &mut app.charts,
                 GridContent {
                     has_preview: true,
+                    mini_map_active: false,
                     quarantine: None,
                     step_back: None,
                 },

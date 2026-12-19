@@ -486,6 +486,10 @@ pub(super) struct GridPaneFrame<'a, 'h> {
 pub(super) struct GridContent<'a> {
     /// Whether the grid shows a step's preview.
     pub(super) has_preview: bool,
+    /// Whether the Column Explorer's expanded auto-chart mini-map card owns
+    /// `HERO_PLOT` on this frame, so this pane leaves `MiniHero` placement in
+    /// place instead of resetting plots to `Skip`.
+    pub(super) mini_map_active: bool,
     /// Optional failed-rows quarantine badge or back link for the Grid header.
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
     /// Optional exploratory `Step back` button for the Grid header.
@@ -530,6 +534,7 @@ pub(super) fn draw_canvas_grid_pane(
     let GridPaneFrame { rect, title, head } = frame;
     let GridContent {
         has_preview,
+        mini_map_active,
         quarantine,
         step_back,
     } = content;
@@ -554,7 +559,7 @@ pub(super) fn draw_canvas_grid_pane(
     }
     let (body, header_drawn_right, size_note) =
         grid_pane_body(ui, rect, subject, head, requests, mode);
-    if !has_preview {
+    if !has_preview && !mini_map_active {
         charts
             .doc
             .set_plot_placements(hero_placements_for(&charts.doc, false));
