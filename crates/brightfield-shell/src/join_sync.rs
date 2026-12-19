@@ -25,8 +25,9 @@ use crate::operation::{
 use crate::run::Runner;
 
 /// Synthetic CTE names used during read-only schema-guard `DESCRIBE` checks so
-/// unrun clean steps never need materialised tables in DuckDB and never collide
-/// with existing tables.
+/// unrun clean steps can be evaluated over the existing source tables without
+/// colliding with existing table names
+/// (`in_place_rewrite_preserves_step_and_guards_schema_breaking_edits`).
 const GUARD_LEFT_CLEAN_CTE: &str = "__bf_guard_left_clean";
 const GUARD_RIGHT_CLEAN_CTE: &str = "__bf_guard_right_clean";
 
