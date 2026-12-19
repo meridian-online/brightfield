@@ -337,6 +337,7 @@ impl MeridianApp {
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
+        when(self.has_chart_to_place(), Condition::ChartToPlace);
         when(self.canvas_splits(), Condition::CanvasSplits);
         let focused_table = focus.as_ref().and_then(|f| f.table());
         let node_run = focused_table

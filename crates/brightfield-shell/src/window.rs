@@ -1118,6 +1118,8 @@ pub struct MeridianApp {
     step_back_binding: Option<&'static str>,
     /// The registry's `rename-chart` keystroke, read once.
     rename_chart_binding: Option<&'static str>,
+    /// The registry's `add-chart-to-dashboard` keystroke, read once.
+    add_to_dashboard_binding: Option<&'static str>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
@@ -1900,6 +1902,10 @@ impl MeridianApp {
             rename_chart_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == chart_rename_sheet::RENAME_CHART)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            add_to_dashboard_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == dashboard_add_sheet::ADD_TO_DASHBOARD)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             run_binding: brightfield_keys::registry()
                 .iter()
@@ -3557,6 +3563,7 @@ mod chart_rename_sheet;
 mod closing;
 mod column_profiles;
 mod credentials_state;
+mod dashboard_add_sheet;
 pub use credentials_state::load_production_credentials_vault;
 mod downloaded_assets_state;
 mod draft_chart;

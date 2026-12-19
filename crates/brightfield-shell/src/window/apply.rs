@@ -12,13 +12,13 @@ use crate::protocol::NodeView;
 
 use super::keys::{navigation_verb, registered_longname};
 use super::{
-    chart_rename_sheet, console_tab_of, declared_sentence, place_move_verb, CanvasHolds, Leaving,
-    MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE, CYCLE_SPINE_WIDTH,
-    EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE, KEEP_SELECTION_AS_FILTER,
-    NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS, OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES,
-    OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA, RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL,
-    SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE,
-    UNTRUST_PROTOCOL,
+    chart_rename_sheet, console_tab_of, dashboard_add_sheet, declared_sentence, place_move_verb,
+    CanvasHolds, Leaving, MeridianApp, Overlay, PlaceField, CLEAR_SELECTION, COPY_CHART_PICTURE,
+    CYCLE_SPINE_WIDTH, EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE,
+    KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS,
+    OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA,
+    RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SHARE_PROTOCOL,
+    SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -318,6 +318,16 @@ impl MeridianApp {
                     );
                     if taken {
                         self.open_rename_chart();
+                    }
+                }
+                // Add to dashboard is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == dashboard_add_sheet::ADD_TO_DASHBOARD => {
+                    taken = matches!(
+                        self.availability_of(dashboard_add_sheet::ADD_TO_DASHBOARD),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.open_add_to_dashboard();
                     }
                 }
                 // The open places are the window's for the same reason.

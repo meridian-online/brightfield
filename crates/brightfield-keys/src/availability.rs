@@ -143,6 +143,9 @@ pub enum Condition {
     /// yet, or a chart or dashboard saved in the Protocol's own folder, other
     /// than the dashboard of the table the Protocol opened as.
     ChartToRename,
+    /// The canvas holds a chart saved in the Protocol's own `charts/` folder,
+    /// which a dashboard can name.
+    ChartToPlace,
     /// Split would change the canvas: it holds a chart and the rows it reads
     /// as a pair, opened or ready to open, or a table's grid with a chart
     /// that reads it, or a live chart opened from its spec alone.
@@ -264,6 +267,9 @@ impl Need {
             }
             Need::Condition(Condition::ChartToRename) => {
                 "{command} needs a new or saved chart on the canvas."
+            }
+            Need::Condition(Condition::ChartToPlace) => {
+                "{command} needs a saved chart on the canvas."
             }
             Need::Condition(Condition::ChartOpens) => {
                 "{command} needs a table of the Protocol's own: the model and the panels open no other chart."

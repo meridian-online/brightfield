@@ -534,6 +534,7 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::ReportToExport
             | Condition::WhereEditable => true,
             Condition::ChartToRename => open_a_draft(win),
+            Condition::ChartToPlace => save_a_chart(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
@@ -551,6 +552,26 @@ fn open_a_draft(win: &mut Window) -> bool {
     win.app.open_queue().ask_verb("new-chart");
     win.settle();
     win.app.draft().is_some()
+}
+
+/// Save a new chart over the table or view in focus, picked from the
+/// suggestion four-square, so a saved chart of the Protocol's `charts/` folder
+/// holds the canvas.
+fn save_a_chart(win: &mut Window) -> bool {
+    if !open_a_draft(win) {
+        return false;
+    }
+    let ctx = win.ctx.clone();
+    if !win.app.pick_suggestion(&ctx, 0) {
+        return false;
+    }
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    matches!(
+        win.app.availability_of("add-chart-to-dashboard"),
+        Some(brightfield_keys::Availability::Available)
+    )
 }
 
 /// Switch from the calm Grid opening to the table's generated Chart when a

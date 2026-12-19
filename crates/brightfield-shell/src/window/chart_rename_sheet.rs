@@ -71,6 +71,16 @@ impl MeridianApp {
         }
     }
 
+    /// The name of the saved chart the canvas shows from its own file in the
+    /// Protocol's `charts/` folder; `None` for a draft, a dashboard or
+    /// anything else.
+    pub(super) fn saved_chart_on_canvas(&self) -> Option<String> {
+        match self.chart_to_rename()? {
+            Renamed::File(DraftKind::Chart, name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// Whether the canvas holds a chart Rename chart can rename.
     pub(super) fn has_chart_to_rename(&self) -> bool {
         self.chart_to_rename().is_some()

@@ -1,6 +1,6 @@
 # Charts, dashboards and the suggestion four-square
 
-A chart is a node of the Protocol graph with a file of its own, and a dashboard is a node that arranges charts by name. This doc covers where those files live, what Chart does over a table or view, how a column changed on the shelf is drawn, and how a new chart starts from the suggestion four-square and becomes a file. Read it before changing chart or dashboard nodes, the `charts/` or `dashboards/` folders, the Chart activity or the Which chart sheet, New chart, drafts, Save of a chart, Rename chart, or the preview run that gives a node its rows.
+A chart is a node of the Protocol graph with a file of its own, and a dashboard is a node that arranges charts by name. This doc covers where those files live, what Chart does over a table or view, how a column changed on the shelf is drawn, and how a new chart starts from the suggestion four-square and becomes a file. Read it before changing chart or dashboard nodes, the `charts/` or `dashboards/` folders, the Chart activity or the Which chart sheet, New chart, drafts, Save of a chart, Rename chart, Add to dashboard, or the preview run that gives a node its rows.
 
 ## What a chart and a dashboard are
 
@@ -117,6 +117,18 @@ A dashboard it cannot rewrite is named in a warning, and a version history move 
 
 egui's key match would let a Shift through, so F2's handler refuses a shifted press, which leaves ⇧F2 to Rename chart. Check this on a real keyboard as well.
 
+## Add to dashboard
+
+Add to dashboard (`add-chart-to-dashboard`, ⇧⌘D, File menu) puts the saved chart on the canvas on a dashboard. It needs `Condition::ChartToPlace`: *Add to dashboard needs a saved chart on the canvas.* A draft has no file a dashboard could name yet, and a dashboard is not added to another.
+
+- **The list.** It opens a list of dashboards: those the window has open as places come first, in the places' order and marked `· open`, then the Protocol's other saved dashboards by name, then *New dashboard*. Enter or Add takes the row chosen; a refusal is said under the list, which stays open.
+- **Where the chart goes.** The chart goes on a row of its own at the foot of the page, as a `chart: <name>` entry (`dashboard_place::with_chart`). A dashboard whose top level is a `vconcat:` list written one item to a line takes it as that list's last item, and nothing else in its text moves. Any other layout (a row of plots under `hconcat:`, a single plot, a flow list) has its layout keys moved, as written, into the first item of a new top-level `vconcat:`, with the chart as the second; `meta:`, `data:`, `params:`, `config:`, `plotDefaults:` and comments at the left margin stay where they were. The written text is read back and compared with the dashboard it should be, and one that does not read so is refused with a sentence naming the entry to add by hand. A dashboard that already arranges the chart is refused.
+- **Why the foot of the page.** It is the one place that moves nothing an analyst has already laid out, and a line appended to a file is the smallest change to read in its history. A chart that should sit beside another is moved in the file.
+- **How the dashboard's controls reach it.** Nothing is written for them. When the dashboard is drawn, a named chart's `params:` join the dashboard's, and a name the dashboard already holds is the dashboard's, so a chart that names a dashboard's selection or control by the same name answers to it, and one that names its own stays its own.
+- **New dashboard** writes `dashboards/<chart>_dashboard.yaml` arranging the chart alone, adding `_2`, `_3` and so on until no dashboard file and no table or view has the name, and never writes over a file.
+- **After the write.** The text the dashboard held is kept as a version of its file first, as a Save keeps it, so the add can be stepped back from the dashboard's Versions. The Protocol is read again from its folder, so the graph draws the chart's edge to the dashboard and the spine lists it, and the chart stays on the canvas.
+- **What it leaves alone.** Plots that come from named charts take no shelf edits on the dashboard, as before, so adding a chart to a dashboard of inline plots leaves those plots without shelf edits until that refusal is lifted.
+
 ## Standalone chart files (no Protocol behind them)
 
 A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `examples/dashboard.yaml` via the command line or `open_protocol_path`) holds no Protocol, no spine rows, and no table node (`CanvasHolds::Chart`). Hugh ruled on 2026-12-01 that live standalone charts still get their rows on the canvas on demand through Split (`⌘\`) because peeking at the data behind a chart is a much better first-hour experience than refusing it, and because `LiveDashboard` already holds the spec's tables live in DuckDB without synthesising a Protocol on open.
@@ -128,7 +140,7 @@ A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `
 
 ## Not done here
 
-- Adding a saved chart to a dashboard is its own command.
+- Shelf edits on a dashboard that names charts: edits to its inline plots would need to be placed into a file holding `chart:` entries.
 - Holding several nodes live at once.
 - arc's side of the folders.
 - Moving an existing `panels/` folder.

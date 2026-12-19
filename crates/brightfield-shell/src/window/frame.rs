@@ -553,6 +553,7 @@ impl MeridianApp {
         self.new_chart_key(&ctx);
         self.step_back_key(&ctx);
         self.rename_chart_key(&ctx);
+        self.add_to_dashboard_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
         // The console, on the same gate.
