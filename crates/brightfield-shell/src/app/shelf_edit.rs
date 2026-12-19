@@ -1823,6 +1823,16 @@ impl ChartDoc {
         // writes, so a file with no legend node is given one at the right
         // rather than the choice being dropped as a default.
         if edit.channel == ShelfChannel::Colour && edit.row == crate::shelf::LEGEND_ROW {
+            if has_named_charts
+                && brightfield_spec::layout::collect_legend_nodes(before)
+                    .into_iter()
+                    .any(|(_, legend)| {
+                        legend.channel == brightfield_spec::vocab::LegendChannel::Color
+                            && !legend.options.contains_key("for")
+                    })
+            {
+                return Err(crate::shelf_edit::ShelfRefusal::AmbiguousColourLegend);
+            }
             let at = match &edit.value {
                 SettingValue::Word(word) => edit::LegendPlacement::from_wire(word),
                 SettingValue::Auto => Some(edit::LegendPlacement::Right),

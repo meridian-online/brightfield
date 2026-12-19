@@ -2292,3 +2292,43 @@ fn edits_targeting_a_chart_entry_or_descendant_are_refused() {
         }
     );
 }
+
+#[test]
+fn placing_colour_legend_with_unnamed_standalone_legend_and_chart_entry_is_refused() {
+    const AMBIGUOUS: &str = "\
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+        fill: c
+    width: 300
+  - legend: color
+  - chart: view
+";
+    for at in [
+        LegendPlacement::Below,
+        LegendPlacement::Right,
+        LegendPlacement::None,
+    ] {
+        let refusal = write_chart_edit(AMBIGUOUS, &place("root/hconcat[0]", at))
+            .expect_err("ambiguous legend move on dashboard with chart entry is refused");
+        assert_eq!(
+            refusal,
+            ChartTextRefusal::AmbiguousColourLegend {
+                plot: "root/hconcat[0]".to_string(),
+            }
+        );
+    }
+
+    // Non-legend edits on the inline plot still succeed and preserve both the
+    // standalone legend and the `chart:` entry.
+    let scaled = write_chart_edit(AMBIGUOUS, &set("root/hconcat[0]", "xScale", "log"))
+        .expect("scale edit still succeeds beside unnamed standalone legend");
+    assert!(scaled.contains("xScale: log"), "{scaled}");
+    assert!(scaled.contains("  - legend: color\n"), "{scaled}");
+    assert!(scaled.contains("  - chart: view\n"), "{scaled}");
+}

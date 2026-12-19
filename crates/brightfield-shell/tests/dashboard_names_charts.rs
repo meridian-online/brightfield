@@ -646,6 +646,86 @@ hconcat:
 }
 
 #[test]
+fn moving_colour_legend_with_unnamed_standalone_legend_and_named_chart_is_refused() {
+    // A dashboard holding a colour-encoded inline plot, a standalone
+    // `legend: color` without `for:`, and a coloured named chart refuses
+    // legend-placement edits so the saved file cannot diverge from the live
+    // page or shift the `chart:` entry unexpectedly.
+    let coloured_chart = "\
+data:
+  pts:
+    - { a: 1,  b: 3, c: 10 }
+    - { a: 20, b: 22, c: 20 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: a
+    y: b
+    fill: c
+width: 300
+height: 240
+";
+    let dashboard = "\
+data:
+  own:
+    - { a: 1, b: 2, c: 10 }
+    - { a: 3, b: 4, c: 20 }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: own }
+        x: a
+        y: b
+        fill: c
+    width: 300
+    height: 240
+  - legend: color
+  - chart: coloured
+";
+    let root = TempDir::new();
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("the data file's folder");
+    saved_protocol(&folder);
+    let file = folder
+        .join("dashboards")
+        .join("california_housing_sample.yaml");
+    std::fs::write(&file, dashboard).expect("the dashboard is written");
+    let charts = folder.join("charts");
+    std::fs::create_dir_all(&charts).expect("the charts folder");
+    std::fs::write(charts.join("coloured.yaml"), coloured_chart).expect("the chart is written");
+
+    let manifest = folder.join("arcform.yaml");
+    let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light);
+    app.set_shelf_band_drawn(true);
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+
+    for word in ["below", "right", "none"] {
+        let row = brightfield_shell::shelf::RowEdit {
+            channel: brightfield_workbench::channel::ShelfChannel::Colour,
+            row: "legend",
+            value: brightfield_shell::shelf::SettingValue::Word(word.to_string()),
+        };
+        assert!(
+            !app.chart_doc_mut().set_axis_row(0, &row),
+            "legend move to {word} must be refused beside unnamed standalone legend and named chart"
+        );
+        assert!(
+            app.chart_doc().chart_fault().is_some(),
+            "refusal raises a chart fault"
+        );
+    }
+    assert!(!app.chart_doc().has_unsaved_work(), "no edit was recorded");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("dashboard reads"),
+        dashboard,
+        "dashboard file stays untouched"
+    );
+}
+
+#[test]
 fn a_missing_chart_draws_its_sentence_without_a_mark_fault() {
     let (app, _ctx, _keep) = window_over("hconcat:\n  - chart: pick\n  - chart: gone\n");
     let doc = app.chart_doc();

@@ -90,6 +90,10 @@ pub enum ShelfRefusal {
     /// The edit layer found no target for one of the edits: no plot at the
     /// path, or no mark on it.
     Edit(RefuseReason),
+    /// A dashboard holds `chart:` entries beside a standalone `legend: color`
+    /// with no `for:`, so moving a colour legend cannot safely know whether a
+    /// named chart shares or owns that legend when writing the file back.
+    AmbiguousColourLegend,
 }
 
 impl fmt::Display for ShelfRefusal {
@@ -97,6 +101,9 @@ impl fmt::Display for ShelfRefusal {
         match self {
             ShelfRefusal::NoSuchColumn(name) => write!(f, "the table has no column named {name}"),
             ShelfRefusal::Edit(reason) => f.write_str(reason.clone().reason()),
+            ShelfRefusal::AmbiguousColourLegend => f.write_str(
+                "this dashboard names saved charts beside a standalone colour legend without for:, so moving the colour legend from the shelf is refused",
+            ),
         }
     }
 }

@@ -147,6 +147,13 @@ pub enum ChartTextRefusal {
         /// The saved chart named at that entry.
         chart: String,
     },
+    /// Moving a colour legend on a dashboard that holds both `chart:` entries
+    /// and a standalone `legend: color` without `for:` is refused because the
+    /// file alone cannot tell whether a named chart also encodes colour.
+    AmbiguousColourLegend {
+        /// The plot path the edit names.
+        plot: String,
+    },
     /// [`apply_for_fresh_load`] refuses the edit on the parsed text.
     Refused {
         /// The reducer's reason.
@@ -194,6 +201,10 @@ impl fmt::Display for ChartTextRefusal {
             ChartTextRefusal::NamedChart { plot, chart } => write!(
                 f,
                 "the plot at {plot} comes from the saved chart {chart}, so it has no text of its own in this dashboard"
+            ),
+            ChartTextRefusal::AmbiguousColourLegend { plot } => write!(
+                f,
+                "the dashboard names saved charts beside a standalone colour legend without for:, so moving the colour legend of {plot} is refused"
             ),
             ChartTextRefusal::Refused { reason } => f.write_str(reason.clone().reason()),
             ChartTextRefusal::ValueNotOneLine { key } => {
@@ -244,6 +255,14 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         return Err(ChartTextRefusal::NamedChart {
             plot: plot.0.clone(),
             chart: chart.to_string(),
+        });
+    }
+    if matches!(edit, ChartEdit::PlaceColourLegend { .. })
+        && !parsed_doc.named_charts.is_empty()
+        && has_unnamed_colour_legend(&parsed_doc.spec)
+    {
+        return Err(ChartTextRefusal::AmbiguousColourLegend {
+            plot: plot.0.clone(),
         });
     }
     let parsed = parsed_doc.spec;
@@ -518,6 +537,14 @@ fn replace_named_charts_for_parse(
             }
         }
     }
+}
+
+/// Whether `spec` holds a standalone `legend: color` node with no `for:`.
+fn has_unnamed_colour_legend(spec: &Spec) -> bool {
+    collect_legend_nodes(spec).into_iter().any(|(_, legend)| {
+        legend.channel == brightfield_spec::vocab::LegendChannel::Color
+            && !legend.options.contains_key("for")
+    })
 }
 
 /// The chart name if `plot_path` is at or inside any `chart:` entry recorded
