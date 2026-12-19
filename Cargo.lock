@@ -1148,6 +1148,7 @@ dependencies = [
  "egui_tiles",
  "image",
  "indexmap",
+ "jsonschema",
  "keyring",
  "kurbo",
  "libduckdb-sys",

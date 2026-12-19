@@ -164,6 +164,17 @@ pub struct ColumnFacts {
     /// band states and draws. `None` for a column the engine defines no moment
     /// over: see [`ColumnMoments`](brightfield_engine::ColumnMoments).
     pub moments: Option<brightfield_engine::ColumnMoments>,
+    /// Distinct non-null values in the column, as reported by the profiler
+    /// (clamped to non-null rows on display).
+    pub distinct: u64,
+    /// Whether [`Self::distinct`] came from an approximate estimator.
+    pub distinct_approximate: bool,
+    /// Exact counts for the leading categorical/text values, ordered descending
+    /// by count (up to 10), used by compact categorical headers.
+    pub top_values: Vec<brightfield_engine::TopValue>,
+    /// Temporal quantiles and 24-bin distribution for date/time/timestamp
+    /// columns, used by compact and full temporal headers.
+    pub temporal: Option<brightfield_engine::profile::TemporalQuantiles>,
     /// The catalogue's display title for [`Self::label`] (`Email Address`),
     /// which the compact header band names the type by. `None` for a column
     /// opened with no catalogue, or whose label it has no title for.
@@ -1280,6 +1291,10 @@ fn build_facts(
         min: profile.min.clone(),
         max: profile.max.clone(),
         moments: profile.moments.clone(),
+        distinct: profile.distinct,
+        distinct_approximate: profile.distinct_approximate,
+        top_values: profile.top_values.clone(),
+        temporal: profile.temporal.clone(),
         title: None,
         icon: None,
         representation: dashboard.representation(&profile.name),
@@ -1311,6 +1326,10 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
         min: profile.min.clone(),
         max: profile.max.clone(),
         moments: profile.moments.clone(),
+        distinct: profile.distinct,
+        distinct_approximate: profile.distinct_approximate,
+        top_values: profile.top_values.clone(),
+        temporal: profile.temporal.clone(),
         title: None,
         icon: None,
         representation: crate::representation::Representation::default(),
