@@ -116,6 +116,8 @@ The window used to show a table's columns in five places, each drawn its own way
 
 All five are gone, and with them the saved `grid_layout` and `grid_scale`. The grid always draws rows, the Columns tab lists the columns, and a chart's encoding is read and edited on the shelf. A layout file holding `grid_layout: list`, `charts` or `columns`, or a `grid_scale`, still loads; it opens on rows, and the scale is ignored.
 
+Two faults of the retired `list` went with it: it could leave out a column typed an ISO date, and switching the pane away from `rows` greyed Filter rows and Sort rows. The Columns tab lists every column whatever its type, and since the grid is always on rows, the two row commands stay available whichever tab the rail shows. `column_explorer::an_iso_date_column_is_listed_and_the_row_commands_stay_available` holds both.
+
 Why: the five places drew the same columns with different figures, sorts and states, so a reader could not tell which to trust, and each took room from the rows or the chart. One list beside the grid, describing exactly what the grid's header band describes, leaves the grid to its rows and gives every table the same view.
 
 The shelf keeps its x, y and colour pickers under the spine while a shelf cell is open, since they are the only way to edit an encoding there. `z x`, `z y` and `z c` put the selected column on a channel from the navigator, and the ribbon's chart tab and the column menu do it from anywhere.
