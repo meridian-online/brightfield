@@ -1380,3 +1380,375 @@ fn protocols_folder_sheet_is_strictly_modal_and_ignores_welcome_hits() {
         "once the Protocols-folder sheet is dismissed, clicking the Welcome card must open the dataset"
     );
 }
+
+fn collect_clipped_texts(
+    clip_rect: egui::Rect,
+    shape: &egui::epaint::Shape,
+    out: &mut Vec<(String, usize, egui::Rect, egui::Rect)>,
+) {
+    match shape {
+        egui::epaint::Shape::Text(text) => {
+            let rect = text.galley.rect.translate(text.pos.to_vec2());
+            out.push((
+                text.galley.text().to_string(),
+                text.galley.rows.len(),
+                rect,
+                clip_rect,
+            ));
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for child in shapes {
+                collect_clipped_texts(clip_rect, child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_rect_fills(shape: &egui::epaint::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+    match shape {
+        egui::epaint::Shape::Rect(rect_shape) if rect_shape.fill != egui::Color32::TRANSPARENT => {
+            out.push((rect_shape.rect, rect_shape.fill));
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for child in shapes {
+                collect_rect_fills(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fill_for_rect(
+    fills: &[(egui::Rect, egui::Color32)],
+    target: egui::Rect,
+) -> Option<egui::Color32> {
+    fills
+        .iter()
+        .rev()
+        .find(|(rect, _)| {
+            (rect.min.x - target.min.x).abs() <= 2.0
+                && (rect.min.y - target.min.y).abs() <= 2.0
+                && (rect.width() - target.width()).abs() <= 2.0
+                && (rect.height() - target.height()).abs() <= 2.0
+        })
+        .map(|(_, fill)| *fill)
+}
+
+#[test]
+fn default_app_modal_dismisses_on_escape_and_distinguishes_primary_button_at_1440x900() {
+    let _clean = clean_first_launch();
+    for mode in [Mode::Light, Mode::Dark] {
+        let config = scratch().join("config");
+        let _ = std::fs::remove_file(config.join(protocols_dir::PREFERENCES_FILE));
+        let _ = std::fs::remove_dir_all(config.join("telemetry"));
+        let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
+
+        let queue = OpenQueue::awaiting_launch();
+        let csv = make_csv("default-app-esc-1440", "airports.csv");
+        let app = MeridianApp::headless(Boot::empty(), mode)
+            .opening_from(queue.clone())
+            .running_with(Some(runner()))
+            .offering_default_app(true)
+            .with_telemetry(make_telemetry(&config));
+
+        let (mut harness, _frames) = build_harness(app, None);
+        queue.mark_launched();
+        step_checked(&mut harness, None, 2, "cold launch");
+
+        // Opening the first file raises the default-app modal cleanly.
+        queue.push(OpenRequest::Path(csv));
+        step_checked(&mut harness, None, 4, "after first file open");
+        assert_eq!(harness.state().open_overlay(), Some("default-app"));
+        harness.get_by_label(DEFAULT_APP_TITLE);
+
+        let make_rect = harness
+            .get_by_label(brightfield_shell::preferences::MAKE_DEFAULT)
+            .rect();
+        let not_now_rect = harness
+            .get_by_label(brightfield_shell::window::DEFAULT_APP_NOT_NOW)
+            .rect();
+
+        // Inspect painted button fills: Make Brightfield the default must carry the primary
+        // accent fill, visibly distinct from the secondary neutral Not now button.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN_SIZE);
+        let ctx = harness.ctx.clone();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| harness.state_mut().draw(ui),
+        );
+        let mut fills = Vec::new();
+        for clipped in &output.shapes {
+            collect_rect_fills(&clipped.shape, &mut fills);
+        }
+        let sem = meridian_design::semantic(mode.is_dark());
+        let expected_primary = brightfield_workbench::chrome::colour(
+            sem.role(meridian_design::Role::Accent).background.base,
+        );
+        let expected_secondary = brightfield_workbench::chrome::colour(
+            sem.role(meridian_design::Role::Neutral).background.base,
+        );
+        let make_fill = fill_for_rect(&fills, make_rect)
+            .expect("Make Brightfield the default button should paint a filled rect");
+        let not_now_fill =
+            fill_for_rect(&fills, not_now_rect).expect("Not now button should paint a filled rect");
+        assert_eq!(
+            make_fill, expected_primary,
+            "{mode:?}: Make Brightfield the default should use the primary accent fill"
+        );
+        assert_eq!(
+            not_now_fill, expected_secondary,
+            "{mode:?}: Not now should use the secondary neutral fill"
+        );
+        assert_ne!(
+            make_fill, not_now_fill,
+            "{mode:?}: primary and secondary modal buttons must not share identical fill weight"
+        );
+
+        // Cover default-app with Preferences so egui's previous-frame `top_modal_layer` is
+        // Preferences rather than default-app, then close Preferences with Esc in a single
+        // raw pass and immediately deliver Esc on the exact frame default-app reopens
+        // (where `egui::Modal::is_top_modal` is still false). Explicit Esc consumption in
+        // `Overlay::DefaultApp` must dismiss it immediately without waiting for another frame.
+        harness.state_mut().open_preferences();
+        step_checked(&mut harness, None, 2, "preferences over default-app");
+        assert_eq!(harness.state().open_overlay(), Some("preferences"));
+        let esc_event = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: esc_event(),
+                ..Default::default()
+            },
+            |ui| harness.state_mut().draw(ui),
+        );
+        assert_eq!(
+            harness.state().open_overlay(),
+            None,
+            "{mode:?}: preferences closed on first Esc pass"
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: esc_event(),
+                ..Default::default()
+            },
+            |ui| harness.state_mut().draw(ui),
+        );
+        assert_eq!(
+            harness.state().open_overlay(),
+            None,
+            "{mode:?}: pressing Escape on default-app's opening frame must dismiss it immediately"
+        );
+        assert_eq!(
+            harness.state().default_app_asks(),
+            0,
+            "{mode:?}: Escape dismissal means Not now and asks macOS nothing"
+        );
+        let prefs = std::fs::read_to_string(config.join(protocols_dir::PREFERENCES_FILE))
+            .expect("declined answer persisted in preferences");
+        assert!(
+            prefs.contains("\"declined\""),
+            "{mode:?}: expected declined default-app answer in preferences, got: {prefs}"
+        );
+        harness.state_mut().shutdown_telemetry();
+
+        // Also verify direct `egui_kittest::Harness::key_press(Key::Escape)` at 1440x900
+        // dismisses a freshly opened default-app modal cleanly.
+        let _ = std::fs::remove_file(config.join(protocols_dir::PREFERENCES_FILE));
+        let _ = std::fs::remove_dir_all(config.join("telemetry"));
+        let _ = std::fs::remove_dir_all(protocols_dir::staging_root());
+        let queue2 = OpenQueue::awaiting_launch();
+        let csv2 = make_csv("default-app-esc-direct-1440", "airports2.csv");
+        let app2 = MeridianApp::headless(Boot::empty(), mode)
+            .opening_from(queue2.clone())
+            .running_with(Some(runner()))
+            .offering_default_app(true)
+            .with_telemetry(make_telemetry(&config));
+        let (mut harness2, _) = build_harness(app2, None);
+        queue2.mark_launched();
+        step_checked(&mut harness2, None, 2, "cold launch 2");
+        queue2.push(OpenRequest::Path(csv2));
+        step_checked(&mut harness2, None, 4, "after first file open 2");
+        assert_eq!(harness2.state().open_overlay(), Some("default-app"));
+        harness2.key_press(egui::Key::Escape);
+        step_checked(&mut harness2, None, 3, "after direct Escape press");
+        assert_eq!(
+            harness2.state().open_overlay(),
+            None,
+            "{mode:?}: direct Harness Escape press must dismiss default-app modal at 1440x900"
+        );
+        assert_eq!(harness2.state().default_app_asks(), 0);
+        harness2.state_mut().shutdown_telemetry();
+    }
+}
+
+#[test]
+fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_clipping() {
+    let _clean = clean_first_launch();
+    let empty_protocols = scratch().join("empty-protocols-for-welcome-layout");
+    let _ = std::fs::remove_dir_all(&empty_protocols);
+    std::fs::create_dir_all(&empty_protocols).expect("empty protocols folder");
+    std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, &empty_protocols);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_secs();
+    let long_title =
+        "Training compute of notable AI models doubles every six months across 1,104 models";
+
+    for mode in [Mode::Light, Mode::Dark] {
+        for size in [SCREEN_SIZE, egui::vec2(1280.0, 800.0)] {
+            let config = scratch().join("config");
+            let _ = std::fs::remove_file(config.join(protocols_dir::PREFERENCES_FILE));
+            let _ = std::fs::remove_dir_all(config.join("telemetry"));
+
+            // Case 1: First-run Welcome with inline telemetry opt-in card and empty Protocols.
+            let mut app = MeridianApp::headless_with_layout(
+                Boot::empty(),
+                brightfield_shell::startup::default_layout(),
+                mode,
+            )
+            .with_telemetry(make_telemetry(&config));
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| app.draw(ui),
+            );
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| app.draw(ui),
+            );
+            assert!(
+                app.door_telemetry_rects().is_some(),
+                "{mode:?} @ {size:?}: telemetry card must be visible on first run"
+            );
+
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                collect_clipped_texts(clipped.clip_rect, &clipped.shape, &mut texts);
+            }
+            let protocols_heading = texts
+                .iter()
+                .find(|(text, _, _, _)| text == brightfield_shell::window::PROTOCOLS_SECTION)
+                .unwrap_or_else(|| {
+                    panic!("{mode:?} @ {size:?}: Protocols heading not found in painted shapes")
+                });
+            let (_, _, heading_rect, heading_clip) = *protocols_heading;
+            assert!(
+                heading_rect.min.y >= heading_clip.min.y - 0.5
+                    && heading_rect.max.y <= heading_clip.max.y + 0.5,
+                "{mode:?} @ {size:?}: Protocols heading {heading_rect:?} clipped vertically by {heading_clip:?}"
+            );
+            assert!(
+                heading_rect.min.y >= screen.min.y && heading_rect.max.y <= screen.max.y,
+                "{mode:?} @ {size:?}: Protocols heading {heading_rect:?} extends outside window {screen:?}"
+            );
+            let empty_title = texts
+                .iter()
+                .find(|(text, _, _, _)| text == brightfield_shell::window::PROTOCOLS_EMPTY_TITLE)
+                .unwrap_or_else(|| {
+                    panic!("{mode:?} @ {size:?}: empty Protocols title not found in painted shapes")
+                });
+            assert!(
+                empty_title.2.max.y <= screen.max.y
+                    && empty_title.2.max.y <= empty_title.3.max.y + 0.5,
+                "{mode:?} @ {size:?}: empty Protocols box {:?} clipped at window bottom {screen:?}",
+                empty_title.2
+            );
+            app.shutdown_telemetry();
+
+            // Case 2: Returning Welcome with both telemetry card and a 3-line recent Protocol.
+            let mut layout = brightfield_shell::startup::default_layout();
+            layout.recents.push(brightfield_workbench::Recent {
+                id: brightfield_shell::starts::CROSSWALK.to_string(),
+                name: long_title.to_string(),
+                run: brightfield_workbench::RunState::Fresh,
+                grid_sort: Default::default(),
+                opened_at: now.saturating_sub(180),
+            });
+            let mut returning = MeridianApp::headless_with_layout(Boot::empty(), layout, mode)
+                .with_telemetry(make_telemetry(&config));
+            let ctx2 = egui::Context::default();
+            let _ = ctx2.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| returning.draw(ui),
+            );
+            let out2 = ctx2.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| returning.draw(ui),
+            );
+            assert!(
+                returning.door_telemetry_rects().is_some(),
+                "{mode:?} @ {size:?}: telemetry card must be visible on returning Welcome"
+            );
+
+            let mut texts2 = Vec::new();
+            for clipped in &out2.shapes {
+                collect_clipped_texts(clipped.clip_rect, &clipped.shape, &mut texts2);
+            }
+            let recent_galley = texts2
+                .iter()
+                .find(|(text, _, _, _)| text == long_title)
+                .unwrap_or_else(|| {
+                    panic!("{mode:?} @ {size:?}: 3-line recent Protocol title not found in painted shapes")
+                });
+            assert!(
+                recent_galley.1 >= 3,
+                "{mode:?} @ {size:?}: expected recent Protocol title to wrap to >= 3 lines, got {} lines",
+                recent_galley.1
+            );
+            assert!(
+                recent_galley.2.min.y >= recent_galley.3.min.y - 0.5
+                    && recent_galley.2.max.y <= recent_galley.3.max.y + 0.5,
+                "{mode:?} @ {size:?}: 3-line recent Protocol title {:?} clipped vertically by row clip rect {:?}",
+                recent_galley.2,
+                recent_galley.3
+            );
+            assert!(
+                recent_galley.2.min.y >= screen.min.y && recent_galley.2.max.y <= screen.max.y,
+                "{mode:?} @ {size:?}: 3-line recent Protocol title {:?} extends outside {screen:?}",
+                recent_galley.2
+            );
+            // Every painted Welcome text galley must stay vertically unclipped by its clip rect
+            // and inside the window.
+            for (text, _, rect, clip) in &texts2 {
+                assert!(
+                    rect.min.y >= clip.min.y - 0.5 && rect.max.y <= clip.max.y + 0.5,
+                    "{mode:?} @ {size:?}: Welcome text {text:?} at {rect:?} clipped vertically by {clip:?}"
+                );
+                assert!(
+                    rect.min.y >= screen.min.y && rect.max.y <= screen.max.y,
+                    "{mode:?} @ {size:?}: Welcome text {text:?} at {rect:?} extends outside {screen:?}"
+                );
+            }
+            returning.shutdown_telemetry();
+        }
+    }
+    std::env::remove_var(protocols_dir::PROTOCOLS_DIR_VAR);
+}
