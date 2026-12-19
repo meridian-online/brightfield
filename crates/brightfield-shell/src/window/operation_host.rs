@@ -4718,6 +4718,9 @@ impl MeridianApp {
                     ctx,
                     format!("Reading arc's description of {op_ref}\u{2026}"),
                 );
+                // The latest press wins: an operator start still waiting on its
+                // description would open its own form and drop this edit.
+                self.operation.pending_operator_start = None;
                 self.operation.pending_operator_edit = Some((step_name.to_string(), op_ref));
                 return true;
             }
