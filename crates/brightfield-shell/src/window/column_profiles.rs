@@ -166,10 +166,18 @@ impl MeridianApp {
     /// condition DuckDB refuses, a read that runs out of time) leaves the
     /// band on the whole table's figures, and is not read again until the
     /// condition or the file changes.
-    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context) {
+    ///
+    /// With `drawn` false neither the header band nor the Columns tab is on
+    /// screen, so no read is started and one under way is stopped; the
+    /// answers kept stay, and the frame that draws either again asks.
+    pub(super) fn follow_grid_condition(&mut self, ctx: &egui::Context, drawn: bool) {
         // A session put back, or rebuilt, is brought up to what the explorer
         // holds before the condition is read off it.
         self.charts.doc.publish_explorer_filter();
+        if !drawn {
+            self.charts.grid_rows_profiles.rest();
+            return;
+        }
         let Some(condition) = self.charts.doc.rows_condition() else {
             self.explorer.filter_status = FilterProfileStatus::Current;
             self.explorer.shown = None;

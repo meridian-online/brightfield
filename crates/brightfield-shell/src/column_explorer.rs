@@ -286,6 +286,8 @@ pub struct ExplorerFilter<'a> {
     pub chart_selection: bool,
     /// How the figures stand against the filter.
     pub status: FilterProfileStatus,
+    /// Why `Keep as filter` cannot take what is held, when it cannot.
+    pub keep_refusal: Option<&'static str>,
 }
 
 impl ExplorerFilter<'_> {
@@ -418,6 +420,8 @@ pub struct FilterBarDrawn {
     pub said: String,
     /// The `Keep as filter` control.
     pub keep: egui::Rect,
+    /// Whether `Keep as filter` takes a click.
+    pub keep_enabled: bool,
     /// The `Clear filter` control.
     pub clear: egui::Rect,
 }
@@ -874,6 +878,7 @@ fn bar_button(
     rect: egui::Rect,
     label: &'static str,
     hover: &str,
+    enabled: bool,
     palette: &Palette,
     drawn: &mut ColumnExplorerDrawn,
 ) -> bool {
@@ -881,16 +886,27 @@ fn bar_button(
     if hit.width() <= 0.0 || hit.height() <= 0.0 {
         return false;
     }
+    // A control that cannot act takes no click and says why on hover.
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let ink = if enabled {
+        palette.primary
+    } else {
+        palette.secondary
+    };
     let response = ui
         .interact(
             hit,
             egui::Id::new(("column-explorer-filter-bar", label)),
-            egui::Sense::click(),
+            sense,
         )
         .on_hover_text(hover);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let painter = ui.painter().with_clip_rect(hit);
-    if response.hovered() || response.has_focus() {
+    if enabled && (response.hovered() || response.has_focus()) {
         painter.rect_filled(rect, radius::CONTROL, paint(palette.hover));
     }
     painter.rect_stroke(
@@ -899,23 +915,15 @@ fn bar_button(
         egui::Stroke::new(control::HAIRLINE, paint(palette.control_border)),
         egui::StrokeKind::Inside,
     );
-    let galley = text_ink::fit(
-        &painter,
-        label,
-        figure_font(),
-        rect.width(),
-        paint(palette.primary),
-    );
-    painter.galley(
-        rect.center() - galley.size() * 0.5,
-        galley,
-        paint(palette.primary),
-    );
+    let galley = text_ink::fit(&painter, label, figure_font(), rect.width(), paint(ink));
+    painter.galley(rect.center() - galley.size() * 0.5, galley, paint(ink));
     meridian_egui::widgets::focus_ring_for(ui, &response);
-    drawn
-        .controls
-        .push(chrome::NamedControl::labelled(hit, label));
-    response.clicked()
+    if enabled {
+        drawn
+            .controls
+            .push(chrome::NamedControl::labelled(hit, label));
+    }
+    enabled && response.clicked()
 }
 
 /// **The filter bar**, drawn under the sort words while a filter or a chart's
@@ -984,7 +992,10 @@ fn draw_filter_bar(
         ui,
         keep,
         KEEP_FILTER_LABEL,
-        "Keep the filter as the grid's where (\u{21e7}W)",
+        filter
+            .keep_refusal
+            .unwrap_or("Keep the filter as the grid's where (\u{21e7}W)"),
+        filter.keep_refusal.is_none(),
         palette,
         drawn,
     ) {
@@ -995,6 +1006,7 @@ fn draw_filter_bar(
         clear,
         CLEAR_FILTER_LABEL,
         "Show every row again",
+        true,
         palette,
         drawn,
     ) {
@@ -1004,6 +1016,7 @@ fn draw_filter_bar(
         rect: bar,
         said,
         keep,
+        keep_enabled: filter.keep_refusal.is_none(),
         clear,
     });
 }
@@ -1176,6 +1189,8 @@ mod tests {
         /// The filter the frames draw, and why clicks are refused, if they are.
         filter: std::cell::RefCell<ExplorerFilterState>,
         refusal: std::cell::Cell<Option<&'static str>>,
+        /// Why `Keep as filter` takes no click, if it takes none.
+        keep_refusal: std::cell::Cell<Option<&'static str>>,
     }
 
     impl Bench {
@@ -1188,6 +1203,7 @@ mod tests {
                 texts: std::cell::RefCell::new(Vec::new()),
                 filter: std::cell::RefCell::default(),
                 refusal: std::cell::Cell::new(None),
+                keep_refusal: std::cell::Cell::new(None),
             }
         }
 
@@ -1206,6 +1222,7 @@ mod tests {
                 filter: ExplorerFilter {
                     state: Some(&filter),
                     refusal: self.refusal.get(),
+                    keep_refusal: self.keep_refusal.get(),
                     ..ExplorerFilter::default()
                 },
             };
@@ -1803,6 +1820,96 @@ mod tests {
         };
         let order = listed(&cols, &state);
         assert_eq!(cols[order[0]].name(), "name");
+    }
+
+    /// **`Keep as filter` takes a click only while the filter can be kept**:
+    /// refused, it names no control, draws dimmed and answers a click with
+    /// nothing, while `Clear filter` beside it still clears.
+    #[test]
+    fn keep_as_filter_takes_no_click_while_it_is_refused() {
+        let profiles = many(4);
+        let cols = columns(&profiles);
+        let bench = Bench::new(348.0, 400.0);
+        let mut state = ColumnExplorerState::default();
+        bench
+            .filter
+            .borrow_mut()
+            .toggle_value(cols[0].name(), Some("a".to_owned()));
+
+        let offered = bench.settle(&cols, &mut state, Vec::new());
+        let bar = offered.filter_bar.clone().expect("the filter bar");
+        assert!(bar.keep_enabled);
+        let named = |drawn: &ColumnExplorerDrawn, label: &str| {
+            drawn.controls.iter().any(|control| control.name == label)
+        };
+        assert!(named(&offered, KEEP_FILTER_LABEL));
+        let kept = bench.frame(&cols, &mut state, click(bar.keep.center()));
+        assert_eq!(kept.action, Some(ExplorerAction::KeepFilter));
+
+        bench
+            .keep_refusal
+            .set(Some(crate::explorer_filter::WHERE_ALREADY_RECORDED));
+        let refused = bench.settle(&cols, &mut state, Vec::new());
+        let bar = refused.filter_bar.clone().expect("the filter bar");
+        assert!(!bar.keep_enabled);
+        assert!(!named(&refused, KEEP_FILTER_LABEL));
+        assert!(named(&refused, CLEAR_FILTER_LABEL));
+        let clicked = bench.frame(&cols, &mut state, click(bar.keep.center()));
+        assert_eq!(clicked.action, None);
+        let cleared = bench.frame(&cols, &mut state, click(bar.clear.center()));
+        assert_eq!(cleared.action, Some(ExplorerAction::ClearFilter));
+    }
+
+    /// **A brush over a re-binned picture's outer bins keeps the column's own
+    /// extremes**, whose edges come back through the scale a rounding away; a
+    /// `log` picture of a column with rows at or below zero starts above
+    /// zero and under its first edge; and a picture of one value has no
+    /// range.
+    #[test]
+    fn a_rebinned_brush_keeps_the_columns_extremes() {
+        let profile = numeric("price", 3.0, 14472.0);
+        let moments = profile.moments.as_ref().expect("moments");
+        let mut edges = [0.0; DISPLAY_BINS + 1];
+        let (t_min, t_max) = (3f64.ln(), 14472f64.ln());
+        for (i, e) in edges.iter_mut().enumerate() {
+            *e = (t_min + (t_max - t_min) * i as f64 / DISPLAY_BINS as f64).exp();
+        }
+        // The rounding the fix is for: the outer edges miss the extremes.
+        edges[0] = 3.000_000_000_000_000_4;
+        edges[DISPLAY_BINS] = 14_471.999_999;
+        let rebin = NumericRebin {
+            scale: RebinScale::Log,
+            edges,
+            bins: [4; DISPLAY_BINS],
+            included: 96,
+            excluded_non_positive: 0,
+            t_min,
+            t_max,
+        };
+        let range = |rebin: &NumericRebin, moments, first, last| {
+            card::numeric_bins_range("price", moments, Some(rebin), first, last)
+        };
+        let whole = range(&rebin, moments, 0, DISPLAY_BINS - 1).expect("a range");
+        assert_eq!((whole.lo, whole.hi), (3.0, 14472.0));
+        assert_eq!(
+            whole.sql, "\"price\" >= 3 AND \"price\" <= 14472",
+            "the last bin is closed"
+        );
+        let inner = range(&rebin, moments, 2, 5).expect("a range");
+        assert_eq!((inner.lo, inner.hi), (edges[2], edges[6]));
+
+        let with_zeros = numeric("price", -5.0, 14472.0);
+        let below = with_zeros.moments.as_ref().expect("moments");
+        let from_first = range(&rebin, below, 0, 3).expect("a range");
+        assert!(from_first.lo > 0.0 && from_first.lo < edges[0]);
+        assert_eq!(from_first.hi, edges[4]);
+
+        let one_value = NumericRebin {
+            t_max: t_min,
+            edges: [3.0; DISPLAY_BINS + 1],
+            ..rebin
+        };
+        assert_eq!(range(&one_value, moments, 0, 0), None);
     }
 
     #[test]

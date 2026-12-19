@@ -788,10 +788,23 @@ fn paint_brush(
     band
 }
 
+/// How far under a `log` picture's first edge a range starts, as a share of
+/// the edge: wider than the rounding of the edge, and far narrower than a
+/// bin.
+const LOG_EDGE_SLACK: f64 = 1e-9;
+
 /// The range bins `first..=last` of a numeric histogram span: the profile's
 /// equal bins across its range, or the re-binned picture's own edges. `None`
 /// for a column of one value, which has no range to brush.
-fn numeric_bins_range(
+///
+/// A re-binned picture's edges come back through the scale's inverse, so its
+/// outer two are a rounding away from the column's extremes. A range that
+/// starts on the first bin or ends on the last takes the column's own
+/// extreme there, so the rows equal to it are kept as the bars count them. A
+/// `log` picture of a column with rows at or below zero starts just under
+/// its first edge instead: no value above zero lies below the smallest one,
+/// and the rows the picture leaves out stay out.
+pub(super) fn numeric_bins_range(
     column: &str,
     moments: &ColumnMoments,
     rebin: Option<&NumericRebin>,
@@ -800,7 +813,24 @@ fn numeric_bins_range(
 ) -> Option<RangeFilter> {
     let closed = last + 1 >= DISPLAY_BINS;
     let (lo, hi) = match rebin {
-        Some(r) => (r.edges[first], r.edges[(last + 1).min(DISPLAY_BINS)]),
+        Some(r) => {
+            if r.t_max.partial_cmp(&r.t_min) != Some(std::cmp::Ordering::Greater) {
+                return None;
+            }
+            let lo = if first > 0 {
+                r.edges[first]
+            } else if r.scale == RebinScale::Log && moments.min <= 0.0 {
+                r.edges[0] * (1.0 - LOG_EDGE_SLACK)
+            } else {
+                moments.min
+            };
+            let hi = if closed {
+                moments.max
+            } else {
+                r.edges[last + 1]
+            };
+            (lo, hi)
+        }
         None => {
             let span = moments.max - moments.min;
             if span.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {

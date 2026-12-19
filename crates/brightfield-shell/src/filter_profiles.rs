@@ -6,7 +6,7 @@
 //! chart, a value clicked or a range brushed in the column explorer) those
 //! rows are profiled here: once under the whole condition, and once more,
 //! one column wide, for each column the explorer filters, under the
-//! conditions apart from that column's own ([`FilterAsk`]).
+//! conditions apart from that column's own (`FilterAsk`).
 //!
 //! **One connection per source.** The data file is loaded once, on a
 //! [`brightfield_engine::WarmPreview`] the reads share, so a drag or a run of
@@ -27,7 +27,7 @@
 //! caller draws the whole table's profiles it already holds. A read that
 //! cannot be made (a file over the preview's size, a condition DuckDB refuses,
 //! a read that runs out of time) is kept the same way and said as
-//! [`FilterRead::Refused`], and is not tried again until the ask changes.
+//! `FilterRead::Refused`, and is not tried again until the ask changes.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};

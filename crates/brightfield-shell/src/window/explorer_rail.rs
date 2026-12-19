@@ -88,7 +88,7 @@ pub const STATEMENT_READING: &str = "Reading the statement's columns\u{2026}";
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TabSeen {
     canvas: CanvasHolds,
-    grid: bool,
+    pub(super) grid: bool,
     selected: Option<AssetId>,
 }
 
@@ -189,6 +189,8 @@ pub(super) struct FilterFeed {
     status: FilterProfileStatus,
     /// Each filtered column with the condition its card is drawn under.
     own: Vec<(String, Option<String>)>,
+    /// Why `Keep as filter` cannot take what is held, when it cannot.
+    keep_refusal: Option<&'static str>,
 }
 
 impl FilterFeed {
@@ -638,9 +640,12 @@ impl MeridianApp {
         let filter = FilterFeed {
             state: doc.explorer_filter().clone(),
             refusal: doc.explorer_filter_refusal(),
-            chart_selection: doc.selection_active(),
+            // A selection that does not narrow the grid's rows, a highlight
+            // say, is not one the bar's controls keep or clear.
+            chart_selection: doc.chart_brush_sql().is_some(),
             status,
             own: doc.rows_conditions_excluding(),
+            keep_refusal: doc.explorer_keep_refusal(),
         };
         // The rows the profiles shown describe, kept by the condition they
         // were measured under, or the whole table.
@@ -851,6 +856,7 @@ pub(super) fn draw_columns_tab(
                 refusal: filter.refusal,
                 chart_selection: filter.chart_selection,
                 status: filter.status,
+                keep_refusal: filter.keep_refusal,
             };
             // While the filter bar is drawn it says the rows are being read,
             // so no band is put in and taken out over the rows on each click.

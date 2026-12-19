@@ -9,6 +9,7 @@ use super::interact::conjunctive_selection_names;
 use super::{ChartDoc, GRID_CONTRIBUTOR};
 use crate::explorer_filter::{
     ExplorerFilterState, RangeFilter, EXPLORER_CONTRIBUTOR, ROWS_NOT_FILTERED, RUN_TO_BRUSH,
+    SELECTION_NOT_KEPT, WHERE_ALREADY_RECORDED,
 };
 
 impl ChartDoc {
@@ -128,10 +129,24 @@ impl ChartDoc {
     /// The clause a brush or a click on a chart holds in the selection the
     /// grid's rows are filtered by, apart from the grid's own and the
     /// explorer's.
-    fn chart_brush_sql(&self) -> Option<String> {
+    pub(crate) fn chart_brush_sql(&self) -> Option<String> {
         self.live
             .as_ref()?
             .rows_selection_sql(&[GRID_CONTRIBUTOR, EXPLORER_CONTRIBUTOR])
+    }
+
+    /// Why `Keep as filter` cannot take what the explorer's filter bar shows,
+    /// when it cannot: the predicate the chart toolbar and the status band
+    /// offer it by ([`Self::can_keep_selection_as_filter`]), in words.
+    #[must_use]
+    pub fn explorer_keep_refusal(&self) -> Option<&'static str> {
+        if self.can_keep_selection_as_filter() {
+            None
+        } else if self.grid_condition_held().is_some() {
+            Some(WHERE_ALREADY_RECORDED)
+        } else {
+            Some(SELECTION_NOT_KEPT)
+        }
     }
 
     /// The explorer's condition as far as it narrows the grid's rows: none

@@ -33,6 +33,13 @@ pub const STATEMENT_NOT_FILTERED: &str = "Close the statement to filter by a col
 /// selection can narrow.
 pub const ROWS_NOT_FILTERED: &str = "These rows cannot be filtered from here";
 
+/// What `Keep as filter` says on hover while the grid's `where` is a recorded
+/// step and so takes no more.
+pub const WHERE_ALREADY_RECORDED: &str = "The grid's where is already recorded as a step";
+
+/// What `Keep as filter` says on hover over a selection it cannot keep.
+pub const SELECTION_NOT_KEPT: &str = "This selection cannot be kept as a filter";
+
 /// A range brushed on a numeric or temporal histogram.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeFilter {
