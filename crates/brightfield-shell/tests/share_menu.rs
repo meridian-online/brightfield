@@ -67,8 +67,13 @@ fn the_share_button_opens_the_menu_below_it() {
             "early-access-collaborate",
         ]
     );
-    assert!(drew(&win, "Save a copy to share\u{2026}"));
+    // The rows that write a file name its format; the early-access rows keep
+    // their own words.
     assert!(drew(&win, "Hosted protocols \u{2197}"));
+    assert_labels_fit_their_rows(
+        &win,
+        &["Export chart as PNG\u{2026}", "Save a copy (.zip)\u{2026}"],
+    );
 
     // The button closes the menu it opened.
     win.click(share.center());
@@ -100,6 +105,42 @@ fn a_table_shares_its_rows_then_the_protocol() {
             "early-access-collaborate",
         ]
     );
+    assert!(drew(&win, "Send it on a schedule \u{2197}"));
+    assert_labels_fit_their_rows(
+        &win,
+        &[
+            "Save rows as Excel (.xlsx)\u{2026}",
+            "Save rows as CSV (.csv)\u{2026}",
+        ],
+    );
+}
+
+/// Each row's label is drawn on one line inside its row: the menu is as wide
+/// as its widest label, so a format named on a row does not wrap or spill.
+fn assert_labels_fit_their_rows(win: &scenes::Window, labels: &[&str]) {
+    let rows = win.app.share_menu_rows();
+    let height = rows[0].1.height();
+    for (longname, row) in rows {
+        assert!(
+            (row.height() - height).abs() < 0.5,
+            "{longname}'s row {row:?} is not one line high"
+        );
+    }
+    for label in labels {
+        let (at, _) = win
+            .drawn
+            .iter()
+            .find(|(_, said)| said == label)
+            .unwrap_or_else(|| panic!("the menu drew no {label:?}"));
+        let (longname, row) = rows
+            .iter()
+            .find(|(_, row)| row.contains(at.center()))
+            .unwrap_or_else(|| panic!("{label:?} at {at:?} is in no row of the menu"));
+        assert!(
+            row.contains_rect(*at),
+            "{longname}'s label {label:?} at {at:?} spills out of its row {row:?}"
+        );
+    }
 }
 
 #[test]
