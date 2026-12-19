@@ -1566,6 +1566,7 @@ impl MeridianApp {
             ];
             let mut explorer_state = std::mem::take(&mut self.explorer.state);
             let explorer_rebins = std::mem::take(&mut self.explorer.rebins);
+            let explorer_takes_keys = self.overlay.is_none() && !menus_open;
             explorer_state.sort = grid_sort;
             let mut columns_drawn: Option<explorer_rail::ColumnsTabDrawn> = None;
             let mut quarantine_clicked: Option<brightfield_protocol::graph::AssetId> = None;
@@ -1863,6 +1864,7 @@ impl MeridianApp {
                                     rebins: &explorer_rebins,
                                     mini_map,
                                     mode,
+                                    takes_keys: explorer_takes_keys,
                                 },
                             ));
                         }
@@ -2449,6 +2451,9 @@ impl MeridianApp {
             for id in picks.collapse {
                 self.toggle_rail_collapsed(id);
             }
+        }
+        if self.explorer.drawn.is_none() {
+            crate::column_explorer::clear_focus_memory(&ctx);
         }
 
         for action in model_actions {
