@@ -12,7 +12,7 @@ This project establishes a durable copy standard for Brightfield (`docs/copy-sta
 
 - **Establish a durable copy standard (`docs/copy-standard.md`, linked from `CLAUDE.md`)** so future features and agents write to the same explorer-first standard and glossary.
 - **Make every chart quality check actionable in GUI terms:** keep the neutral-blue, one-banner-per-rule layout, drop wire keys, component paths, and `ΔE` metrics, name charts cleanly (omitting chart location on single-plot charts), and tell the explorer what to adjust in the chart shelf.
-- **Make spec load diagnostics understandable to both explorers and YAML authors:** remove duplicate `surface \`key\`:` prefixes and raw component paths (`root/vconcat[0]`), stop grouping drawing notes (such as repeated colours or blank marks) under a misleading *"had no effect"* heading, and rewrite all 45 `ParseWarning` messages so every YAML key is introduced by its plain human name with the exact key in parentheses, e.g. `The horizontal axis tick count (\`xTickCount\`) needs a whole number from 1 to 50, so Brightfield used the default tick count.`
+- **Make spec load diagnostics understandable to both explorers and YAML authors:** remove duplicate `surface \`key\`:` prefixes and raw component paths (`root/vconcat[0]`), stop grouping drawing notes (such as repeated colours or blank marks) under a misleading *"had no effect"* heading, and rewrite all 45 `ParseWarning` messages so every YAML key is introduced by its plain human name with the exact key in parentheses, e.g. `The horizontal axis tick count (\`xTicks\`) needs a whole number from 1 to 1000, so Brightfield used the default tick count.`
 - **Eliminate sandbox and internal-architecture jargon across the shell:** rewrite folder-access sheets, macOS permission banners, chart/shelf/engine faults, operational banners, confirmation modals, ribbon/key refusal sentences, and toasts so they speak in plain, calm, British English about what is visible on screen and what to do next.
 - **Keep every existing behavioural contract and test suite green:** update assertions that pin old phrasing while preserving machine-parsed CLI contracts and keeping the banner layout clean at narrow widths.
 
@@ -57,7 +57,7 @@ Three scopes were considered before selecting the design:
 1. **Lead with what happened, add practical impact, end with the next step.** Answer three questions in order: what happened or what to watch for, what changed on screen (only when not obvious), and what you can do next. Routine success toasts stay one short phrase (`"Saved sales.yaml"`, `"Ran orders"`).
 2. **Say each idea once.** If the heading states the condition, the body adds new information (which chart or file, why, and the next step) rather than repeating the heading or echoing the attribute name twice.
 3. **Speak in the explorer's visible world.** Use plain British English, address the reader as **"you"**, and name visible UI things (the chart title, horizontal/vertical axis, chart shelf, sidebar, folder name, button label). Never use `"analyst"`, internal paths (`root/vconcat[0]`), perceptual scores (`ΔE`), or OS sandbox terms.
-4. **Pair every required YAML key with its plain name.** GUI-facing notices (chart checks, folder prompts, modals, operational banners, ribbon refusals, toasts) show no YAML wire keys at all. Hand-written Mosaic specification diagnostics lead with the plain human phrase and place the exact YAML key in parentheses so both explorers and YAML authors or agents recognise it (`The horizontal axis tick count (\`xTickCount\`) ...`).
+4. **Pair every required YAML key with its plain name.** GUI-facing notices (chart checks, folder prompts, modals, operational banners, ribbon refusals, toasts) show no YAML wire keys at all. Hand-written Mosaic specification diagnostics lead with the plain human phrase and place the exact YAML key in parentheses so both explorers and YAML authors or agents recognise it (`The horizontal axis tick count (\`xTicks\`) ...`).
 5. **Advise calmly, never blame or joke.** Match tone to consequence: matter-of-fact and helpful on advisories, direct and serious on blocked access, failed runs, or unsaved changes. Use sentence case for every title, body, refusal, and inline validation message (no lowercase sentence starts, no em dashes `—`).
 
 ### Jargon-to-plain glossary (enforced across all surfaces)
@@ -127,7 +127,7 @@ Rewrite every `ParseWarning::Display` arm to follow three rules: (a) open with t
 Representative mapping across the six themes (the builder applies the same template across all 45 variants):
 
 - **Axis, scale, ticks, and domain (15):**
-  - `InvalidTickCount`: `"The {axis} axis tick count (\`{attribute}\`) needs a whole number from 1 to 50, so Brightfield used the default tick count."`
+  - `InvalidTickCount`: `"The {axis} axis tick count (\`{attribute}\`) needs a whole number from 1 to 1000, so Brightfield used the default tick count."` (using `crate::layout::MAX_TICK_COUNT`, currently `1000`)
   - `InvalidGridSwitch`: `"The {axis} gridline setting (\`{attribute}\`) must be true or false, so Brightfield ignored it."`
   - `InvalidAxisEndSwitch`: `"The {axis} axis rounding setting (\`{attribute}\`) must be true or false, so Brightfield ignored it."`
   - `InvalidAxisReverseSwitch`: `"The {axis} axis direction setting (\`{attribute}\`) must be true or false, so Brightfield ignored it."`
@@ -272,7 +272,7 @@ Files: `crates/brightfield-shell/src/protocol_panels.rs` (`OpenProblem::message`
 
 - **Audience:** Brightfield writes for **explorers** (`"you"` on screen; never `"analyst"`), centre-right on adoption and middling on technical depth.
 - **Line format for chart quality checks:** drop wire keys (`yDomain`, `colorRange`), component paths (`root.vstack[0].plot[1]`), and `ΔE` metrics in favour of plain UI language and shelf remedies (superseding the earlier rule that check lines open with the spec wire key; keeping one neutral-blue banner per rule).
-- **YAML keys in hand-written spec diagnostics:** keep the exact YAML key, but always introduce it with a plain human phrase first (`The horizontal axis tick count (\`xTickCount\`) ...`).
+- **YAML keys in hand-written spec diagnostics:** keep the exact YAML key, but always introduce it with a plain human phrase first (`The horizontal axis tick count (\`xTicks\`) ...`).
 - **Scope:** full app-wide sweep (Approach 3) covering `docs/copy-standard.md` plus all user-facing notice surfaces.
 
 ### Calls made on Hugh's behalf (check while reading)
