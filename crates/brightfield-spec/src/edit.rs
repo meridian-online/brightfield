@@ -1045,9 +1045,9 @@ pub fn plot_path_after(spec: &Spec, edit: &ChartEdit) -> String {
 
 /// Update each component path in `paths` across `edit` applied to `spec`.
 ///
-/// Only [`ChartEdit::PlaceColourLegend`] moves components in the concat tree
+/// [`ChartEdit::PlaceColourLegend`] moves components in the concat tree
 /// (wrapping a plot in a `vconcat`, deleting a standalone legend, or lifting a
-/// single-entry concat); every other edit returns `paths` unchanged.
+/// single-entry concat); other edits return `paths` unchanged.
 #[must_use]
 pub fn component_paths_after(spec: &Spec, edit: &ChartEdit, paths: &[String]) -> Vec<String> {
     let ChartEdit::PlaceColourLegend { plot, at } = edit else {
@@ -1198,7 +1198,7 @@ fn remove_unnamed_colour_legends(
     (steps, current_plot)
 }
 
-/// Apply each [`StandaloneRemovalStep`] to every tracked component path.
+/// Apply each [`StandaloneRemovalStep`] to `tracked`.
 fn shift_paths_for_removal(steps: &[StandaloneRemovalStep], tracked: &mut [String]) {
     for step in steps {
         match step {
