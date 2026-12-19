@@ -9,7 +9,8 @@
 //! list) has its layout keys moved, as they were written, into the first item
 //! of a new top-level `vconcat:`, and the chart is its second. Its `meta:`,
 //! `data:`, `params:`, `config:` and `plotDefaults:` stay where they were, and
-//! so do comments at the left margin. Either way the text written is read back
+//! so does a comment at the left margin, unless the layout's lines go on after
+//! it, when it moves with them. Either way the text written is read back
 //! and compared with the dashboard it should be, and a text that does not
 //! read so is refused rather than written.
 //!
@@ -33,10 +34,24 @@ const FILE_KEYS: [&str; 5] = ["meta", "data", "params", "config", "plotDefaults"
 /// The top-level key the chart's row is added under.
 const ROWS_KEY: &str = "vconcat";
 
-/// **The saved dashboards of the Protocol folder `dir`**: the name of each
-/// `dashboards/<name>.yaml`, sorted.
+/// Whether the dashboard file named `name` is a table's own page: the file
+/// Save writes for the table the Protocol opened as, under the table's name,
+/// which a later Save of that table writes over. `tables` are the labels of the
+/// Protocol's tabular nodes, compared as a dashboard's name is compared with
+/// them ([`crate::chart_rename::checked_name`]).
 #[must_use]
-pub fn dashboards_in(dir: &Path) -> Vec<String> {
+pub fn is_a_tables_own(name: &str, tables: &[&str]) -> bool {
+    tables
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(name) || filename_slug(t).eq_ignore_ascii_case(name))
+}
+
+/// **The saved dashboards of the Protocol folder `dir` a chart can be added
+/// to**: the name of each `dashboards/<name>.yaml`, sorted, leaving out a
+/// table's own page ([`is_a_tables_own`]). `tables` are the labels of the
+/// Protocol's tabular nodes.
+#[must_use]
+pub fn dashboards_in(dir: &Path, tables: &[&str]) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir.join(DASHBOARDS_DIR)) else {
         return Vec::new();
     };
@@ -45,6 +60,7 @@ pub fn dashboards_in(dir: &Path) -> Vec<String> {
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "yaml"))
         .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+        .filter(|name| !is_a_tables_own(name, tables))
         .collect();
     names.sort();
     names
@@ -167,7 +183,7 @@ fn appended(text: &str, name: &str) -> Option<String> {
         let body = line.trim_start_matches(' ');
         let at_margin = indent(line) == 0;
         if body.starts_with('#') {
-            if at_margin {
+            if at_margin && !layout_goes_on(&lines[at + 1..]) {
                 break;
             }
             continue;
@@ -196,6 +212,15 @@ fn appended(text: &str, name: &str) -> Option<String> {
     Some(out)
 }
 
+/// Whether the first line of `rest` that is neither blank nor a comment is
+/// indented or a list item at the margin: one that goes on with the key whose
+/// lines a comment at the margin stands among.
+fn layout_goes_on(rest: &[&str]) -> bool {
+    rest.iter()
+        .find(|line| !blank(line) && !line.trim_start().starts_with('#'))
+        .is_some_and(|line| indent(line) > 0 || line.starts_with('-'))
+}
+
 /// `text` with its layout keys moved, as written, into the first item of a
 /// new top-level `vconcat:` whose second item is `- chart: <name>`. A line at
 /// the left margin that starts a key begins that key's lines, which run on
@@ -205,7 +230,7 @@ fn wrapped(text: &str, name: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut moved: Vec<&str> = Vec::new();
     let mut moving = false;
-    for line in lines {
+    for (at, line) in lines.iter().copied().enumerate() {
         let body = line.trim_end_matches(['\n', '\r']);
         let starts_key = indent(line) == 0
             && !blank(line)
@@ -216,8 +241,11 @@ fn wrapped(text: &str, name: &str) -> String {
             let key = body.split(':').next().unwrap_or_default().trim();
             moving = !FILE_KEYS.contains(&key);
         } else if indent(line) == 0 && !blank(line) && !body.starts_with('-') {
-            // A comment or a document marker at the margin stays where it is.
-            moving = false;
+            // A comment at the margin among a key's lines goes with them; one
+            // after them, or a document marker, stays where it is.
+            if !(body.starts_with('#') && layout_goes_on(&lines[at + 1..])) {
+                moving = false;
+            }
         }
         if moving {
             moved.push(line);
@@ -261,21 +289,29 @@ pub struct Added {
 }
 
 /// **Add the saved chart `chart` to the dashboard `dashboard` of the Protocol
-/// folder `dir`**: its file `dashboards/<dashboard>.yaml` is written with the
+/// folder `dir`**, whose tabular nodes are labelled `tables`: its file `dashboards/<dashboard>.yaml` is written with the
 /// chart's entry ([`with_chart`]). The text it held is kept as a version of
 /// the file in `history` first, when given, as a Save keeps it, so the add can
 /// be stepped back from the dashboard's Versions.
 ///
 /// # Errors
 ///
-/// A sentence saying why: the file cannot be read, [`with_chart`] refuses it,
+/// A sentence saying why: the dashboard is a table's own page
+/// ([`is_a_tables_own`]), the file cannot be read, [`with_chart`] refuses it,
 /// or the file cannot be written.
 pub fn add_to_dashboard(
     dir: &Path,
+    tables: &[&str],
     dashboard: &str,
     chart: &str,
     history: Option<&HistoryStore>,
 ) -> Result<Added, String> {
+    if is_a_tables_own(dashboard, tables) {
+        return Err(format!(
+            "{dashboard} is a table's own dashboard, which a Save of the table writes over: \
+             choose another dashboard."
+        ));
+    }
     let file = dir.join(DASHBOARDS_DIR).join(format!("{dashboard}.yaml"));
     let text = std::fs::read_to_string(&file)
         .map_err(|e| format!("{dashboard} could not be read: {e}"))?;
@@ -421,6 +457,31 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_at_the_margin_among_the_rows_stays_among_them() {
+        let text = "vconcat:\n  - chart: a\n# the second row\n  - chart: b\n# after\nwidth: 400\n";
+        let written = with_chart(text, "d", "c").expect("adds");
+        assert_eq!(
+            written,
+            "vconcat:\n  - chart: a\n# the second row\n  - chart: b\n  - chart: c\n# after\nwidth: 400\n"
+        );
+    }
+
+    #[test]
+    fn a_comment_at_the_margin_among_a_layouts_lines_is_wrapped_with_them() {
+        let text = "hconcat:\n# left column\n- chart: a\n# right column\n- chart: b\n# after\ndata:\n  t: { file: t.csv }\n";
+        let written = with_chart(text, "d", "c").expect("adds");
+        assert_eq!(
+            read(&written),
+            read("data:\n  t: { file: t.csv }\nvconcat:\n  - hconcat:\n      - chart: a\n      - chart: b\n  - chart: c\n")
+        );
+        assert!(
+            written.contains("    # left column\n    - chart: a\n"),
+            "{written}"
+        );
+        assert!(written.starts_with("# after\ndata:"), "{written}");
+    }
+
+    #[test]
     fn a_chart_already_arranged_is_refused() {
         let refused = with_chart("hconcat:\n  - vconcat:\n      - chart: a\n", "d", "a")
             .expect_err("refused");
@@ -448,7 +509,7 @@ mod tests {
         std::fs::write(&file, "vconcat:\n  - chart: a\n").expect("the dashboard");
         let store_dir = tempfile::tempdir().expect("a store dir");
         let store = HistoryStore::At(store_dir.path().join("history"));
-        let added = add_to_dashboard(dir.path(), "d", "b", Some(&store)).expect("adds");
+        let added = add_to_dashboard(dir.path(), &[], "d", "b", Some(&store)).expect("adds");
         assert_eq!(added.file, file);
         assert_eq!(added.history_warning, None);
         assert_eq!(
@@ -472,8 +533,9 @@ mod tests {
         let folder = dir.path().join(DASHBOARDS_DIR);
         std::fs::create_dir_all(&folder).expect("dashboards/");
         std::fs::write(folder.join("d.yaml"), "vconcat:\n  - chart: a\n").expect("the dashboard");
-        assert!(add_to_dashboard(dir.path(), "d", "a", None).is_err());
-        assert!(add_to_dashboard(dir.path(), "gone", "a", None).is_err());
+        assert!(add_to_dashboard(dir.path(), &[], "d", "a", None).is_err());
+        assert!(add_to_dashboard(dir.path(), &[], "gone", "a", None).is_err());
+        assert!(add_to_dashboard(dir.path(), &["D"], "d", "b", None).is_err());
         assert_eq!(
             std::fs::read_to_string(folder.join("d.yaml")).expect("reads"),
             "vconcat:\n  - chart: a\n"
@@ -503,8 +565,12 @@ mod tests {
             dir.path().join(DASHBOARDS_DIR).join("a_dashboard_4.yaml")
         );
         assert_eq!(
-            dashboards_in(dir.path()),
+            dashboards_in(dir.path(), &[]),
             ["a_dashboard", "a_dashboard_2", "a_dashboard_4"]
+        );
+        assert_eq!(
+            dashboards_in(dir.path(), &["A Dashboard 2"]),
+            ["a_dashboard", "a_dashboard_4"]
         );
     }
 }

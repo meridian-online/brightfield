@@ -163,6 +163,30 @@ fn the_chart_goes_on_a_row_at_the_foot_of_the_dashboard_picked() {
 }
 
 #[test]
+fn the_tables_own_saved_dashboard_is_not_offered() {
+    let mut win = chart_a_open(
+        "addowntable",
+        &[
+            ("dashboards/prices.yaml", "vconcat:\n  - chart: a\n"),
+            ("dashboards/d.yaml", "vconcat:\n  - chart: b\n"),
+        ],
+    );
+    win.press("cmd-shift-d");
+    assert_eq!(
+        win.app.add_to_dashboard_choices(),
+        Some(vec!["d".to_string(), "New dashboard".to_string()])
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    let ctx = win.ctx.clone();
+    let refused = win
+        .app
+        .add_chart_to_dashboard(&ctx, Some("prices"))
+        .expect_err("the table's own page is refused");
+    assert!(refused.contains("a table's own dashboard"), "{refused}");
+}
+
+#[test]
 fn a_dashboard_open_as_a_place_is_listed_first() {
     let mut win = scenes::two_tables(
         "addopen",

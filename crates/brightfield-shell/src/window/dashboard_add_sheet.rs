@@ -40,8 +40,8 @@ pub(super) struct AddToDashboardSheet {
 
 impl MeridianApp {
     /// The name of the saved chart on the canvas, its file's in the
-    /// Protocol's `charts/` folder: what Add to dashboard adds. `None` when
-    /// the canvas holds a draft or a dashboard instead.
+    /// Protocol's `charts/` folder: what Add to dashboard adds. `None` unless
+    /// the canvas shows such a chart.
     fn chart_to_place(&self) -> Option<String> {
         self.saved_chart_on_canvas()
     }
@@ -59,7 +59,9 @@ impl MeridianApp {
             return (Vec::new(), 0);
         };
         let proto = &model.protocol;
-        let mut rest = crate::dashboard_place::dashboards_in(&dir);
+        let tables = model.tables();
+        let labels: Vec<&str> = tables.iter().map(|(_, label, _)| label.as_str()).collect();
+        let mut rest = crate::dashboard_place::dashboards_in(&dir, &labels);
         let mut open = Vec::new();
         for place in self.places.places() {
             let crate::spine::Place::Chart { node, .. } = place else {
@@ -126,16 +128,17 @@ impl MeridianApp {
         let chart = self.chart_to_place().ok_or_else(refuse)?;
         let model = &self.protocol.doc.model;
         let dir = model.source().map(|s| s.dir.clone()).ok_or_else(refuse)?;
+        let tables = model.tables();
+        let labels: Vec<&str> = tables.iter().map(|(_, label, _)| label.as_str()).collect();
         let added = match to {
             Some(dashboard) => crate::dashboard_place::add_to_dashboard(
                 &dir,
+                &labels,
                 dashboard,
                 &chart,
                 self.history.as_ref(),
             )?,
             None => {
-                let tables = model.tables();
-                let labels: Vec<&str> = tables.iter().map(|(_, label, _)| label.as_str()).collect();
                 crate::dashboard_place::new_dashboard(&dir, &labels, &chart, self.history.as_ref())?
             }
         };
