@@ -13,9 +13,9 @@ use super::words::{
     compact_count, not_valid_share, plain_dashes, range_summary, span_words, value_label, ALL_VALID,
 };
 use super::{
-    card, figure_font, is_known_sentinel, listed, name_font, paint, ColumnExplorerDrawn,
-    ColumnExplorerState, ExplorerAction, ExplorerColumn, ExplorerInput, Palette, INSET_X, NO_MATCH,
-    ROW_HEIGHT,
+    card, clear_focus_memory, figure_font, is_known_sentinel, last_focused_id, listed, name_font,
+    paint, ColumnExplorerDrawn, ColumnExplorerState, ExplorerAction, ExplorerColumn, ExplorerInput,
+    Palette, INSET_X, NO_MATCH, ROW_HEIGHT,
 };
 
 /// The gap between a row's slots.
@@ -262,6 +262,60 @@ fn slots(rect: egui::Rect, share_w: f32) -> Slots {
     }
 }
 
+/// The stable egui widget id of `column`'s row.
+pub(super) fn row_id(column: &str) -> egui::Id {
+    egui::Id::new(("column-explorer-row", column))
+}
+
+/// The scroll offset in `0.0..=reach` that keeps a row spanning `top..bottom`
+/// fully inside a viewport of height `view_h`, leaving `scroll` unchanged when
+/// it already fits. If the viewport is shorter than the row, aligns the row's
+/// top edge.
+fn scroll_into_view(scroll: f32, top: f32, bottom: f32, view_h: f32, reach: f32) -> f32 {
+    let next = if top < scroll {
+        top
+    } else if bottom > scroll + view_h {
+        (bottom - view_h).min(top)
+    } else {
+        scroll
+    };
+    next.clamp(0.0, reach)
+}
+
+/// Consume every bare (no modifiers) `ArrowDown` and `ArrowUp` press in this
+/// frame's input events, returning whether any was consumed and the net step
+/// (`+1` per down, `-1` per up).
+fn consume_vertical_arrows(ctx: &egui::Context) -> (bool, isize) {
+    let mut pressed = false;
+    let mut delta: isize = 0;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.matches_exact(egui::Modifiers::NONE) => {
+                pressed = true;
+                delta = delta.saturating_add(1);
+                false
+            }
+            egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.matches_exact(egui::Modifiers::NONE) => {
+                pressed = true;
+                delta = delta.saturating_sub(1);
+                false
+            }
+            _ => true,
+        });
+    });
+    (pressed, delta)
+}
+
 /// Draw the rows the filter keeps, in the sort's order, inside a scroll area
 /// over `list`, and the open cards beneath their rows.
 pub(super) fn draw_list(
@@ -275,6 +329,7 @@ pub(super) fn draw_list(
     let order = listed(input.columns, state);
     drawn.matched = order.len();
     if list.height() <= 0.0 || list.width() <= 0.0 {
+        clear_focus_memory(ui.ctx());
         return;
     }
     if order.is_empty() {
@@ -297,6 +352,7 @@ pub(super) fn draw_list(
         }
         state.scroll = 0.0;
         drawn.scroll = 0.0;
+        clear_focus_memory(ui.ctx());
         return;
     }
 
@@ -320,6 +376,50 @@ pub(super) fn draw_list(
     drawn.content_height = total;
     let reach = (total - list.height()).max(0.0);
     state.scroll = state.scroll.clamp(0.0, reach);
+
+    let row_pos = |id: egui::Id| -> Option<usize> {
+        order
+            .iter()
+            .position(|&i| row_id(input.columns[i].name()) == id)
+    };
+    let last_focused = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<egui::Id>>(last_focused_id()))
+        .flatten();
+    let focused_before = ui.ctx().memory(|m| m.focused());
+    let mut active_focus = focused_before;
+
+    if let Some(pos) = focused_before.and_then(row_pos) {
+        let can_take_keys = input.takes_keys
+            && ui.is_enabled()
+            && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()));
+        let (arrow_pressed, delta) = if can_take_keys {
+            consume_vertical_arrows(ui.ctx())
+        } else {
+            (false, 0)
+        };
+        if arrow_pressed {
+            let target = pos.saturating_add_signed(delta).min(order.len() - 1);
+            let target_id = row_id(input.columns[order[target]].name());
+            ui.ctx().memory_mut(|m| {
+                // Cancel egui's built-in spatial arrow movement so focus never
+                // jumps into an open card or out of the list at its ends.
+                m.move_focus(egui::FocusDirection::None);
+                m.request_focus(target_id);
+            });
+            let top = tops[target].0;
+            state.scroll =
+                scroll_into_view(state.scroll, top, top + ROW_HEIGHT, list.height(), reach);
+            active_focus = Some(target_id);
+        } else if focused_before != last_focused {
+            // Focus just landed on a row (e.g. via Shift+Tab or request_focus):
+            // bring it into view before laying out the viewport so even an
+            // off-screen row is drawn and keeps focus on this frame.
+            let top = tops[pos].0;
+            state.scroll =
+                scroll_into_view(state.scroll, top, top + ROW_HEIGHT, list.height(), reach);
+        }
+    }
 
     let examples = drawn.examples;
     let mut child = ui.new_child(
@@ -368,6 +468,28 @@ pub(super) fn draw_list(
             }
         });
     state.scroll = output.state.offset.y;
+
+    // If Tab or AccessKit moved focus onto a partially-clipped row during this
+    // pass, scroll it fully into view on the next frame.
+    let focused_after = ui.ctx().memory(|m| m.focused());
+    if focused_after != active_focus {
+        if let Some(pos) = focused_after.and_then(row_pos) {
+            let top = tops[pos].0;
+            let scrolled =
+                scroll_into_view(state.scroll, top, top + ROW_HEIGHT, list.height(), reach);
+            if (scrolled - state.scroll).abs() > f32::EPSILON {
+                state.scroll = scrolled;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    if focused_after.is_some() {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(last_focused_id(), focused_after);
+        });
+    } else {
+        clear_focus_memory(ui.ctx());
+    }
     drawn.scroll = state.scroll;
 
     // A toggle lands after the frame's rows, so the frame that drew the
@@ -507,8 +629,22 @@ fn draw_row(
         say.visual = VisualKind::Example;
     }
 
-    let id = egui::Id::new(("column-explorer-row", column.name()));
+    let id = row_id(column.name());
     let response = ui.interact(hit, id, egui::Sense::click());
+    if response.has_focus() {
+        // Keep egui's built-in vertical arrow focus search off focused rows so
+        // `draw_list` owns Up/Down navigation (and so arrows under an overlay
+        // cannot move row focus behind a modal).
+        ui.ctx().memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
     let name_text = column.heading.clone();
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, name_text.clone())

@@ -3885,3 +3885,154 @@ fn an_iso_date_column_is_listed_and_the_row_commands_stay_available() {
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
     assert_filter_and_sort_available(&win, "back on Columns");
 }
+
+/// **Up and down arrows move focus across the Columns tab's list, scrolling
+/// off-screen rows into view so a keyboard reader can open a lower column
+/// with Enter.**
+#[test]
+fn arrow_keys_reach_off_screen_columns_and_enter_opens_them() {
+    let mut win = scenes::data_file_of("wide", "epoch-ai-models-synthetic.csv");
+    win.press("cmd-alt-g");
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+
+    let drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+    let initial_visible = drawn.rows.len();
+    assert!(
+        drawn.matched > initial_visible + 3,
+        "fixture must have off-screen columns ({initial_visible} of {} drawn)",
+        drawn.matched
+    );
+    let first_col = drawn.rows[0].column.clone();
+    let first_id = drawn.rows[0].id;
+    let steps = initial_visible + 3;
+    let target_col = win.app.protocol_model().columns()[steps].column.clone();
+    assert!(
+        !drawn.rows.iter().any(|r| r.column == target_col),
+        "{target_col} must start off screen"
+    );
+
+    win.ctx.memory_mut(|m| m.request_focus(first_id));
+    win.settle();
+
+    for _ in 0..steps {
+        win.key(egui::Key::ArrowDown);
+    }
+    let after_down = win.app.column_explorer_drawn().expect("the explorer drew");
+    assert!(
+        win.app.column_explorer_state().scroll > 0.0,
+        "the list scrolled to reveal {target_col}"
+    );
+    let target_row = after_down
+        .rows
+        .iter()
+        .find(|r| r.column == target_col)
+        .unwrap_or_else(|| panic!("{target_col} was not scrolled into view"));
+    assert!(
+        target_row.rect.top() >= after_down.list_rect.top() - 0.5
+            && target_row.rect.bottom() <= after_down.list_rect.bottom() + 0.5,
+        "{target_col} is fully inside the list viewport: row {:?} vs list {:?}",
+        target_row.rect,
+        after_down.list_rect
+    );
+    assert_eq!(win.ctx.memory(|m| m.focused()), Some(target_row.id));
+
+    win.key(egui::Key::Enter);
+    assert!(
+        win.app.column_explorer_state().open.contains(&target_col),
+        "Enter opened {target_col}'s card"
+    );
+    assert_eq!(
+        win.app.chart_doc().selected_column_name(),
+        Some(target_col.as_str())
+    );
+
+    // Close the card, then arrow back to the first row.
+    win.key(egui::Key::Enter);
+    assert!(!win.app.column_explorer_state().open.contains(&target_col));
+    for _ in 0..steps {
+        win.key(egui::Key::ArrowUp);
+    }
+    assert_eq!(win.app.column_explorer_state().scroll, 0.0);
+    assert_eq!(win.ctx.memory(|m| m.focused()), Some(first_id));
+    let after_up = win.app.column_explorer_drawn().expect("the explorer drew");
+    assert_eq!(
+        after_up.rows.first().map(|r| r.column.as_str()),
+        Some(first_col.as_str())
+    );
+}
+
+/// **Opening an overlay while a column row is focused stops the Columns tab
+/// from stealing ArrowDown from the overlay, even on the first frame before
+/// the modal layer is registered.**
+#[test]
+fn an_open_overlay_keeps_arrow_keys_away_from_a_focused_column_row() {
+    let mut win = scenes::data_file_of("wide", "epoch-ai-models-synthetic.csv");
+    win.press("cmd-alt-g");
+    win.app.set_right_rail_tab(RightRailTab::Columns);
+    win.settle();
+
+    let drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+    let visible = drawn.rows.len();
+    assert!(
+        drawn.matched > visible,
+        "fixture must have an off-screen row after the last drawn row"
+    );
+    let last_visible = drawn.rows[visible - 1].clone();
+    win.ctx.memory_mut(|m| m.request_focus(last_visible.id));
+    win.settle();
+
+    // `request_focus` may scroll a partially clipped bottom row fully into
+    // view; record the settled scroll and the first off-screen column after it.
+    let scroll_before = win.app.column_explorer_state().scroll;
+    let settled_drawn = win.app.column_explorer_drawn().expect("the explorer drew");
+    let focused_index = win
+        .app
+        .protocol_model()
+        .columns()
+        .iter()
+        .position(|c| c.column == last_visible.column)
+        .expect("focused column exists");
+    let next_col = win.app.protocol_model().columns()[focused_index + 1]
+        .column
+        .clone();
+    assert!(
+        !settled_drawn.rows.iter().any(|r| r.column == next_col),
+        "{next_col} must be off screen after settling on {}",
+        last_visible.column
+    );
+
+    // Send Cmd+Shift+P and ArrowDown in the same frame: `overlay_open_keys`
+    // opens the palette before the rail draws, while `last_visible` still holds
+    // widget focus and before `ModalLayer` has set `top_modal_layer`.
+    let key = |k, modifiers, pressed| egui::Event::Key {
+        key: k,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let chord = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    win.run(vec![vec![
+        key(egui::Key::P, chord, true),
+        key(egui::Key::P, chord, false),
+        key(egui::Key::ArrowDown, egui::Modifiers::NONE, true),
+        key(egui::Key::ArrowDown, egui::Modifiers::NONE, false),
+    ]]);
+
+    assert_eq!(win.app.open_overlay(), Some("palette"));
+    assert_eq!(
+        win.app.column_explorer_state().scroll,
+        scroll_before,
+        "ArrowDown under the palette must not scroll the Columns tab"
+    );
+    let after = win.app.column_explorer_drawn().expect("the explorer drew");
+    assert!(
+        !after.rows.iter().any(|r| r.column == next_col),
+        "ArrowDown under the palette must not advance focus to {next_col}"
+    );
+    assert_ne!(
+        win.ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("column-explorer-row", next_col.as_str()))),
+    );
+}
