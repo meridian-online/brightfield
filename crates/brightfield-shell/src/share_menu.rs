@@ -100,7 +100,8 @@ pub fn menu_label(longname: &str, label: &str) -> String {
 }
 
 /// The menu's own words for a row that writes a file, naming the format it
-/// writes, or `None` for a row that writes none.
+/// writes, or `None` for another row, such as Copy chart as picture, as
+/// `file_rows_name_their_format` holds.
 #[must_use]
 pub const fn file_label(longname: &str) -> Option<&'static str> {
     Some(match longname.as_bytes() {
