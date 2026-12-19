@@ -915,7 +915,8 @@ fn card_is_lit(model: &Model, interaction: &Interaction<'_>, dataset: &str) -> b
 }
 
 /// Whether `c`'s header `+` ports are visible under `interaction`. Shared between
-/// [`draw_card_ports`] and [`hit_test_detailed`] so hidden ports are never hit-tested.
+/// [`draw_card_ports`] and [`hit_test_detailed`] so hidden ports are not hit-tested
+/// (`hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset` in `tests/model_scene.rs`).
 fn header_ports_visible(model: &Model, c: &Card, interaction: &Interaction<'_>) -> bool {
     if !card_is_lit(model, interaction, &c.dataset) {
         return false;
@@ -1047,7 +1048,9 @@ pub fn hit_test(layout: &ModelLayout, x: f64, y: f64) -> Option<Selection> {
 /// Fine-grained hit test under `(x, y)` in layout coordinates:
 /// 1. Join label pills (reverse draw order, since pills sit over cards),
 /// 2. Visible `+` connector ports on card headers and preview column rows (matching
-///    [`render_model_interactive`]'s visibility predicate so hidden ports never match),
+///    [`render_model_interactive`]'s visibility predicate so hidden ports do not match,
+///    checked by `hit_test_detailed_resolves_column_port_open_grid_pill_and_dataset` in
+///    `tests/model_scene.rs`),
 /// 3. Card `Open grid` footer links,
 /// 4. Card preview column rows,
 /// 5. Card bodies.
