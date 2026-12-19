@@ -10,6 +10,7 @@ use meridian_design::colour::Rgba;
 use meridian_design::{control, spacing};
 
 use crate::column_header::{column_header_frame, thousands, GridDensity};
+use crate::explorer_filter::{numeric_range, temporal_range, RangeFilter, RUN_TO_BRUSH};
 use crate::grid_scale::GridScale;
 use crate::receipt::{receipt_lines, share_text};
 use crate::text_ink;
@@ -18,8 +19,8 @@ use super::row::{display_bins, shape_of, Family, Shape};
 use super::words::{count_text, plain_dashes, span_words, value_label, NULL_LABEL};
 use super::{
     figure_font, is_known_sentinel, name_font, paint, rebin_scale, resolved_scale,
-    ColumnExplorerDrawn, ColumnExplorerState, ExplorerColumn, ExplorerInput, Palette, RebinState,
-    INSET_X,
+    ColumnExplorerDrawn, ColumnExplorerState, ExplorerAction, ExplorerColumn, ExplorerFilter,
+    ExplorerInput, Palette, RebinState, INSET_X,
 };
 
 /// The most values a categorical card lists before the rest fold into `Other`.
@@ -137,6 +138,8 @@ pub struct NumericCardDrawn {
     pub histogram: egui::Rect,
     /// One rect per bin, in order, an empty one included at no height.
     pub bars: Vec<egui::Rect>,
+    /// The range the reader brushed, over the plot, when the column holds one.
+    pub brush: Option<egui::Rect>,
     /// The x of the dashed zero line, where the range spans zero.
     pub zero_line: Option<f32>,
     /// The y of each horizontal gridline.
@@ -158,6 +161,8 @@ pub struct TemporalCardDrawn {
     pub histogram: egui::Rect,
     /// One rect per bin, in order.
     pub bars: Vec<egui::Rect>,
+    /// The range the reader brushed, over the plot, when the column holds one.
+    pub brush: Option<egui::Rect>,
     /// The span between the earliest and the latest value, in words.
     pub span: String,
     /// The quantiles, by name, as printed.
@@ -195,6 +200,10 @@ pub struct CategoryRowDrawn {
     pub bar: egui::Rect,
     /// Whether the value is a literal missing-value string, tinted.
     pub sentinel: bool,
+    /// Whether the value is chosen in the column's filter.
+    pub selected: bool,
+    /// Whether a click on the row changes the filter.
+    pub clickable: bool,
 }
 
 /// A card's body.
@@ -236,6 +245,9 @@ pub struct CardDrawn {
     pub header: CardHeaderDrawn,
     /// Its body.
     pub parts: CardParts,
+    /// The line under the body saying why its values take no click, over
+    /// rows that will take one once their step has run.
+    pub filter_note: Option<String>,
     /// The lowest y any of its parts reached, which
     /// `at_the_rail_s_narrowest_nothing_overlaps_or_clips_to_nothing` holds
     /// to never below [`Self::rect`]'s bottom.
@@ -294,22 +306,45 @@ fn stat_rows_height(count: usize, columns: usize) -> f32 {
     count.div_ceil(columns.max(1)) as f32 * STAT_HEIGHT
 }
 
-/// The value rows a categorical card lists: each top value, the rest as one
-/// row, then the nulls.
-fn category_rows(column: &ExplorerColumn<'_>) -> Vec<(CategoryValue, String, u64, bool)> {
+/// One value row a categorical card lists.
+struct Listed {
+    value: CategoryValue,
+    label: String,
+    /// The rows it counts; `None` for a chosen value the profile did not
+    /// list, whose rows are among `Other`'s.
+    count: Option<u64>,
+    sentinel: bool,
+}
+
+/// The value rows a categorical card lists: each top value, any value the
+/// reader chose that is not among them, the rest as one row, then the nulls.
+fn category_rows(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> Vec<Listed> {
     let p = column.profile;
     let tops = &p.top_values[..p.top_values.len().min(CATEGORY_VALUES)];
-    let mut rows: Vec<(CategoryValue, String, u64, bool)> = tops
+    let mut rows: Vec<Listed> = tops
         .iter()
-        .map(|t| {
-            (
-                CategoryValue::Value(t.value.clone()),
-                value_label(&t.value),
-                t.count,
-                is_known_sentinel(&t.value),
-            )
+        .map(|t| Listed {
+            value: CategoryValue::Value(t.value.clone()),
+            label: value_label(&t.value),
+            count: Some(t.count),
+            sentinel: is_known_sentinel(&t.value),
         })
         .collect();
+    // A chosen value stays on the card while it is chosen, so it can be let
+    // go, even once the other filters push it out of the leading ten.
+    let chosen = filter
+        .state
+        .and_then(|state| state.values_of(column.name()));
+    for value in chosen.into_iter().flatten().flatten() {
+        if !tops.iter().any(|t| t.value == *value) {
+            rows.push(Listed {
+                value: CategoryValue::Value(value.clone()),
+                label: value_label(value),
+                count: None,
+                sentinel: is_known_sentinel(value),
+            });
+        }
+    }
     let listed: u64 = tops.iter().map(|t| t.count).sum();
     let rest = p.non_null.saturating_sub(listed);
     if rest > 0 {
@@ -320,24 +355,35 @@ fn category_rows(column: &ExplorerColumn<'_>) -> Vec<(CategoryValue, String, u64
             .max(1)
             .min(rest);
         let noun = if values == 1 { "value" } else { "values" };
-        rows.push((
-            CategoryValue::Other { values },
-            format!(
+        rows.push(Listed {
+            value: CategoryValue::Other { values },
+            label: format!(
                 "Other ({} {noun})",
                 count_text(values, p.distinct_approximate)
             ),
-            rest,
-            false,
-        ));
+            count: Some(rest),
+            sentinel: false,
+        });
     }
-    if p.nulls > 0 {
-        rows.push((CategoryValue::Null, NULL_LABEL.to_owned(), p.nulls, false));
+    if p.nulls > 0 || filter.holds(column.name(), None) {
+        rows.push(Listed {
+            value: CategoryValue::Null,
+            label: NULL_LABEL.to_owned(),
+            count: Some(p.nulls),
+            sentinel: false,
+        });
     }
     rows
 }
 
+/// Whether `column`'s card carries the line saying its step must run before
+/// its values take a click.
+fn has_filter_note(column: &ExplorerColumn<'_>, filter: &ExplorerFilter<'_>) -> bool {
+    filter.refusal == Some(RUN_TO_BRUSH) && !matches!(body_of(column), Body::Words(_))
+}
+
 /// How tall `column`'s card is at `width`, from arithmetic alone.
-pub(super) fn height(column: &ExplorerColumn<'_>, width: f32) -> f32 {
+pub(super) fn height(column: &ExplorerColumn<'_>, width: f32, filter: &ExplorerFilter<'_>) -> f32 {
     let content = (width - 2.0 * INSET_X).max(1.0);
     let body = match body_of(column) {
         Body::Numeric(_) => {
@@ -362,10 +408,15 @@ pub(super) fn height(column: &ExplorerColumn<'_>, width: f32) -> f32 {
                 )
         }
         #[allow(clippy::cast_precision_loss)]
-        Body::Categorical => category_rows(column).len() as f32 * VALUE_HEIGHT,
+        Body::Categorical => category_rows(column, filter).len() as f32 * VALUE_HEIGHT,
         Body::Words(_) => LINE,
     };
-    HEADER_HEIGHT + BODY_GAP + body + BOTTOM
+    let note = if has_filter_note(column, filter) {
+        NOTE_HEIGHT
+    } else {
+        0.0
+    };
+    HEADER_HEIGHT + BODY_GAP + body + note + BOTTOM
 }
 
 /// Draw `column`'s card into `rect`.
@@ -386,9 +437,11 @@ pub(super) fn draw_card(
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(control::HAIRLINE, paint(palette.hairline)),
     );
+    let noted = has_filter_note(column, &input.filter);
+    let note_h = if noted { NOTE_HEIGHT } else { 0.0 };
     let body = egui::Rect::from_min_max(
         egui::pos2(rect.left() + INSET_X, header_rect.bottom() + BODY_GAP),
-        egui::pos2(rect.right() - INSET_X, rect.bottom() - BOTTOM),
+        egui::pos2(rect.right() - INSET_X, rect.bottom() - BOTTOM - note_h),
     );
     let parts = match body_of(column) {
         Body::Numeric(m) => {
@@ -403,10 +456,24 @@ pub(super) fn draw_card(
             };
             CardParts::Numeric(draw_numeric(&mut ctx, body, m))
         }
-        Body::Temporal(d) => CardParts::Temporal(draw_temporal(&painter, body, column, d, palette)),
-        Body::Categorical => {
-            CardParts::Categorical(draw_categories(ui, clip, body, column, palette))
-        }
+        Body::Temporal(d) => CardParts::Temporal(draw_temporal(
+            ui,
+            BodyArea { clip, body },
+            column,
+            d,
+            &input.filter,
+            palette,
+            drawn,
+        )),
+        Body::Categorical => CardParts::Categorical(draw_categories(
+            ui,
+            clip,
+            body,
+            column,
+            &input.filter,
+            palette,
+            drawn,
+        )),
         Body::Words(words) => {
             let galley = text_ink::fit(
                 &painter,
@@ -419,12 +486,32 @@ pub(super) fn draw_card(
             CardParts::Words(words)
         }
     };
+    let filter_note = noted.then(|| {
+        let row = egui::Rect::from_min_size(
+            egui::pos2(body.left(), body.bottom()),
+            egui::vec2(body.width(), NOTE_HEIGHT),
+        );
+        let galley = text_ink::fit(
+            &painter,
+            RUN_TO_BRUSH,
+            figure_font(),
+            row.width(),
+            paint(palette.secondary),
+        );
+        painter.galley(
+            egui::pos2(row.left(), row.center().y - galley.size().y / 2.0),
+            galley,
+            paint(palette.secondary),
+        );
+        RUN_TO_BRUSH.to_owned()
+    });
     CardDrawn {
         column: column.name().to_owned(),
         rect,
         header,
-        content_bottom: parts_bottom(&parts, body),
+        content_bottom: parts_bottom(&parts, body) + note_h,
         parts,
+        filter_note,
     }
 }
 
@@ -560,6 +647,176 @@ impl Mapper<'_> {
     }
 }
 
+/// What a histogram's brush asked for this frame.
+enum Brushing {
+    /// Nothing.
+    Idle,
+    /// The reader holds, or has just let go of, a drag across these bins,
+    /// first to last.
+    Bins(usize, usize),
+    /// A click with no drag.
+    Clicked,
+}
+
+/// **Take a drag or a click on a histogram's `plot`.** A drag selects whole
+/// bins, from the one the press landed in to the one under the pointer, so
+/// the range kept is one the bars show; a click is reported for the caller to
+/// let the column's range go. With `refusal` the plot takes no click and says
+/// why on hover.
+fn brush_plot(
+    ui: &egui::Ui,
+    plot: egui::Rect,
+    clip: egui::Rect,
+    column: &str,
+    refusal: Option<&'static str>,
+    brushed: bool,
+    drawn: &mut ColumnExplorerDrawn,
+) -> Brushing {
+    let hit = plot.intersect(clip);
+    if hit.width() <= 0.0 || hit.height() <= 0.0 || plot.width() <= 0.0 {
+        return Brushing::Idle;
+    }
+    let id = egui::Id::new(("column-explorer-brush", column));
+    if let Some(why) = refusal {
+        ui.interact(hit, id, egui::Sense::hover())
+            .on_hover_text(why);
+        return Brushing::Idle;
+    }
+    let name = format!("Brush a range of {column}");
+    let response = ui
+        .interact(hit, id, egui::Sense::click_and_drag())
+        .on_hover_text(if brushed {
+            "Drag to brush another range, or click to let this one go"
+        } else {
+            "Drag to keep the rows in a range"
+        });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name.clone()));
+    drawn
+        .controls
+        .push(chrome::NamedControl::labelled(hit, name.clone()));
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let bin_at = |x: f32| {
+        let t = ((x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+        ((t * DISPLAY_BINS as f32) as usize).min(DISPLAY_BINS - 1)
+    };
+    if response.drag_started() {
+        let origin = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| response.interact_pointer_pos());
+        if let Some(origin) = origin {
+            ui.data_mut(|d| d.insert_temp(id, bin_at(origin.x)));
+        }
+    }
+    let anchor: Option<usize> = ui.data(|d| d.get_temp(id));
+    let mut out = Brushing::Idle;
+    if response.dragged() || response.drag_stopped() {
+        let pointer = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos()));
+        if let (Some(anchor), Some(pointer)) = (anchor, pointer) {
+            let at = bin_at(pointer.x);
+            out = Brushing::Bins(anchor.min(at), anchor.max(at));
+        }
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<usize>(id));
+    }
+    if response.clicked() {
+        out = Brushing::Clicked;
+    }
+    out
+}
+
+/// Act on a brush: a range that is not the one held becomes the column's, and
+/// a click lets a held one go.
+fn take_brush(
+    brushing: &Brushing,
+    column: &str,
+    held: Option<&RangeFilter>,
+    range_of: impl FnOnce(usize, usize) -> Option<RangeFilter>,
+    drawn: &mut ColumnExplorerDrawn,
+) {
+    match brushing {
+        Brushing::Idle => {}
+        Brushing::Bins(first, last) => {
+            if let Some(range) = range_of(*first, *last) {
+                if held.map(|h| h.sql.as_str()) != Some(range.sql.as_str()) {
+                    drawn.action = Some(ExplorerAction::BrushRange {
+                        column: column.to_owned(),
+                        range,
+                    });
+                }
+            }
+        }
+        Brushing::Clicked => {
+            if held.is_some() {
+                drawn.action = Some(ExplorerAction::ClearColumnFilter(column.to_owned()));
+            }
+        }
+    }
+}
+
+/// Paint a brushed range over `plot` between two fractions of its width, and
+/// say where.
+fn paint_brush(
+    painter: &egui::Painter,
+    plot: egui::Rect,
+    from: f64,
+    to: f64,
+    palette: &Palette,
+) -> egui::Rect {
+    #[allow(clippy::cast_possible_truncation)]
+    let x = |t: f64| plot.left() + plot.width() * t.clamp(0.0, 1.0) as f32;
+    let band = egui::Rect::from_min_max(
+        egui::pos2(x(from.min(to)), plot.top()),
+        egui::pos2(x(from.max(to)).max(x(from.min(to)) + 1.0), plot.bottom()),
+    );
+    painter.rect_filled(band, 0.0, paint(palette.filter_wash));
+    for edge in [band.left(), band.right()] {
+        painter.line_segment(
+            [
+                egui::pos2(edge, plot.top()),
+                egui::pos2(edge, plot.bottom()),
+            ],
+            egui::Stroke::new(1.0, paint(palette.filter_bar)),
+        );
+    }
+    band
+}
+
+/// The range bins `first..=last` of a numeric histogram span: the profile's
+/// equal bins across its range, or the re-binned picture's own edges. `None`
+/// for a column of one value, which has no range to brush.
+fn numeric_bins_range(
+    column: &str,
+    moments: &ColumnMoments,
+    rebin: Option<&NumericRebin>,
+    first: usize,
+    last: usize,
+) -> Option<RangeFilter> {
+    let closed = last + 1 >= DISPLAY_BINS;
+    let (lo, hi) = match rebin {
+        Some(r) => (r.edges[first], r.edges[(last + 1).min(DISPLAY_BINS)]),
+        None => {
+            let span = moments.max - moments.min;
+            if span.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                return None;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let edge = |i: usize| moments.min + span * (i as f64 / DISPLAY_BINS as f64);
+            (
+                edge(first),
+                if closed { moments.max } else { edge(last + 1) },
+            )
+        }
+    };
+    (lo.is_finite() && hi.is_finite() && hi >= lo).then(|| numeric_range(column, lo, hi, closed))
+}
+
 /// What a numeric card needs beyond its rect: the frame's ui and record, the
 /// column, the input and the reader's state.
 struct NumericCtx<'u, 'c, 'i, 'a, 'r> {
@@ -667,6 +924,32 @@ fn draw_numeric(
         egui::vec2(body.width(), NUMERIC_PLOT),
     );
     let gridlines = draw_gridlines(&painter, plot, &palette);
+    let held = ctx.input.filter.range_of(&name).cloned();
+    let brushing = brush_plot(
+        &*ctx.ui,
+        plot,
+        ctx.clip,
+        &name,
+        ctx.input.filter.refusal,
+        held.is_some(),
+        ctx.drawn,
+    );
+    take_brush(
+        &brushing,
+        &name,
+        held.as_ref(),
+        |first, last| numeric_bins_range(&name, moments, rebin, first, last),
+        ctx.drawn,
+    );
+    let brush = held.as_ref().map(|range| {
+        paint_brush(
+            &painter,
+            plot,
+            mapper.t(range.lo).unwrap_or(0.0),
+            mapper.t(range.hi).unwrap_or(1.0),
+            &palette,
+        )
+    });
     let bars = step_histogram(
         &painter,
         plot,
@@ -722,6 +1005,7 @@ fn draw_numeric(
         note,
         histogram: plot,
         bars,
+        brush,
         zero_line,
         gridlines,
         rug,
@@ -1065,15 +1349,66 @@ fn draw_stats(
     }
 }
 
-fn draw_temporal(
-    painter: &egui::Painter,
+/// Where a card's body is drawn: its rect, and the part of the rail the
+/// scroll leaves on screen.
+#[derive(Clone, Copy)]
+struct BodyArea {
+    clip: egui::Rect,
     body: egui::Rect,
+}
+
+fn draw_temporal(
+    ui: &egui::Ui,
+    BodyArea { clip, body }: BodyArea,
     column: &ExplorerColumn<'_>,
     distribution: Option<&TemporalDistribution>,
+    filter: &ExplorerFilter<'_>,
     palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
 ) -> TemporalCardDrawn {
+    let painter = &ui.painter().with_clip_rect(clip);
     let plot = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), TEMPORAL_PLOT));
     draw_gridlines(painter, plot, palette);
+    let held = filter.range_of(column.name()).cloned();
+    let mut brush = None;
+    if let Some(d) = distribution.filter(|d| d.max_us > d.min_us) {
+        let span = i128::from(d.max_us) - i128::from(d.min_us);
+        let brushing = brush_plot(
+            ui,
+            plot,
+            clip,
+            column.name(),
+            filter.refusal,
+            held.is_some(),
+            drawn,
+        );
+        take_brush(
+            &brushing,
+            column.name(),
+            held.as_ref(),
+            |first, last| {
+                let closed = last + 1 >= DISPLAY_BINS;
+                #[allow(clippy::cast_possible_truncation)]
+                let edge = |i: usize| {
+                    (i128::from(d.min_us) + span * i as i128 / DISPLAY_BINS as i128) as i64
+                };
+                let hi = if closed { d.max_us } else { edge(last + 1) };
+                Some(temporal_range(
+                    column.name(),
+                    &column.storage,
+                    edge(first),
+                    hi,
+                    closed,
+                ))
+            },
+            drawn,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let t = |us: f64| (us - d.min_us as f64) / span as f64;
+        brush = held
+            .as_ref()
+            .map(|range| paint_brush(painter, plot, t(range.lo), t(range.hi), palette));
+    }
     let bars = distribution.map_or_else(Vec::new, |d| {
         step_histogram(
             painter,
@@ -1126,6 +1461,7 @@ fn draw_temporal(
     TemporalCardDrawn {
         histogram: plot,
         bars,
+        brush,
         span,
         stats,
     }
@@ -1136,8 +1472,11 @@ fn draw_categories(
     clip: egui::Rect,
     body: egui::Rect,
     column: &ExplorerColumn<'_>,
+    filter: &ExplorerFilter<'_>,
     palette: &Palette,
+    drawn: &mut ColumnExplorerDrawn,
 ) -> Vec<CategoryRowDrawn> {
+    let filtered = filter.filters(column.name());
     let painter = ui.painter().with_clip_rect(clip);
     let rows_total = column.rows();
     let measure = |text: &str| {
@@ -1151,7 +1490,14 @@ fn draw_categories(
     let count_w = measure(&thousands(rows_total));
     let gap = spacing::SPACE_3;
     let mut out = Vec::new();
-    for (i, (value, label, count, sentinel)) in category_rows(column).into_iter().enumerate() {
+    for (i, listed) in category_rows(column, filter).into_iter().enumerate() {
+        let Listed {
+            value,
+            label,
+            count: counted,
+            sentinel,
+        } = listed;
+        let count = counted.unwrap_or(0);
         #[allow(clippy::cast_precision_loss)]
         let rect = egui::Rect::from_min_size(
             egui::pos2(body.left(), body.top() + VALUE_HEIGHT * i as f32),
@@ -1167,12 +1513,79 @@ fn draw_categories(
             rect.min,
             egui::vec2((rect.width() * fraction).max(1.0), rect.height()),
         );
+        // What a click on the row chooses: the value, or SQL NULL. The rows
+        // no listed value holds are not one value, so `Other` takes no click.
+        let choice = match &value {
+            CategoryValue::Value(v) => Some(Some(v.clone())),
+            CategoryValue::Null => Some(None),
+            CategoryValue::Other { .. } => None,
+        };
+        let selected = choice
+            .as_ref()
+            .is_some_and(|c| filter.holds(column.name(), c.as_deref()));
+        let row_hit = rect.intersect(clip);
+        let mut clickable = false;
+        if let Some(choice) = choice.filter(|_| row_hit.width() > 0.0 && row_hit.height() > 0.0) {
+            let id = egui::Id::new(("column-explorer-value-row", column.name(), i));
+            if let Some(why) = filter.refusal {
+                ui.interact(row_hit, id, egui::Sense::hover())
+                    .on_hover_text(why);
+            } else {
+                clickable = true;
+                let name = if selected {
+                    format!("Stop filtering {} by {label}", column.name())
+                } else {
+                    format!("Filter {} to {label}", column.name())
+                };
+                let response = ui
+                    .interact(row_hit, id, egui::Sense::click())
+                    .on_hover_text(name.clone());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Checkbox,
+                        true,
+                        selected,
+                        name.clone(),
+                    )
+                });
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if response.hovered() || response.has_focus() {
+                    painter.rect_filled(rect, 0.0, paint(palette.hover));
+                }
+                meridian_egui::widgets::focus_ring_for(ui, &response);
+                if response.clicked() {
+                    drawn.action = Some(ExplorerAction::ToggleValue {
+                        column: column.name().to_owned(),
+                        value: choice,
+                    });
+                }
+                drawn
+                    .controls
+                    .push(chrome::NamedControl::labelled(row_hit, name));
+            }
+        }
+        if selected {
+            painter.rect_filled(rect, 0.0, paint(palette.filter_wash));
+        }
+        // Beside a chosen value the others are quietened, not hidden: they
+        // are what the chosen one is compared with, and each is a click away.
+        let quiet = filtered && !selected;
+        let dim = |c: Rgba| {
+            let colour = paint(c);
+            if quiet {
+                colour.gamma_multiply(0.45)
+            } else {
+                colour
+            }
+        };
         match &value {
             CategoryValue::Other { .. } => {
                 hatch(&painter, bar.intersect(clip), palette.other_hatch);
             }
             CategoryValue::Null => {
-                painter.rect_filled(bar, 0.0, paint(palette.other_hatch));
+                painter.rect_filled(bar, 0.0, dim(palette.other_hatch));
             }
             CategoryValue::Value(_) => {
                 let fill = if sentinel {
@@ -1180,10 +1593,18 @@ fn draw_categories(
                 } else {
                     palette.categorical_fill
                 };
-                painter.rect_filled(bar, 0.0, paint(fill));
+                painter.rect_filled(bar, 0.0, dim(fill));
             }
         }
-        let share = share_text(count, rows_total);
+        if selected {
+            let mark = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
+            painter.rect_filled(mark, 0.0, paint(palette.filter_bar));
+        }
+        let share = if counted.is_some() {
+            share_text(count, rows_total)
+        } else {
+            String::new()
+        };
         let share_slot = egui::Rect::from_min_max(
             egui::pos2(rect.right() - share_w - spacing::SPACE_2, rect.top()),
             egui::pos2(rect.right() - spacing::SPACE_2, rect.bottom()),
@@ -1207,9 +1628,17 @@ fn draw_categories(
                 paint(ink),
             );
         };
-        right(&thousands(count), count_slot, palette.primary);
-        right(&share, share_slot, palette.secondary);
+        if counted.is_some() {
+            let count_ink = if quiet {
+                palette.secondary
+            } else {
+                palette.primary
+            };
+            right(&thousands(count), count_slot, count_ink);
+            right(&share, share_slot, palette.secondary);
+        }
         let label_ink = match (&value, sentinel) {
+            _ if quiet => palette.secondary,
             (CategoryValue::Value(_), true) => palette.sentinel_ink,
             (CategoryValue::Value(_), false) => palette.primary,
             _ => palette.secondary,
@@ -1254,6 +1683,8 @@ fn draw_categories(
             rect,
             bar,
             sentinel,
+            selected,
+            clickable,
         });
     }
     out

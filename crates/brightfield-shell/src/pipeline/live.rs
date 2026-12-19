@@ -1535,7 +1535,7 @@ impl LiveDashboard {
         };
         // The grid's own clause is a filter the grid already shows, not a
         // selection somebody made.
-        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
             .iter()
             .any(|(name, _)| *name == by.0)
     }
@@ -1590,19 +1590,57 @@ impl LiveDashboard {
     /// skipped, as it is at emit.
     #[must_use]
     pub fn selection_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(None)
+        self.clauses_apart_from(&[])
     }
 
     /// The selection clauses held by chart gestures alone — excluding the
     /// grid's own `where` clause ([`crate::app::GRID_CONTRIBUTOR`]).
     #[must_use]
     pub fn gesture_selection_clauses(&self) -> Vec<(String, Predicate)> {
-        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+        self.clauses_apart_from(&[crate::app::GRID_CONTRIBUTOR])
     }
 
-    /// [`Self::selection_clauses`] without the clause of the contributor at
-    /// `skip`, when one is named.
-    fn clauses_apart_from(&self, skip: Option<&str>) -> Vec<(String, Predicate)> {
+    /// The selection clauses held by gestures on charts alone: without the
+    /// grid's `where` and without the column explorer's condition
+    /// ([`crate::explorer_filter::EXPLORER_CONTRIBUTOR`]).
+    #[must_use]
+    pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
+        self.clauses_apart_from(&[
+            crate::app::GRID_CONTRIBUTOR,
+            crate::explorer_filter::EXPLORER_CONTRIBUTOR,
+        ])
+    }
+
+    /// The selection the rows read at [`Self::rows_mark`] are filtered by,
+    /// when that mark names one.
+    #[must_use]
+    pub fn rows_selection(&self) -> Option<String> {
+        let marks = collect_marks(&self.spec);
+        match marks.get(self.rows_mark()).and_then(|m| m.data.as_ref()) {
+            Some(MarkData::From {
+                filter_by: Some(by),
+                ..
+            }) => Some(by.0.clone()),
+            _ => None,
+        }
+    }
+
+    /// **What narrows the rows read at [`Self::rows_mark`], as DuckDB SQL**:
+    /// the clause the selection that mark is filtered by holds, without the
+    /// contributors named in `skip`. `None` when the mark is filtered by no
+    /// selection, or the selection holds nothing apart from them.
+    #[must_use]
+    pub fn rows_selection_sql(&self, skip: &[&str]) -> Option<String> {
+        let by = self.rows_selection()?;
+        self.clauses_apart_from(skip)
+            .into_iter()
+            .find(|(name, _)| *name == by)
+            .map(|(_, clause)| clause.to_string())
+    }
+
+    /// [`Self::selection_clauses`] without the clauses of the contributors
+    /// named in `skip`.
+    fn clauses_apart_from(&self, skip: &[&str]) -> Vec<(String, Predicate)> {
         let as_bound = as_bound_selection_default();
         let mut held: Vec<(String, Predicate)> = self
             .coordinator
@@ -1617,7 +1655,7 @@ impl LiveDashboard {
                 };
                 let by_source: Vec<(String, Predicate)> = contributors
                     .iter()
-                    .filter(|(path, _)| skip != Some(path.0.as_str()))
+                    .filter(|(path, _)| !skip.contains(&path.0.as_str()))
                     .map(|(path, predicate)| (path.0.clone(), predicate.clone()))
                     .collect();
                 let clause = compile_selection(node, NO_SELF_EXCLUDE, &by_source);

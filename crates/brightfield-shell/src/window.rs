@@ -291,7 +291,7 @@ struct ChartView {
     /// [`MeridianApp::follow_grid_condition`]. Apart from
     /// [`Self::column_profiles`], so a read of the inspector's does not stop
     /// one of these, nor one of these the inspector's.
-    grid_rows_profiles: ColumnProfiles,
+    grid_rows_profiles: crate::filter_profiles::FilterProfiles,
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
@@ -1635,7 +1635,7 @@ impl MeridianApp {
                 format_record: None,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
-                grid_rows_profiles: ColumnProfiles::default(),
+                grid_rows_profiles: crate::filter_profiles::FilterProfiles::default(),
                 shelf: ShelfHold::new(),
                 draft: None,
                 four_square: None,
@@ -2370,6 +2370,9 @@ impl MeridianApp {
         // tab is chosen afresh unless the rails are kept as they stood.
         self.explorer
             .document_changed(matches!(rails, RailUpdate::Preserve));
+        // The rows a filter kept were the last document's, and so is the
+        // connection they were read on.
+        self.charts.grid_rows_profiles.forget();
         // How the rail stood before an ask belongs to the document the ask was
         // on: another document's first frame must not put it back.
         self.forget_ask_of_another_document();

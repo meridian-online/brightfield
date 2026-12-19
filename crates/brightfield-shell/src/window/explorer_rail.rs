@@ -18,15 +18,17 @@ use meridian_design::{control, semantic, spacing, typography};
 use crate::app::ChartDoc;
 use crate::column_explorer::{
     draw_column_explorer, explorer_columns, ColumnExplorerDrawn, ColumnExplorerState,
-    ExplorerAction, ExplorerInput, RebinState,
+    ExplorerAction, ExplorerFilter, ExplorerInput, RebinState,
 };
 use crate::column_header::ColumnBandFacts;
 use crate::column_profiles::{PreviewProfilesRead, ProfileKey};
 use crate::design::Mode;
+use crate::explorer_filter::{ExplorerFilterState, RUN_TO_BRUSH, STATEMENT_NOT_FILTERED};
 use crate::explorer_rebin::{
     ExplorerRebins, RebinFrom, SessionRows, NO_CONNECTION_HELD, NO_CONNECTION_PREVIEW,
     NO_CONNECTION_STATEMENT,
 };
+use crate::filter_profiles::{FilterAnswer, FilterProfileStatus};
 use crate::mini_map_card::{
     budgeted_card_height, draw_mini_map_card, hero_card_title, preview_size_for_card,
     MiniMapCardAction, MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
@@ -108,6 +110,97 @@ pub(super) enum ExplorerTable {
     Nothing,
 }
 
+/// **The rows the Columns tab lists while a filter holds**: the profiles of
+/// the rows the whole condition keeps, with each column the explorer filters
+/// replaced by its profile over the rows every *other* condition keeps (the
+/// whole table's, where nothing else narrows it), so a filtered column's
+/// other values stay listed.
+pub(super) struct ShownRows {
+    rows: Arc<[ColumnProfile]>,
+    own: Arc<std::collections::BTreeMap<String, ColumnProfile>>,
+    /// Each filtered column with the condition it is drawn under.
+    excluding: Vec<(String, Option<String>)>,
+    /// The list as drawn, built on the first frame that draws it.
+    listed: Option<Arc<[ColumnProfile]>>,
+}
+
+impl ShownRows {
+    pub(super) fn new(answer: &FilterAnswer, excluding: Vec<(String, Option<String>)>) -> Self {
+        Self {
+            rows: Arc::clone(&answer.rows),
+            own: Arc::clone(&answer.own),
+            excluding,
+            listed: None,
+        }
+    }
+
+    /// Whether this is the list of `answer` under `excluding`.
+    pub(super) fn of(&self, answer: &FilterAnswer, excluding: &[(String, Option<String>)]) -> bool {
+        Arc::ptr_eq(&self.rows, &answer.rows)
+            && Arc::ptr_eq(&self.own, &answer.own)
+            && self.excluding == excluding
+    }
+
+    /// The condition `column` is drawn under, when the explorer filters it:
+    /// `Some(None)` for the whole table.
+    fn condition_of(&self, column: &str) -> Option<Option<&str>> {
+        self.excluding
+            .iter()
+            .find(|(name, _)| name == column)
+            .map(|(_, condition)| condition.as_deref())
+    }
+
+    /// The profiles to list, `whole` being the whole table's.
+    fn listed(&mut self, whole: &[ColumnProfile]) -> Arc<[ColumnProfile]> {
+        if let Some(listed) = &self.listed {
+            return Arc::clone(listed);
+        }
+        let listed: Arc<[ColumnProfile]> = if self.excluding.is_empty() {
+            Arc::clone(&self.rows)
+        } else {
+            self.rows
+                .iter()
+                .map(|profile| {
+                    match self.condition_of(&profile.name) {
+                        Some(Some(_)) => self.own.get(&profile.name),
+                        Some(None) => whole.iter().find(|w| w.name == profile.name),
+                        None => None,
+                    }
+                    .unwrap_or(profile)
+                    .clone()
+                })
+                .collect()
+        };
+        self.listed = Some(Arc::clone(&listed));
+        listed
+    }
+}
+
+/// The filter a frame of the Columns tab draws and edits.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FilterFeed {
+    /// What the reader has chosen.
+    state: ExplorerFilterState,
+    /// Why a value or a histogram takes no click, when it takes none.
+    refusal: Option<&'static str>,
+    /// Whether a selection made on a chart narrows the rows.
+    chart_selection: bool,
+    /// How the figures stand against the filter.
+    status: FilterProfileStatus,
+    /// Each filtered column with the condition its card is drawn under.
+    own: Vec<(String, Option<String>)>,
+}
+
+impl FilterFeed {
+    /// A feed whose values take no click, for `refusal`.
+    fn refused(refusal: &'static str) -> Self {
+        Self {
+            refusal: Some(refusal),
+            ..Self::default()
+        }
+    }
+}
+
 /// What the Columns tab draws this frame, worked out before the rail draws.
 pub(super) enum ExplorerFeed {
     /// Columns to list, with a line over them where one is owed, and where
@@ -117,6 +210,7 @@ pub(super) enum ExplorerFeed {
         facts: Rc<ColumnBandFacts>,
         notice: Option<&'static str>,
         rebin: RebinFrom,
+        filter: FilterFeed,
     },
     /// A count of the columns a hidden tab would list, known without a read.
     Counted(usize),
@@ -165,9 +259,12 @@ pub(super) struct ExplorerRail {
     pub(super) state: ColumnExplorerState,
     /// The table the explorer last described.
     table: Option<ExplorerTable>,
-    /// Whether the rows the grid's `where` keeps could not be profiled, so
-    /// the tab lists the whole table's columns under [`WHOLE_TABLE_NOTICE`].
-    pub(super) rows_refused: bool,
+    /// How the figures stand against the condition the grid's rows are read
+    /// under: while they could not be profiled, the tab lists the whole
+    /// table's columns under [`WHOLE_TABLE_NOTICE`].
+    pub(super) filter_status: FilterProfileStatus,
+    /// The rows the tab lists while a condition holds and its rows are read.
+    pub(super) shown: Option<ShownRows>,
     /// What the explorer drew on the last frame; `None` on a frame the
     /// Columns tab did not draw it.
     pub(super) drawn: Option<ColumnExplorerDrawn>,
@@ -231,6 +328,7 @@ impl ExplorerRail {
         if self.table.as_ref() != Some(&table) {
             self.state.table_changed();
             self.rebins.forget();
+            self.shown = None;
             self.table = Some(table);
         }
     }
@@ -243,7 +341,8 @@ impl ExplorerRail {
         self.rebins.forget();
         self.table = None;
         self.typed_answer = None;
-        self.rows_refused = false;
+        self.filter_status = FilterProfileStatus::Current;
+        self.shown = None;
         if !keep_tab {
             self.seen = None;
         }
@@ -439,6 +538,7 @@ impl MeridianApp {
                             facts,
                             notice: None,
                             rebin,
+                            filter: FilterFeed::refused(STATEMENT_NOT_FILTERED),
                         },
                     );
                 }
@@ -507,6 +607,7 @@ impl MeridianApp {
                     facts: Rc::new(ColumnBandFacts::default()),
                     notice: Some(UNRUN_NOTICE),
                     rebin: RebinFrom::Nowhere(NO_CONNECTION_PREVIEW),
+                    filter: FilterFeed::refused(RUN_TO_BRUSH),
                 },
                 PreviewProfilesRead::Reading => {
                     ExplorerFeed::Reading(crate::inspector::reading_line(step))
@@ -531,34 +632,42 @@ impl MeridianApp {
             );
         }
         let table = ExplorerTable::Held(self.protocol.doc.model.table().cloned());
-        let filtered = self
-            .charts
-            .doc
-            .grid_view()
-            .condition
-            .as_deref()
-            .is_some_and(|c| !c.trim().is_empty());
-        let reading = self.charts.grid_rows_profiles.is_reading();
+        let doc = &self.charts.doc;
+        let filtered = doc.rows_condition().is_some();
+        let status = self.explorer.filter_status;
+        let filter = FilterFeed {
+            state: doc.explorer_filter().clone(),
+            refusal: doc.explorer_filter_refusal(),
+            chart_selection: doc.selection_active(),
+            status,
+            own: doc.rows_conditions_excluding(),
+        };
         // The rows the profiles shown describe, kept by the condition they
         // were measured under, or the whole table.
-        let feed = match self.charts.doc.grid_rows_profiles() {
-            Some(rows) => ExplorerFeed::Columns {
-                profiles: rows,
+        let listed = match (&mut self.explorer.shown, doc.grid_rows_profiles()) {
+            (Some(shown), Some(_)) if filtered => Some(shown.listed(inputs.held)),
+            _ => None,
+        };
+        let feed = match listed {
+            Some(profiles) => ExplorerFeed::Columns {
+                profiles,
                 facts: self.charts.doc.grid_band_facts(),
-                notice: reading.then_some(FILTER_READING),
+                notice: (status == FilterProfileStatus::Loading).then_some(FILTER_READING),
                 rebin: self.held_rebin(self.charts.doc.grid_band_condition()),
+                filter,
             },
             None => ExplorerFeed::Columns {
                 profiles: Arc::clone(inputs.held),
                 facts: self.charts.doc.grid_band_facts(),
                 notice: if !filtered {
                     None
-                } else if self.explorer.rows_refused {
+                } else if status == FilterProfileStatus::LimitFallback {
                     Some(WHOLE_TABLE_NOTICE)
                 } else {
                     Some(FILTER_READING)
                 },
                 rebin: self.held_rebin(None),
+                filter,
             },
         };
         (table, feed)
@@ -632,8 +741,9 @@ impl MeridianApp {
     }
 
     /// Act on what the reader asked of the explorer: selecting a column row,
-    /// collapsing or expanding the pinned mini-map card, or expanding the
-    /// mini-map into Split (or Chart) view.
+    /// choosing a value or a range to filter by, keeping or clearing the
+    /// filter, collapsing or expanding the pinned mini-map card, or expanding
+    /// the mini-map into Split (or Chart) view.
     pub(super) fn take_explorer_action(&mut self, ctx: &egui::Context, action: ExplorerAction) {
         match action {
             ExplorerAction::SelectColumn(column) => {
@@ -646,6 +756,17 @@ impl MeridianApp {
             ExplorerAction::ToggleMiniMapCollapsed => {
                 self.explorer.mini_map.collapsed = !self.explorer.mini_map.collapsed;
             }
+            ExplorerAction::ToggleValue { column, value } => {
+                self.charts.doc.toggle_explorer_value(&column, value);
+            }
+            ExplorerAction::BrushRange { column, range } => {
+                self.charts.doc.set_explorer_range(&column, range);
+            }
+            ExplorerAction::ClearColumnFilter(column) => {
+                self.charts.doc.clear_explorer_column(&column);
+            }
+            ExplorerAction::KeepFilter => self.keep_selection_as_filter(ctx),
+            ExplorerAction::ClearFilter => self.charts.doc.clear_selection(),
             ExplorerAction::ExpandMiniMap => {
                 let dispatch = self.dispatch_context();
                 if self.canvas_splits() {
@@ -723,7 +844,18 @@ pub(super) fn draw_columns_tab(
             facts,
             notice,
             rebin,
+            filter,
         } => {
+            let explorer_filter = ExplorerFilter {
+                state: Some(&filter.state),
+                refusal: filter.refusal,
+                chart_selection: filter.chart_selection,
+                status: filter.status,
+            };
+            // While the filter bar is drawn it says the rows are being read,
+            // so no band is put in and taken out over the rows on each click.
+            let banded =
+                notice.filter(|notice| !(explorer_filter.active() && *notice == FILTER_READING));
             let mut mini_drawn = None;
             let mut mini_action = None;
             let below_mini = match mini_map {
@@ -771,7 +903,7 @@ pub(super) fn draw_columns_tab(
                 }
                 None => body,
             };
-            let area = match notice {
+            let area = match banded {
                 Some(notice) => {
                     let band_h = control::HEIGHT_MD.min(below_mini.height().max(0.0));
                     let band = egui::Rect::from_min_size(
@@ -787,18 +919,39 @@ pub(super) fn draw_columns_tab(
                 None => below_mini,
             };
             let columns = explorer_columns(profiles, facts, catalogue);
+            // A filtered column's card is drawn over the rows the other
+            // conditions keep, so its `log` picture is read over them too.
+            let own_rebin: Vec<(&str, RebinFrom)> = filter
+                .own
+                .iter()
+                .filter_map(|(column, condition)| match rebin {
+                    RebinFrom::Session(rows) => Some((
+                        column.as_str(),
+                        RebinFrom::Session(SessionRows {
+                            condition: condition.clone(),
+                            ..rows.clone()
+                        }),
+                    )),
+                    RebinFrom::Nowhere(_) => None,
+                })
+                .collect();
             let rebin_of = |name: &str, scale| {
+                let from = own_rebin
+                    .iter()
+                    .find(|(column, _)| *column == name)
+                    .map_or(rebin, |(_, from)| from);
                 profiles
                     .iter()
                     .find(|profile| profile.name == name)
                     .map_or(RebinState::None, |profile| {
-                        rebins.state_of(rebin, profile, scale)
+                        rebins.state_of(from, profile, scale)
                     })
             };
             let input = ExplorerInput {
                 columns: &columns,
                 mode,
                 rebin_of: &rebin_of,
+                filter: explorer_filter,
             };
             let drawn = draw_column_explorer(ui, area, &input, state);
             let action = mini_action.or_else(|| drawn.action.clone());
