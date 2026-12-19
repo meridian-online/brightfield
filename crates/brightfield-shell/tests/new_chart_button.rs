@@ -1,6 +1,6 @@
 //! **New chart is a visible button**: the canvas pane header carries a
-//! `+ New chart` button beside its switcher, and the spine's head a
-//! `+ new chart` chip beside its graph chip, wherever `new-chart` can act.
+//! `+ New chart` button beside its switcher, and a `+ new chart` chip sits on
+//! its own row under the spine's head, wherever `new-chart` can act.
 //! Each takes the verb ⌥⌘N takes and opens the suggestion four-square over
 //! the table in focus; each goes once the four-square is on the canvas, and
 //! neither is drawn where New chart is greyed.

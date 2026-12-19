@@ -468,10 +468,11 @@ pub(super) fn rows_note_reserve(ui: &egui::Ui, charts: &ChartView) -> f32 {
 /// the verb of a button clicked this frame. Returns the remaining room and
 /// what was drawn.
 ///
-/// `keep` is the width at the trailing end of `room` that New chart leaves
-/// alone: the grid's `N of M columns` note, which says the grid is not
-/// showing every column and so outranks a button that is always one key
-/// away. New chart drops its keycap first, then itself.
+/// New chart is always one key away, so it gives way to the rest of the
+/// header: it leaves Step back the room for its compact pill, and it leaves
+/// `keep` at the trailing end, the grid's `N of M columns` note, which says
+/// the grid is not showing every column. The note's room is kept only where
+/// the note fits at all. New chart drops its keycap first, then itself.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,
@@ -480,6 +481,12 @@ pub(super) fn draw_header_buttons(
     requests: &mut Vec<Request>,
 ) -> (egui::Rect, HeaderButtonsDrawn) {
     let mut drawn = HeaderButtonsDrawn::default();
+    let note = if keep > room.width() { 0.0 } else { keep };
+    let step_back = buttons.step_back.as_ref().map_or(0.0, |control| {
+        let (label, _) = pill_sizes(ui, &control.pill());
+        (spacing::SPACE_2 * 2.0 + label.x + spacing::SPACE_3).ceil()
+    });
+    let keep = note + step_back;
     for pill in buttons.pills() {
         let verb = pill.verb;
         let (rest, record, clicked) = if verb == brightfield_keys::activity::NEW_CHART {
