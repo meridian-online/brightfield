@@ -238,13 +238,14 @@ fn a_named_maps_picture_has_its_title_and_legend_and_not_the_panes_empty_space()
         inked > 200,
         "the picture's legend band is empty ({inked} pixels)"
     );
-    // So is the heading's: the rows above the map, which start no further
-    // down than the heading's foot and the gap under it, hold ink.
-    let heading = ((title.y1 - rect.y) * scale).ceil() as u32
-        + (f64::from(brightfield_shell::chart_picture::MAP_PICTURE_GAP) * scale) as u32;
+    // So is the heading's. Empty rows at the picture's top are closed up to
+    // the gap, so without a heading the map and its legend would begin at the
+    // gap's foot; ink above it is the heading's.
+    let gap = (f64::from(brightfield_shell::chart_picture::MAP_PICTURE_GAP) * scale) as u32;
     assert!(
-        (0..heading.min(h)).any(|y| (0..w).any(|x| *picture.get_pixel(x, y) != ground)),
-        "the picture's first {heading} rows, where its heading is, are empty"
+        title.y1 > 0.0
+            && (0..gap.min(h)).any(|y| (0..w).any(|x| *picture.get_pixel(x, y) != ground)),
+        "the picture's first {gap} rows, above where an untitled map begins, are empty"
     );
 }
 
