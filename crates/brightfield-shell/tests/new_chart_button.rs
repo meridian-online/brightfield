@@ -8,7 +8,11 @@
 use crate::support::scenes;
 
 use brightfield_keys::activity::NEW_CHART;
+use brightfield_protocol::chart_history::HistoryKind;
+use brightfield_protocol::HistoryStore;
+use brightfield_shell::shelf::{RowEdit, SettingValue, TITLE_ROW};
 use brightfield_shell::window::{CanvasHolds, NEW_CHART_LABEL};
+use brightfield_workbench::channel::ShelfChannel;
 
 /// The `two_tables` Protocol with a saved chart over its opened table, so
 /// that a click on the chart's spine row puts a chart on the canvas.
@@ -156,6 +160,125 @@ fn neither_is_drawn_where_new_chart_is_greyed() {
     );
     assert!(win.app.new_chart_button_drawn().is_none());
     assert!(win.app.new_chart_chip().is_none());
+}
+
+/// The banner a draft raises when Versions cannot keep the work it replaces.
+const NOT_KEPT: &str = "Could not keep unsaved edits in Versions";
+
+/// The `two_tables` Protocol showing its table's dashboard, with an x title
+/// put on it through the shelf and not saved, keeping its versions in a store
+/// of its own. Answers the dashboard's file, which its versions are kept
+/// against, and the store.
+fn edited_chart(stem: &str) -> (scenes::Window, std::path::PathBuf, HistoryStore) {
+    let mut win = scenes::two_tables(stem, &[("charts/a.yaml", PLOT_OVER_PRICES)]);
+    win.press("cmd-alt-c");
+    win.settle();
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "the canvas holds {:?}",
+        win.app.canvas_holds()
+    );
+    let dir = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("the Protocol has a folder")
+        .dir
+        .canonicalize()
+        .expect("the folder resolves");
+    let history = scenes::scratch().join(format!("{stem}-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&history);
+    let store = HistoryStore::At(history);
+    win.app.set_history(Some(store.clone()));
+    let title = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("an unsaved title".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &title));
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work());
+    (win, dir.join("dashboards/prices.yaml"), store)
+}
+
+/// How many unsaved versions `store` keeps of `file`.
+fn kept(store: &HistoryStore, file: &std::path::Path) -> usize {
+    store.versions(file).map_or(0, |list| {
+        list.versions
+            .iter()
+            .filter(|v| v.kind == HistoryKind::Unsaved)
+            .count()
+    })
+}
+
+/// That New chart answered by opening the four-square, with the chart's edit
+/// kept as a version and gone from the document the draft now holds.
+fn opened_over_the_kept_edit(win: &scenes::Window, file: &std::path::Path, store: &HistoryStore) {
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
+        "the canvas holds {:?}: {}",
+        win.app.canvas_holds(),
+        win.said()
+    );
+    assert!(win.app.four_square_cells().is_some(), "no four-square");
+    assert_eq!(kept(store, file), 1, "the edit was not kept in Versions");
+    assert!(
+        !win.app.chart_doc().has_unsaved_work(),
+        "the draft holds the chart's edit"
+    );
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "a refusal banner was raised"
+    );
+    assert!(
+        !drew(win, "Save or discard your changes before starting a new chart."),
+        "the old refusal was drawn"
+    );
+}
+
+#[test]
+fn new_chart_by_pointer_over_an_edited_chart_keeps_the_edit_and_opens_the_four_square() {
+    let (mut win, file, store) = edited_chart("ncedited-click");
+    let button = win
+        .app
+        .new_chart_button_drawn()
+        .cloned()
+        .expect("the chart's header drew no New chart button");
+    win.click(button.rect.center());
+    win.settle();
+    assert_eq!(win.applied, [NEW_CHART], "{}", win.said());
+    opened_over_the_kept_edit(&win, &file, &store);
+}
+
+#[test]
+fn new_chart_by_key_over_an_edited_chart_keeps_the_edit_and_opens_the_four_square() {
+    let (mut win, file, store) = edited_chart("ncedited-key");
+    win.press("cmd-alt-n");
+    win.settle();
+    assert_eq!(win.answered, [NEW_CHART], "{}", win.said());
+    opened_over_the_kept_edit(&win, &file, &store);
+}
+
+#[test]
+fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why() {
+    let (mut win, _, _) = edited_chart("ncedited-nostore");
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "the canvas holds {:?}",
+        win.app.canvas_holds()
+    );
+    assert!(win.app.draft().is_none(), "a draft opened over the edit");
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "the edit Versions could not keep was dropped"
+    );
+    assert!(
+        win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "no banner said why"
+    );
 }
 
 /// Whether the last frame drew `text` anywhere.

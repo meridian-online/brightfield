@@ -10,8 +10,10 @@
 //!
 //! A pick ([`MeridianApp::pick_suggestion`]) loads the cell's spec as the
 //! draft and names the draft for it. A picked draft, or one a column was put
-//! on, is unsaved work, and every way out of it asks the close question
-//! first, so no edit is dropped without being asked about.
+//! on, is unsaved work. A way out of it inside the window keeps that work in
+//! Versions first, as switching views does, and so does opening a draft over
+//! a chart that holds edits; a way out of the Protocol asks the close
+//! question. No edit is dropped unkept.
 
 use crate::draft::{
     draft_name, empty_draft, with_node_rows, ChartDraft, DraftKind, DASHBOARD_SUFFIX,
@@ -21,30 +23,19 @@ use crate::four_square::{suggestions, Cell, FourSquare};
 use crate::node_activity::NodeActivity;
 
 use super::{
-    wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, PaneKey, Severity, Toast, CHART,
+    wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, Notification, NotificationId,
+    PaneKey, Severity, Toast, CHART,
 };
 
-/// What a refused draft says, when the chart document holds edits.
-fn draft_refused_sentence() -> String {
-    "Save or discard your changes before starting a new chart.".to_string()
-}
+/// The banner a draft raises when Versions cannot keep the work it would
+/// take the place of, the one switching views raises.
+const UNSAVED_BANNER: &str = "internal-move-unsaved";
 
 /// What is said when an unsaved map's countries could not all be taken back.
 pub(super) fn choropleth_kept_sentence(why: &str) -> String {
     format!(
         "The countries the unsaved map added to the Protocol could not all be taken back: {why}"
     )
-}
-
-/// What leaving an edited draft says, while there is no question to ask.
-fn leave_refused_sentence(name: &str) -> String {
-    format!("{name} has edits no file holds, so it stays open.")
-}
-
-/// What leaving an untouched draft says while the document holds other work
-/// no file does: a grid view, a kept statement, a step being removed.
-fn work_refused_sentence(name: &str) -> String {
-    format!("Save or discard your changes before leaving {name}.")
 }
 
 impl MeridianApp {
@@ -134,8 +125,10 @@ impl MeridianApp {
     /// The window moves to `table` first when it holds another node, so a
     /// draft works over a moved-to node as over the table the file opened as.
     /// A draft already open over the table is the one shown. The chart
-    /// document's own chart is kept aside, and a document holding edits is
-    /// not replaced: a toast says so.
+    /// document's own chart is kept aside. Work the document or the YAML
+    /// editor holds and no file does is kept in Versions first, as switching
+    /// views keeps it, and the draft is refused only when Versions cannot
+    /// record it ([`Self::keep_work_a_draft_replaces`]).
     pub fn open_draft(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
@@ -155,9 +148,7 @@ impl MeridianApp {
             ctx.request_repaint();
             return true;
         }
-        if self.charts.doc.has_unsaved_work() {
-            self.toasts
-                .push(Toast::new(Severity::Warning, draft_refused_sentence()));
+        if !self.keep_work_a_draft_replaces() {
             ctx.request_repaint();
             return false;
         }
@@ -628,27 +619,50 @@ impl MeridianApp {
         }
     }
 
-    /// **Close the draft**, as its place is closed: a draft nothing was done
-    /// to goes, and the chart it took the place of comes back. An edited draft
-    /// stays, and a toast says why; so does an untouched one while the document
-    /// holds other work no file does, which putting the chart back would drop.
-    /// Answers whether it went.
+    /// **Close the draft**, as its place is closed: the chart it took the
+    /// place of comes back. Work the draft or the document holds and no file
+    /// does (a picked cell, a column put on the shelf, a grid view, a kept
+    /// statement, a step being removed, an edited YAML buffer) is kept in
+    /// Versions first, since putting the chart back drops it; the draft stays
+    /// only when Versions cannot record it, and a banner says why. Answers
+    /// whether it went.
     pub(super) fn close_draft(&mut self) -> bool {
-        let Some(draft) = self.charts.draft.as_ref() else {
+        if self.charts.draft.is_none() {
             return true;
-        };
-        let refused = if draft.picked {
-            Some(leave_refused_sentence(&draft.name))
-        } else if self.charts.doc.has_unsaved_work() {
-            Some(work_refused_sentence(&draft.name))
-        } else {
-            None
-        };
-        if let Some(sentence) = refused {
-            self.toasts.push(Toast::new(Severity::Warning, sentence));
+        }
+        if !self.keep_work_a_draft_replaces() {
             return false;
         }
         self.put_back_the_stashed_chart();
+        true
+    }
+
+    /// **Keep the work a draft is about to replace in Versions**, as switching
+    /// views does: the chart document's and the YAML editor's work no file
+    /// holds is recorded as an unsaved version and the editor's buffer goes,
+    /// since the draft's opening or leaving replaces the document. Nothing is
+    /// kept when there is no such work. When Versions cannot record it, the
+    /// "Could not keep unsaved edits in Versions" banner is raised, the work
+    /// stays held, and the answer is false.
+    fn keep_work_a_draft_replaces(&mut self) -> bool {
+        let banner = NotificationId::new(UNSAVED_BANNER);
+        if self.has_evictable_chart_or_editor_work() {
+            if let Err(why) = self.keep_unsaved_chart_and_editor() {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "Could not keep unsaved edits in Versions",
+                    )
+                    .body(format!(
+                        "{why} Save with Cmd+S or Step back before switching."
+                    )),
+                );
+                return false;
+            }
+            self.drop_editor_buffer();
+        }
+        self.notifications.dismiss(banner);
         true
     }
 
@@ -762,20 +776,14 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             CanvasHolds::Chart => {
-                // A chart of no node is nothing the close question can open
-                // once answered, so the draft stays and says why.
-                // As closing it says: the draft's own edits, or the other
-                // work an untouched one stands over.
-                let sentence = self.charts.draft.as_ref().map(|d| {
-                    if d.picked {
-                        leave_refused_sentence(&d.name)
-                    } else {
-                        work_refused_sentence(&d.name)
-                    }
-                });
-                self.canvas_holds = CanvasHolds::Draft { table };
-                if let Some(sentence) = sentence {
-                    self.toasts.push(Toast::new(Severity::Warning, sentence));
+                // A chart of no node is nothing the close question can open,
+                // so the draft's work is kept in Versions here and the draft
+                // goes, putting back the chart it took the place of. It stays,
+                // under the banner, only when Versions cannot keep the work.
+                if self.keep_work_a_draft_replaces() {
+                    self.drop_the_draft();
+                } else {
+                    self.canvas_holds = CanvasHolds::Draft { table };
                 }
                 ctx.request_repaint();
             }
