@@ -3812,9 +3812,9 @@ fn assert_filter_and_sort_available(win: &Window, while_: &str) {
 /// The FineType label an ISO date (`YYYY-MM-DD`) column carries.
 const ISO_DATE: &str = "datetime.date.iso";
 
-/// **A table with an ISO date column lists every column, the date among
-/// them, and Filter rows and Sort rows stay available whichever tab the rail
-/// shows**: the twelve columns of an orders file, `order_date` typed an ISO
+/// **A table with an ISO date column lists its twelve columns, the date
+/// among them, and Filter rows and Sort rows stay available on either of the
+/// rail's tabs**: the twelve columns of an orders file, `order_date` typed an ISO
 /// date by its column record, are listed in the file's order with
 /// `order_date` fourth, and the grid's two row commands act with the rail on
 /// Columns and on Inspector.
