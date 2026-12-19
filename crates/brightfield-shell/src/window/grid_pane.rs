@@ -279,6 +279,9 @@ pub(super) fn draw_quarantine_header_control(
 /// Label rendered on the visible exploratory `Step back` button.
 pub const STEP_BACK_LABEL: &str = "Step back";
 
+/// Label rendered on the visible `New chart` button.
+pub const NEW_CHART_LABEL: &str = "New chart";
+
 /// Visible `Step back` button drawn in the pane header while at least one
 /// uncommitted exploratory move sits on the stack.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,74 +299,195 @@ impl StepBackHeaderControl {
             None => format!("{STEP_BACK_LABEL}: {}", self.top_summary),
         }
     }
+
+    fn pill(&self) -> HeaderPill<'_> {
+        HeaderPill {
+            id: "pane-header-step-back",
+            verb: brightfield_keys::activity::STEP_BACK,
+            label: STEP_BACK_LABEL,
+            text: format!("\u{21a9} {STEP_BACK_LABEL}"),
+            key_label: self.key_label.as_deref(),
+            tooltip: self.tooltip(),
+        }
+    }
 }
 
-/// Where the visible `Step back` button drew in the pane header on the last
-/// frame (test hook and named-control registration).
+/// Visible `New chart` button drawn in the pane header whenever `new-chart`
+/// can act on the table or view in focus and the suggestion four-square is
+/// not already on the canvas. It takes the same verb as ⌥⌘N, so it opens the
+/// four-square the key does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NewChartHeaderControl {
+    /// Platform-formatted keycap from the key registry (for example `⌥⌘N`).
+    pub(super) key_label: Option<String>,
+    /// The table or view the new chart would read.
+    pub(super) table: String,
+}
+
+impl NewChartHeaderControl {
+    /// What hovering the button, or the spine head's chip, says.
+    pub(super) fn tooltip(&self) -> String {
+        match self.key_label.as_deref() {
+            Some(key) => format!("{NEW_CHART_LABEL} over {} ({key})", self.table),
+            None => format!("{NEW_CHART_LABEL} over {}", self.table),
+        }
+    }
+
+    fn pill(&self) -> HeaderPill<'_> {
+        HeaderPill {
+            id: "pane-header-new-chart",
+            verb: brightfield_keys::activity::NEW_CHART,
+            label: NEW_CHART_LABEL,
+            text: format!("+ {NEW_CHART_LABEL}"),
+            key_label: self.key_label.as_deref(),
+            tooltip: self.tooltip(),
+        }
+    }
+}
+
+/// The buttons a canvas pane header carries after its switcher: `New chart`
+/// first, since it is there whenever it can act and so keeps its place, then
+/// `Step back`, which comes and goes with the exploratory moves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct HeaderButtons {
+    /// The `New chart` button, when `new-chart` can act.
+    pub(super) new_chart: Option<NewChartHeaderControl>,
+    /// The `Step back` button, when a move can be peeled off.
+    pub(super) step_back: Option<StepBackHeaderControl>,
+}
+
+impl HeaderButtons {
+    /// Whether the header carries no button.
+    pub(super) fn is_empty(&self) -> bool {
+        self.new_chart.is_none() && self.step_back.is_none()
+    }
+
+    fn pills(&self) -> impl Iterator<Item = HeaderPill<'_>> {
+        self.new_chart
+            .iter()
+            .map(NewChartHeaderControl::pill)
+            .chain(self.step_back.iter().map(StepBackHeaderControl::pill))
+    }
+}
+
+/// One header button as it is drawn: its widget id, the verb a click takes,
+/// its name, the text on it, its keycap and what hovering it says.
+struct HeaderPill<'a> {
+    id: &'static str,
+    verb: &'static str,
+    label: &'static str,
+    text: String,
+    key_label: Option<&'a str>,
+    tooltip: String,
+}
+
+/// Where a pane-header button drew on the last frame (test hook and
+/// named-control registration).
 #[derive(Clone, Debug, PartialEq)]
-pub struct StepBackDrawn {
-    /// Exact button label (`"Step back"`).
+pub struct HeaderButtonDrawn {
+    /// Exact button label (`"Step back"` or `"New chart"`).
     pub label: String,
-    /// Hover tooltip naming the move to peel off and shortcut.
+    /// Hover tooltip naming what the button acts on and its shortcut.
     pub tooltip: String,
     /// Screen rect where the button was painted.
     pub rect: egui::Rect,
 }
 
-/// Width required by the visible `Step back` header button (including its
-/// leading gap), or `0.0` when `control` is `None`.
-pub(super) fn step_back_header_width(
-    ui: &egui::Ui,
-    control: Option<&StepBackHeaderControl>,
-) -> f32 {
-    let Some(control) = control else {
-        return 0.0;
-    };
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(
-            format!("\u{21a9} {STEP_BACK_LABEL}"),
-            ui_font(),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x;
-    let key_w = control.key_label.as_deref().map_or(0.0, |key| {
-        let mono = egui::TextStyle::Monospace.resolve(ui.style());
-        spacing::SPACE_2
-            + ui.painter()
-                .layout_no_wrap(key.to_owned(), mono, egui::Color32::PLACEHOLDER)
-                .size()
-                .x
-    });
-    (spacing::SPACE_2 * 2.0 + text_w + key_w + spacing::SPACE_3).ceil()
+/// The visible exploratory `Step back` button as it was drawn.
+pub type StepBackDrawn = HeaderButtonDrawn;
+
+/// The pane-header buttons drawn on the last frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeaderButtonsDrawn {
+    /// The `New chart` button, when it was drawn.
+    pub new_chart: Option<HeaderButtonDrawn>,
+    /// The `Step back` button, when it was drawn.
+    pub step_back: Option<HeaderButtonDrawn>,
 }
 
-/// Draw the clickable exploratory `Step back` button at the leading end of
-/// `room`, right beside the `[Grid | Chart]` switcher (and after any
-/// quarantine badge). Returns the remaining room, the drawn record, and
-/// whether the button was clicked this frame.
-pub(super) fn draw_step_back_header_control(
-    ui: &mut egui::Ui,
-    room: egui::Rect,
-    control: Option<&StepBackHeaderControl>,
-    mode: Mode,
-) -> (egui::Rect, Option<StepBackDrawn>, bool) {
-    let Some(control) = control else {
-        return (room, None, false);
-    };
-    let font = ui_font();
-    let label_text = format!("\u{21a9} {STEP_BACK_LABEL}");
+impl HeaderButtonsDrawn {
+    /// Whether any button was drawn.
+    pub(super) fn any(&self) -> bool {
+        self.new_chart.is_some() || self.step_back.is_some()
+    }
+
+    /// Each drawn button.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &HeaderButtonDrawn> {
+        self.new_chart.iter().chain(self.step_back.iter())
+    }
+}
+
+/// The sizes of a pill's text and keycap.
+fn pill_sizes(ui: &egui::Ui, pill: &HeaderPill<'_>) -> (egui::Vec2, Option<egui::Vec2>) {
     let label_size = ui
         .painter()
-        .layout_no_wrap(label_text.clone(), font.clone(), egui::Color32::PLACEHOLDER)
+        .layout_no_wrap(pill.text.clone(), ui_font(), egui::Color32::PLACEHOLDER)
         .size();
     let mono = egui::TextStyle::Monospace.resolve(ui.style());
-    let key_size = control.key_label.as_deref().map(|key| {
+    let key_size = pill.key_label.map(|key| {
         ui.painter()
-            .layout_no_wrap(key.to_owned(), mono.clone(), egui::Color32::PLACEHOLDER)
+            .layout_no_wrap(key.to_owned(), mono, egui::Color32::PLACEHOLDER)
             .size()
     });
+    (label_size, key_size)
+}
+
+/// Width required by the pane header's buttons (each with its trailing gap),
+/// or `0.0` when it carries none.
+pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
+    buttons
+        .pills()
+        .map(|pill| {
+            let (label, key) = pill_sizes(ui, &pill);
+            let key_w = key.map_or(0.0, |k| spacing::SPACE_2 + k.x);
+            (spacing::SPACE_2 * 2.0 + label.x + key_w + spacing::SPACE_3).ceil()
+        })
+        .sum()
+}
+
+/// Draw the pane header's buttons at the leading end of `room`, right beside
+/// the `[Grid | Chart]` switcher (and after any quarantine badge), queueing
+/// the verb of a button clicked this frame. Returns the remaining room and
+/// what was drawn.
+pub(super) fn draw_header_buttons(
+    ui: &mut egui::Ui,
+    mut room: egui::Rect,
+    buttons: &HeaderButtons,
+    mode: Mode,
+    requests: &mut Vec<Request>,
+) -> (egui::Rect, HeaderButtonsDrawn) {
+    let mut drawn = HeaderButtonsDrawn::default();
+    for pill in buttons.pills() {
+        let verb = pill.verb;
+        let (rest, record, clicked) = draw_header_pill(ui, room, &pill, mode);
+        room = rest;
+        if clicked {
+            requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
+                verb,
+            )));
+        }
+        if verb == brightfield_keys::activity::NEW_CHART {
+            drawn.new_chart = record;
+        } else {
+            drawn.step_back = record;
+        }
+    }
+    (room, drawn)
+}
+
+/// Draw one clickable pane-header button at the leading end of `room`: its
+/// keycap is dropped before the button itself, and a button with no room is
+/// not drawn and registers nothing. Returns the remaining room, the drawn
+/// record, and whether the button was clicked this frame.
+fn draw_header_pill(
+    ui: &mut egui::Ui,
+    room: egui::Rect,
+    pill: &HeaderPill<'_>,
+    mode: Mode,
+) -> (egui::Rect, Option<HeaderButtonDrawn>, bool) {
+    let font = ui_font();
+    let (label_size, key_size) = pill_sizes(ui, pill);
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
     let compact_w = (spacing::SPACE_2 * 2.0 + label_size.x).ceil();
     let full_w = key_size.map_or(compact_w, |s| (compact_w + spacing::SPACE_2 + s.x).ceil());
     let (pill_w, show_key) = if full_w <= room.width() {
@@ -384,15 +508,10 @@ pub(super) fn draw_step_back_header_control(
     if !ui.clip_rect().contains_rect(rect) {
         return (room, None, false);
     }
-    let tooltip = control.tooltip();
     let response = ui
-        .interact(
-            rect,
-            egui::Id::new("pane-header-step-back"),
-            egui::Sense::click(),
-        )
+        .interact(rect, egui::Id::new(pill.id), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip.clone());
+        .on_hover_text(pill.tooltip.clone());
     let sem = semantic(mode.is_dark());
     let neutral = sem.role(meridian_design::Role::Neutral);
     let bg = if response.hovered() {
@@ -411,14 +530,14 @@ pub(super) fn draw_step_back_header_control(
         egui::StrokeKind::Inside,
     );
     let x = rect.left() + spacing::SPACE_2;
-    let label_galley = painter.layout_no_wrap(label_text, font, fg_colour);
+    let label_galley = painter.layout_no_wrap(pill.text.clone(), font, fg_colour);
     painter.galley(
         egui::pos2(x, rect.center().y - label_galley.size().y / 2.0),
         label_galley,
         fg_colour,
     );
     if show_key {
-        if let (Some(key), Some(ks)) = (control.key_label.as_deref(), key_size) {
+        if let (Some(key), Some(ks)) = (pill.key_label, key_size) {
             let key_galley = painter.layout_no_wrap(key.to_owned(), mono, key_colour);
             painter.galley(
                 egui::pos2(
@@ -437,9 +556,9 @@ pub(super) fn draw_step_back_header_control(
         ),
         room.max,
     );
-    let drawn = StepBackDrawn {
-        label: STEP_BACK_LABEL.to_string(),
-        tooltip,
+    let drawn = HeaderButtonDrawn {
+        label: pill.label.to_string(),
+        tooltip: pill.tooltip.clone(),
         rect,
     };
     (rest, Some(drawn), response.clicked())
@@ -450,7 +569,7 @@ pub(super) struct GridPaneOutcome {
     pub(super) panes: CanvasPanes,
     pub(super) quarantine_badge: Option<QuarantineBadgeDrawn>,
     pub(super) quarantine_clicked: Option<AssetId>,
-    pub(super) step_back: Option<StepBackDrawn>,
+    pub(super) buttons: HeaderButtonsDrawn,
 }
 
 /// Span of `header` between the leading header content and the trailing
@@ -492,8 +611,8 @@ pub(super) struct GridContent<'a> {
     pub(super) mini_map_active: bool,
     /// Optional failed-rows quarantine badge or back link for the Grid header.
     pub(super) quarantine: Option<&'a QuarantineHeaderControl>,
-    /// Optional exploratory `Step back` button for the Grid header.
-    pub(super) step_back: Option<&'a StepBackHeaderControl>,
+    /// The `New chart` and `Step back` buttons for the Grid header.
+    pub(super) buttons: &'a HeaderButtons,
 }
 
 /// Draw the canvas as **one pane holding the table's grid**: the view a reader
@@ -536,7 +655,7 @@ pub(super) fn draw_canvas_grid_pane(
         has_preview,
         mini_map_active,
         quarantine,
-        step_back,
+        buttons,
     } = content;
     let PaneContext {
         ws,
@@ -550,8 +669,7 @@ pub(super) fn draw_canvas_grid_pane(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let badge_reserve =
-        quarantine_header_width(ui, quarantine) + step_back_header_width(ui, step_back);
+    let badge_reserve = quarantine_header_width(ui, quarantine) + header_buttons_width(ui, buttons);
     if badge_reserve > 0.0 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = badge_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
@@ -583,13 +701,7 @@ pub(super) fn draw_canvas_grid_pane(
     let room = grid_trailing_room(header, header_drawn_right, size_note);
     let (room, quarantine_badge, quarantine_clicked) =
         draw_quarantine_header_control(ui, room, quarantine, mode);
-    let (room, step_back_drawn, step_back_clicked) =
-        draw_step_back_header_control(ui, room, step_back, mode);
-    if step_back_clicked {
-        requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
-            brightfield_keys::activity::STEP_BACK,
-        )));
-    }
+    let (room, buttons_drawn) = draw_header_buttons(ui, room, buttons, mode, requests);
     // …and what the grid could not fit, inside what the node's size note
     // leaves of the band. Read off the cells the table drew this frame,
     // matching the dashboard's grid pane.
@@ -617,7 +729,7 @@ pub(super) fn draw_canvas_grid_pane(
         },
         quarantine_badge,
         quarantine_clicked,
-        step_back: step_back_drawn,
+        buttons: buttons_drawn,
     }
 }
 

@@ -162,8 +162,8 @@ pub(super) fn draw_canvas_chart_pane(
     context: PaneChromeContext<'_>,
     item: ItemId,
     head: &mut CanvasHeader<'_>,
-    step_back: Option<&super::grid_pane::StepBackHeaderControl>,
-) -> Option<super::grid_pane::StepBackDrawn> {
+    buttons: &super::grid_pane::HeaderButtons,
+) -> super::grid_pane::HeaderButtonsDrawn {
     let PaneChromeContext {
         pane:
             PaneContext {
@@ -179,7 +179,9 @@ pub(super) fn draw_canvas_chart_pane(
         .doc
         .set_plot_placements(hero_placements_for(&charts.doc, true));
     let mut key = PaneKey::new(item);
-    let tile = ws.tile_of(key)?;
+    let Some(tile) = ws.tile_of(key) else {
+        return super::grid_pane::HeaderButtonsDrawn::default();
+    };
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(body)
@@ -199,25 +201,18 @@ pub(super) fn draw_canvas_chart_pane(
     let _ = behavior.pane_ui(&mut child, tile, &mut key);
     // The behaviour has already queued an activity the header was asked for.
     head.drawn = behavior.header_drawn().cloned();
-    if let Some(sb) = step_back {
-        if let Some(drawn) = head.drawn.as_ref() {
-            let header = egui::Rect::from_min_size(
-                body.min,
-                egui::vec2(body.width(), chrome::header_band_height()),
-            );
-            let room =
-                super::grid_pane::grid_trailing_room(header, drawn.leading_end(), drawn.size_note);
-            let (_, sb_drawn, sb_clicked) =
-                super::grid_pane::draw_step_back_header_control(ui, room, Some(sb), mode);
-            if sb_clicked {
-                requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
-                    brightfield_keys::activity::STEP_BACK,
-                )));
-            }
-            return sb_drawn;
-        }
+    if buttons.is_empty() {
+        return super::grid_pane::HeaderButtonsDrawn::default();
     }
-    None
+    let Some(drawn) = head.drawn.as_ref() else {
+        return super::grid_pane::HeaderButtonsDrawn::default();
+    };
+    let header = egui::Rect::from_min_size(
+        body.min,
+        egui::vec2(body.width(), chrome::header_band_height()),
+    );
+    let room = super::grid_pane::grid_trailing_room(header, drawn.leading_end(), drawn.size_note);
+    super::grid_pane::draw_header_buttons(ui, room, buttons, mode, requests).1
 }
 
 // ---------------------------------------------------------------------------
@@ -651,8 +646,8 @@ pub(super) struct CanvasGroup<'a, 'h> {
     pub(super) head: &'a mut CanvasHeader<'h>,
     /// The node header the grid pane carries, when it has one of its own.
     pub(super) grid_head: Option<&'a mut CanvasHeader<'h>>,
-    /// Optional exploratory `Step back` button for the hero pane header.
-    pub(super) step_back: Option<&'a super::grid_pane::StepBackHeaderControl>,
+    /// The `New chart` and `Step back` buttons for the hero pane header.
+    pub(super) buttons: &'a super::grid_pane::HeaderButtons,
 }
 
 /// Draw the canvas as a **pane group**: the hero pane, and the grid pane
@@ -703,7 +698,7 @@ pub(super) fn draw_canvas_pane_group(
     charts: &mut ChartView,
     context: PaneContext<'_>,
     grid_here: bool,
-) -> (CanvasPanes, Option<super::grid_pane::StepBackDrawn>) {
+) -> (CanvasPanes, super::grid_pane::HeaderButtonsDrawn) {
     let CanvasGroup {
         body,
         table,
@@ -711,7 +706,7 @@ pub(super) fn draw_canvas_pane_group(
         split,
         head,
         grid_head,
-        step_back,
+        buttons,
     } = group;
     let PaneContext {
         ws,
@@ -742,14 +737,14 @@ pub(super) fn draw_canvas_pane_group(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let sb_reserve = super::grid_pane::step_back_header_width(ui, step_back);
+    let sb_reserve = super::grid_pane::header_buttons_width(ui, buttons);
     if sb_reserve > 0.0 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let reserve_pts = sb_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         if grid_here {
             // In split view the right-hand Grid header has no trailing size
-            // note, so placing `Step back` there keeps the Chart title
-            // untruncated while giving `Step back` clean breathing room.
+            // note, so placing the buttons there keeps the Chart title
+            // untruncated while giving them clean breathing room.
             grid_subject = grid_subject.with_trailing_reserve(reserve_pts);
         } else {
             map_subject = map_subject.with_trailing_reserve(reserve_pts);
@@ -762,18 +757,12 @@ pub(super) fn draw_canvas_pane_group(
     let hero_size_note = hero_head.size_note;
     head.keep(hero_head, requests);
     let map_header = pane_header_of(map_rect, hero_body);
-    let mut step_back_drawn = None;
+    let mut buttons_drawn = super::grid_pane::HeaderButtonsDrawn::default();
     if !grid_here {
         let map_room =
             super::grid_pane::grid_trailing_room(map_header, hero_leading_end, hero_size_note);
-        let (_, sb_drawn, step_back_clicked) =
-            super::grid_pane::draw_step_back_header_control(ui, map_room, step_back, mode);
-        step_back_drawn = sb_drawn;
-        if step_back_clicked {
-            requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
-                brightfield_keys::activity::STEP_BACK,
-            )));
-        }
+        buttons_drawn =
+            super::grid_pane::draw_header_buttons(ui, map_room, buttons, mode, requests).1;
     }
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
     let map_pane = CanvasPane {
@@ -804,7 +793,7 @@ pub(super) fn draw_canvas_pane_group(
                 page: charts.doc.raster_rect,
                 headers: Vec::new(),
             },
-            step_back_drawn,
+            buttons_drawn,
         );
     }
 
@@ -846,16 +835,11 @@ pub(super) fn draw_canvas_pane_group(
     // the widths it was handed.
     let grid_header = pane_header_of(grid_rect, grid_body);
     let mut room = grid_trailing_room(grid_header, grid_right, grid_size_note);
-    if step_back_drawn.is_none() && step_back.is_some() {
-        let (rest, sb_drawn, sb_clicked) =
-            super::grid_pane::draw_step_back_header_control(ui, room, step_back, mode);
+    if !buttons_drawn.any() && !buttons.is_empty() {
+        let (rest, drawn) =
+            super::grid_pane::draw_header_buttons(ui, room, buttons, mode, requests);
         room = rest;
-        step_back_drawn = sb_drawn;
-        if sb_clicked {
-            requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
-                brightfield_keys::activity::STEP_BACK,
-            )));
-        }
+        buttons_drawn = drawn;
     }
     let rows_note = grid_rows_note(ui, charts, room, grid_right, mode);
     (
@@ -874,7 +858,7 @@ pub(super) fn draw_canvas_pane_group(
             page: charts.doc.raster_rect,
             headers: Vec::new(),
         },
-        step_back_drawn,
+        buttons_drawn,
     )
 }
 
@@ -884,7 +868,7 @@ pub(super) struct StandaloneSplit<'a, 'b> {
     pub(super) item: ItemId,
     pub(super) split: f32,
     pub(super) head: &'a mut CanvasHeader<'b>,
-    pub(super) step_back: Option<&'a super::grid_pane::StepBackHeaderControl>,
+    pub(super) buttons: &'a super::grid_pane::HeaderButtons,
 }
 
 /// Draw a live standalone chart split beside its rows: the chart pane in the
@@ -895,13 +879,13 @@ pub(super) fn draw_canvas_standalone_split(
     spec: StandaloneSplit<'_, '_>,
     charts: &mut ChartView,
     context: PaneChromeContext<'_>,
-) -> (CanvasPanes, Option<super::grid_pane::StepBackDrawn>) {
+) -> (CanvasPanes, super::grid_pane::HeaderButtonsDrawn) {
     let StandaloneSplit {
         body,
         item,
         split,
         head,
-        step_back,
+        buttons,
     } = spec;
     let PaneChromeContext {
         pane:
@@ -915,7 +899,7 @@ pub(super) fn draw_canvas_standalone_split(
         headed,
     } = context;
     let rects = canvas_pane_rects(body, split);
-    let step_back_drawn = draw_canvas_chart_pane(
+    let buttons_drawn = draw_canvas_chart_pane(
         ui,
         rects.hero,
         charts,
@@ -931,7 +915,7 @@ pub(super) fn draw_canvas_standalone_split(
         },
         item,
         head,
-        step_back,
+        buttons,
     );
     let chart_header = egui::Rect::from_min_size(
         rects.hero.min,
@@ -988,7 +972,7 @@ pub(super) fn draw_canvas_standalone_split(
             page: charts.doc.raster_rect,
             headers: Vec::new(),
         },
-        step_back_drawn,
+        buttons_drawn,
     )
 }
 

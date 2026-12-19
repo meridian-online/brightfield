@@ -795,6 +795,14 @@ pub struct ProtocolDoc {
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
+    /// What hovering the spine head's New chart chip says, when `new-chart`
+    /// can act and the chip is drawn. Written by the window before the pane
+    /// draws, from the predicate the pane header's New chart button reads.
+    pub new_chart_offer: Option<String>,
+    /// Where the spine head's New chart chip was drawn on the last frame.
+    pub new_chart_chip: Option<egui::Rect>,
+    /// Whether a reader clicked the spine head's New chart chip this frame.
+    new_chart_pick: bool,
     /// The open places, as the list above the spine names them. Written by the
     /// window before the pane draws, as [`ProtocolDoc::canvas_holds`] is.
     pub places: Vec<PlaceTab>,
@@ -1342,6 +1350,9 @@ impl ProtocolDoc {
             shelf_list_needs_card: false,
             canvas_pick: None,
             graph_pick: false,
+            new_chart_offer: None,
+            new_chart_chip: None,
+            new_chart_pick: false,
             places: Vec::new(),
             places_drawn: Vec::new(),
             place_ask: None,
@@ -1379,6 +1390,9 @@ impl ProtocolDoc {
             shelf_list_needs_card: false,
             canvas_pick: None,
             graph_pick: false,
+            new_chart_offer: None,
+            new_chart_chip: None,
+            new_chart_pick: false,
             places: Vec::new(),
             places_drawn: Vec::new(),
             place_ask: None,
@@ -1440,6 +1454,12 @@ impl ProtocolDoc {
     /// way back from the graph is not a pick of anything.
     pub fn take_graph_pick(&mut self) -> bool {
         std::mem::take(&mut self.graph_pick)
+    }
+
+    /// Take the New chart chip's click, if the spine's head chip was clicked
+    /// this frame.
+    pub fn take_new_chart_pick(&mut self) -> bool {
+        std::mem::take(&mut self.new_chart_pick)
     }
 
     /// Replace the graph with a freshly built one, keeping the reading axis
@@ -1720,6 +1740,7 @@ impl ProtocolDoc {
         self.thin_marks = marks;
         self.spine_drawn.clear();
         self.spine_curves.clear();
+        self.new_chart_chip = None;
         self.places_drawn.clear();
         let Some(idx) = clicked_idx else {
             return false;

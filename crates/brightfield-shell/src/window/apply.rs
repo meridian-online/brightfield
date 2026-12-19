@@ -108,8 +108,15 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         graph_on_canvas: bool,
-        requests: Vec<Request>,
+        mut requests: Vec<Request>,
     ) {
+        // The spine head's New chart chip asks for the verb the pane
+        // header's New chart button does, by pointer.
+        if self.protocol.doc.take_new_chart_pick() {
+            requests.push(Request::VerbByPointer(brightfield_workbench::Verb::new(
+                brightfield_keys::activity::NEW_CHART,
+            )));
+        }
         for request in requests {
             let (request, by_pointer) = match request {
                 Request::VerbByPointer(verb) => (Request::Verb(verb), true),
