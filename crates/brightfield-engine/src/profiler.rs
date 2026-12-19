@@ -901,6 +901,16 @@ impl<'a> Profiler<'a> {
             && typed.iter().any(Result::is_ok);
         let source_ident = escape_ident(name);
         let (from_clause, row_position_keyed) = if needs_sample_key {
+            let chunk_hash_from = || {
+                let chunk_cols: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
+                (
+                    format!(
+                        "(SELECT *, {} FROM \"{source_ident}\")",
+                        crate::semantic::sample_row_hash_key_sql(&chunk_cols)
+                    ),
+                    false,
+                )
+            };
             if !has_user_rowid {
                 if let Some(backing) = self.session.and_then(|s| s.plain_materialised_table(name)) {
                     let backing_ident = escape_ident(&backing);
@@ -920,26 +930,12 @@ impl<'a> Profiler<'a> {
                         true,
                     )
                 } else {
-                    let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
-                    (
-                        format!(
-                            "(SELECT {alias}.*, {} FROM \"{source_ident}\" AS {alias})",
-                            crate::semantic::sample_row_hash_key_sql()
-                        ),
-                        false,
-                    )
+                    chunk_hash_from()
                 }
             } else {
                 // A user column named `rowid` hides DuckDB's `rowid`
-                // pseudocolumn, so fall back to whole-row hashing.
-                let alias = crate::semantic::SAMPLE_SOURCE_ALIAS;
-                (
-                    format!(
-                        "(SELECT {alias}.*, {} FROM \"{source_ident}\" AS {alias})",
-                        crate::semantic::sample_row_hash_key_sql()
-                    ),
-                    false,
-                )
+                // pseudocolumn, so fall back to hashing this chunk's columns.
+                chunk_hash_from()
             }
         } else {
             (format!("\"{source_ident}\""), false)

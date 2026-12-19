@@ -592,10 +592,6 @@ pub const SCHEMA_CATALOGUE: &str = "taxonomy-schemas.json";
 /// Unset, the extension downloads one into the Hugging Face cache.
 pub const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
 
-/// Internal table alias used by the profiling subquery when projecting
-/// [`SAMPLE_KEY_COLUMN`] from each row's whole-row hash.
-pub const SAMPLE_SOURCE_ALIAS: &str = "__bf_sample_src";
-
 /// Internal column name projected onto the profiling subquery when a
 /// [`TypeSource`] requests deterministic per-row sample keys.
 pub const SAMPLE_KEY_COLUMN: &str = "__bf_sample_key";
@@ -627,21 +623,29 @@ pub fn sample_rowid_key_sql() -> String {
     )
 }
 
-/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from the row aliased as
-/// [`SAMPLE_SOURCE_ALIAS`] on views that do not expose `rowid`.
+/// SQL expression projecting [`SAMPLE_KEY_COLUMN`] from a chunk's own column
+/// values on views (and tables carrying a user `rowid` column) that do not
+/// expose DuckDB's `rowid` pseudocolumn.
 ///
-/// Hashing the whole row (`hash(__bf_sample_src)`) mixed with [`SAMPLE_SEED`]
-/// keeps the aggregate scan parallel with no window operator and is repeatable
-/// across thread counts (`deterministic_sample_is_independent_of_thread_count`).
-/// Identical rows share a key under this fallback; when a sample collapses on a
-/// duplicate-heavy view, [`FinetypeBundle`] falls back to a repeatable seeded
-/// reservoir sample for that column.
+/// Hashing only the columns in the current profiling chunk
+/// (`hash("c1", "c2", ...)`) preserves DuckDB's column-pruning pushdown on wide
+/// Parquet views, keeps the scan parallel with no window operator, and is
+/// repeatable across thread counts
+/// (`deterministic_sample_is_independent_of_thread_count`). Identical projections
+/// share a key under this fallback; when a sample collapses on a duplicate-heavy
+/// view, [`FinetypeBundle`] falls back to a bounded repeatable seeded reservoir
+/// sample for that column.
 #[must_use]
-pub fn sample_row_hash_key_sql() -> String {
-    format!(
-        "hash(xor(hash({SAMPLE_SOURCE_ALIAS}), {SAMPLE_SEED}::UBIGINT)) \
-         AS \"{SAMPLE_KEY_COLUMN}\""
-    )
+pub fn sample_row_hash_key_sql(columns: &[&str]) -> String {
+    if columns.is_empty() {
+        return format!("CAST({SAMPLE_SEED} AS UBIGINT) AS \"{SAMPLE_KEY_COLUMN}\"");
+    }
+    let args = columns
+        .iter()
+        .map(|col| format!("\"{}\"", crate::escape_ident(col)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("hash(xor(hash({args}), {SAMPLE_SEED}::UBIGINT)) AS \"{SAMPLE_KEY_COLUMN}\"")
 }
 
 /// A FineType extension + model + schema catalogue, loaded into one DuckDB
@@ -2199,11 +2203,11 @@ mod tests {
                 sample_rowid_key_sql()
             )
         };
-        let row_hash_query = |view: &str, col: &str, ty: &str| {
+        let row_hash_query = |view: &str, chunk_cols: &[&str], col: &str, ty: &str| {
             format!(
-                "SELECT {} FROM (SELECT {SAMPLE_SOURCE_ALIAS}.*, {} FROM {view} AS {SAMPLE_SOURCE_ALIAS})",
+                "SELECT {} FROM (SELECT *, {} FROM {view})",
                 FinetypeBundle::sample_sql(col, ty),
-                sample_row_hash_key_sql()
+                sample_row_hash_key_sql(chunk_cols)
             )
         };
         let run = |sql: &str| -> Vec<String> {
@@ -2216,18 +2220,23 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let csv_path = tmp.path().join("facilities.csv");
+        let pq_path = tmp.path().join("facilities.parquet");
         let dup_csv_path = tmp.path().join("dup_status.csv");
         conn.execute_batch(&format!(
             "COPY facilities TO '{}' (HEADER); \
              CREATE VIEW facilities_csv AS SELECT * FROM read_csv_auto('{}'); \
+             COPY facilities TO '{}' (FORMAT PARQUET); \
+             CREATE VIEW facilities_pq AS SELECT * FROM read_parquet('{}'); \
              COPY dup_status TO '{}' (HEADER); \
              CREATE VIEW dup_status_csv AS SELECT * FROM read_csv_auto('{}');",
             csv_path.to_string_lossy().replace('\'', "''"),
             csv_path.to_string_lossy().replace('\'', "''"),
+            pq_path.to_string_lossy().replace('\'', "''"),
+            pq_path.to_string_lossy().replace('\'', "''"),
             dup_csv_path.to_string_lossy().replace('\'', "''"),
             dup_csv_path.to_string_lossy().replace('\'', "''"),
         ))
-        .expect("export csv views");
+        .expect("export csv and parquet views");
 
         let name_rowid_sql = rowid_query("facilities", "name", "VARCHAR");
         let id_rowid_sql = rowid_query("facilities", "id", "BIGINT");
@@ -2235,12 +2244,18 @@ mod tests {
         let all_null_sql = rowid_query("facilities", "all_null", "VARCHAR");
         let all_blank_sql = rowid_query("facilities", "all_blank", "VARCHAR");
         let dup_rowid_sql = rowid_query("dup_status", "status", "VARCHAR");
-        let name_view_sql = row_hash_query("facilities_csv", "name", "VARCHAR");
+        let name_view_sql = row_hash_query("facilities_csv", &["id", "name"], "name", "VARCHAR");
+        let pq_pruned_sql = row_hash_query("facilities_pq", &["id", "name"], "name", "VARCHAR");
 
         // Confirm neither the rowid plan (base/materialised tables) nor the
-        // whole-row hash plan (CSV views) introduces a WINDOW/STREAMING_WINDOW
-        // operator, so Pass 2 stays parallel.
-        for (label, sql) in [("rowid", &name_rowid_sql), ("row_hash", &name_view_sql)] {
+        // chunk-column hash plan (CSV/Parquet views) introduces a
+        // WINDOW/STREAMING_WINDOW operator, and that Parquet column pruning
+        // omits columns outside the chunk (`sparse`, `all_null`, `all_blank`).
+        for (label, sql) in [
+            ("rowid", &name_rowid_sql),
+            ("row_hash_csv", &name_view_sql),
+            ("row_hash_parquet", &pq_pruned_sql),
+        ] {
             let explain_json: String = conn
                 .query_row(&format!("EXPLAIN (FORMAT JSON) {sql}"), [], |r| r.get(1))
                 .expect("explain sample query");
@@ -2248,6 +2263,12 @@ mod tests {
                 !explain_json.contains("WINDOW"),
                 "{label} sampling plan must not introduce a WINDOW/STREAMING_WINDOW operator: {explain_json}"
             );
+            if label == "row_hash_parquet" {
+                assert!(
+                    !explain_json.contains("sparse") && !explain_json.contains("all_blank"),
+                    "chunk-scoped hash on a Parquet view must preserve column pruning: {explain_json}"
+                );
+            }
         }
 
         conn.execute_batch("SET threads = 1;").expect("threads=1");
@@ -2361,18 +2382,18 @@ mod tests {
         )
         .expect("seed skewed and duplicate views");
 
-        let sample = |view: &str, col: &str| {
+        let sample = |view: &str, chunk_cols: &[&str], col: &str| {
             let sql = format!(
-                "SELECT {} FROM (SELECT {SAMPLE_SOURCE_ALIAS}.*, {} FROM {view} AS {SAMPLE_SOURCE_ALIAS})",
+                "SELECT {} FROM (SELECT *, {} FROM {view})",
                 FinetypeBundle::sample_sql(col, "VARCHAR"),
-                sample_row_hash_key_sql()
+                sample_row_hash_key_sql(chunk_cols)
             );
             let mut stmt = conn.prepare(&sql).expect("prepare");
             let batches: Vec<_> = stmt.query_arrow([]).expect("query").collect();
             read_sample_cell(batches[0].column(0).as_ref(), 0).expect("read sample cell")
         };
 
-        let (skew_vals, skew_keys) = sample("skewed_view", "flag");
+        let (skew_vals, skew_keys) = sample("skewed_view", &["id", "flag"], "flag");
         assert_eq!(skew_vals.len(), SAMPLE_ROWS);
         assert_eq!(
             skew_keys, SAMPLE_ROWS,
@@ -2387,7 +2408,7 @@ mod tests {
             "skewed column on a distinct-row view must not trigger a reservoir fallback scan"
         );
 
-        let (dup_vals, dup_keys) = sample("dup_view", "status");
+        let (dup_vals, dup_keys) = sample("dup_view", &["status"], "status");
         assert_eq!(dup_vals.len(), SAMPLE_ROWS);
         assert_eq!(
             dup_keys, 1,
