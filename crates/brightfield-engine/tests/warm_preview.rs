@@ -1605,3 +1605,359 @@ fn prefix_cache_rebuild_rolls_back_cleanly_on_mid_rebuild_error_or_stop() {
         .expect("empty prefix restores pristine base table");
     assert_eq!(scalar_i64(&pristine.page.batches, "s"), 30);
 }
+
+#[test]
+fn preload_rejects_crafted_reader_options_and_accepts_literal_options() {
+    let dir = TempDir::new("proto-preload-options");
+    let proto_dir = dir.path().join("proto");
+    std::fs::create_dir_all(proto_dir.join("data")).expect("data dir");
+    std::fs::write(proto_dir.join("data/in.csv"), "id,val\n1,10\n2,NA\n3,30\n")
+        .expect("write local csv");
+    let outside = dir.file("secret.csv", "k\n42\n");
+    let outside_escaped = outside.to_string_lossy().replace('\'', "''");
+
+    let crafted_subquery = format!(
+        "SELECT * FROM read_csv('data/in.csv', header=(SELECT count(*) > 0 FROM read_csv('{outside_escaped}')))"
+    );
+    let crafted_getenv = "SELECT * FROM read_csv('data/in.csv', nullstr=getenv('SECRET'))";
+    let crafted_fn = "SELECT * FROM read_csv('data/in.csv', delim=concat(',', ''))";
+    let safe_literal = "SELECT id, val FROM read_csv('data/in.csv', header=true, delim=',', skip=0, nullstr=['NA', ''], types={'id': 'INTEGER'}) ORDER BY id";
+    let combined = format!("{crafted_subquery};\n{crafted_getenv};\n{crafted_fn};\n{safe_literal}");
+
+    let gate = ProtocolDbGate::new();
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let mut warm = open_protocol(
+        None,
+        &[],
+        &empty_set,
+        Some(&proto_dir),
+        &empty_params,
+        &combined,
+        &gate,
+    )
+    .expect("crafted options are skipped pre-lock instead of executed");
+
+    let stop = PreviewStop::default();
+    let refused_subquery = warm
+        .preview_step_script(&[], &crafted_subquery, &empty_set, &empty_set, 10, &stop)
+        .expect_err("subquery option must remain blocked post-lock");
+    let sub_msg = engine(refused_subquery);
+    assert!(
+        sub_msg.contains("external access")
+            || sub_msg.contains("Permission Error")
+            || sub_msg.contains("cannot contain subqueries"),
+        "unexpected subquery refusal: {sub_msg}"
+    );
+
+    let refused_getenv = warm
+        .preview_step_script(&[], crafted_getenv, &empty_set, &empty_set, 10, &stop)
+        .expect_err("getenv option must remain blocked post-lock");
+    let env_msg = engine(refused_getenv);
+    assert!(
+        env_msg.contains("external access")
+            || env_msg.contains("Permission Error")
+            || env_msg.contains("getenv does not exist"),
+        "unexpected getenv refusal: {env_msg}"
+    );
+
+    // A valid scalar expression in options must still be rejected pre-lock and
+    // therefore fail with external access off when queried post-lock.
+    let refused_fn = warm
+        .preview_step_script(&[], crafted_fn, &empty_set, &empty_set, 10, &stop)
+        .expect_err("function-call option must not be pre-loaded");
+    let fn_msg = engine(refused_fn);
+    assert!(
+        fn_msg.contains("external access") || fn_msg.contains("Permission Error"),
+        "unexpected function-option refusal: {fn_msg}"
+    );
+
+    let ok = warm
+        .preview_step_script(&[], safe_literal, &empty_set, &empty_set, 10, &stop)
+        .expect("safe literal options still pre-load cleanly");
+    assert_eq!(ok.total_rows, 3);
+    assert_eq!(col_strings(&ok.page.batches, "id"), ["1", "2", "3"]);
+    assert_eq!(col_strings(&ok.page.batches, "val"), ["10", "", "30"]);
+}
+
+#[test]
+fn protocol_db_open_does_not_materialise_views_referencing_external_files() {
+    let dir = TempDir::new("proto-skip-views");
+    let outside = dir.file("outside.csv", "k\n99\n");
+    let outside_escaped = outside.to_string_lossy().replace('\'', "''");
+    let db_path = dir.path().join("protocol.duckdb");
+    create_duckdb_with_sql(
+        &db_path,
+        &format!(
+            "CREATE TABLE orders (id INTEGER); \
+             INSERT INTO orders VALUES (7); \
+             CREATE VIEW ext_view AS SELECT * FROM read_csv('{outside_escaped}');"
+        ),
+    );
+
+    let gate = ProtocolDbGate::new();
+    let tables = vec!["orders".to_owned(), "ext_view".to_owned()];
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let mut warm = open_protocol(
+        Some(&db_path),
+        &tables,
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("base table copies while view is skipped");
+
+    assert!(warm.loaded_tables().contains("orders"));
+    assert!(!warm.loaded_tables().contains("ext_view"));
+
+    let stop = PreviewStop::default();
+    assert!(
+        warm.preview_step_script(
+            &[],
+            "SELECT * FROM ext_view",
+            &BTreeSet::from(["ext_view".to_owned()]),
+            &empty_set,
+            10,
+            &stop,
+        )
+        .is_err(),
+        "skipped view must not exist on the warm connection"
+    );
+}
+
+#[test]
+fn multi_statement_query_sql_is_refused_without_leaking_variables() {
+    let gate = ProtocolDbGate::new();
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let mut warm = open_protocol(None, &[], &empty_set, None, &empty_params, "", &gate)
+        .expect("empty protocol preview opens");
+    let stop = PreviewStop::default();
+
+    let refused = warm
+        .preview_step_script(
+            &[],
+            "SELECT 1; SET VARIABLE leaked = 42",
+            &empty_set,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect_err("multi-statement query_sql must be refused");
+    assert!(
+        engine(refused).contains("single statement"),
+        "expected single-statement refusal"
+    );
+
+    let check = warm
+        .preview_step_script(
+            &[],
+            "SELECT getvariable('leaked') IS NULL AS is_missing",
+            &empty_set,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("variable check runs");
+    assert_eq!(col_strings(&check.page.batches, "is_missing"), ["true"]);
+}
+
+#[test]
+fn protocol_db_gate_stops_all_concurrent_registered_stops() {
+    let gate = ProtocolDbGate::new();
+    let stop1 = PreviewStop::default();
+    let stop2 = PreviewStop::default();
+    gate.register_stop(&stop1);
+    gate.register_stop(&stop2);
+
+    gate.begin_run();
+    assert!(stop1.is_stopped(), "first registered stop must fire");
+    assert!(stop2.is_stopped(), "second registered stop must fire");
+    gate.end_run();
+
+    // Opening and completing a preview must not unregister an unrelated stop.
+    let dir = TempDir::new("proto-gate-concurrent");
+    let db_path = dir.path().join("protocol.duckdb");
+    create_duckdb_with_sql(&db_path, "CREATE TABLE t (x INTEGER);");
+    let stop3 = PreviewStop::default();
+    gate.register_stop(&stop3);
+    let tables = vec!["t".to_owned()];
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let _warm = open_protocol(
+        Some(&db_path),
+        &tables,
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("preview opens");
+    assert!(!stop3.is_stopped());
+    gate.begin_run();
+    assert!(stop3.is_stopped(), "concurrent stop must remain registered");
+    gate.end_run();
+}
+
+#[test]
+fn create_temp_table_matching_base_name_tears_down_without_corrupting_base() {
+    let dir = TempDir::new("proto-temp-base-shadow");
+    let db_path = dir.path().join("protocol.duckdb");
+    create_duckdb_with_sql(
+        &db_path,
+        "CREATE TABLE a (x INTEGER); INSERT INTO a VALUES (10), (20);",
+    );
+
+    let gate = ProtocolDbGate::new();
+    let tables = vec!["a".to_owned()];
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let mut warm = open_protocol(
+        Some(&db_path),
+        &tables,
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens");
+
+    let stop = PreviewStop::default();
+    let reads_a = BTreeSet::from(["a".to_owned()]);
+    let temp_stmt = prefix("CREATE TEMP TABLE a AS SELECT 999 AS x;", Some("a"), &[]);
+
+    let with_temp = warm
+        .preview_step_script(
+            std::slice::from_ref(&temp_stmt),
+            "SELECT sum(x) AS s FROM a",
+            &reads_a,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("CREATE TEMP TABLE a previews");
+    assert_eq!(scalar_i64(&with_temp.page.batches, "s"), 999);
+
+    let after_temp = warm
+        .preview_step_script(
+            &[],
+            "SELECT sum(x) AS s FROM a",
+            &reads_a,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("empty prefix drops temp table without harming base table");
+    assert_eq!(scalar_i64(&after_temp.page.batches, "s"), 30);
+
+    // Also verify replacing main.a AND creating temp.main.a in the same prefix.
+    let replace_stmt = prefix(
+        "CREATE OR REPLACE TABLE a AS SELECT 100 AS x;",
+        Some("a"),
+        &[],
+    );
+    let combo = warm
+        .preview_step_script(
+            &[replace_stmt, temp_stmt],
+            "SELECT sum(x) AS s FROM a",
+            &reads_a,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("combo replace + temp previews");
+    assert_eq!(scalar_i64(&combo.page.batches, "s"), 999);
+
+    let restored = warm
+        .preview_step_script(
+            &[],
+            "SELECT sum(x) AS s FROM a",
+            &reads_a,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect("empty prefix drops temp.main.a and restores main.a");
+    assert_eq!(scalar_i64(&restored.page.batches, "s"), 30);
+}
+
+#[test]
+fn create_table_if_not_exists_does_not_bypass_in_place_guard() {
+    let dir = TempDir::new("proto-if-not-exists-guard");
+    let db_path = dir.path().join("protocol.duckdb");
+    create_duckdb_with_sql(
+        &db_path,
+        "CREATE TABLE orders (id INTEGER); INSERT INTO orders VALUES (1);",
+    );
+
+    let gate = ProtocolDbGate::new();
+    let tables = vec!["orders".to_owned()];
+    let empty_set = BTreeSet::new();
+    let empty_params = BTreeMap::new();
+    let reads_orders = BTreeSet::from(["orders".to_owned()]);
+    let stop = PreviewStop::default();
+    let if_not_exists = prefix(
+        "CREATE TABLE IF NOT EXISTS orders AS SELECT 999 AS id;",
+        Some("orders"),
+        &[],
+    );
+
+    let mut warm_script = open_protocol(
+        Some(&db_path),
+        &tables,
+        &empty_set,
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens");
+    let refused_script = warm_script
+        .preview_step_script(
+            std::slice::from_ref(&if_not_exists),
+            "SELECT * FROM orders",
+            &reads_orders,
+            &BTreeSet::from(["orders".to_owned()]),
+            10,
+            &stop,
+        )
+        .expect_err("IF NOT EXISTS must not bypass script_in_place_tables guard");
+    assert_eq!(
+        refused_script,
+        PreviewRefusal::InPlaceMutation {
+            table: "orders".to_owned()
+        }
+    );
+
+    let mut warm_later = open_protocol(
+        Some(&db_path),
+        &tables,
+        &BTreeSet::from(["orders".to_owned()]),
+        None,
+        &empty_params,
+        "",
+        &gate,
+    )
+    .expect("protocol preview opens with later_in_place_tables");
+    let refused_later = warm_later
+        .preview_step_script(
+            std::slice::from_ref(&if_not_exists),
+            "SELECT * FROM orders",
+            &reads_orders,
+            &empty_set,
+            10,
+            &stop,
+        )
+        .expect_err("IF NOT EXISTS must not bypass later_in_place_tables guard");
+    assert_eq!(
+        refused_later,
+        PreviewRefusal::InPlaceMutation {
+            table: "orders".to_owned()
+        }
+    );
+}

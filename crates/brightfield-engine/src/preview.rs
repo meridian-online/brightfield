@@ -217,10 +217,6 @@ impl PreviewStop {
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
-
-    pub(crate) fn same_handle(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 /// Resource and cancellation bounds for a cold preview read: the file-size

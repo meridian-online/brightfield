@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use duckdb::Connection;
@@ -50,7 +50,8 @@ static EMPTY_TABLES: BTreeSet<String> = BTreeSet::new();
 /// preview attaches (read-only).
 pub struct ProtocolDbGate {
     run_active: AtomicUsize,
-    active_stop: Mutex<Option<PreviewStop>>,
+    next_stop_id: AtomicU64,
+    active_stops: Mutex<Vec<(u64, PreviewStop)>>,
     attach_mu: Mutex<()>,
 }
 
@@ -68,7 +69,8 @@ impl ProtocolDbGate {
     pub fn new() -> Self {
         Self {
             run_active: AtomicUsize::new(0),
-            active_stop: Mutex::new(None),
+            next_stop_id: AtomicU64::new(1),
+            active_stops: Mutex::new(Vec::new()),
             attach_mu: Mutex::new(()),
         }
     }
@@ -93,24 +95,31 @@ impl ProtocolDbGate {
     }
 
     /// Record the [`PreviewStop`] of an in-flight attach/copy so [`Self::begin_run`]
-    /// interrupts it promptly.
+    /// interrupts it promptly. Multiple concurrent handles stay registered until
+    /// dropped or cleared.
     pub fn register_stop(&self, stop: &PreviewStop) {
-        let mut slot = self
-            .active_stop
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(stop.clone());
+        let _ = self.register_stop_scoped(stop);
     }
 
-    /// Clear `active_stop` when it still refers to `stop`.
-    fn clear_stop_if_same(&self, stop: &PreviewStop) {
+    /// Record `stop` under a unique token so [`StopRegistration`] removes its
+    /// own entry without disturbing concurrent previews.
+    fn register_stop_scoped(&self, stop: &PreviewStop) -> u64 {
+        let id = self.next_stop_id.fetch_add(1, Ordering::SeqCst);
         let mut slot = self
-            .active_stop
+            .active_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.as_ref().is_some_and(|cur| cur.same_handle(stop)) {
-            *slot = None;
-        }
+        slot.push((id, stop.clone()));
+        id
+    }
+
+    /// Remove the registered stop identified by `id`.
+    fn unregister_stop(&self, id: u64) {
+        let mut slot = self
+            .active_stops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.retain(|(entry_id, _)| *entry_id != id);
     }
 
     /// Acquire the mutex that serialises preview `ATTACH`/copy/`DETACH` against
@@ -121,16 +130,18 @@ impl ProtocolDbGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Mark a Protocol run active, signal any registered preview stop, and wait
-    /// for any in-flight preview `ATTACH`/copy/`DETACH` to release `attach_mu`.
+    /// Mark a Protocol run active, signal every registered preview stop, and
+    /// wait for any in-flight preview `ATTACH`/copy/`DETACH` to release `attach_mu`.
     pub fn begin_run(&self) {
         self.run_active.fetch_add(1, Ordering::SeqCst);
-        let stop = self
-            .active_stop
+        let stops: Vec<PreviewStop> = self
+            .active_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(stop) = stop {
+            .iter()
+            .map(|(_, stop)| stop.clone())
+            .collect();
+        for stop in stops {
             stop.stop();
         }
         drop(self.lock_attach());
@@ -177,16 +188,15 @@ impl Drop for ProtocolRunGuard {
     }
 }
 
-/// Removes a preview's registered stop handle when `open_from_protocol_db` exits
-/// if no newer caller replaced it.
+/// Removes this preview's registered stop entry when `open_from_protocol_db` exits.
 struct StopRegistration<'a> {
     gate: &'a ProtocolDbGate,
-    stop: &'a PreviewStop,
+    id: u64,
 }
 
 impl Drop for StopRegistration<'_> {
     fn drop(&mut self) {
-        self.gate.clear_stop_if_same(self.stop);
+        self.gate.unregister_stop(self.id);
     }
 }
 
@@ -381,7 +391,7 @@ impl CatalogSnapshot {
             out.push(PrefixObject::View(obj.clone()));
         }
         for obj in self.tables.difference(&before.tables) {
-            if !shadowed.contains(&obj.name.to_lowercase()) {
+            if obj.db.eq_ignore_ascii_case("temp") || !shadowed.contains(&obj.name.to_lowercase()) {
                 out.push(PrefixObject::Table(obj.clone()));
             }
         }
@@ -458,6 +468,7 @@ fn canonical_db_key(path: &Path) -> PathBuf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TokKind {
     Ident,
+    Number,
     SingleQuoted,
     DoubleQuoted,
     BacktickQuoted,
@@ -609,6 +620,42 @@ fn lex_sql(sql: &str) -> Vec<Tok> {
             });
             continue;
         }
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                i += 2;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+                let exp_start = i;
+                let mut j = i + 1;
+                if j < bytes.len() && matches!(bytes[j], b'+' | b'-') {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    i = j;
+                } else {
+                    i = exp_start;
+                }
+            }
+            tokens.push(Tok {
+                kind: TokKind::Number,
+                start,
+                end: i,
+                escape_str: false,
+            });
+            continue;
+        }
         let kind = match b {
             b'(' => TokKind::LParen,
             b')' => TokKind::RParen,
@@ -738,8 +785,7 @@ fn normalise_options(sql: &str, opt_tokens: &[Tok]) -> String {
 struct FoundFileCall {
     key: FileCallKey,
     func_raw: String,
-    first_arg_end: usize,
-    rparen_end: usize,
+    options_sql: Option<String>,
 }
 
 fn is_local_reader_fn(name: &str) -> bool {
@@ -747,6 +793,156 @@ fn is_local_reader_fn(name: &str) -> bool {
         name.to_ascii_lowercase().as_str(),
         "read_csv" | "read_parquet" | "read_json_auto"
     )
+}
+
+/// Strictly validate reader options after the first path literal to
+/// `key = <literal>` pairs (allowing strings, booleans, `NULL`, numbers,
+/// lists, and structs of literals, rejecting subqueries and function calls)
+/// and rebuild the SQL fragment solely from validated tokens.
+fn validate_and_rebuild_reader_options(sql: &str, opt_tokens: &[Tok]) -> Option<String> {
+    if opt_tokens.is_empty() {
+        return Some(String::new());
+    }
+    let mut idx = 0;
+    let mut rebuilt = String::new();
+    while idx < opt_tokens.len() {
+        if opt_tokens[idx].kind != TokKind::Comma {
+            return None;
+        }
+        idx += 1;
+        let key_tok = opt_tokens.get(idx)?;
+        if key_tok.kind != TokKind::Ident {
+            return None;
+        }
+        let key = &sql[key_tok.start..key_tok.end];
+        idx += 1;
+        let assign_tok = opt_tokens.get(idx)?;
+        if assign_tok.kind != TokKind::Other {
+            return None;
+        }
+        match &sql[assign_tok.start..assign_tok.end] {
+            "=" => idx += 1,
+            ":" => {
+                let eq = opt_tokens.get(idx + 1)?;
+                if eq.kind != TokKind::Other
+                    || eq.start != assign_tok.end
+                    || &sql[eq.start..eq.end] != "="
+                {
+                    return None;
+                }
+                idx += 2;
+            }
+            _ => return None,
+        }
+        let value_sql = parse_literal_option_value(sql, opt_tokens, &mut idx)?;
+        rebuilt.push_str(", ");
+        rebuilt.push_str(key);
+        rebuilt.push_str(" = ");
+        rebuilt.push_str(&value_sql);
+    }
+    Some(rebuilt)
+}
+
+/// Parse one literal option value (string, boolean, `NULL`, signed/unsigned
+/// number, list of literals, or struct of literal values) from `tokens`.
+fn parse_literal_option_value(sql: &str, tokens: &[Tok], idx: &mut usize) -> Option<String> {
+    let tok = tokens.get(*idx)?;
+    match tok.kind {
+        TokKind::SingleQuoted => {
+            *idx += 1;
+            Some(sql[tok.start..tok.end].to_owned())
+        }
+        TokKind::Number => {
+            *idx += 1;
+            Some(sql[tok.start..tok.end].to_owned())
+        }
+        TokKind::Ident => {
+            let word = &sql[tok.start..tok.end];
+            if word.eq_ignore_ascii_case("true")
+                || word.eq_ignore_ascii_case("false")
+                || word.eq_ignore_ascii_case("null")
+            {
+                *idx += 1;
+                Some(word.to_ascii_lowercase())
+            } else {
+                None
+            }
+        }
+        TokKind::Other => match &sql[tok.start..tok.end] {
+            sign @ ("+" | "-") => {
+                let num = tokens.get(*idx + 1)?;
+                if num.kind != TokKind::Number {
+                    return None;
+                }
+                *idx += 2;
+                Some(format!("{sign}{}", &sql[num.start..num.end]))
+            }
+            "[" => {
+                *idx += 1;
+                let mut items = Vec::new();
+                if tokens
+                    .get(*idx)
+                    .is_some_and(|t| t.kind == TokKind::Other && &sql[t.start..t.end] == "]")
+                {
+                    *idx += 1;
+                    return Some("[]".to_owned());
+                }
+                loop {
+                    items.push(parse_literal_option_value(sql, tokens, idx)?);
+                    let next = tokens.get(*idx)?;
+                    if next.kind == TokKind::Comma {
+                        *idx += 1;
+                        continue;
+                    }
+                    if next.kind == TokKind::Other && &sql[next.start..next.end] == "]" {
+                        *idx += 1;
+                        break;
+                    }
+                    return None;
+                }
+                Some(format!("[{}]", items.join(", ")))
+            }
+            "{" => {
+                *idx += 1;
+                let mut fields = Vec::new();
+                if tokens
+                    .get(*idx)
+                    .is_some_and(|t| t.kind == TokKind::Other && &sql[t.start..t.end] == "}")
+                {
+                    *idx += 1;
+                    return Some("{}".to_owned());
+                }
+                loop {
+                    let field_key = tokens.get(*idx)?;
+                    if !matches!(field_key.kind, TokKind::SingleQuoted | TokKind::Ident) {
+                        return None;
+                    }
+                    let key_sql = sql[field_key.start..field_key.end].to_owned();
+                    *idx += 1;
+                    let colon = tokens.get(*idx)?;
+                    if colon.kind != TokKind::Other || &sql[colon.start..colon.end] != ":" {
+                        return None;
+                    }
+                    *idx += 1;
+                    let val_sql = parse_literal_option_value(sql, tokens, idx)?;
+                    fields.push(format!("{key_sql}: {val_sql}"));
+                    let next = tokens.get(*idx)?;
+                    if next.kind == TokKind::Comma {
+                        *idx += 1;
+                        continue;
+                    }
+                    if next.kind == TokKind::Other && &sql[next.start..next.end] == "}" {
+                        *idx += 1;
+                        break;
+                    }
+                    return None;
+                }
+                Some(format!("{{{}}}", fields.join(", ")))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Parse a file-reader call starting at token index `i` if it is a bare
@@ -773,15 +969,15 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
     if first.kind != TokKind::SingleQuoted {
         return None;
     }
-    let mut opt_start = 1;
     if let Some(second) = arg_tokens.get(1) {
         if second.kind != TokKind::Comma {
             return None;
         }
-        opt_start = 1;
     }
     let literal = unescape_single_quoted(sql, first)?;
-    let options_norm = normalise_options(sql, &arg_tokens[opt_start..]);
+    let opts = &arg_tokens[1..];
+    let options_norm = normalise_options(sql, opts);
+    let options_sql = validate_and_rebuild_reader_options(sql, opts);
     let call_end = tokens[rparen].end;
     Some((
         FoundFileCall {
@@ -791,8 +987,7 @@ fn match_file_call(sql: &str, tokens: &[Tok], i: usize) -> Option<(FoundFileCall
                 options_norm,
             },
             func_raw: func_raw.to_owned(),
-            first_arg_end: first.end,
-            rparen_end: call_end,
+            options_sql,
         },
         tok.start,
         call_end,
@@ -885,7 +1080,10 @@ fn check_local_reader_target(
         Err(_) => return Ok(None),
     };
     let matches: Vec<String> = match stmt.query_map([&glob_str], |r| r.get::<_, String>(0)) {
-        Ok(rows) => rows.flatten().collect(),
+        Ok(rows) => match rows.collect::<Result<Vec<String>, _>>() {
+            Ok(list) => list,
+            Err(_) => return Ok(None),
+        },
         Err(_) => return Ok(None),
     };
     if matches.is_empty() {
@@ -946,11 +1144,22 @@ fn preload_step_files(
     let mut mappings: Vec<(FileCallKey, String)> = Vec::new();
     let mut cumulative_bytes: u64 = 0;
 
-    for i in 0..tokens.len() {
-        let Some((call, _, _)) = match_file_call(step_sql, &tokens, i) else {
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some((call, _, call_end)) = match_file_call(step_sql, &tokens, i) else {
+            i += 1;
+            continue;
+        };
+        let Some(options_sql) = call.options_sql.as_deref() else {
+            // Skip past rejected options so inner reader calls inside a
+            // disallowed option expression are not pre-loaded either.
+            while i < tokens.len() && tokens[i].start < call_end {
+                i += 1;
+            }
             continue;
         };
         if mappings.iter().any(|(k, _)| *k == call.key) {
+            i += 1;
             continue;
         }
         let Some((resolved_arg, added_bytes)) = check_local_reader_target(
@@ -962,19 +1171,24 @@ fn preload_step_files(
             file_limit,
         )?
         else {
+            i += 1;
             continue;
         };
         let table_name = format!("{INTERNAL_PREFIX}file_{}", mappings.len());
         let escaped_arg = resolved_arg.replace('\'', "''");
-        let options_slice = &step_sql[call.first_arg_end..call.rparen_end];
         let ddl = format!(
-            "CREATE TABLE {} AS SELECT * FROM {}('{escaped_arg}'{options_slice};",
+            "CREATE TABLE {} AS SELECT * FROM {}('{escaped_arg}'{options_sql});",
             quote(&table_name),
             call.func_raw
         );
+        if crate::sql_gate::probe_statement_count(&ddl, "preload reader") != Ok(1) {
+            i += 1;
+            continue;
+        }
         conn.execute_batch(&ddl).map_err(refused)?;
         cumulative_bytes = cumulative_bytes.saturating_add(added_bytes);
         mappings.push((call.key, quote(&table_name)));
+        i += 1;
     }
     Ok(mappings)
 }
@@ -1064,10 +1278,18 @@ fn match_getenv_param(
     ))
 }
 
+/// Target metadata extracted from a `CREATE ... TABLE` prefix statement.
+#[derive(Clone, Debug)]
+struct TableTarget {
+    name: String,
+    is_temp: bool,
+    is_if_not_exists: bool,
+}
+
 /// One validated sub-statement from a [`PrefixStatement`].
 struct ValidatedPrefixStmt {
     sql: String,
-    target_table: Option<String>,
+    target_table: Option<TableTarget>,
 }
 
 /// Split `sql` into individual statements on top-level `;` tokens, verify each
@@ -1110,7 +1332,7 @@ fn is_kw(sql: &str, tok: &Tok, kw: &str) -> bool {
     tok.kind == TokKind::Ident && sql[tok.start..tok.end].eq_ignore_ascii_case(kw)
 }
 
-fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<String>, PreviewRefusal> {
+fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<TableTarget>, PreviewRefusal> {
     let first = &chunk[0];
     if is_kw(sql, first, "set") {
         if chunk.get(1).is_some_and(|t| is_kw(sql, t, "variable")) {
@@ -1128,10 +1350,12 @@ fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<String>, Pre
         {
             idx += 2;
         }
+        let mut is_temp = false;
         if chunk
             .get(idx)
             .is_some_and(|t| is_kw(sql, t, "temp") || is_kw(sql, t, "temporary"))
         {
+            is_temp = true;
             idx += 1;
         }
         if let Some(kind_tok) = chunk.get(idx) {
@@ -1142,7 +1366,7 @@ fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<String>, Pre
                 || is_kw(sql, kind_tok, "type")
             {
                 let target = is_table
-                    .then(|| extract_create_table_target(sql, &chunk[idx + 1..]))
+                    .then(|| extract_create_table_target(sql, &chunk[idx + 1..], is_temp))
                     .flatten();
                 return Ok(target);
             }
@@ -1158,23 +1382,26 @@ fn validate_prefix_chunk(sql: &str, chunk: &[Tok]) -> Result<Option<String>, Pre
     )))
 }
 
-/// Extract the unqualified target table name following `CREATE ... TABLE`.
-fn extract_create_table_target(sql: &str, rest: &[Tok]) -> Option<String> {
+/// Extract target table name and `TEMP` / `IF NOT EXISTS` flags following
+/// `CREATE ... TABLE`.
+fn extract_create_table_target(sql: &str, rest: &[Tok], is_temp_kw: bool) -> Option<TableTarget> {
     let mut idx = 0;
+    let mut is_if_not_exists = false;
     if rest.get(idx).is_some_and(|t| is_kw(sql, t, "if"))
         && rest.get(idx + 1).is_some_and(|t| is_kw(sql, t, "not"))
         && rest.get(idx + 2).is_some_and(|t| is_kw(sql, t, "exists"))
     {
+        is_if_not_exists = true;
         idx += 3;
     }
-    // Skip schema/catalog qualifiers such as `main.orders` or `temp.main.orders`.
-    let mut last_name: Option<String> = None;
+    // Capture qualifiers such as `main.orders` or `temp.main.orders`.
+    let mut parts: Vec<String> = Vec::new();
     while let Some(tok) = rest.get(idx) {
         if matches!(
             tok.kind,
             TokKind::Ident | TokKind::DoubleQuoted | TokKind::BacktickQuoted
         ) {
-            last_name = Some(unquote_ident(sql, tok));
+            parts.push(unquote_ident(sql, tok));
             if rest.get(idx + 1).is_some_and(|t| t.kind == TokKind::Dot) {
                 idx += 2;
                 continue;
@@ -1183,7 +1410,56 @@ fn extract_create_table_target(sql: &str, rest: &[Tok]) -> Option<String> {
         }
         break;
     }
-    last_name
+    let name = parts.pop()?;
+    let is_temp = is_temp_kw
+        || parts
+            .first()
+            .is_some_and(|db| db.eq_ignore_ascii_case("temp"));
+    Some(TableTarget {
+        name,
+        is_temp,
+        is_if_not_exists,
+    })
+}
+
+/// Inspect `sql` without failing on disallowed statements to collect
+/// `CREATE ... TABLE` target flags for the in-place guard.
+fn create_targets_in_sql(sql: &str) -> Vec<TableTarget> {
+    let tokens = lex_sql(sql);
+    let mut targets = Vec::new();
+    let mut chunk_start = 0;
+    let inspect_chunk = |chunk: &[Tok], out: &mut Vec<TableTarget>| {
+        if chunk.is_empty() || !is_kw(sql, &chunk[0], "create") {
+            return;
+        }
+        let mut idx = 1;
+        if chunk.get(idx).is_some_and(|t| is_kw(sql, t, "or"))
+            && chunk.get(idx + 1).is_some_and(|t| is_kw(sql, t, "replace"))
+        {
+            idx += 2;
+        }
+        let mut is_temp = false;
+        if chunk
+            .get(idx)
+            .is_some_and(|t| is_kw(sql, t, "temp") || is_kw(sql, t, "temporary"))
+        {
+            is_temp = true;
+            idx += 1;
+        }
+        if chunk.get(idx).is_some_and(|t| is_kw(sql, t, "table")) {
+            if let Some(target) = extract_create_table_target(sql, &chunk[idx + 1..], is_temp) {
+                out.push(target);
+            }
+        }
+    };
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok.kind == TokKind::Semicolon {
+            inspect_chunk(&tokens[chunk_start..idx], &mut targets);
+            chunk_start = idx + 1;
+        }
+    }
+    inspect_chunk(&tokens[chunk_start..], &mut targets);
+    targets
 }
 
 /// Reset any variable currently set in DuckDB that is absent from `baseline`.
@@ -1340,16 +1616,15 @@ fn copy_protocol_db_tables(
     copy_res
 }
 
-/// Map lowercased relation name -> `(schema_name, relation_name)` inside
-/// `__bf_src`, preferring `main` when multiple schemas share a name.
+/// Map lowercased base-table name -> `(schema_name, table_name)` inside
+/// `__bf_src`, preferring `main` when multiple schemas share a name. Views are
+/// excluded so pre-lock copying does not materialise a view referencing external
+/// paths or remote URLs.
 fn list_src_relations(
     conn: &Connection,
 ) -> Result<HashMap<String, (String, String)>, duckdb::Error> {
     let mut stmt = conn.prepare(&format!(
         "SELECT schema_name, table_name FROM duckdb_tables() \
-         WHERE database_name = '{SRC_DB_ALIAS}' AND NOT internal \
-         UNION ALL \
-         SELECT schema_name, view_name FROM duckdb_views() \
          WHERE database_name = '{SRC_DB_ALIAS}' AND NOT internal"
     ))?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -1406,7 +1681,16 @@ fn check_in_place_guard(
                     table: target.clone(),
                 });
             }
-            freshly_created.insert(target_lower);
+            let targets = create_targets_in_sql(&stmt.sql);
+            let only_if_not_exists = targets
+                .iter()
+                .any(|t| t.name.to_lowercase() == target_lower && t.is_if_not_exists)
+                && !targets
+                    .iter()
+                    .any(|t| t.name.to_lowercase() == target_lower && !t.is_if_not_exists);
+            if !only_if_not_exists {
+                freshly_created.insert(target_lower);
+            }
         }
     }
 
@@ -1442,10 +1726,10 @@ impl crate::WarmPreview {
             return Err(PreviewRefusal::Superseded);
         }
         let _stop_reg = open.db_path.map(|_| {
-            open.db_gate.register_stop(open.stop);
+            let id = open.db_gate.register_stop_scoped(open.stop);
             StopRegistration {
                 gate: open.db_gate,
-                stop: open.stop,
+                id,
             }
         });
 
@@ -1600,6 +1884,11 @@ impl crate::WarmPreview {
             substituted_prefix_sqls.push(sub_sql);
         }
         let substituted_query = substitute_sql(query_sql, &state.preloaded_files, &state.params);
+        if crate::sql_gate::probe_statement_count(&substituted_query, "query") != Ok(1) {
+            return Err(PreviewRefusal::Engine(
+                "preview query must be a single statement".to_owned(),
+            ));
+        }
 
         let needs_rebuild = match &state.prefix_cache {
             None => true,
@@ -1662,12 +1951,17 @@ impl crate::WarmPreview {
                     };
 
                     for (validated, explicit_target) in &validated_stmts {
-                        if let Some(target) = validated
-                            .target_table
-                            .as_deref()
-                            .or(explicit_target.as_deref())
-                        {
-                            maybe_shadow(target)?;
+                        match validated.target_table.as_ref() {
+                            Some(target) => {
+                                if !target.is_temp && !target.is_if_not_exists {
+                                    maybe_shadow(&target.name)?;
+                                }
+                            }
+                            None => {
+                                if let Some(target) = explicit_target.as_deref() {
+                                    maybe_shadow(target)?;
+                                }
+                            }
                         }
                         self.conn.execute_batch(&validated.sql).map_err(refused)?;
                     }
@@ -1679,27 +1973,33 @@ impl crate::WarmPreview {
                 (res, watch.refusal(PREVIEW_DEADLINE))
             };
 
-            if rebuild_res.is_err() || fired.is_some() {
-                // Drop the watchdog before rolling back so rollback completes.
-                let _ = self.conn.execute_batch("ROLLBACK;");
-                if let Some(cache) = state.prefix_cache.as_mut() {
-                    cache.stale = true;
-                } else {
-                    reset_extra_variables(&self.conn, baseline_variables);
+            match rebuild_res {
+                Ok(created_objects) => {
+                    let stale = fired.is_some();
+                    state.prefix_cache = Some(PrefixCache {
+                        snapshot_revision: state.snapshot_revision,
+                        prefix_sqls: substituted_prefix_sqls,
+                        created_objects,
+                        stale,
+                    });
+                    if let Some(why) = fired {
+                        return Err(why);
+                    }
                 }
-                if let Some(why) = fired {
-                    return Err(why);
+                Err(err) => {
+                    // Drop the watchdog before rolling back so rollback completes.
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                    if let Some(cache) = state.prefix_cache.as_mut() {
+                        cache.stale = true;
+                    } else {
+                        reset_extra_variables(&self.conn, baseline_variables);
+                    }
+                    if let Some(why) = fired {
+                        return Err(why);
+                    }
+                    return Err(err);
                 }
-                return Err(rebuild_res.expect_err("rebuild failed"));
             }
-
-            let created_objects = rebuild_res.expect("rebuild succeeded");
-            state.prefix_cache = Some(PrefixCache {
-                snapshot_revision: state.snapshot_revision,
-                prefix_sqls: substituted_prefix_sqls,
-                created_objects,
-                stale: false,
-            });
         }
 
         let preview_table = format!("{INTERNAL_PREFIX}preview_result");
@@ -1733,7 +2033,7 @@ impl crate::WarmPreview {
         };
 
         // Always roll back after dropping the watchdog so temp results and any
-        // side effects never persist across previews.
+        // side effects do not persist across previews.
         let _ = self.conn.execute_batch("ROLLBACK;");
         if let Some(why) = fired {
             return Err(why);
