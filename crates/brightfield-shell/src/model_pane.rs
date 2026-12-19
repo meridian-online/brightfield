@@ -1573,7 +1573,7 @@ impl ModelPane {
         };
         // Preserve `Evidence::value_overlap`'s distinct-key semantics (matching
         // `brightfield_ossie::verify`): compute exact distinct-key overlap when
-        // `matched_keys` covers every matched row, keep existing verified
+        // `matched_keys` sums to `left_matched_rows`, keep existing verified
         // `value_overlap` when truncated, and fall back to row overlap only
         // when unmeasured.
         let matched_rows_covered: u64 = profile.matched_keys.iter().map(|k| k.left_rows).sum();
