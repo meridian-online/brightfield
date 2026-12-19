@@ -24,12 +24,12 @@ fn open_housing() -> Harness<'static, MeridianApp> {
     open_file(&housing(), Mode::Light)
 }
 
-/// A 14-column airports-style CSV, written once per process, in the shape of
-/// the first-hour exploration the footer must serve.
-fn airports_csv() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("bf-footer-airports-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("airports.csv");
+/// A 14-column airports-style CSV written into a fresh temporary folder, in
+/// the shape of the first-hour exploration the footer must serve. The folder
+/// is removed when the returned guard drops.
+fn airports_csv() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("airports.csv");
     let mut csv = String::from(
         "id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,gps_code,home_link\n",
     );
@@ -42,7 +42,7 @@ fn airports_csv() -> std::path::PathBuf {
         ));
     }
     std::fs::write(&path, csv).expect("write csv");
-    path
+    (dir, path)
 }
 
 fn open_file(path: &std::path::Path, mode: Mode) -> Harness<'static, MeridianApp> {
@@ -713,7 +713,8 @@ fn sort_rows_from_ribbon_accepts_immediate_typing_and_renders_clean_inspector_he
 /// focuses a working sort and filter input.
 #[test]
 fn wide_csv_split_view_direct_footer_label_clicks_focus_inputs() {
-    let mut harness = open_file(&airports_csv(), Mode::Dark);
+    let (_dir, csv) = airports_csv();
+    let mut harness = open_file(&csv, Mode::Dark);
     harness.state().open_queue().ask_verb("show-chart");
     settle(&mut harness);
     assert!(harness.state().split_partner().is_some());
