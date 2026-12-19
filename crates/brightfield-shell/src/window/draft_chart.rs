@@ -127,8 +127,9 @@ impl MeridianApp {
     /// A draft already open over the table is the one shown. The chart
     /// document's own chart is kept aside. Work the document or the YAML
     /// editor holds and no file does is kept in Versions first, as switching
-    /// views keeps it, and the draft is refused only when Versions cannot
-    /// record it ([`Self::keep_work_a_draft_replaces`]).
+    /// views keeps it, and the draft is refused when Versions cannot record
+    /// it ([`Self::keep_work_a_draft_replaces`],
+    /// `new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why`).
     pub fn open_draft(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
