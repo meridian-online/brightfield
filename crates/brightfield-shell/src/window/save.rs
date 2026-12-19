@@ -691,9 +691,12 @@ impl MeridianApp {
                             let _ = std::fs::remove_file(&patch_path);
                             return Err(err);
                         }
-                    } else if let Some(join_cfg) = &step.join_config {
+                    } else if let Some(join_step) = &step.join_config {
                         let res = crate::join_sync::record_grid_join_with_cleaning(
-                            &runner, &dir, &step.name, join_cfg,
+                            &runner,
+                            &dir,
+                            &step.name,
+                            &join_step.config,
                         )?;
                         if res.relationship_name.is_some() {
                             self.reload_open_model_from_disk(&dir);

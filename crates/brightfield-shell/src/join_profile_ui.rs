@@ -851,9 +851,50 @@ pub fn draw_workbench(
         pal,
     };
 
+    let docked_bottom = matches!(mode_ctx, JoinWorkbenchMode::ModelEdge { .. });
+    let draw_resize_divider = |ui: &mut egui::Ui, state: &mut JoinWorkbenchState| -> egui::Rect {
+        let (divider_rect, divider_resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(1.0), spacing::SPACE_3),
+            egui::Sense::drag(),
+        );
+        let divider_resp = divider_resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        if divider_resp.dragged() {
+            let delta = if docked_bottom {
+                -divider_resp.drag_delta().y
+            } else {
+                divider_resp.drag_delta().y
+            };
+            state.height = (state.height + delta).clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
+        }
+        let handle_col = if divider_resp.hovered() || divider_resp.dragged() {
+            pal.border_focus
+        } else {
+            pal.border_subtle
+        };
+        let mid_y = divider_rect.center().y;
+        ui.painter().line_segment(
+            [
+                egui::pos2(divider_rect.left(), mid_y),
+                egui::pos2(divider_rect.right(), mid_y),
+            ],
+            egui::Stroke::new(1.0, handle_col),
+        );
+        let grip_half = spacing::SPACE_5;
+        ui.painter().line_segment(
+            [
+                egui::pos2(divider_rect.center().x - grip_half, mid_y),
+                egui::pos2(divider_rect.center().x + grip_half, mid_y),
+            ],
+            egui::Stroke::new(2.0, handle_col),
+        );
+        divider_rect
+    };
+
     let (frame_rect, divider_rect) = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.y = spacing::SPACE_0;
+
+            let top_divider = docked_bottom.then(|| draw_resize_divider(ui, state));
 
             let frame_resp = egui::Frame::new()
                 .fill(pal.surface_raised)
@@ -941,37 +982,7 @@ pub fn draw_workbench(
                     draw_mapping_popover(ui, state, pal, &mut out);
                 });
 
-            // Bottom resizable drag divider clamped to [MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT].
-            let (divider_rect, divider_resp) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width().max(1.0), spacing::SPACE_3),
-                egui::Sense::drag(),
-            );
-            let divider_resp = divider_resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
-            if divider_resp.dragged() {
-                state.height = (state.height + divider_resp.drag_delta().y)
-                    .clamp(MIN_WORKBENCH_HEIGHT, MAX_WORKBENCH_HEIGHT);
-            }
-            let handle_col = if divider_resp.hovered() || divider_resp.dragged() {
-                pal.border_focus
-            } else {
-                pal.border_subtle
-            };
-            let mid_y = divider_rect.center().y;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(divider_rect.left(), mid_y),
-                    egui::pos2(divider_rect.right(), mid_y),
-                ],
-                egui::Stroke::new(1.0, handle_col),
-            );
-            let grip_half = spacing::SPACE_5;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(divider_rect.center().x - grip_half, mid_y),
-                    egui::pos2(divider_rect.center().x + grip_half, mid_y),
-                ],
-                egui::Stroke::new(2.0, handle_col),
-            );
+            let divider_rect = top_divider.unwrap_or_else(|| draw_resize_divider(ui, state));
 
             (frame_resp.response.rect, divider_rect)
         })
@@ -4590,5 +4601,56 @@ mod tests {
         );
         assert!(!state.expanded);
         assert!(state.mapping_popover.is_none());
+    }
+
+    #[test]
+    fn bottom_docked_model_edge_resize_grows_on_upward_drag() {
+        let ctx = egui::Context::default();
+        let mut state = JoinWorkbenchState::new(
+            "orders",
+            "countries",
+            JoinKind::Left,
+            vec![JoinClause {
+                left_column: "country".into(),
+                right_column: "code".into(),
+            }],
+        );
+        state.height = DEFAULT_WORKBENCH_HEIGHT;
+        let mode = JoinWorkbenchMode::ModelEdge {
+            relationship: "orders_countries".into(),
+            is_proposal: false,
+            materialised_step: None,
+            schema_warning: None,
+        };
+        let left_cols = vec!["country".to_string()];
+        let right_cols = vec!["code".to_string()];
+        let (_, drawn) = run_frame_with_events(&ctx, egui::vec2(1280.0, 500.0), Vec::new(), |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        let top_handle = egui::pos2(drawn.rect.center().x, drawn.rect.top() + 2.0);
+        let drag_events = vec![
+            egui::Event::PointerMoved(top_handle),
+            egui::Event::PointerButton {
+                pos: top_handle,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = run_frame_with_events(&ctx, egui::vec2(1280.0, 500.0), drag_events, |ui| {
+            draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light)
+        });
+        let dragged_up = egui::pos2(top_handle.x, top_handle.y - 40.0);
+        let _ = run_frame_with_events(
+            &ctx,
+            egui::vec2(1280.0, 500.0),
+            vec![egui::Event::PointerMoved(dragged_up)],
+            |ui| draw_workbench(ui, &mut state, &mode, &left_cols, &right_cols, Mode::Light),
+        );
+        assert!(
+            state.height > DEFAULT_WORKBENCH_HEIGHT,
+            "dragging top divider upward on ModelEdge workbench must grow height: {}",
+            state.height
+        );
     }
 }

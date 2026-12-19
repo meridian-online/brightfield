@@ -65,7 +65,7 @@ pub const NOT_KEPT_ON_A_JOIN_BODY: &str =
 pub(crate) struct DraftExtras {
     pub(crate) extensions: Vec<String>,
     pub(crate) patch: Option<crate::typed_sql::PatchStep>,
-    pub(crate) join_config: Option<crate::join_sync::JoinCommitConfig>,
+    pub(crate) join_config: Option<crate::typed_sql::KeptJoinStep>,
 }
 
 impl MeridianApp {

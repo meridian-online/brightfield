@@ -838,6 +838,7 @@ impl MeridianApp {
         // A run may have updated tables, checks, measures, or run outcome backing a bound report.
         self.report_view_revision = self.report_view_revision.wrapping_add(1);
         let dir = pending.run.dir().to_path_buf();
+        self.join_workbench.invalidate_dir(&dir);
         self.record_telemetry_protocol_run(&dir, &finished);
         let protocol = pending.protocol;
         let shipped = pending.shipped;

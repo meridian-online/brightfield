@@ -1277,6 +1277,7 @@ impl MeridianApp {
         model.last_run_said = Some(said.clone());
         let landed = model.last_run.is_some();
         self.note_run_landed(&dir, finished.record.is_some());
+        self.join_workbench.invalidate_dir(&dir);
         // The door reads this Protocol's rows afresh.
         self.door_runs.clear();
         if succeeded {

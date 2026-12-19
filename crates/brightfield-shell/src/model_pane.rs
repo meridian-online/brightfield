@@ -1552,6 +1552,69 @@ impl ModelPane {
         Ok(())
     }
 
+    /// Project a live [`brightfield_engine::join_profile::JoinProfile`] onto
+    /// `relationship`'s in-memory evidence, cardinality, verification scope,
+    /// and warning without writing `model.ossie.yaml`, invalidating the cached
+    /// diagram raster when any displayed metric changes
+    /// (`selecting_model_edge_docks_workbench_below_canvas_and_hides_right_model_inspector`).
+    pub fn project_live_join_profile(
+        &mut self,
+        relationship: &str,
+        profile: &brightfield_engine::join_profile::JoinProfile,
+    ) -> bool {
+        let Some(existing) = self
+            .model
+            .relationships
+            .iter()
+            .find(|r| r.name == relationship)
+            .cloned()
+        else {
+            return false;
+        };
+        let value_overlap = if profile.left_total_rows > 0 {
+            (profile.left_matched_rows as f64 / profile.left_total_rows as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let measured = Evidence {
+            value_overlap,
+            orphans: profile.left_unmatched_rows,
+            child_rows: profile.left_total_rows,
+            parent_duplicates: profile.right_duplicate_keys,
+            ..existing.meta.evidence.clone()
+        };
+        let mut updated = brightfield_ossie::apply_evidence(&self.model, relationship, measured);
+        if let Some(rel) = updated
+            .relationships
+            .iter_mut()
+            .find(|r| r.name == relationship)
+        {
+            rel.meta.cardinality = profile.cardinality.label().to_string();
+            rel.meta.verified = match profile.scope {
+                brightfield_engine::join_profile::ProfileScope::VerifiedFullData => {
+                    brightfield_ossie::Verified::Full
+                }
+                brightfield_engine::join_profile::ProfileScope::DraftPreview => {
+                    brightfield_ossie::Verified::Sample
+                }
+            };
+            if rel.meta.warning.is_none() {
+                if let Some(mark) = crate::join_profile_worker::join_profile_warning_mark(profile) {
+                    rel.meta.warning = Some(mark);
+                }
+            }
+        }
+        if updated == self.model {
+            return false;
+        }
+        self.layout = brightfield_ossie::layout(&updated);
+        self.model = updated;
+        self.inspected = None;
+        self.generation += 1;
+        self.forget_raster();
+        true
+    }
+
     /// Clean up any unshared materialised join and clean steps for a dropped
     /// relationship. Keeps the step in place with a status note when downstream
     /// steps still read it.

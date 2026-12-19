@@ -239,9 +239,22 @@ fn selecting_model_edge_docks_workbench_below_canvas_and_hides_right_model_inspe
     );
 
     // 2. Selecting a join edge closes the right-side model inspector and docks
-    //    the Join Profile workbench below the Model canvas with live async metrics.
-    win.app.model_pane_mut().unwrap().focus.selected =
-        Some(Selection::Relationship("orders_countries".into()));
+    //    the Join Profile workbench below the Model canvas with live async metrics,
+    //    and projects live match% / orphans / warning onto the Model edge pill.
+    {
+        let pane = win.app.model_pane_mut().unwrap();
+        if let Some(rel) = pane
+            .model
+            .relationships
+            .iter_mut()
+            .find(|r| r.name == "orders_countries")
+        {
+            rel.meta.evidence.value_overlap = 1.0;
+            rel.meta.evidence.orphans = 0;
+            rel.meta.warning = None;
+        }
+        pane.focus.selected = Some(Selection::Relationship("orders_countries".into()));
+    }
     let ready = win.wait_until(Duration::from_secs(60), |app| {
         app.join_workbench_drawn()
             .and_then(|d| d.verification_badge.as_deref())
@@ -267,6 +280,28 @@ fn selecting_model_edge_docks_workbench_below_canvas_and_hides_right_model_inspe
             .any(|k| k == "XX" || k == "ZZ"),
         "expected unmatched left keys in Model view workbench, got {:?}",
         wb.left_unmatched_keys
+    );
+    let live_rel = win
+        .app
+        .model_pane()
+        .unwrap()
+        .model
+        .relationships
+        .iter()
+        .find(|r| r.name == "orders_countries")
+        .expect("relationship present");
+    assert_eq!(
+        live_rel.meta.evidence.orphans, 2,
+        "live JoinProfile must project unmatched count onto Model edge"
+    );
+    assert!(
+        (live_rel.meta.evidence.value_overlap - 0.5).abs() < 1e-6,
+        "live JoinProfile must project 50% overlap onto Model edge, got {}",
+        live_rel.meta.evidence.value_overlap
+    );
+    assert!(
+        live_rel.meta.warning.is_some(),
+        "live JoinProfile must project warning text onto Model edge pill"
     );
 }
 
@@ -468,6 +503,14 @@ fn diagnostic_subgrid_disables_shaping_and_chart_while_ephemeral_slice_clears_on
     assert!(
         !win.app.is_join_subgrid_readonly(),
         "Left Unmatched on LEFT JOIN is a surviving-output slice, not a read-only sub-grid"
+    );
+    assert!(
+        win.app.chart_doc().pending_in_order().is_empty(),
+        "ephemeral surviving-output slice must not queue PendingWork for Save"
+    );
+    assert!(
+        win.app.chart_doc().grid_foot().asking().is_none(),
+        "ephemeral surviving-output slice must not open or populate grid_foot"
     );
     // Starting a Grid shaping operation clears the ephemeral slice with a status
     // notice and never records the diagnostic predicate into the foot row.
@@ -722,5 +765,189 @@ fn reopening_stale_materialised_join_with_column_drop_asks_for_confirmation() {
     assert!(
         warning.contains("regional_totals"),
         "schema warning should name affected step regional_totals: {warning}"
+    );
+}
+
+#[test]
+fn kept_cleaned_grid_join_previews_before_save() {
+    let orders_csv = concat!(
+        "order_id,country_code,amount\n",
+        "1,au,100\n",
+        "2,gb,200\n",
+        "3,au,300\n",
+    );
+    let countries_csv = concat!(
+        "country_code,country_name\n",
+        "AU,Australia\n",
+        "GB,United Kingdom\n",
+    );
+    let mut win = OpWindow::on_inline_csv_prepared("orders.csv", orders_csv, |dir| {
+        let opened = data_file::open(&dir.join("orders.csv").to_string_lossy()).expect("open");
+        opened.protocol.save_to(dir).expect("save");
+        std::fs::write(dir.join("countries.csv"), countries_csv).expect("write countries");
+        let req = StepRequest {
+            long_name: "read-file".to_string(),
+            on: None,
+            reads: Vec::new(),
+            args: vec![("path".to_string(), "./countries.csv".to_string())],
+        };
+        operation::record_step(&runner(), dir, "countries", &req).expect("record countries");
+    });
+
+    win.cursor_on("country_code");
+    for _ in 0..600 {
+        win.press("&");
+        if win.app.spine_pick().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win
+        .app
+        .spine_pick()
+        .is_some_and(|p| p.candidates().iter().any(|c| c.columns.is_none()))
+    {
+        assert!(Instant::now() < deadline, "spine pick columns never loaded");
+        std::thread::sleep(Duration::from_millis(5));
+        win.run(Vec::new());
+    }
+    win.settle();
+    win.key(egui::Key::Enter);
+    win.settle_reads();
+    // Explicitly enter a key condition if ranker found zero exact-case overlap.
+    if win.making().is_some_and(|d| {
+        d.value("using").is_none_or(|v| v.trim().is_empty())
+            && d.value("condition").is_none_or(|v| v.trim().is_empty())
+    }) {
+        win.click_text("Advanced SQL");
+        win.settle();
+        let rect = win
+            .ctx
+            .read_response(egui::Id::new(
+                brightfield_shell::operation_ui::join_tables::CONDITION_FIELD,
+            ))
+            .expect("condition field drew")
+            .rect;
+        win.click(rect.center());
+        win.type_text("orders.country_code = countries.country_code");
+        win.settle_reads();
+    }
+
+    // Expand the workbench height slightly so Quick Normalise chips are visible
+    // inside Column 1's scroll viewport, then click Ignore case.
+    let wb_rect = win.app.join_workbench_drawn().expect("workbench drew").rect;
+    let bottom_handle = egui::pos2(wb_rect.center().x, wb_rect.bottom() - 2.0);
+    win.run(vec![
+        egui::Event::PointerMoved(bottom_handle),
+        egui::Event::PointerButton {
+            pos: bottom_handle,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let dragged_down = egui::pos2(bottom_handle.x, bottom_handle.y + 110.0);
+    win.run(vec![
+        egui::Event::PointerMoved(dragged_down),
+        egui::Event::PointerButton {
+            pos: dragged_down,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    win.settle();
+
+    let drawn = win.app.join_workbench_drawn().expect("workbench drew");
+    let chip_rect = drawn
+        .normalise_chips
+        .iter()
+        .find(|(label, _)| label.contains("Ignore case"))
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| {
+            panic!(
+                "Ignore case normalise chip drew; rect={:?}, chips={:?}",
+                drawn.rect, drawn.normalise_chips
+            )
+        });
+    win.click(chip_rect.center());
+    win.settle_reads();
+    win.wait_for_preview();
+
+    // Keep with Enter WITHOUT saving (Cmd+S); the kept step must still preview cleanly.
+    win.key(egui::Key::Enter);
+    assert_eq!(win.kept().len(), 1, "cleaned join draft should be kept");
+    assert!(
+        win.kept()[0].join_config.is_some(),
+        "kept cleaned join must preserve KeptJoinStep metadata"
+    );
+    win.wait_for_preview();
+    let cols = win.preview_columns();
+    assert!(
+        cols.iter().any(|c| c.contains("country_name")),
+        "kept cleaned join preview must expose right-side columns before Save, got {cols:?}"
+    );
+}
+
+#[test]
+fn running_protocol_refreshes_committed_join_workbench_profile() {
+    let dir = fresh_dir("run-refreshes-profile");
+    write_orders_countries_folder(&dir, false);
+    let mut win = TestWin::open_model_folder(&dir);
+    let proto_dir = win.app.model_pane().unwrap().protocol.dir.clone();
+
+    // Materialise join (starts with 2 unmatched rows: XX, ZZ) and open in Grid view.
+    assert!(
+        win.app.open_model_in_grid(
+            &win.ctx.clone(),
+            &Selection::Relationship("orders_countries".into())
+        ),
+        "unmatched model join opens"
+    );
+    let step_name = win.app.model_grid_table().expect("step name").to_string();
+    let _ = win.verb(brightfield_keys::activity::SHOW_GRID);
+    let initial_ready = win.wait_until(Duration::from_secs(60), |app| {
+        app.join_workbench_drawn()
+            .is_some_and(|d| d.left_unmatched_keys.iter().any(|k| k == "XX" || k == "ZZ"))
+    });
+    assert!(
+        initial_ready,
+        "initial committed join profile should report unmatched keys XX/ZZ"
+    );
+
+    // Fix orders.csv so every key matches countries.csv, then run the Protocol.
+    let clean_orders = concat!(
+        "order_id,country_code,amount\n",
+        "1,AU,100\n",
+        "2,GB,200\n",
+        "3,JP,300\n",
+        "4,AU,400\n",
+    );
+    std::fs::write(dir.join("orders.csv"), clean_orders).expect("write clean orders.csv");
+    assert!(win.app.back_to_model());
+    let _ = win.verb(brightfield_shell::window::RUN_PROTOCOL);
+    win.frame(Vec::new());
+    // Reopen the committed join step in Grid view and verify cache invalidated
+    // and profile refreshed to 100% matched with zero unmatched keys.
+    assert!(
+        win.app
+            .open_model_in_grid(&win.ctx.clone(), &Selection::Dataset(step_name)),
+        "reopen committed join step after run"
+    );
+    let _ = win.verb(brightfield_keys::activity::SHOW_GRID);
+    let refreshed = win.wait_until(Duration::from_secs(60), |app| {
+        app.join_strip_text()
+            .is_some_and(|text| text.contains("100%") && text.contains("matched"))
+            || app
+                .join_workbench_drawn()
+                .is_some_and(|d| d.verification_badge.is_some() && d.left_unmatched_keys.is_empty())
+    });
+    assert!(
+        refreshed,
+        "running Protocol in {} must invalidate join profile cache and refresh to 100% matched; drawn={:?}",
+        proto_dir.display(),
+        win.app.join_workbench_drawn()
     );
 }

@@ -1009,8 +1009,8 @@ impl MeridianApp {
             let (model_join_left_cols, model_join_right_cols) = if show_model_join_wb {
                 self.join_workbench
                     .state
-                    .as_ref()
-                    .map(|s| self.join_workbench_table_columns(s))
+                    .clone()
+                    .map(|s| self.join_workbench_table_columns(&s))
                     .unwrap_or_default()
             } else {
                 (Vec::new(), Vec::new())
@@ -1618,17 +1618,17 @@ impl MeridianApp {
             {
                 self.sync_grid_join_workbench(&ctx)
             } else {
+                self.reset_join_grid_filters_on_leave();
                 if !graph_on_canvas && unheld.is_none() {
                     self.auto_collapse_committed_join_for_chart_or_split();
-                    self.charts.doc.ephemeral_grid_condition = None;
                 }
                 false
             };
             let (grid_join_left_cols, grid_join_right_cols) = if show_grid_join_wb {
                 self.join_workbench
                     .state
-                    .as_ref()
-                    .map(|s| self.join_workbench_table_columns(s))
+                    .clone()
+                    .map(|s| self.join_workbench_table_columns(&s))
                     .unwrap_or_default()
             } else {
                 (Vec::new(), Vec::new())

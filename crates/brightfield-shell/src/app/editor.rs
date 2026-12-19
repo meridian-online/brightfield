@@ -546,7 +546,7 @@ impl ChartDoc {
         model: String,
         extensions: Vec<String>,
         patch: Option<crate::typed_sql::PatchStep>,
-        join_config: Option<crate::join_sync::JoinCommitConfig>,
+        join_config: Option<crate::typed_sql::KeptJoinStep>,
     ) {
         let Some(at) = self.typed.iter().position(|s| s.name == name) else {
             return;

@@ -1468,13 +1468,13 @@ impl MeridianApp {
         if self.operation.pending_join_key_proposal {
             return;
         }
-        let Some(making) = self.charts.doc.making() else {
+        let Some(making) = self.charts.doc.making().cloned() else {
             return;
         };
-        let (name, request) = (self.draft_name(making), making.draft.request());
+        let (name, request) = (self.draft_name(&making), making.draft.request());
         let mut guard_sent = false;
         let mut sent_insert_ids = Vec::new();
-        let join_draft = self.build_join_draft_read(&name, making);
+        let join_draft = self.build_join_draft_read(&name, &making);
         let (prelude, join_read) = if let Some((join_prelude, join_read)) = join_draft {
             (join_prelude, Some(join_read))
         } else {
@@ -3186,6 +3186,15 @@ impl MeridianApp {
     /// table in front in the grid. Answers whether it opened; when it could
     /// not, [`Self::operation_said`] holds the unmet-need sentence.
     pub fn start_check_form(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "add a check") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the check runs on the full joined table.",
+            );
+        }
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
         self.drop_by_example_form(ctx);
@@ -3721,6 +3730,15 @@ impl MeridianApp {
     /// for the table in front in the grid. Answers whether it opened; when it
     /// could not, [`Self::operation_said`] holds the unmet-need sentence.
     pub fn start_by_example_form(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_join_subgrid_readonly(ctx, "derive a column") {
+            return false;
+        }
+        if self.has_active_join_ephemeral_slice() {
+            self.clear_join_ephemeral_slice(
+                ctx,
+                "Diagnostic filter cleared so the derivation acts on the full joined table.",
+            );
+        }
         self.drop_making_abandoned(ctx);
         self.drop_check_form(ctx);
         self.drop_by_example_form(ctx);

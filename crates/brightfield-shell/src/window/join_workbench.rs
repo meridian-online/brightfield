@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use brightfield_engine::join_profile::{
-    diagnostic_subgrid_query, diagnostic_subgrid_source_table, surviving_slice_predicate, tab_mode,
-    JoinClause, JoinCleaningSpec, JoinGridTab, JoinKeyMapping, JoinKind, JoinProfile,
-    JoinProfileRequest, TabMode,
+    diagnostic_subgrid_query, surviving_slice_predicate, tab_mode, JoinClause, JoinCleaningSpec,
+    JoinGridTab, JoinKeyMapping, JoinKind, JoinProfile, JoinProfileRequest, TabMode,
 };
 use brightfield_ossie::{apply, DecidedBy, Edit, Grade, JoinMetaUpdate, Relationship};
 use brightfield_protocol::graph::StepId;
@@ -27,8 +26,8 @@ use crate::join_profile_ui::{
     COLLAPSED_STRIP_HEIGHT, MAX_WORKBENCH_HEIGHT, MIN_WORKBENCH_HEIGHT,
 };
 use crate::join_profile_worker::{
-    hash_join_request, join_profile_warning_mark, JoinProfileCacheKey, JoinProfileEvent,
-    JoinProfileWorker, SubGridCacheKey,
+    join_profile_warning_mark, JoinProfileCacheKey, JoinProfileEvent, JoinProfileWorker,
+    SubGridCacheKey,
 };
 use crate::join_sql::{
     clean_step_sql, materialised_join_sql, BrightfieldCleanKeysHeader, BrightfieldJoinHeader,
@@ -119,6 +118,24 @@ struct SpineManifestScan {
     joins: Vec<(String, BrightfieldJoinHeader)>,
 }
 
+/// Cached manifest lookup for the focused Grid step's committed join header.
+struct CommittedJoinCache {
+    dir: PathBuf,
+    step_name: String,
+    mtime: Option<SystemTime>,
+    len: Option<u64>,
+    header: Option<BrightfieldJoinHeader>,
+}
+
+/// Cache key for read-only DuckDB table column lookups on the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TableColumnsCacheKey {
+    dir: PathBuf,
+    table_lower: String,
+    db_mtime: Option<SystemTime>,
+    db_len: Option<u64>,
+}
+
 /// Per-window host state for the Join Profile workbench, async worker,
 /// diagnostic sub-grid pages, and Spine warning marks.
 #[derive(Default)]
@@ -136,10 +153,12 @@ pub(super) struct JoinWorkbenchHost {
     pub(super) subgrid_page: Option<GridPage>,
     pub(super) subgrid_loading: bool,
     pub(super) subgrid_error: Option<String>,
-    pub(super) subgrid_last_key: Option<(JoinGridTab, u64)>,
-    pub(super) profile_last_hash: Option<u64>,
+    pub(super) subgrid_last_key: Option<SubGridCacheKey>,
+    pub(super) profile_last_key: Option<JoinProfileCacheKey>,
     pub(super) drawn: Option<JoinWorkbenchDrawn>,
     pub(super) tabs_drawn: Option<JoinGridTabsDrawn>,
+    committed_join_cache: Option<CommittedJoinCache>,
+    table_columns_cache: BTreeMap<TableColumnsCacheKey, Vec<String>>,
     spine_manifest_cache: Option<SpineManifestScan>,
     pub(super) spine_warnings: BTreeMap<(PathBuf, String), String>,
 }
@@ -167,11 +186,13 @@ impl JoinWorkbenchHost {
         self.subgrid_loading = false;
         self.subgrid_error = None;
         self.subgrid_last_key = None;
-        self.profile_last_hash = None;
+        self.profile_last_key = None;
         self.drawn = None;
         self.tabs_drawn = None;
+        self.committed_join_cache = None;
         if clear_cache {
             self.worker.clear_cache();
+            self.table_columns_cache.clear();
             self.spine_manifest_cache = None;
             self.spine_warnings.clear();
         }
@@ -195,7 +216,7 @@ impl JoinWorkbenchHost {
             self.subgrid_loading = false;
             self.subgrid_error = None;
             self.subgrid_last_key = None;
-            self.profile_last_hash = None;
+            self.profile_last_key = None;
         }
     }
 
@@ -209,7 +230,7 @@ impl JoinWorkbenchHost {
             self.mode = None;
             self.context_key = None;
             self.pending_drop_confirm = None;
-            self.profile_last_hash = None;
+            self.profile_last_key = None;
         }
     }
 
@@ -235,7 +256,15 @@ impl JoinWorkbenchHost {
             self.spine_manifest_cache = None;
         }
         self.spine_warnings.retain(|(d, _), _| d != dir);
-        self.profile_last_hash = None;
+        self.table_columns_cache.retain(|k, _| k.dir != dir);
+        if self
+            .committed_join_cache
+            .as_ref()
+            .is_some_and(|c| c.dir == dir)
+        {
+            self.committed_join_cache = None;
+        }
+        self.profile_last_key = None;
         self.subgrid_last_key = None;
     }
 }
@@ -252,20 +281,19 @@ fn quote_sql_str(value: &str) -> String {
 
 /// Whether `profile` carries any unresolved quality warning (row
 /// multiplication or unmatched keys on the side(s) inspected for `kind`).
+///
+/// Mirrors [`join_profile_warning_mark`]: on `Cross` and `Anti` joins,
+/// unmatched rows are expected rather than a warning, so only fan-out flags
+/// them (`profile_has_any_warning_does_not_flag_clean_anti_or_cross_joins`).
 fn profile_has_any_warning(profile: &JoinProfile, kind: JoinKind) -> bool {
     if profile.has_fanout_warning(kind) {
         return true;
     }
-    if kind == JoinKind::Cross {
-        return false;
-    }
     match kind {
+        JoinKind::Cross | JoinKind::Anti => false,
         JoinKind::Right => profile.right_unmatched_rows > 0,
         JoinKind::Full => profile.left_unmatched_rows > 0 || profile.right_unmatched_rows > 0,
-        JoinKind::Left | JoinKind::Inner | JoinKind::Semi | JoinKind::Anti => {
-            profile.left_unmatched_rows > 0
-        }
-        JoinKind::Cross => false,
+        JoinKind::Left | JoinKind::Inner | JoinKind::Semi => profile.left_unmatched_rows > 0,
     }
 }
 
@@ -495,9 +523,12 @@ fn parse_clauses_from_draft(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let Some(parts) = crate::join_sql::split_top_level_and(cond) else {
+            return (Vec::new(), Some(cond.to_string()));
+        };
         let mut clauses = Vec::new();
         let mut all_simple = true;
-        for part in split_top_level_and(cond) {
+        for part in parts {
             let trimmed = part.trim();
             let Some((lhs, rhs)) = trimmed.split_once('=') else {
                 all_simple = false;
@@ -506,7 +537,9 @@ fn parse_clauses_from_draft(
             if lhs.contains('!')
                 || lhs.contains('<')
                 || lhs.contains('>')
+                || lhs.contains('\'')
                 || rhs.contains('=')
+                || rhs.contains('\'')
                 || rhs.contains('(')
                 || lhs.contains('(')
             {
@@ -542,33 +575,6 @@ fn parse_clauses_from_draft(
         return (Vec::new(), Some(cond.to_string()));
     }
     (Vec::new(), None)
-}
-
-fn split_top_level_and(sql: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let bytes = sql.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    let mut depth = 0i32;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' => depth += 1,
-            b')' => depth = (depth - 1).max(0),
-            _ if depth == 0 && i + 5 <= bytes.len() => {
-                let slice = &sql[i..i + 5];
-                if slice.eq_ignore_ascii_case(" and ") {
-                    parts.push(&sql[start..i]);
-                    start = i + 5;
-                    i += 5;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    parts.push(&sql[start..]);
-    parts
 }
 
 fn split_table_col(expr: &str) -> Option<(String, String)> {
@@ -1345,6 +1351,19 @@ impl MeridianApp {
     /// (`TabMode::ReadOnlySubGrid`).
     #[must_use]
     pub fn is_join_subgrid_readonly(&self) -> bool {
+        if self.model.as_ref().is_some_and(super::ModelDoc::shown) {
+            return false;
+        }
+        let grid_visible = matches!(
+            self.canvas_holds(),
+            CanvasHolds::View {
+                view: NodeView::Grid,
+                ..
+            }
+        ) || (self.split_open && self.split_partner().is_some());
+        if !grid_visible {
+            return false;
+        }
         let in_grid = matches!(
             self.join_workbench.context_key,
             Some(
@@ -1359,6 +1378,26 @@ impl MeridianApp {
             .state
             .as_ref()
             .is_some_and(|s| tab_mode(s.kind, s.active_tab) == TabMode::ReadOnlySubGrid)
+    }
+
+    /// Reset active diagnostic tabs and ephemeral filters when the canvas
+    /// leaves Grid view (for example switching to Graph, Chart, or Draft).
+    pub(super) fn reset_join_grid_filters_on_leave(&mut self) {
+        if let Some(state) = self.join_workbench.state.as_mut() {
+            if matches!(
+                self.join_workbench.context_key,
+                Some(
+                    JoinWorkbenchContextKey::GridDraft { .. }
+                        | JoinWorkbenchContextKey::GridCommitted { .. }
+                )
+            ) {
+                state.active_tab = JoinGridTab::All;
+                state.bar_filter = None;
+                state.key_filter = None;
+            }
+        }
+        self.charts.doc.ephemeral_grid_condition = None;
+        self.join_workbench.subgrid_last_key = None;
     }
 
     // -----------------------------------------------------------------------
@@ -1453,7 +1492,7 @@ impl MeridianApp {
     /// profile request, optional cleaned SQL override, optional ephemeral slice
     /// predicate, and optional read-only sub-grid SQL.
     pub(super) fn build_join_draft_read(
-        &self,
+        &mut self,
         step_name: &str,
         making: &crate::app::Making,
     ) -> Option<(Option<String>, JoinDraftRead)> {
@@ -1529,7 +1568,7 @@ impl MeridianApp {
             self.join_workbench.subgrid_loading = false;
             self.join_workbench.subgrid_error = None;
             self.join_workbench.subgrid_last_key = None;
-            self.join_workbench.profile_last_hash = None;
+            self.join_workbench.profile_last_key = None;
         } else if let Some(state) = self.join_workbench.state.as_mut() {
             state.kind = fresh.kind;
             state.clauses = fresh.clauses;
@@ -1565,15 +1604,16 @@ impl MeridianApp {
         }
     }
 
-    /// Return the active `JoinCommitConfig` when keeping a `join-tables` draft
-    /// that carries inline key cleaning (pre-join clean steps or normalisation),
-    /// so `Cmd+S` records the clean step(s) + join step together. Standard
-    /// cleaning-free drafts return `None` so `Cmd+S` records the exact
-    /// previewed `StepRequest` and syncs `model.ossie.yaml` cleanly.
+    /// Return the active [`crate::typed_sql::KeptJoinStep`] when keeping a
+    /// `join-tables` draft that carries inline key cleaning (pre-join clean
+    /// steps or normalisation), including temporary preview setup SQL so the
+    /// kept step previews cleanly before Save. Standard cleaning-free drafts
+    /// return `None` so Save records the exact previewed `StepRequest` and
+    /// syncs `model.ossie.yaml` cleanly.
     pub(super) fn active_join_draft_commit_config(
         &self,
         step_name: &str,
-    ) -> Option<JoinCommitConfig> {
+    ) -> Option<crate::typed_sql::KeptJoinStep> {
         if !self.making_uses_join_workbench() {
             return None;
         }
@@ -1581,7 +1621,11 @@ impl MeridianApp {
         if state.cleaning.is_empty() {
             return None;
         }
-        Some(build_commit_config(state, Some(step_name.to_string())))
+        let setup_sql = build_draft_cleaned_override(step_name, state).and_then(|(pre, _)| pre);
+        Some(crate::typed_sql::KeptJoinStep {
+            config: build_commit_config(state, Some(step_name.to_string())),
+            setup_sql,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -1602,14 +1646,28 @@ impl MeridianApp {
                     result: profile,
                 } => {
                     if let Ok(p) = &profile {
-                        let map_key = (key.dir.clone(), key.key_id.to_ascii_lowercase());
-                        if let Some(mark) = join_profile_warning_mark(p) {
-                            self.join_workbench.spine_warnings.insert(map_key, mark);
-                        } else {
-                            self.join_workbench.spine_warnings.remove(&map_key);
+                        let is_clean_committed_foreground = !is_spine_probe
+                            && matches!(
+                                &self.join_workbench.context_key,
+                                Some(JoinWorkbenchContextKey::GridCommitted { dir, step_name })
+                                    if *dir == key.dir && step_name.eq_ignore_ascii_case(&key.key_id)
+                            )
+                            && matches!(
+                                &self.join_workbench.mode,
+                                Some(JoinWorkbenchMode::GridCommitted { dirty: false, .. })
+                            );
+                        if is_spine_probe || is_clean_committed_foreground {
+                            let map_key = (key.dir.clone(), key.key_id.to_ascii_lowercase());
+                            if let Some(mark) = join_profile_warning_mark(p) {
+                                self.join_workbench.spine_warnings.insert(map_key, mark);
+                            } else {
+                                self.join_workbench.spine_warnings.remove(&map_key);
+                            }
                         }
                     }
                     if !is_spine_probe {
+                        let mut model_edge_to_project: Option<(PathBuf, String, JoinProfile)> =
+                            None;
                         let matches_active = match &self.join_workbench.context_key {
                             Some(JoinWorkbenchContextKey::ModelEdge { dir, relationship }) => {
                                 *dir == key.dir && relationship == &key.key_id
@@ -1633,12 +1691,34 @@ impl MeridianApp {
                                                 profile_has_any_warning(&p, state.kind);
                                             self.join_workbench.default_collapse_applied = true;
                                         }
+                                        if let Some(JoinWorkbenchContextKey::ModelEdge {
+                                            dir,
+                                            relationship,
+                                        }) = &self.join_workbench.context_key
+                                        {
+                                            model_edge_to_project = Some((
+                                                dir.clone(),
+                                                relationship.clone(),
+                                                p.clone(),
+                                            ));
+                                        }
                                         state.profile = Some(p);
                                         state.error = None;
                                     }
                                     Err(err) => {
                                         state.error = Some(err);
                                     }
+                                }
+                            }
+                        }
+                        if let Some((edge_dir, rel_name, live_profile)) = model_edge_to_project {
+                            if let Some(model_doc) = self.model.as_mut() {
+                                if model_doc.doc.protocol.dir == edge_dir
+                                    && model_doc
+                                        .doc
+                                        .project_live_join_profile(&rel_name, &live_profile)
+                                {
+                                    ctx.request_repaint();
                                 }
                             }
                         }
@@ -1770,26 +1850,33 @@ impl MeridianApp {
         if joins.is_empty() {
             return;
         }
-        let fallback = self.typed_source(None);
+        let mut fallback: Option<Option<crate::typed_sql::TypedSource>> = None;
         let hooks = self.preview_hooks();
         for (step_name, header) in joins {
             let req = profile_request_from_header(&header);
             let cache_key = JoinProfileCacheKey::for_request(dir, &step_name, &req);
+            if let Some(hit) = self.join_workbench.worker.cached_profile(&cache_key) {
+                if let Ok(cached) = hit {
+                    let map_key = (dir.to_path_buf(), step_name.to_ascii_lowercase());
+                    if let Some(mark) = join_profile_warning_mark(cached) {
+                        self.join_workbench.spine_warnings.insert(map_key, mark);
+                    } else {
+                        self.join_workbench.spine_warnings.remove(&map_key);
+                    }
+                }
+                continue;
+            }
+            let fb = fallback
+                .get_or_insert_with(|| self.typed_source(None))
+                .clone();
             let wake_ctx = ctx.clone();
-            if let Some(Ok(cached)) = self.join_workbench.worker.ensure_step_profile(
+            let _ = self.join_workbench.worker.ensure_step_profile(
                 cache_key,
                 req,
-                fallback.clone(),
+                fb,
                 hooks.clone(),
                 move || wake_ctx.request_repaint(),
-            ) {
-                let map_key = (dir.to_path_buf(), step_name.to_ascii_lowercase());
-                if let Some(mark) = join_profile_warning_mark(&cached) {
-                    self.join_workbench.spine_warnings.insert(map_key, mark);
-                } else {
-                    self.join_workbench.spine_warnings.remove(&map_key);
-                }
-            }
+            );
         }
     }
 
@@ -1844,42 +1931,133 @@ impl MeridianApp {
             let state = workbench_state_from_relationship(&rel);
             self.join_workbench.state = Some(state);
             self.join_workbench.context_key = Some(key);
-            self.join_workbench.profile_last_hash = None;
+            self.join_workbench.profile_last_key = None;
             self.join_workbench.pending_drop_confirm = None;
         }
         self.join_workbench.mode = Some(mode_ctx);
 
-        let hooks = self.preview_hooks();
-        if let Some(state) = self.join_workbench.state.as_mut() {
-            let req = build_profile_request(state);
-            let h = hash_join_request(&req);
-            if self.join_workbench.profile_last_hash != Some(h) {
-                self.join_workbench.profile_last_hash = Some(h);
-                let cache_key = JoinProfileCacheKey::for_request(&dir, &rel_name, &req);
+        let req_opt = self
+            .join_workbench
+            .state
+            .as_ref()
+            .map(build_profile_request);
+        if let Some(req) = req_opt {
+            let cache_key = JoinProfileCacheKey::for_request(&dir, &rel_name, &req);
+            if self.join_workbench.profile_last_key.as_ref() != Some(&cache_key) {
+                self.join_workbench.profile_last_key = Some(cache_key.clone());
+                let hooks = self.preview_hooks();
+                let fallback = if cache_key.db_len.is_none() {
+                    self.model_warm_preview_fallback(&req.left_table, &req.right_table)
+                } else {
+                    None
+                };
                 let wake_ctx = ctx.clone();
-                if let Some(res) = self.join_workbench.worker.request_profile(
+                let cached_res = self.join_workbench.worker.request_profile(
                     cache_key,
                     req,
-                    None,
+                    fallback,
                     hooks,
                     move || wake_ctx.request_repaint(),
-                ) {
-                    state.loading = false;
-                    match res {
-                        Ok(cached) => {
-                            state.profile = Some(cached);
-                            state.error = None;
+                );
+                let mut project_profile = None;
+                if let Some(state) = self.join_workbench.state.as_mut() {
+                    if let Some(res) = cached_res {
+                        state.loading = false;
+                        match res {
+                            Ok(cached) => {
+                                project_profile = Some(cached.clone());
+                                state.profile = Some(cached);
+                                state.error = None;
+                            }
+                            Err(err) => {
+                                state.error = Some(err);
+                            }
                         }
-                        Err(err) => {
-                            state.error = Some(err);
-                        }
+                    } else {
+                        state.loading = true;
                     }
-                } else {
-                    state.loading = true;
+                }
+                if let (Some(live_profile), Some(model_doc)) =
+                    (project_profile, self.model.as_mut())
+                {
+                    if model_doc
+                        .doc
+                        .project_live_join_profile(&rel_name, &live_profile)
+                    {
+                        ctx.request_repaint();
+                    }
                 }
             }
         }
         true
+    }
+
+    /// Build a [`crate::typed_sql::TypedSource`] fallback for an unrun Model
+    /// folder from its local CSV/Parquet/JSON source files so Model view can
+    /// profile joins on `WarmPreview` before the first Protocol run.
+    fn model_warm_preview_fallback(
+        &self,
+        left_table: &str,
+        right_table: &str,
+    ) -> Option<crate::typed_sql::TypedSource> {
+        let model_doc = self.model.as_ref()?;
+        let dir = &model_doc.doc.protocol.dir;
+        let resolve_file = |table: &str| -> Option<PathBuf> {
+            if let Some(src) = model_doc
+                .doc
+                .protocol
+                .sources
+                .tables
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(table))
+            {
+                if src.file.is_file() {
+                    return Some(src.file.clone());
+                }
+            }
+            let ds = model_doc
+                .doc
+                .model
+                .datasets
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(table))?;
+            let path = Path::new(&ds.source);
+            let full = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                dir.join(path)
+            };
+            full.is_file().then_some(full)
+        };
+        let left_file = resolve_file(left_table)?;
+        let right_file = resolve_file(right_table)?;
+        let left_reader = brightfield_engine::FileReader::for_path(&left_file)?;
+        brightfield_engine::FileReader::for_path(&right_file)?;
+        let read_step = crate::generated::GeneratedStep {
+            name: right_table.to_string(),
+            effect: crate::generated::StepEffect::Generated("read-file".to_string()),
+            on: left_table.to_string(),
+            reads: Vec::new(),
+            argument: format!(
+                "CREATE OR REPLACE TABLE {} AS\nSELECT *\nFROM {};",
+                quote_ident(right_table),
+                quote_sql_str(&right_file.to_string_lossy()),
+            ),
+            extensions: Vec::new(),
+        };
+        Some(crate::typed_sql::TypedSource {
+            data: left_file,
+            reader: left_reader,
+            root_table: left_table.to_string(),
+            steps: vec![read_step],
+            order: None,
+            runner: self.runner.clone(),
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+            load_extensions: Vec::new(),
+            extensions: crate::extensions_ensure::PreviewExtensionConfig::default(),
+        })
     }
 
     /// Dispatch actions emitted by the Model view Join Profile workbench.
@@ -1917,7 +2095,7 @@ impl MeridianApp {
                         .is_some_and(|s| apply_state_edit_action(s, &action));
                     if changed {
                         self.join_workbench.pending_model_rewrite = None;
-                        self.join_workbench.profile_last_hash = None;
+                        self.join_workbench.profile_last_key = None;
                         self.persist_model_join_workbench_edit(ctx, &relationship);
                     }
                 }
@@ -2138,42 +2316,64 @@ impl MeridianApp {
 
     /// Detect the `(dir, step_name, header)` for the focused Grid table when it
     /// is a committed join step (supporting both own-files and single-file
-    /// Protocols).
-    fn detect_committed_grid_join(&self) -> Option<(PathBuf, String, BrightfieldJoinHeader)> {
-        if let Some(model_doc) = self.model.as_ref().filter(|m| m.in_grid.is_some()) {
-            let dir = model_doc.doc.protocol.dir.clone();
-            let step_name = match self.canvas_holds() {
-                CanvasHolds::View {
-                    node,
-                    view: NodeView::Grid,
-                } => self
-                    .protocol
-                    .doc
-                    .model
-                    .label_of(node)
-                    .map(str::to_string)
-                    .or_else(|| model_doc.grid_table.clone()),
-                _ => model_doc.grid_table.clone(),
-            }?;
-            let header = header_from_recorded_step(&dir, &step_name)?;
-            return Some((dir, step_name, header));
+    /// Protocols), cached by `(dir, step_name, manifest_mtime, manifest_len)` so
+    /// steady frames perform no manifest or SQL disk reads.
+    fn detect_committed_grid_join(&mut self) -> Option<(PathBuf, String, BrightfieldJoinHeader)> {
+        let (dir, step_name) =
+            if let Some(model_doc) = self.model.as_ref().filter(|m| m.in_grid.is_some()) {
+                let dir = model_doc.doc.protocol.dir.clone();
+                let step_name = match self.canvas_holds() {
+                    CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    } => self
+                        .protocol
+                        .doc
+                        .model
+                        .label_of(node)
+                        .map(str::to_string)
+                        .or_else(|| model_doc.grid_table.clone()),
+                    _ => model_doc.grid_table.clone(),
+                }?;
+                (dir, step_name)
+            } else {
+                let dir = self.protocol.doc.model.manifest_dir()?.to_path_buf();
+                let step_name = match self.canvas_holds() {
+                    CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    } => self
+                        .protocol
+                        .doc
+                        .model
+                        .node_step(node)
+                        .map(str::to_string)
+                        .or_else(|| self.protocol.doc.model.label_of(node).map(str::to_string)),
+                    _ => None,
+                }?;
+                (dir, step_name)
+            };
+        let manifest_meta = std::fs::metadata(dir.join(arc::spec::MANIFEST_FILENAME)).ok();
+        let mtime = manifest_meta.as_ref().and_then(|m| m.modified().ok());
+        let len = manifest_meta.as_ref().map(|m| m.len());
+        if let Some(cached) = self.join_workbench.committed_join_cache.as_ref() {
+            if cached.dir == dir
+                && cached.step_name == step_name
+                && cached.mtime == mtime
+                && cached.len == len
+            {
+                return cached.header.clone().map(|hdr| (dir, step_name, hdr));
+            }
         }
-        let dir = self.protocol.doc.model.manifest_dir()?.to_path_buf();
-        let step_name = match self.canvas_holds() {
-            CanvasHolds::View {
-                node,
-                view: NodeView::Grid,
-            } => self
-                .protocol
-                .doc
-                .model
-                .node_step(node)
-                .map(str::to_string)
-                .or_else(|| self.protocol.doc.model.label_of(node).map(str::to_string)),
-            _ => None,
-        }?;
-        let header = header_from_recorded_step(&dir, &step_name)?;
-        Some((dir, step_name, header))
+        let header = header_from_recorded_step(&dir, &step_name);
+        self.join_workbench.committed_join_cache = Some(CommittedJoinCache {
+            dir: dir.clone(),
+            step_name: step_name.clone(),
+            mtime,
+            len,
+            header: header.clone(),
+        });
+        header.map(|hdr| (dir, step_name, hdr))
     }
 
     /// Synchronise the Grid-view Join Profile workbench (for either an active
@@ -2227,32 +2427,42 @@ impl MeridianApp {
             });
             self.join_workbench.context_key = Some(key);
             self.join_workbench.committed_initial_cfg = Some(initial_cfg);
-            self.join_workbench.profile_last_hash = None;
+            self.join_workbench.profile_last_key = None;
             self.join_workbench.subgrid_page = None;
             self.join_workbench.subgrid_loading = false;
             self.join_workbench.subgrid_error = None;
             self.join_workbench.subgrid_last_key = None;
         }
 
-        let fallback = self.typed_source(None);
-        let hooks = self.preview_hooks();
-        let req_and_tab = self.join_workbench.state.as_ref().map(|s| {
-            let req = build_profile_request(s);
-            let h = hash_join_request(&req);
-            (req, h, s.kind, s.active_tab)
-        });
-        if let Some((req, h, kind, active_tab)) = req_and_tab {
+        let req_and_tab = self
+            .join_workbench
+            .state
+            .as_ref()
+            .map(|s| (build_profile_request(s), s.kind, s.active_tab));
+        if let Some((req, kind, active_tab)) = req_and_tab {
             let cache_key = JoinProfileCacheKey::for_request(&dir, &step_name, &req);
-            if self.join_workbench.profile_last_hash != Some(h) {
-                self.join_workbench.profile_last_hash = Some(h);
-                let wake_ctx = ctx.clone();
-                if let Some(res) = self.join_workbench.worker.request_profile(
-                    cache_key.clone(),
-                    req.clone(),
-                    fallback.clone(),
-                    hooks.clone(),
-                    move || wake_ctx.request_repaint(),
-                ) {
+            if self.join_workbench.profile_last_key.as_ref() != Some(&cache_key) {
+                self.join_workbench.profile_last_key = Some(cache_key.clone());
+                let cached_hit = self
+                    .join_workbench
+                    .worker
+                    .cached_profile(&cache_key)
+                    .cloned();
+                let res_opt = if let Some(hit) = cached_hit {
+                    Some(hit)
+                } else {
+                    let fallback = self.typed_source(None);
+                    let hooks = self.preview_hooks();
+                    let wake_ctx = ctx.clone();
+                    self.join_workbench.worker.request_profile(
+                        cache_key.clone(),
+                        req.clone(),
+                        fallback,
+                        hooks,
+                        move || wake_ctx.request_repaint(),
+                    )
+                };
+                if let Some(res) = res_opt {
                     if let Some(state) = self.join_workbench.state.as_mut() {
                         state.loading = false;
                         match res {
@@ -2276,23 +2486,34 @@ impl MeridianApp {
 
             if tab_mode(kind, active_tab) == TabMode::ReadOnlySubGrid {
                 self.charts.doc.ephemeral_grid_condition = None;
-                let sg_key = (active_tab, h);
-                if self.join_workbench.subgrid_last_key != Some(sg_key) {
-                    self.join_workbench.subgrid_last_key = Some(sg_key);
+                let subgrid_cache_key = SubGridCacheKey {
+                    profile_key: cache_key,
+                    tab: active_tab,
+                    limit: SUBGRID_ROW_LIMIT,
+                };
+                if self.join_workbench.subgrid_last_key.as_ref() != Some(&subgrid_cache_key) {
+                    self.join_workbench.subgrid_last_key = Some(subgrid_cache_key.clone());
                     self.join_workbench.subgrid_error = None;
-                    let subgrid_cache_key = SubGridCacheKey {
-                        profile_key: cache_key,
-                        tab: active_tab,
-                        limit: SUBGRID_ROW_LIMIT,
+                    let cached_hit = self
+                        .join_workbench
+                        .worker
+                        .cached_subgrid(&subgrid_cache_key)
+                        .cloned();
+                    let res_opt = if let Some(hit) = cached_hit {
+                        Some(hit)
+                    } else {
+                        let fallback = self.typed_source(None);
+                        let hooks = self.preview_hooks();
+                        let wake_ctx = ctx.clone();
+                        self.join_workbench.worker.request_subgrid(
+                            subgrid_cache_key,
+                            req,
+                            fallback,
+                            hooks,
+                            move || wake_ctx.request_repaint(),
+                        )
                     };
-                    let wake_ctx = ctx.clone();
-                    if let Some(res) = self.join_workbench.worker.request_subgrid(
-                        subgrid_cache_key,
-                        req,
-                        fallback,
-                        hooks,
-                        move || wake_ctx.request_repaint(),
-                    ) {
+                    if let Some(res) = res_opt {
                         self.join_workbench.subgrid_loading = false;
                         match res {
                             Ok(page) => {
@@ -2310,16 +2531,14 @@ impl MeridianApp {
             } else {
                 self.join_workbench.subgrid_last_key = None;
                 let output_cols = self.charts.doc.grid_foot().columns.clone();
-                let (left_cols, right_cols) = self
-                    .join_workbench
-                    .state
+                let state_snapshot = self.join_workbench.state.clone();
+                let (left_cols, right_cols) = state_snapshot
                     .as_ref()
                     .map(|s| self.join_workbench_table_columns(s))
                     .unwrap_or_default();
-                let pred =
-                    self.join_workbench.state.as_ref().and_then(|s| {
-                        build_ephemeral_where(s, &output_cols, &left_cols, &right_cols)
-                    });
+                let pred = state_snapshot
+                    .as_ref()
+                    .and_then(|s| build_ephemeral_where(s, &output_cols, &left_cols, &right_cols));
                 self.charts.doc.ephemeral_grid_condition = pred;
             }
         }
@@ -2328,7 +2547,7 @@ impl MeridianApp {
 
     /// Return `(left_columns, right_columns)` for the tables named in `state`.
     pub(super) fn join_workbench_table_columns(
-        &self,
+        &mut self,
         state: &JoinWorkbenchState,
     ) -> (Vec<String>, Vec<String>) {
         let mut left = self.columns_for_table_name(&state.left_table);
@@ -2372,7 +2591,7 @@ impl MeridianApp {
         (left, right)
     }
 
-    fn columns_for_table_name(&self, table: &str) -> Vec<String> {
+    fn columns_for_table_name(&mut self, table: &str) -> Vec<String> {
         if let Some(model_doc) = &self.model {
             let cols = crate::model_inspector::columns(&model_doc.doc.model, table);
             if !cols.is_empty() {
@@ -2388,31 +2607,48 @@ impl MeridianApp {
                 }
             }
         }
-        if let Some(dir) = self.active_protocol_dir() {
-            if let Ok(db) = arc::spec::protocol_db_path(&dir) {
-                if db.is_file() {
-                    if let Ok(conn) = duckdb::Connection::open_in_memory() {
-                        let esc = db.to_string_lossy().replace('\'', "''");
-                        if conn
-                            .execute_batch(&format!(
-                                "ATTACH '{esc}' AS __cols (READ_ONLY); USE __cols;"
-                            ))
-                            .is_ok()
-                        {
-                            let sql = format!("SELECT * FROM {}", quote_ident(table));
-                            if let Ok(desc) =
-                                brightfield_engine::join_profile::describe_query_columns(
-                                    &conn, &sql,
-                                )
-                            {
-                                return desc.into_iter().map(|(c, _)| c).collect();
-                            }
-                        }
-                    }
+        let Some(dir) = self.active_protocol_dir() else {
+            return Vec::new();
+        };
+        let Ok(db) = arc::spec::protocol_db_path(&dir) else {
+            return Vec::new();
+        };
+        if !db.is_file() {
+            return Vec::new();
+        }
+        let meta = std::fs::metadata(&db).ok();
+        let db_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        let db_len = meta.as_ref().map(|m| m.len());
+        let cache_key = TableColumnsCacheKey {
+            dir,
+            table_lower: table.to_ascii_lowercase(),
+            db_mtime,
+            db_len,
+        };
+        if let Some(cached) = self.join_workbench.table_columns_cache.get(&cache_key) {
+            return cached.clone();
+        }
+        let mut cols = Vec::new();
+        if let Ok(conn) = duckdb::Connection::open_in_memory() {
+            let esc = db.to_string_lossy().replace('\'', "''");
+            if conn
+                .execute_batch(&format!(
+                    "ATTACH '{esc}' AS __cols (READ_ONLY); USE __cols;"
+                ))
+                .is_ok()
+            {
+                let sql = format!("SELECT * FROM {}", quote_ident(table));
+                if let Ok(desc) =
+                    brightfield_engine::join_profile::describe_query_columns(&conn, &sql)
+                {
+                    cols = desc.into_iter().map(|(c, _)| c).collect();
                 }
             }
         }
-        Vec::new()
+        self.join_workbench
+            .table_columns_cache
+            .insert(cache_key, cols.clone());
+        cols
     }
 
     /// Dispatch actions emitted by the Grid-view Join Profile workbench or tab
@@ -2443,7 +2679,7 @@ impl MeridianApp {
                     if !changed {
                         continue;
                     }
-                    self.join_workbench.profile_last_hash = None;
+                    self.join_workbench.profile_last_key = None;
                     self.join_workbench.subgrid_last_key = None;
                     match self.join_workbench.context_key.clone() {
                         Some(JoinWorkbenchContextKey::GridDraft { .. }) => {
@@ -2699,10 +2935,80 @@ impl MeridianApp {
     }
 }
 
-/// Expose [`diagnostic_subgrid_source_table`] helper if callers inspect which
-/// source table backs the active read-only diagnostic sub-grid.
-#[allow(dead_code)]
-pub(super) fn active_subgrid_source_table(state: &JoinWorkbenchState) -> Option<String> {
-    let req = build_profile_request(state);
-    diagnostic_subgrid_source_table(&req, state.active_tab).map(str::to_string)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_engine::join_profile::{ObservedCardinality, ProfileScope};
+
+    #[test]
+    fn parse_clauses_from_draft_handles_non_ascii_and_quoted_and_conditions() {
+        let mut draft = crate::operation_ui::Draft::empty("join-tables");
+        draft.set(
+            "condition",
+            "a.city = 'Zürich' AND c.name = 'Côte d''Ivoire' AND a.note = 'A and B'".to_string(),
+        );
+        let (clauses, adv) = parse_clauses_from_draft(&draft, "a", "c");
+        assert!(clauses.is_empty());
+        assert_eq!(
+            adv.as_deref(),
+            Some("a.city = 'Zürich' AND c.name = 'Côte d''Ivoire' AND a.note = 'A and B'")
+        );
+
+        // Simple ASCII equality clauses still decompose cleanly.
+        draft.set(
+            "condition",
+            "orders.country_code = countries.code AND orders.year = countries.yr".to_string(),
+        );
+        let (clauses, adv) = parse_clauses_from_draft(&draft, "orders", "countries");
+        assert!(adv.is_none());
+        assert_eq!(
+            clauses,
+            vec![
+                JoinClause {
+                    left_column: "country_code".into(),
+                    right_column: "code".into(),
+                },
+                JoinClause {
+                    left_column: "year".into(),
+                    right_column: "yr".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn profile_has_any_warning_does_not_flag_clean_anti_or_cross_joins() {
+        let base = JoinProfile {
+            kind: JoinKind::Left,
+            scope: ProfileScope::VerifiedFullData,
+            cardinality: ObservedCardinality::ManyToOne,
+            left_total_rows: 10,
+            left_matched_rows: 6,
+            left_unmatched_rows: 4,
+            left_null_key_rows: 0,
+            right_total_rows: 5,
+            right_matched_rows: 3,
+            right_unmatched_rows: 2,
+            right_null_key_rows: 0,
+            matched_output_rows: 6,
+            output_rows: 4,
+            left_extra_rows: 0,
+            right_extra_rows: 0,
+            matched_fanout_ratio: 1.0,
+            left_duplicate_keys: 0,
+            right_duplicate_keys: 0,
+            left_unmatched_distinct: 2,
+            right_unmatched_distinct: 1,
+            left_unmatched: Vec::new(),
+            right_unmatched: Vec::new(),
+            matched_keys: Vec::new(),
+            top_duplicate_keys: Vec::new(),
+            normalise_recovery_rows: 0,
+            is_custom_condition: false,
+        };
+        assert!(!profile_has_any_warning(&base, JoinKind::Anti));
+        assert!(!profile_has_any_warning(&base, JoinKind::Cross));
+        assert!(profile_has_any_warning(&base, JoinKind::Left));
+        assert!(profile_has_any_warning(&base, JoinKind::Right));
+    }
 }

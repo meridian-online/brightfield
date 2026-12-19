@@ -255,7 +255,7 @@ fn parse_equality_condition(
 
 /// Split `sql` on top-level `AND` keywords outside double/single quotes and
 /// parentheses. Rejects unbalanced quotes or parentheses.
-fn split_top_level_and(sql: &str) -> Option<Vec<&str>> {
+pub(crate) fn split_top_level_and(sql: &str) -> Option<Vec<&str>> {
     let bytes = sql.as_bytes();
     let mut parts = Vec::new();
     let mut start = 0usize;

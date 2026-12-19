@@ -1032,10 +1032,18 @@ fn wrap_ctas_with_ephemeral_where(sql: &str, pred: &str) -> Option<String> {
     let mut last_ctas_end = None;
     let mut offset = 0usize;
     for line in sql.split_inclusive('\n') {
-        let trimmed = line.trim();
+        let line_start = offset;
         offset += line.len();
-        if trimmed.starts_with("CREATE OR REPLACE TABLE ") && trimmed.ends_with(" AS") {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if !upper.starts_with("CREATE OR REPLACE TABLE ") {
+            continue;
+        }
+        if upper.ends_with(" AS") {
             last_ctas_end = Some(offset);
+        } else if let Some(as_pos) = upper.find(" AS ") {
+            let lead_ws = line.len() - line.trim_start().len();
+            last_ctas_end = Some(line_start + lead_ws + as_pos + 4);
         }
     }
     let body_start = last_ctas_end?;
