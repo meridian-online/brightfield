@@ -184,43 +184,52 @@ pub(crate) fn mark_source_table(mark: &Mark) -> Option<&str> {
 /// A leading automatic countries backdrop (`ordinal == 0` when another mark is
 /// present) is skipped so generated point maps do not expose the background
 /// outlines as a data layer, while a `countries` layer explicitly appended
-/// after existing marks stays visible and editable. Marks reading the same
-/// table (such as a ghost-and-highlighted pair, or `lineY` + `dot` over one
-/// table) share one layer so single-table multi-mark plots keep whole-plot
-/// shelf editing, while marks reading a different table form separate layers.
+/// after existing marks stays visible and editable. Auxiliary marks without a
+/// named `from:` table (such as a `ruleY` with inline `data: [0]` or a `frame`)
+/// are omitted when at least one mark reads a named table, and grouped into one
+/// layer when no mark names a table. Marks reading the same table (such as a
+/// ghost-and-highlighted pair, or `lineY` + `dot` over one table) share one
+/// layer so single-table multi-mark plots keep whole-plot shelf editing, while
+/// marks reading a different table form separate layers.
 #[must_use]
 pub fn shelf_layers(plot: &PlotNode) -> Vec<ShelfLayer> {
     let marks = marks_of(plot);
     let has_other_marks = marks.len() > 1;
+    let has_named_table = marks.iter().enumerate().any(|(ordinal, mark)| {
+        !(ordinal == 0 && has_other_marks && is_backdrop(mark)) && mark_source_table(mark).is_some()
+    });
     let mut layers: Vec<ShelfLayer> = Vec::new();
     for (ordinal, mark) in marks.iter().enumerate() {
         if ordinal == 0 && has_other_marks && is_backdrop(mark) {
             continue;
         }
         let table = mark_source_table(mark).map(str::to_string);
-        if let Some(ref table_name) = table {
-            if let Some(existing) = layers.iter_mut().find(|layer| {
+        if table.is_none() && has_named_table {
+            continue;
+        }
+        let existing = match table.as_deref() {
+            Some(table_name) => layers.iter_mut().find(|layer| {
                 layer
                     .table
                     .as_deref()
                     .is_some_and(|t| t.eq_ignore_ascii_case(table_name))
-            }) {
-                existing.mark_ordinals.push(ordinal);
-                // Prefer the kind of the first mark in the layer that binds x
-                // or y so a rule or auxiliary mark listed first does not mask
-                // the primary mark's kind.
-                let prev_positioned = existing.mark_ordinals[..existing.mark_ordinals.len() - 1]
-                    .iter()
-                    .any(|&o| {
-                        marks[o].options.contains_key("x") || marks[o].options.contains_key("y")
-                    });
-                if !prev_positioned
-                    && (mark.options.contains_key("x") || mark.options.contains_key("y"))
-                {
-                    existing.kind = mark.kind;
-                }
-                continue;
+            }),
+            None => layers.first_mut(),
+        };
+        if let Some(existing) = existing {
+            existing.mark_ordinals.push(ordinal);
+            // Prefer the kind of the first mark in the layer that binds x or y
+            // so a rule or auxiliary mark listed first does not mask the
+            // primary mark's kind.
+            let prev_positioned = existing.mark_ordinals[..existing.mark_ordinals.len() - 1]
+                .iter()
+                .any(|&o| marks[o].options.contains_key("x") || marks[o].options.contains_key("y"));
+            if !prev_positioned
+                && (mark.options.contains_key("x") || mark.options.contains_key("y"))
+            {
+                existing.kind = mark.kind;
             }
+            continue;
         }
         layers.push(ShelfLayer {
             mark_ordinals: vec![ordinal],
@@ -375,6 +384,14 @@ pub fn put_column_layer(
     let layer = layers
         .get(layer_index)
         .ok_or(ShelfRefusal::Edit(RefuseReason::NoSuchMark))?;
+    let pair = (layer_index == 0)
+        .then(|| {
+            coordinate_pair(table)
+                .map(|(lon, lat, _)| (table[lon].name.as_str(), table[lat].name.as_str()))
+        })
+        .flatten();
+    let was_map =
+        pair.is_some_and(|(lon, lat)| holds_pair_in_layer(target, &layer.mark_ordinals, lon, lat));
 
     let binding: Vec<usize> = layer
         .mark_ordinals
@@ -404,6 +421,32 @@ pub fn put_column_layer(
         edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
     }
     let changed = !edits.is_empty();
+    if let Some((lon, lat)) = pair {
+        let after =
+            plot_at_path(&edited, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+        let is_map = holds_pair_in_layer(after, &layer.mark_ordinals, lon, lat);
+        let projected = after.attributes.contains_key(PROJECTION_KEY);
+        let projection = match (was_map, is_map) {
+            (true, false) if projected => Some(ChartEdit::RemovePlotAttribute {
+                plot: plot.clone(),
+                key: PROJECTION_KEY.to_string(),
+            }),
+            (false, true) if !projected => Some(ChartEdit::SetPlotAttribute {
+                plot: plot.clone(),
+                key: PROJECTION_KEY.to_string(),
+                value: SpecValue::String(POINT_MAP_PROJECTION.to_string()),
+            }),
+            _ => None,
+        };
+        if let Some(e) = projection {
+            edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
+            edits.push(e);
+        }
+        for e in leading_backdrop_edits(&edited, plot, was_map, is_map, table, lat) {
+            edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
+            edits.push(e);
+        }
+    }
     if changed && layer_index == 0 {
         edits.extend(put_range_to_auto(&mut edited, plot, axis)?);
         edits.extend(take_out_rule_written(&mut edited, plot, axis, old)?);
@@ -1364,7 +1407,18 @@ pub fn put_mark_layer(
         if layer.kind == new_kind {
             return Ok(Vec::new());
         }
-        layer.mark_ordinals.clone()
+        let mut ordinals: Vec<usize> = layer
+            .mark_ordinals
+            .iter()
+            .copied()
+            .filter(|&i| marks.get(i).is_some_and(|m| m.kind == layer.kind))
+            .collect();
+        if ordinals.is_empty() {
+            if let Some(&first) = layer.mark_ordinals.first() {
+                ordinals.push(first);
+            }
+        }
+        ordinals
     };
     let edits: Vec<ChartEdit> = ordinals
         .into_iter()
@@ -1715,7 +1769,14 @@ fn mark_reason_for_layer(
             .filter(|m| !is_backdrop(m) && m.kind == primary.kind)
             .count()
     } else {
-        layers.get(layer_index).map_or(1, |l| l.mark_ordinals.len())
+        layers.get(layer_index).map_or(1, |l| {
+            let matching = l
+                .mark_ordinals
+                .iter()
+                .filter(|&&i| marks.get(i).is_some_and(|m| m.kind == l.kind))
+                .count();
+            matching.max(usize::from(!l.mark_ordinals.is_empty()))
+        })
     };
     let has_sibling_data_mark = non_backdrop > retyped;
     let has_opt = |k: &str| {
@@ -1975,6 +2036,61 @@ fn backdrop_mark(below_60s: bool) -> Option<Mark> {
     }
 }
 
+/// Like [`backdrop_edits`], scoped to the leading automatic countries backdrop
+/// at ordinal 0 so an explicitly appended `countries` layer on a multi-layer
+/// plot stays intact.
+fn leading_backdrop_edits(
+    spec: &Spec,
+    plot: &ComponentPath,
+    was_map: bool,
+    is_map: bool,
+    table: &[ColumnProfile],
+    lat: &str,
+) -> Vec<ChartEdit> {
+    let Some(target) = plot_at_path(spec, &plot.0) else {
+        return Vec::new();
+    };
+    let marks = marks_of(target);
+    let has_leading_backdrop = marks.len() > 1 && marks.first().is_some_and(|m| is_backdrop(m));
+    match (was_map, is_map) {
+        (true, false) if has_leading_backdrop => vec![ChartEdit::RemoveMark {
+            plot: plot.clone(),
+            mark_ordinal: 0,
+        }],
+        (false, true)
+            if !has_leading_backdrop && spec.data.contains_key(crate::boundaries::COUNTRIES) =>
+        {
+            let below_60s = table
+                .iter()
+                .find(|c| c.name == lat)
+                .is_some_and(crate::dashboard::reaches_below_60s);
+            backdrop_mark(below_60s)
+                .map(|mark| ChartEdit::InsertMark {
+                    plot: plot.clone(),
+                    mark_ordinal: 0,
+                    mark: Box::new(mark),
+                })
+                .into_iter()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the marks in `mark_ordinals` draw the coordinate pair (`lon`, `lat`).
+fn holds_pair_in_layer(plot: &PlotNode, mark_ordinals: &[usize], lon: &str, lat: &str) -> bool {
+    let marks = marks_of(plot);
+    let positional: Vec<&Mark> = mark_ordinals
+        .iter()
+        .filter_map(|&ord| marks.get(ord).copied())
+        .filter(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+        .collect();
+    !positional.is_empty()
+        && positional
+            .iter()
+            .all(|m| column_of(m, "x") == Some(lon) && column_of(m, "y") == Some(lat))
+}
+
 /// Whether the plot draws the coordinate pair: at least one of its marks binds
 /// x or y, and each mark that binds either binds x to `lon` and y to `lat`.
 /// `putting_longitude_back_on_x_gives_the_spec_the_generator_wrote` reads it
@@ -2206,5 +2322,101 @@ mod layer_tests {
                 .any(|m| m.reason.as_deref() == Some("plot has no mark")),
             "expected 'plot has no mark' reason"
         );
+    }
+
+    #[test]
+    fn moving_layer_zero_off_coordinates_removes_projection_and_backdrop_on_multilayer_map() {
+        let mut spec = parse_spec(
+            "data:\n  countries: { file: countries.parquet }\nplot:\n  - mark: geo\n    data: { from: countries }\n    stroke: '#ccc'\n  - mark: dot\n    data: { from: stores }\n    x: lon\n    y: lat\n  - mark: dot\n    data: { from: stores, filterBy: $brush }\n    x: lon\n    y: lat\n  - mark: dot\n    data: { from: warehouses }\n    x: w_lon\n    y: w_lat\nprojectionType: equirectangular\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let plot = ComponentPath("root".to_string());
+        let stores_cols = [
+            col("lon", "DOUBLE"),
+            col("lat", "DOUBLE"),
+            col("revenue", "DOUBLE"),
+        ];
+
+        put_column_layer(
+            &mut spec,
+            &plot,
+            0,
+            PlotAxis::X,
+            "revenue",
+            &stores_cols,
+            &RuleWritten::default(),
+        )
+        .expect("move layer 0 off lon");
+        let p = plot_at_path(&spec, "root").expect("plot");
+        assert!(
+            !p.attributes.contains_key(PROJECTION_KEY),
+            "projectionType must be removed when layer 0 leaves coordinates"
+        );
+        let marks = marks_of(p);
+        assert_eq!(marks.len(), 3, "leading countries backdrop removed");
+        assert_eq!(column_of(marks[0], "x"), Some("revenue"));
+        assert_eq!(column_of(marks[1], "x"), Some("revenue"));
+        assert_eq!(column_of(marks[2], "x"), Some("w_lon"));
+
+        // Putting `lon` back restores the projection and leading backdrop while
+        // keeping the sibling `warehouses` layer untouched.
+        put_column_layer(
+            &mut spec,
+            &plot,
+            0,
+            PlotAxis::X,
+            "lon",
+            &stores_cols,
+            &RuleWritten::default(),
+        )
+        .expect("restore lon on layer 0");
+        let p = plot_at_path(&spec, "root").expect("plot");
+        assert!(
+            p.attributes.contains_key(PROJECTION_KEY),
+            "projectionType must return when layer 0 returns to coordinates"
+        );
+        let marks = marks_of(p);
+        assert_eq!(marks.len(), 4, "leading countries backdrop restored");
+        assert!(is_backdrop(marks[0]));
+        assert_eq!(column_of(marks[3], "x"), Some("w_lon"));
+    }
+
+    #[test]
+    fn put_mark_layer_on_mixed_kind_layer_retypes_only_primary_kind() {
+        let mut spec = parse_spec(
+            "plot:\n  - mark: lineY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: dot\n    data: { from: targets }\n    x: month\n    y: goal\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let plot = ComponentPath("root".to_string());
+
+        put_mark_layer(&mut spec, &plot, 0, MarkKind::BarY).expect("retype layer 0 to barY");
+        let p = plot_at_path(&spec, "root").expect("plot");
+        let marks = marks_of(p);
+        assert_eq!(marks[0].kind, MarkKind::BarY);
+        assert_eq!(
+            marks[1].kind,
+            MarkKind::Dot,
+            "auxiliary dot in layer 0 must not be retyped into a duplicate barY"
+        );
+        assert_eq!(marks[2].kind, MarkKind::Dot);
+    }
+
+    #[test]
+    fn inline_helper_mark_beside_single_table_stays_one_layer() {
+        let spec = parse_spec(
+            "plot:\n  - mark: barY\n    data: { from: sales }\n    x: month\n    y: revenue\n  - mark: ruleY\n    data: [0]\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let p = plot_at_path(&spec, "root").expect("plot");
+        let layers = shelf_layers(p);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].table.as_deref(), Some("sales"));
+        assert_eq!(layers[0].mark_ordinals, vec![0]);
     }
 }
